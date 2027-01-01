@@ -15,7 +15,7 @@ import tempfile
 import types
 import unittest
 from unittest import mock
-import ce_hermes_paths as hp
+import om_hermes_paths as hp
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('workstation_recovery', ROOT / 'tools/workstation-key-recovery.py')
@@ -51,9 +51,9 @@ class RecoveryPowerShellTests(unittest.TestCase):
     The Windows harness separately exercises actual ACL persistence and admission.
     """
     def run_powershell(self, script, **environment):
-        pwsh = os.environ.get('CE_PWSH') or shutil.which('pwsh')
+        pwsh = os.environ.get('OM_PWSH') or shutil.which('pwsh')
         if not pwsh:
-            self.skipTest('pwsh unavailable; set CE_PWSH for portable recovery behavior checks')
+            self.skipTest('pwsh unavailable; set OM_PWSH for portable recovery behavior checks')
         result = subprocess.run([pwsh, '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
                                 env=dict(os.environ, **environment), capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -74,8 +74,8 @@ class RecoveryPowerShellTests(unittest.TestCase):
                 application.chmod(0o700)
             self.run_powershell(r'''
 $ErrorActionPreference='Stop'
-$Sources=ConvertFrom-Json $env:CE_RECOVERY_TEST_SOURCES
-$Folders=ConvertFrom-Json $env:CE_RECOVERY_TEST_FOLDERS
+$Sources=ConvertFrom-Json $env:OM_RECOVERY_TEST_SOURCES
+$Folders=ConvertFrom-Json $env:OM_RECOVERY_TEST_FOLDERS
 $Separator=[IO.Path]::PathSeparator
 $Name=if ($IsWindows) {'python.exe'} else {'python'}
 # Aliases/functions must not replace the Application lookup.
@@ -105,8 +105,8 @@ foreach ($Source in $Sources) {
     try {. $Selection} catch [Management.Automation.CommandNotFoundException] {$Refused=$true}
     if (-not $Refused -or $null -ne $Python) {throw 'Missing Application did not fail closed.'}
 }
-''', CE_RECOVERY_TEST_SOURCES=json.dumps([str(ROOT / source) for source in sources]),
-                CE_RECOVERY_TEST_FOLDERS=json.dumps([str(folder) for folder in folders]))
+''', OM_RECOVERY_TEST_SOURCES=json.dumps([str(ROOT / source) for source in sources]),
+                OM_RECOVERY_TEST_FOLDERS=json.dumps([str(folder) for folder in folders]))
 
     def test_user_fixture_descriptors_change_only_access_in_private_and_broad_cases(self):
         self.run_powershell(r'''
@@ -140,7 +140,7 @@ class FixtureFileSecurity {
 }
 $Tokens=$null;$Errors=$null
 $AST=[Management.Automation.Language.Parser]::ParseFile(
-    $env:CE_RECOVERY_TEST_HARNESS,[ref]$Tokens,[ref]$Errors)
+    $env:OM_RECOVERY_TEST_HARNESS,[ref]$Tokens,[ref]$Errors)
 if ($Errors.Count) {throw 'Harness parse errors.'}
 $Functions=@($AST.FindAll({param($Node)
     $Node -is [Management.Automation.Language.FunctionDefinitionAst] -and
@@ -182,7 +182,7 @@ foreach ($Broad in @($false,$true)) {
                 $BroadRule.AccessControlType -ne 'Allow') {throw 'Broad refusal fixture is not broad.'}
     }
 }
-''', CE_RECOVERY_TEST_HARNESS=str(ROOT / 'tests/windows-recovery/Test-RecoverySyntax.ps1'))
+''', OM_RECOVERY_TEST_HARNESS=str(ROOT / 'tests/windows-recovery/Test-RecoverySyntax.ps1'))
 
 
 class RecoveryMetadataTests(unittest.TestCase):
@@ -854,7 +854,7 @@ class RecoveryFileTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())['escrow_acceptance'], 'NOT_TESTED')
 
 
-@unittest.skipUnless(os.environ.get('CE_RECOVERY_CRYPTO_FIXTURES') == '1',
+@unittest.skipUnless(os.environ.get('OM_RECOVERY_CRYPTO_FIXTURES') == '1',
                      'opt-in disposable crypto fixtures; no Windows or live escrow proof')
 class RecoveryCryptoFixtureTests(unittest.TestCase):
     def test_real_consumers_remain_bound_to_admitted_identity_at_both_use_boundaries(self):

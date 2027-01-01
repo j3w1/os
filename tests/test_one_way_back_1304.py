@@ -16,12 +16,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
-from ce_admin_store import canonical  # noqa: E402
-import ce_coordinator_launch as coord  # noqa: E402
-import ce_orca_maintenance as maintenance  # noqa: E402
-import ce_orca_restart as restart  # noqa: E402
-import ce_orca_resume as resume  # noqa: E402
-import ce_roles_thin as roles  # noqa: E402
+from om_admin_store import canonical  # noqa: E402
+import om_coordinator_launch as coord  # noqa: E402
+import om_orca_maintenance as maintenance  # noqa: E402
+import om_orca_restart as restart  # noqa: E402
+import om_orca_resume as resume  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
 import test_analysts_return_1304 as analysts  # noqa: E402
 import test_seat_recovery_663 as before  # noqa: E402
 import test_seats_return_1304 as seats  # noqa: E402
@@ -879,7 +879,7 @@ class HandCallerTests(analysts.AnalystDesk):
         drop.assert_not_called()
 
     def test_root_recovery_checks_as_the_owner_and_holds_on_an_unreadable_reply(self):
-        with (patch('os.geteuid', return_value=0), patch('ce_core.uidgid', return_value=(1234, 2345)),
+        with (patch('os.geteuid', return_value=0), patch('om_core.uidgid', return_value=(1234, 2345)),
               patch('subprocess.run') as run):
             run.return_value.stdout = b'["sshd-session (303)"]'
             with self.assertRaises(coord.Refused) as held:
@@ -947,7 +947,7 @@ class HandCallerTests(analysts.AnalystDesk):
 
     def test_a_stop_before_any_effect_ends_the_pass_there_and_is_named(self):
         """The administration can be stopped at any moment: each effect asks right before it."""
-        from ce_admin import Refusal
+        from om_admin import Refusal
         self.moved()
         asked = []
         self.assertEqual(self.service(lambda: asked.append(1))['items'][0]['status'], 'back')
@@ -1088,7 +1088,7 @@ class EndOfWaitingTests(analysts.AnalystDesk):
     def test_a_running_start_and_a_busy_analyst_still_wait(self):
         self.desk.panes.clear()
         self.save('launching')
-        self.alive(77, 'ce-coordinator-launch', '--launch-ticket', '7' * 32)
+        self.alive(77, 'om-coordinator-launch', '--launch-ticket', '7' * 32)
         item = self.recover()
         self.assertEqual((item['code'], item['waiting']), ('analyst_attempt_pending', True), item)
         self.setUp()
@@ -1109,7 +1109,7 @@ class BackgroundClaudeTests(unittest.TestCase):
         self.addCleanup(desk.doCleanups)
         self.pane = standing.RunWriterNative(desk.record, live=True).old
         self.env = desk.pane_env(handle=self.pane['handle'], pane_key=self.pane['tabId'] + ':' + self.pane['leafId'])
-        for name, value in (('orca_service_group_before', (100, '/ce.slice/ce-workloads.slice/orca-serve.service')),
+        for name, value in (('orca_service_group_before', (100, '/om.slice/om-workloads.slice/orca-serve.service')),
                             ('agent_executable', str(desk.claude))):
             self.enterContext(patch.object(roles, name, return_value=value))
         self.enterContext(patch.object(roles.st, 'boot_id', return_value=desk.BOOT))

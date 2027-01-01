@@ -1,13 +1,13 @@
-# OS Password Manager: native-messaging protocol
+# Password Manager: native-messaging protocol
 
-The OS Password Manager extension offers to save a login the person at OM Browser typed, once the login worked.
+The Password Manager extension offers to save a login the person at OM Browser typed, once the login worked.
 It reaches the controller only through its native-messaging host:
 
 ```text
-content script (one per frame) ──runtime message──> service worker ──native port──> ce-browser-native
+content script (one per frame) ──runtime message──> service worker ──native port──> om-browser-native
                                                                                     │ one connection
                                                                                     v per request
-                                                       /run/ce-browser-api/control.sock (controller)
+                                                       /run/om-browser-api/control.sock (controller)
 ```
 
 **The extension receives no value from the vault.** No reply carries a password, a username from the vault or an
@@ -17,7 +17,7 @@ password submitted in any http(s) frame, so the extension has no page of its own
 policy blocks its `chrome-extension://` pages and `chrome://serviceworker-internals`: DevTools, which stays (the
 owner's decision), cannot run code in its worker or in a page of it. The owner fills a login and saves or
 dismisses an offer in the private viewer's Password Manager panel, through the controller
-([BROWSER-UI.md](../../../docs/site/BROWSER-UI.md)), never through the extension. Agents log in through `browser_login`.
+([BROWSER-UI.md](../../../docs/browser/BROWSER-UI.md)), never through the extension. Agents log in through `browser_login`.
 
 An offer is taken only while the owner holds control of OM Browser (the viewer's Take control, or Stop
 agents: the modes in which no agent can send input). The admitting control epoch must still hold after every wait.
@@ -27,9 +27,9 @@ An open save offer adds no restriction to agents after control returns to them.
 
 | Part | What it is |
 |---|---|
-| Extension | Manifest V3, unpacked from `/usr/local/lib/ce-dev/browser/extension` with `--load-extension`; id `mknacpmbegbabgjfeficomijcpacbidb`, fixed by the manifest `key` |
-| Native host | `com.example.ce_browser`: `/usr/local/lib/ce-dev/bin/ce-browser-native` (`python3 -I`), manifest `/etc/chromium/native-messaging-hosts/com.example.ce_browser.json` (root, 0644), `allowed_origins` the extension alone |
-| Controller | `/run/ce-browser-api/control.sock`; serves the host as peer class `CE BROWSER` (the `ce-browser.service` cgroup, NoNewPrivileges, uid j3w1) |
+| Extension | Manifest V3, unpacked from `/usr/local/lib/om/browser/extension` with `--load-extension`; id `mknacpmbegbabgjfeficomijcpacbidb`, fixed by the manifest `key` |
+| Native host | `com.example.om_browser`: `/usr/local/lib/om/bin/om-browser-native` (`python3 -I`), manifest `/etc/chromium/native-messaging-hosts/com.example.om_browser.json` (root, 0644), `allowed_origins` the extension alone |
+| Controller | `/run/om-browser-api/control.sock`; serves the host as peer class `CE BROWSER` (the `om-browser.service` cgroup, NoNewPrivileges, uid j3w1) |
 
 Chromium starts the host as a child of the browser, so it runs in the browser unit's cgroup and
 sandbox. The host holds nothing, reads no file and never talks to the vault.
@@ -61,7 +61,7 @@ reads one JSON reply (newline optional) of at most 1 MiB, the same convention as
 The host first checks the server with `SO_PEERCRED`: the socket must be served by uid 0 (systemd
 creates it by socket activation) or by the host's own uid (the owner, j3w1). Anything else is
 `unavailable` and nothing is sent. The host forwards exactly the fields listed below, adds `"v": 1`,
-and passes back exactly the reply fields listed below. `CE_BROWSER_CONTROLLER_SOCKET` names another
+and passes back exactly the reply fields listed below. `OM_BROWSER_CONTROLLER_SOCKET` names another
 socket for tests; the launcher builds Chromium's environment from nothing, so it is never set in
 the service.
 
@@ -114,7 +114,7 @@ everything else):
   fields above. An offered `password` is never logged, journaled, put in an operation record or returned
   by any op.
 - **Every op that needs owner control** (`native.save_offer`) first asks the engine which extension holds
-  the OS id: it must be loaded from the installed folder (`/usr/local/lib/ce-dev/browser/extension`) and
+  the OS id: it must be loaded from the installed folder (`/usr/local/lib/om/browser/extension`) and
   enabled, otherwise `refused` (an extension loaded under the OS id from another folder, or a disabled one)
   or `unavailable` (the engine did not answer). Nothing is kept then.
 - **`native.hello`**: `owner_has_control` is true while the owner holds control of the workspace

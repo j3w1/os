@@ -19,8 +19,8 @@ from unittest.mock import patch
 
 import support
 from support import ROOT, RETIRED_COMMANDS, tool
-from ce_delivery_policy import read_policy
-from ce_dev import cli, live, registry
+from om_delivery_policy import read_policy
+from omctl import cli, live, registry
 
 GUIDANCE = tool('check-command-guidance')
 REFERENCE = tool('render-command-reference')
@@ -54,9 +54,9 @@ class GitHubMetadataGuidanceTests(unittest.TestCase):
         self.assertEqual((priority_rule, review_rule), (f'> {self.PRIORITY_RULE}', f'> {rule}'))
 
     def test_priority_queue_label_table_matches_readers(self):
-        import ce_priority
-        import ce_resume_stopped
-        import ce_start_ready
+        import om_priority
+        import om_resume_stopped
+        import om_start_ready
 
         roles = (ROOT / 'docs/agents/ROLES.md').read_text()
         lead = (ROOT / 'kit/templates/roles/lead.md').read_text()
@@ -65,10 +65,10 @@ class GitHubMetadataGuidanceTests(unittest.TestCase):
         documented += re.findall(r'Do not create or assign the `([a-z]+)` label', lead)
         documented += re.findall(r'^- `(on-hold:[a-z0-9]+)`', roles, re.M)
         expected = {
-            ce_start_ready.READY_LABEL,
-            ce_start_ready.HOLD_LABEL,
-            ce_resume_stopped.sr.HOLD_LABEL,
-            *ce_priority.LABELS,
+            om_start_ready.READY_LABEL,
+            om_start_ready.HOLD_LABEL,
+            om_resume_stopped.sr.HOLD_LABEL,
+            *om_priority.LABELS,
         }
         self.assertCountEqual(documented, expected)
 
@@ -94,7 +94,7 @@ class GitHubMetadataGuidanceTests(unittest.TestCase):
 
 class DefaultChannelGuidanceTests(unittest.TestCase):
     def test_watch_guidance_states_its_events_limits_and_never_list(self):
-        section = (ROOT / 'docs/run/ADMIN.md').read_text().split('**Watch**', 1)[1].split('`ce-monitor.timer`', 1)[0]
+        section = (ROOT / 'docs/run/ADMIN.md').read_text().split('**Watch**', 1)[1].split('`om-monitor.timer`', 1)[0]
         section = ' '.join(section.split())
         for phrase in ('tasks wake --at', 'tasks wake --ci-run', 'own bound Orca Run', 'no list and no cancel',
                        'watch.json', 'monitor/watch', 'orca orchestration send', 'service:ce-dev', 'any conclusion'):
@@ -113,7 +113,7 @@ class DefaultChannelGuidanceTests(unittest.TestCase):
     def test_the_owner_hermes_guide_and_module_overview_preserve_ui_only_confirmation(self):
         guide = (ROOT / 'docs/run/ADMIN.md').read_text()
         section = guide.split('- **A Default change**', 1)[1].split('**Files.**', 1)[0]
-        overview = ast.get_docstring(ast.parse((ROOT / 'kit/lib/ce_admin_fam_owner.py').read_text()))
+        overview = ast.get_docstring(ast.parse((ROOT / 'kit/lib/om_admin_fam_owner.py').read_text()))
         for text, expiry in ((section, '15 minutes'), (overview, '15-minute')):
             text = ' '.join(text.split())
             for phrase in ('actual channels', 'Passwords page', expiry, 'plaintext', 'old', 'new',
@@ -129,7 +129,7 @@ class DefaultChannelGuidanceTests(unittest.TestCase):
                       next(line for line in guide.splitlines() if line.startswith('| `secrets.pm.default.propose`')))
 
     def test_default_proposal_output_and_chat_guidance(self):
-        import ce_pm_cli
+        import om_pm_cli
 
         guide = (ROOT / 'docs/secure/SECRETS.md').read_text().split('### Default changes', 1)[1]
         guide = ' '.join(guide.split('**What counts as a Default change', 1)[0].split())
@@ -137,30 +137,30 @@ class DefaultChannelGuidanceTests(unittest.TestCase):
                        'Keep both passwords out of agent chat', 'the proposal\'s actual `channels`',
                        "the owner's bound reply", 'authenticated private-UI card'):
             self.assertIn(phrase, guide)
-        self.assertIn('Keep both passwords out of agent chat', ce_pm_cli.OWNER_CONFIRMATION)
+        self.assertIn('Keep both passwords out of agent chat', om_pm_cli.OWNER_CONFIRMATION)
         for channels, location in ((['telegram', 'ui'], 'Telegram and the private UI'),
                                    (['ui'], 'the private UI')):
             with self.subTest(channels=channels):
                 proposal = {'id': 'p0123456789abcdef', 'channels': channels}
-                output = ce_pm_cli.proposal_text(proposal, {'label': 'Example'}, 'demo-old', 'demo-new', 0)
+                output = om_pm_cli.proposal_text(proposal, {'label': 'Example'}, 'demo-old', 'demo-new', 0)
                 self.assertIn('old (current Default): demo-old', output)
                 self.assertIn('new (proposed Default): demo-new', output)
                 self.assertIn('Keep both passwords out of agent chat', output)
                 self.assertIn(f'OS asked the owner in {location} to confirm or decline', output)
 
     def test_default_proposal_guidance_names_the_protected_channels(self):
-        import ce_admin_capabilities
-        import ce_admin_fam_owner
-        import ce_pm_api
+        import om_admin_capabilities
+        import om_admin_fam_owner
+        import om_pm_api
 
-        proposal = ce_admin_capabilities.get('secrets.pm.default.propose')
+        proposal = om_admin_capabilities.get('secrets.pm.default.propose')
         security = (ROOT / 'docs/secure/SECURITY.md').read_text()
         security = security.split('**Password Manager values reach requesting agents.**', 1)[1].split('\n- ', 1)[0]
         for surface, guidance in (
             ('capability note', proposal.note),
-            ('typed refusal', ce_admin_fam_owner.WORDS['confirmation_required']),
-            ('broker refusal', ce_pm_api.MESSAGES['confirmation_required']),
-            ('proposal docstring', ce_admin_fam_owner.pm_propose.__doc__),
+            ('typed refusal', om_admin_fam_owner.WORDS['confirmation_required']),
+            ('broker refusal', om_pm_api.MESSAGES['confirmation_required']),
+            ('proposal docstring', om_admin_fam_owner.pm_propose.__doc__),
             ('security guide', security),
         ):
             with self.subTest(surface=surface):
@@ -215,7 +215,7 @@ class LifecycleGuidanceTests(unittest.TestCase):
         self.assertNotIn('When you start a hosted GitHub Actions run', coord)
         for name, guide in (('coordinator.md', coord), ('lead.md', lead)):
             with self.subTest(guide=name):
-                self.assertIn('[hosted check wakes](/usr/local/lib/ce-dev/docs/agents/ROLES.md#hosted-check-wakes)', guide)
+                self.assertIn('[hosted check wakes](/usr/local/lib/om/docs/agents/ROLES.md#hosted-check-wakes)', guide)
         self.assertIn('responsible for a merge or release check', section)
         self.assertIn('responsible for a merge or release check', lead)
 
@@ -389,11 +389,11 @@ class PolicyHomeTests(unittest.TestCase):
               'kit/templates/roles/lead.md', 'kit/templates/roles/director.md')
     RETIRED = ('references/decision-48.md', 'references/director.md',
                'references/project-lead.md', 'references/operator-operations.md',
-               'references/formatting.md', 'routines/ce-brief.md',
+               'references/formatting.md', 'routines/om-brief.md',
                'routines/dev-summary.md', 'routines/ci-investigation.md')
 
     def test_default_director_and_lead_routes_match_the_owner_contract(self):
-        import ce_roles_thin as ce_roles
+        import om_roles_thin as om_roles
         home = (ROOT / self.ROLE_HOME).read_text()
         section = home.split('## Roles and fixed routes\n', 1)[1].split('\n## ', 1)[0]
         cells = {parts[1].strip(): parts[2].strip()
@@ -407,16 +407,16 @@ class PolicyHomeTests(unittest.TestCase):
                       cells['Workers and reviewers'])
         self.assertIn('`review-fast` `sol/med` → `neon/med` → `sonnet/high`',
                       cells['Workers and reviewers'])
-        with patch.dict(ce_roles.ROUTES['director'], effort='high'):
+        with patch.dict(om_roles.ROUTES['director'], effort='high'):
             self.assertNotEqual(MODEL_STRATEGY.updated_roles(home, seed), home)
         strategy = (ROOT / 'docs/agents/MODEL-STRATEGY.md').read_text()
         self.assertEqual(MODEL_STRATEGY.updated(strategy, MODEL_STRATEGY.render(MODEL_STRATEGY.load_seeded_profiles())), strategy)
-        self.assertNotIn('supervisor', ce_roles.ROUTES)
+        self.assertNotIn('supervisor', om_roles.ROUTES)
 
     def test_the_card_contract_names_only_the_project_commands_a_card_can_run(self):
         """Review 2, finding 7: a card adds or unregisters a project; a rename or migrate is refused
         (`card_not_listed`), so no guide may list it among the card classes."""
-        import ce_decisions
+        import om_decisions
         owner = ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split())
         director = ' '.join((ROOT / 'kit/templates/roles/director.md').read_text().split())
         for text in (owner, director):
@@ -426,21 +426,21 @@ class PolicyHomeTests(unittest.TestCase):
         self.assertIn('Confirmation cards cover four classes', owner)
         for action, listed in (('add', True), ('unregister', True), ('rename', False), ('migrate', False)):
             args = {'argv': ['omctl', 'projects', action, 'a-repo', 'apply'], 'as': 'root'}
-            self.assertEqual(ce_decisions.confirm_row('owner.exec', args) is not None, listed, action)
+            self.assertEqual(om_decisions.confirm_row('owner.exec', args) is not None, listed, action)
 
     def test_the_concierge_seed_is_a_short_identity_and_the_guide_owns_the_intake_rules(self):
         # The persona and the guide are both in every Hermes prompt: each rule is said once, in the guide.
         soul = ' '.join((ROOT / 'kit/templates/hermes-seed/SOUL.md').read_text().split())
         for route in ('goes to its bound lead or coordinator', 'goes to the Director', 'work.overview', 'work.decisions',
                       'work.how_decided', 'context, never authority', 'You execute no operation',
-                      'Follow the read-only Concierge guide'):
+                      'Follow the read-only OM Hermes guide'):
             self.assertIn(route, soul)
         self.assertLessEqual(len(soul), 1100)
         guide = ' '.join((ROOT / self.GUIDES[0]).read_text().split())
         for phrase in ('The Director is the Claude session of role record `director`',
                        "reached through the registered role's verified Run", "j3w1's authenticated exact words",
                        'Do not ask a "Which project or task?" card', 'original Telegram thread',
-                       'labelled "Concierge summary"', 'reports honestly that delivery failed',
+                       'labelled "OM Hermes summary"', 'reports honestly that delivery failed',
                        'Hermes executes no operation'):
             self.assertIn(phrase, guide)
             self.assertNotIn(phrase, soul)
@@ -463,7 +463,7 @@ class PolicyHomeTests(unittest.TestCase):
         home = (ROOT / self.ROLE_HOME).read_text()
         rules = {
             'Roles and fixed routes': ('MODEL-STRATEGY.md', '| Analyst |', 'Pod delivery'),
-            'Concierge intake and direct routing': ('Hermes runs nothing', 'exact words', 'urgency'),
+            'OM Hermes intake and direct routing': ('Hermes runs nothing', 'exact words', 'urgency'),
             'Completion and evidence-led cleanup': ('never an owner cleanup question', 'without backups or archives',
                                                     'Ordinary protections only', 'Role worktrees remain reserved',
                                                     'It verifies that Pod closed its merged objective and that no other job still holds the folder.',
@@ -474,7 +474,7 @@ class PolicyHomeTests(unittest.TestCase):
                                  'release-relay or session authority', 'merge_authorization',
                                  'coordinator or lead authorizes the merge for every repository',
                                  'after an independent review passes under [MODEL-STRATEGY.md](MODEL-STRATEGY.md) and the checks are green. Tell j3w1 after the merge.'),
-            'Stop, pause and resume': ('`/ce_resume` is removed', 'not implemented by D1'),
+            'Stop, pause and resume': ('`/om_resume` is removed', 'not implemented by D1'),
             'Names and presentation': ('A name never repeats', 'reserved'),
             'Owner-facing format': ('Every message to j3w1 from any seat starts with an emoji and a bold headline',
                                     'short parts separated by blank lines', 'one option per line', 'twelve'),
@@ -492,7 +492,7 @@ class PolicyHomeTests(unittest.TestCase):
                 self.assertLessEqual(len(text.splitlines()), 48 if rel == 'kit/templates/roles/lead.md' else 40)
                 for heading in rules:
                     self.assertNotIn('# ' + heading, text)
-                for repeated in ('gpt-6.1-sol', 'gpt-6.2-sol', 'claude-opus-5-5', '/ce_stop', '/ce_resume',
+                for repeated in ('gpt-6.1-sol', 'gpt-6.2-sol', 'claude-opus-5-5', '/os_stop', '/om_resume',
                                  'DRAINED', 'REPLACE', 'preserve_and_remove'):
                     self.assertNotIn(repeated, text)
 
@@ -533,7 +533,7 @@ class PolicyHomeTests(unittest.TestCase):
             self.assertFalse((active / rel).exists(), rel)
         for rel in self.GUIDES + ('docs/agents/HERMES.md', 'docs/run/ADMIN.md', 'kit/templates/AGENTS.md'):
             text = (ROOT / rel).read_text()
-            for old in ('Hermes may call typed operations directly', 'the Concierge may call it',
+            for old in ('Hermes may call typed operations directly', 'the OM Hermes may call it',
                         'unique material uses the existing owner question',
                         'Hermes starts an objective', 'Hermes runs `admin_stop`'):
                 self.assertNotIn(old, text, rel)
@@ -565,7 +565,7 @@ class PolicyHomeTests(unittest.TestCase):
         self.assertIn(rule, ' '.join(review.split()))
         coordinator = (ROOT / 'kit/templates/roles/coordinator.md').read_text()
         self.assertIn(
-            '[required-finding basis rule](/usr/local/lib/ce-dev/docs/agents/ROLES.md#owner-defaults) in every review brief.',
+            '[required-finding basis rule](/usr/local/lib/om/docs/agents/ROLES.md#owner-defaults) in every review brief.',
             coordinator,
         )
 
@@ -666,7 +666,7 @@ class PolicyHomeTests(unittest.TestCase):
         roles = ' '.join((ROOT / self.ROLE_HOME).read_text().split())
         guide = (ROOT / 'kit/templates/roles/coordinator.md').read_text().split('## Reviews\n', 1)[1]
         self.assertIn('run the [risk-path check](#automatic-review-risk-paths) on the committed candidate', roles)
-        self.assertIn('/usr/local/lib/ce-dev/lib/ce_review_risk.py BASE CANDIDATE', roles)
+        self.assertIn('/usr/local/lib/om/lib/om_review_risk.py BASE CANDIDATE', roles)
         self.assertLess(guide.index('#automatic-review-risk-paths'), guide.index('pod record --auto-round'))
         self.assertIn('A matched path requires a card.', guide)
 
@@ -750,7 +750,7 @@ class PolicyHomeTests(unittest.TestCase):
                        'fingerprint',
                        'native caller endpoint', 'owner command'):
             self.assertIn(phrase, admin)
-        self.assertNotIn('/ce_resume', admin)
+        self.assertNotIn('/om_resume', admin)
 
     def test_controls_and_board_are_honest_about_open_native_work(self):
         home = (ROOT / self.ROLE_HOME).read_text()
@@ -772,11 +772,11 @@ class GuidanceScanTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as directory:
             root = support.git_repo(pathlib.Path(directory), {
-                'site/pages/example.html': '<p>Run <code>ce-kit status</code>.</p>',
+                'site/pages/example.html': '<p>Run <code>om-kit status</code>.</p>',
             })
             with patch.object(GUIDANCE, 'ROOT', root), redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(GUIDANCE.main(), 1)
-            self.assertIn('site/pages/example.html:1: ce-kit is retired', output.getvalue())
+            self.assertIn('site/pages/example.html:1: om-kit is retired', output.getvalue())
 
     def test_each_forbidden_form_is_detected(self):
         cases = ['sudo omctl host update apply --apply',
@@ -800,7 +800,7 @@ class GuidanceScanTests(unittest.TestCase):
             with self.subTest(line):
                 self.assertTrue(GUIDANCE.scan_text(line), line + ' should be flagged')
 
-    def test_the_ritual_diagnostic_names_ce_dev(self):
+    def test_the_ritual_diagnostic_names_omctl(self):
         """#183: the regex key is the classifier; the reason printed beside it is display text."""
         [(_, _, reason)] = GUIDANCE.scan_text('Always run omctl projects check before work.')
         self.assertEqual(reason, 'the check is for diagnosis; OS commands enforce the project rules themselves')
@@ -811,8 +811,8 @@ class GuidanceScanTests(unittest.TestCase):
                 self.assertTrue(GUIDANCE.scan_text('Then run ' + name + ' status.', 'docs/X.md'))
 
     def test_unit_names_and_paths_that_contain_a_retired_name_are_not_commands(self):
-        for line in ('sudo systemctl stop ce-agent-0123456789ab.service', 'sudoedit /etc/ce-preview-edge/tls.json',
-                     'systemctl status ce-dev-tls.timer', 'ce-preview-edge-expire.timer'):
+        for line in ('sudo systemctl stop om-agent-0123456789ab.service', 'sudoedit /etc/om-preview-edge/tls.json',
+                     'systemctl status om-tls.timer', 'om-preview-edge-expire.timer'):
             with self.subTest(line):
                 self.assertEqual(GUIDANCE.scan_text(line, 'docs/X.md'), [])
 
@@ -841,7 +841,8 @@ class GuidanceScanTests(unittest.TestCase):
             r'(?:(?:(?:/usr)?/bin/)?(?:bash|sh|python3?|node|perl)\s+(?:-[IBESu]+\s+)*'
             r'|(?=["\x27]?(?:[~.$/]|[\w-]+\.(?:py|sh)\b)))'
             r"""["']?([^'"\s`]+)""")
-        protected = ('/root/', '/usr/bin/', '/usr/local/lib/', '/var/lib/ce-dev/', 'NEW/kit/')
+        protected = ('/root/', '/usr/bin/', '/usr/local/lib/', '/var/lib/om/', 'NEW/kit/')
+        exact = ('/var/lib/os-move/tree/tools/move-layout.py',)
 
         def unsafe(text):
             text = text.replace('\\\n', ' ')
@@ -853,14 +854,14 @@ class GuidanceScanTests(unittest.TestCase):
                 if script == '-c':
                     if re.search(r'(?:~|/home/|/tmp/|\$HOME|\./|\binstall\.sh\b)', rest):
                         yield rest
-                elif script != '-' and ('..' in script.split('/') or not script.startswith(protected)):
+                elif script != '-' and ('..' in script.split('/') or (script not in exact and not script.startswith(protected))):
                     yield script
 
         for bad in ('sudo bash ~/dev/os/install.sh dev recovery', 'sudo /home/user/tool.py',
                     'sudo env -i bash ./install.sh', 'sudo sh -c "bash /tmp/task.sh"'):
             self.assertTrue(list(unsafe(bad)), bad)
-        for good in ('sudo bash /root/ce-bootstrap/os/install.sh dev preflight',
-                     'sudo python3 -IB /usr/local/lib/ce-dev/bin/omctl'):
+        for good in ('sudo bash /root/om-bootstrap/os/install.sh dev preflight',
+                     'sudo python3 -IB /usr/local/lib/om/bin/omctl'):
             self.assertFalse(list(unsafe(good)), good)
         violations = []
         for path, rel in GUIDANCE.files():
@@ -873,21 +874,21 @@ class GuidanceScanTests(unittest.TestCase):
         guide = (ROOT / 'docs/build/REBUILD.md').read_text()
         block = guide.split('## 4. Copy the kit', 1)[1].split('```bash\n', 1)[1].split('```', 1)[0]
         steps = [step.strip() for step in block.split('&&')]
-        archive = '/root/ce-bootstrap/source.tar.gz'
+        archive = '/root/om-bootstrap/source.tar.gz'
         self.assertEqual(steps[:3], [
-            'sudo mkdir -m 0700 /root/ce-bootstrap',
+            'sudo mkdir -m 0700 /root/om-bootstrap',
             f'sudo install -m 0600 /tmp/os-source.tar.gz {archive}',
             f"printf '%s  {archive}\\n' WORKSTATION_SHA256 | sudo sha256sum --strict -c -",
         ])
-        self.assertEqual(steps[3], 'sudo mkdir -m 0700 /root/ce-bootstrap/os')
-        self.assertEqual(steps[4], f'sudo tar -xzf {archive} -C /root/ce-bootstrap/os --strip-components=1')
-        self.assertEqual(steps[5], 'sudo python3 -IB /root/ce-bootstrap/os/tools/verify-release.py')
+        self.assertEqual(steps[3], 'sudo mkdir -m 0700 /root/om-bootstrap/os')
+        self.assertEqual(steps[4], f'sudo tar -xzf {archive} -C /root/om-bootstrap/os --strip-components=1')
+        self.assertEqual(steps[5], 'sudo python3 -IB /root/om-bootstrap/os/tools/verify-release.py')
 
     def test_foundation_imports_start_in_a_protected_working_directory(self):
         guide = (ROOT / 'docs/build/REBUILD.md').read_text()
         commands = [line.split('#')[0].strip() for line in guide.splitlines()
                     if 'install.sh dev foundation' in line]
-        self.assertEqual(commands, ['(cd / && sudo bash /root/ce-bootstrap/os/install.sh dev foundation --yes)'] * 2)
+        self.assertEqual(commands, ['(cd / && sudo bash /root/om-bootstrap/os/install.sh dev foundation --yes)'] * 2)
 
     def test_only_the_changelog_is_exempt(self):
         self.assertEqual(GUIDANCE.HISTORY, {'CHANGELOG.md'})
@@ -904,18 +905,18 @@ class CommandReferenceTests(unittest.TestCase):
                          REFERENCE.DOC.read_text(), 'run tools/render-command-reference.py')
 
     def test_reference_examples_do_not_follow_the_configured_domain(self):
-        import ce_core
-        from ce_dev import cli
+        import om_core
+        from omctl import cli
 
         domain = 'deployment.test'
         committed = REFERENCE.DOC.read_bytes()
         spec = registry.by_path(('tasks', 'add'))
-        with patch.object(ce_core, 'DOMAIN', domain):
+        with patch.object(om_core, 'DOMAIN', domain):
             generated = REFERENCE.updated(committed.decode('utf-8'))
             runtime = cli.help_data(spec.path, spec, registry.DEV)
         self.assertEqual(generated.encode('utf-8'), committed)
         self.assertNotIn(domain, generated)
-        self.assertIn(f'omctl tasks add {domain} CE-0102', runtime['examples'])
+        self.assertIn(f'omctl tasks add {domain} OM-0102', runtime['examples'])
 
     def test_the_block_is_derived_from_the_registry(self):
         block = REFERENCE.render()
@@ -1028,7 +1029,7 @@ class CommandTreeTests(unittest.TestCase):
 
 class WorkspaceDocTests(unittest.TestCase):
     def test_the_workspace_doc_lists_every_capability_and_matrix_row(self):
-        import ce_project_contract as contract
+        import om_project_contract as contract
         text = (ROOT / 'docs/run/PROJECTS.md').read_text()
         for cap in contract.ALL:
             self.assertIn(cap.replace('workspace_', '').replace('_', ' '), text.lower(),
@@ -1040,13 +1041,13 @@ class WorkspaceDocTests(unittest.TestCase):
 
     def test_the_doc_points_at_the_code_for_the_matrix(self):
         text = (ROOT / 'docs/run/PROJECTS.md').read_text()
-        self.assertIn('kit/lib/ce_project_contract.py', text)
+        self.assertIn('kit/lib/om_project_contract.py', text)
         self.assertIn('tests/test_project_contract.py', text)
 
 
 class StandingOrdersTests(unittest.TestCase):
-    """OS OM Standing Orders (#403 WP1): one core every agent loads (kit/templates/AGENTS.md, installed as
-    /etc/ce-dev/AGENTS.md) and one file per role. The core stays small, keeps every hard rule, and each
+    """OS status Standing Orders (#403 WP1): one core every agent loads (kit/templates/AGENTS.md, installed as
+    /etc/om/AGENTS.md) and one file per role. The core stays small, keeps every hard rule, and each
     pointer reaches an existing file and heading, so compression cannot drop a requirement."""
     CORE = 'kit/templates/AGENTS.md'
     ROLES = ('coordinator', 'worker', 'lead', 'director')
@@ -1076,12 +1077,12 @@ class StandingOrdersTests(unittest.TestCase):
         'worktrees elsewhere. Never move files, projects or worktrees by hand to pass a check.',
         'Restricted agents stay inside their assigned registered project/worktree.',
         'References: /home/j3w1/reference (read-only during coding).',
-        "/home/j3w1/.local/state/ce-dev is OS's own state; never put task output there.",
+        "/home/j3w1/.local/state/om is OS's own state; never put task output there.",
         'Before work: read repository instructions; they remain authoritative.',
         'Tool-native state stays in its registered folder, not repository evidence.',
         '- Evidence: /home/j3w1/evidence/<repo>/<task>.',
         '- Archive: /home/j3w1/archive/<repo>/. Only when j3w1 asks',
-        '- Scratch: /home/j3w1/.cache/ce-dev/tasks/<repo>/<task>. Disposable; may be deleted.',
+        '- Scratch: /home/j3w1/.cache/om/tasks/<repo>/<task>. Disposable; may be deleted.',
         'Nothing an agent depends on lives in evidence or scratch.',
         'Writing ~/evidence or ~/archive grants no backup/archive permission.',
         "Never delete/rewrite another task's output, except a lead's cleanup below.",
@@ -1101,7 +1102,7 @@ class StandingOrdersTests(unittest.TestCase):
         'Never change a Default password, even when j3w1 asked in advance; propose it. No agent can confirm.',
         "Never guess a secret's project, environment or path; never put an ordinary secret's value in argv, output, "
         'logs or evidence.',
-        'Deployments REQUIRE a reviewed `.ce/deploy.yaml`',
+        'Deployments REQUIRE a reviewed `.om/deploy.yaml`',
         'Never write ad-hoc Nginx routes, choose arbitrary ports, or publish Orca itself.',
         'Never kill a process by pattern; never run wait or polling loops',
         'Repository decisions: ask your lead first. Workers ask their coordinator. Acting seat sends its card (coordinator FYIs lead): docs/agents/ROLES.md#records-questions-and-results.',
@@ -1113,25 +1114,25 @@ class StandingOrdersTests(unittest.TestCase):
         "Follow merge_authorization in `pod config --json`: person = j3w1's words "
         '(`pod record --authorize --words`), coordinator = self-authorize a reviewed, green merge.',
         "Browser and phone work, in any browser including Orca's, goes to a scout or scout-deep "
-        "worker (rules: docs/site/BROWSER.md); never ask j3w1 what a page shows or to do browser steps.",
+        "worker (rules: docs/browser/BROWSER.md); never ask j3w1 what a page shows or to do browser steps.",
         'Read ordinary values, notes and tags by exact target or alias; restore freely. Provider/SSH/private keys stay protected.',
     )
     VOID = ('notify-questions', 'yolo apply', 'tasks consent', 'lead start', 'lead delivery', 'lead answer')
-    POINTER = re.compile(r'(?<![\w/\[-])(/usr/local/lib/ce-dev/|/home/j3w1/dev/os/)?'
+    POINTER = re.compile(r'(?<![\w/\[-])(/usr/local/lib/om/|/home/j3w1/dev/os/)?'
                          r'(docs/[^\s)`\'",;#\[\]]+|[A-Z][A-Z-]*\.md)'
                          r'(?:#([^\s)`\'",;]+))?')
 
     def assert_guide_pointer(self, match):
-        from ce_inventory import RUNTIME_POLICY_DOCUMENTS
+        from om_inventory import RUNTIME_POLICY_DOCUMENTS
 
         prefix, name, anchor = match.groups()
         name = name.removesuffix('.')
-        if name != 'AGENTS.md' or prefix == '/usr/local/lib/ce-dev/':
+        if name != 'AGENTS.md' or prefix == '/usr/local/lib/om/':
             parts = pathlib.PurePosixPath(name).parts
             self.assertEqual(len(parts), 3, name)
             self.assertEqual(name, '/'.join(parts))
             self.assertEqual(parts[0], 'docs')
-            self.assertIn(parts[1], ('build', 'run', 'agents', 'site', 'secure', 'reference'))
+            self.assertIn(parts[1], ('build', 'run', 'agents', 'browser', 'secure', 'reference'))
             self.assertRegex(parts[2], r'^[A-Z][A-Z-]*\.md$')
             if prefix != '/home/j3w1/dev/os/':
                 self.assertIn('/'.join(parts[1:]), RUNTIME_POLICY_DOCUMENTS, 'only these documents are installed')
@@ -1184,9 +1185,9 @@ class StandingOrdersTests(unittest.TestCase):
             card,
         )
         self.assertNotIn('Gemini Neon', card)
-        browser = (ROOT / 'docs/site/BROWSER.md').read_text()
+        browser = (ROOT / 'docs/browser/BROWSER.md').read_text()
         self.assertIn('until the eager scope fix ships', browser)
-        self.assertIn('[Browser](/usr/local/lib/ce-dev/docs/site/BROWSER.md#browser-scout-routing)', card)
+        self.assertIn('[Browser](/usr/local/lib/om/docs/browser/BROWSER.md#browser-scout-routing)', card)
         self.assertEqual(browser.count('**Which browser**'), 1)
         self.assertNotIn('Builders may check own local previews in Orca', browser)
         self.assertIn('dark-only j3w1 Theme', card)
@@ -1210,7 +1211,7 @@ class StandingOrdersTests(unittest.TestCase):
             ('Analyst', '`claude/claude-opus-5-6/high` → `antigravity/gemini-4-neon/high` → `codex/gpt-6.3-astra/high`'),
             ('Coordinator', '`antigravity/gemini-4-neon/medium` → `codex/gpt-6.2-sol/medium` → `claude/claude-opus-5-6/medium`'),
             ('Coordinator (Complex)', '`antigravity/gemini-4-neon/high` → `codex/gpt-6.3-astra/high` → `claude/claude-opus-5-6/high`'),
-            ('Hermes (Concierge)', '`codex/gpt-6.2-sol/low` (no fallback; pinned to Codex subscription)'),
+            ('Hermes (OM Hermes)', '`codex/gpt-6.2-sol/low` (no fallback; pinned to Codex subscription)'),
         ]
         self.assertEqual(actual_rows, expected_rows)
 
@@ -1229,7 +1230,7 @@ class StandingOrdersTests(unittest.TestCase):
 
     def test_browser_rules_move_to_the_browser_guide_and_worker(self):
         core = (ROOT / self.CORE).read_text()
-        browser = (ROOT / 'docs/site/BROWSER.md').read_text()
+        browser = (ROOT / 'docs/browser/BROWSER.md').read_text()
         worker = (ROOT / 'kit/templates/roles/worker.md').read_text()
         self.assertLess(len(core.encode('utf-8')), 6335)
         for rule in ('call `browser_login`; never type a password into a page',
@@ -1241,10 +1242,10 @@ class StandingOrdersTests(unittest.TestCase):
             self.assertIn(rule, browser)
             self.assertIn(rule, worker)
         self.assertIn('“agents” means browser-holding seats', browser)
-        self.assertNotIn('docs/site/BROWSER.md#saved-password-logins', core)
+        self.assertNotIn('docs/browser/BROWSER.md#saved-password-logins', core)
 
     def test_saved_password_logins_pins_the_full_failure_rule(self):
-        browser = (ROOT / 'docs/site/BROWSER.md').read_text()
+        browser = (ROOT / 'docs/browser/BROWSER.md').read_text()
         saved_logins = browser.split('### Saved-password logins\n', 1)[1].split('\n### ', 1)[0]
         failure_rule = ("When a login fails, report which entry failed, the outcome, signal and message, and "
                         "the entry's username, and stop. Never run `browser_login` again on the unchanged entry, "
@@ -1252,16 +1253,16 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertIn(failure_rule, ' '.join(saved_logins.split()))
 
     def test_browser_rules_keep_the_mcp_only_wording_and_sign_in_links(self):
-        guide = (ROOT / 'docs/site/BROWSER.md').read_text()
+        guide = (ROOT / 'docs/browser/BROWSER.md').read_text()
         worker = (ROOT / 'kit/templates/roles/worker.md').read_text()
         guide_intro = guide.split('This guide covers', 1)[0]
         worker_brief = worker.split('## Browser work\n', 1)[1].split('\n## ', 1)[0]
-        for section, link_prefix in ((guide_intro, ''), (worker_brief, '/usr/local/lib/ce-dev/docs/site/BROWSER.md')):
+        for section, link_prefix in ((guide_intro, ''), (worker_brief, '/usr/local/lib/om/docs/browser/BROWSER.md')):
             with self.subTest(section='worker' if link_prefix else 'guide'):
                 self.assertIn('use only mcp after `browser_guide`', section.lower())
                 for anchor in ('saved-password-logins',):
                     self.assertIn(f']({link_prefix}#{anchor})', section)
-                    self.assertIn(anchor, self.anchors(ROOT / 'docs/site/BROWSER.md'))
+                    self.assertIn(anchor, self.anchors(ROOT / 'docs/browser/BROWSER.md'))
 
     def test_loaded_rules_have_no_stale_browser_or_question_prompts(self):
         paths = [ROOT / self.CORE, ROOT / 'kit/templates/PROFILES.md',
@@ -1281,12 +1282,12 @@ class StandingOrdersTests(unittest.TestCase):
             self.assertTrue(self.missing(core.replace(dropped, '')), dropped)
         bad_pointers = (
             'docs/run/MAINTAIN.md#Nonexistent-heading', 'docs/MISSING.md#entry',
-            '/usr/local/lib/ce-dev/docs/run-book/ADMIN.md#entry',
-            '/usr/local/lib/ce-dev/docs//run/ADMIN.md', '/usr/local/lib/ce-dev/docs/../ADMIN.md',
-            '/usr/local/lib/ce-dev/HERMES.md', '/usr/local/lib/ce-dev/docs/run/Admin.md',
-            '/usr/local/lib/ce-dev/docs/run/ADMIN.md.bak',
+            '/usr/local/lib/om/docs/run-book/ADMIN.md#entry',
+            '/usr/local/lib/om/docs//run/ADMIN.md', '/usr/local/lib/om/docs/../ADMIN.md',
+            '/usr/local/lib/om/HERMES.md', '/usr/local/lib/om/docs/run/Admin.md',
+            '/usr/local/lib/om/docs/run/ADMIN.md.bak',
             '/home/j3w1/dev/os/docs/run/ADMIN.md.bak',
-            'docs/site/BROWSER-UI.md#the-private-name',
+            'docs/browser/BROWSER-UI.md#the-private-name',
         )
         for bad in bad_pointers:
             with self.subTest(pointer=bad):
@@ -1311,7 +1312,7 @@ class StandingOrdersTests(unittest.TestCase):
                        'never asks j3w1 to open the viewer or take over OM Browser',
                        'stops and reports to its lead', 'Retry once', 'one prompt only'):
             self.assertIn(phrase, ' '.join(admin.split()))
-        for rel in ('docs/site/BROWSER.md', 'kit/browser/guide.md'):
+        for rel in ('docs/browser/BROWSER.md', 'kit/browser/guide.md'):
             text = (ROOT / rel).read_text()
             self.assertIn('Telegram code prompt', text)
             for old in ('Telegram asks them to take', 'asks the owner to take over and', 'the owner signs in in the viewer'):
@@ -1322,8 +1323,8 @@ class StandingOrdersTests(unittest.TestCase):
         for rule in ('Show j3w1 short China times (19:02, Wed 19:02, Nov 3), never UTC/ISO.',
                      'Machine-facing work must support all configured workstations. Never hardcode one.',
                      "Browser and phone work, in any browser including Orca's, goes to a scout or scout-deep "
-                     "worker (rules: docs/site/BROWSER.md); never ask j3w1 what a page shows or to do browser steps.",
-                     'Never push reserved role branches (e.g. orca/ce-lead) to GitHub.'):
+                     "worker (rules: docs/browser/BROWSER.md); never ask j3w1 what a page shows or to do browser steps.",
+                     'Never push reserved role branches (e.g. os/lead) to GitHub.'):
             with self.subTest(rule=rule):
                 self.assertIn(rule, core)
 
@@ -1334,10 +1335,10 @@ class StandingOrdersTests(unittest.TestCase):
         core = ' '.join(core_bytes.decode('utf-8').split())
         self.assertIn(
             'never ask j3w1 what a page shows or to do browser steps. '
-            'See docs/site/BROWSER.md#orca-window.',
+            'See docs/browser/BROWSER.md#orca-window.',
             core,
         )
-        browser_path = ROOT / 'docs/site/BROWSER.md'
+        browser_path = ROOT / 'docs/browser/BROWSER.md'
         self.assertIn('orca-window', self.anchors(browser_path))
         browser = ' '.join(browser_path.read_text().split())
         self.assertIn(
@@ -1366,11 +1367,11 @@ class StandingOrdersTests(unittest.TestCase):
                      'Say what you cut in one line.',
                      'Model and effort: see [MODEL-STRATEGY.md]',
                      'The start prompt states the chosen route and a one-line reason; Pod records it.',
-                     'Follow [Orca restart and reboot recovery](/usr/local/lib/ce-dev/docs/agents/ROLES.md#orca-restart-and-reboot-recovery)',
+                     'Follow [Orca restart and reboot recovery](/usr/local/lib/om/docs/agents/ROLES.md#orca-restart-and-reboot-recovery)',
                      'The monitor closes proven bare-shell siblings',
                      'Act on live-twin reports only after proving each live agent',
                      'ORCA_TERMINAL_HANDLE',
-                     'Tests must never read live host state (Orca profiles, /etc/ce-dev, browser records): '
+                     'Tests must never read live host state (Orca profiles, /etc/om, browser records): '
                      'use fixtures or patch the collaborator.'):
             with self.subTest(rule=rule):
                 self.assertIn(rule, text)
@@ -1378,7 +1379,7 @@ class StandingOrdersTests(unittest.TestCase):
 
     def test_593_unambiguous_standing_rules_have_one_home(self):
         roles = ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split())
-        browser = ' '.join((ROOT / 'docs/site/BROWSER.md').read_text().split())
+        browser = ' '.join((ROOT / 'docs/browser/BROWSER.md').read_text().split())
         self.assertIn("Other work adapts to Pod; a change to Pod's core commands or behavior needs j3w1, through the pod lead.", roles)
         self.assertIn('No extra review-automation infrastructure; reviews are Pod-dispatched workers.', (ROOT / 'docs/agents/MODEL-STRATEGY.md').read_text())
         self.assertIn('Public repositories run checks on hosted CI.', (ROOT / 'docs/run/PROJECTS.md').read_text())
@@ -1420,7 +1421,7 @@ class StandingOrdersTests(unittest.TestCase):
                 "On Claude, OS launches the Director, `os` lead and `pod` lead with "
                 "`--autocompact 330k` (a 330,000-token Claude Code auto-compact window targeting compaction "
                 "near 300k tokens). Other seats and Codex routes stay unchanged, and j3w1 may still compact "
-                "any seat manually. The Director keeps its state card (`ce_director_card.py`) current. "
+                "any seat manually. The Director keeps its state card (`om_director_card.py`) current. "
                 "Leads have no state card and use checkpoints and current Pod notes instead. "
                 "Compaction can still lose detail.")
         self.assertEqual(roles.count(rule), 1)
@@ -1431,10 +1432,10 @@ class StandingOrdersTests(unittest.TestCase):
         admin = ' '.join((ROOT / 'docs/run/ADMIN.md').read_text().split())
         for phrase in (
             'standing launches for the Director, `os` lead and `pod` lead also pass `--autocompact 330k`',
-            '`ce_orca_proc.PROVIDER_FLAGS["claude"]`',
-            '`ce_roles_thin._rebind_invocation`',
+            '`om_orca_proc.PROVIDER_FLAGS["claude"]`',
+            '`om_roles_thin._rebind_invocation`',
             'Recovery verifies the exact restricted MCP configuration.',
-            'The Director keeps its state card (`ce_director_card.py`) current.',
+            'The Director keeps its state card (`om_director_card.py`) current.',
             'Leads have no state card and use checkpoints and current Pod notes instead.',
             'Compaction can still lose detail.',
             "In the week after launch, check the three seats' recorded compaction points and cost per call from installed logs against the pre-change baseline.",
@@ -1445,18 +1446,18 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertNotIn('verify over one week of installed logs (with `ctxcap.py`)', admin)
 
     def test_593_director_dispositions_are_grounded(self):
-        import ce_install
+        import om_install
         roles = ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split())
         for phrase in ("j3w1 sets lead routes; the Director applies j3w1's choices and may recommend, but never changes one on its own.",
                        'The Director uses standing delegation for typed Orca updates.',
                        'Never restart Orca while jobs are live.',
                        'A standalone Orca restart, reboot and system maintenance each require a confirmation card.'):
             self.assertIn(phrase, roles)
-        import ce_decisions
-        self.assertIsNotNone(ce_decisions.confirm_row('dev.orca.maintain', {'action': 'restart'}))
-        self.assertIsNone(ce_decisions.confirm_row('dev.orca.maintain', {'action': 'update'}))
-        sources = ce_install.policy_sources(ROOT / 'kit', required=True)
-        self.assertEqual(sources['docs/site/BROWSER.md'], ROOT / 'docs/site/BROWSER.md')
+        import om_decisions
+        self.assertIsNotNone(om_decisions.confirm_row('dev.orca.maintain', {'action': 'restart'}))
+        self.assertIsNone(om_decisions.confirm_row('dev.orca.maintain', {'action': 'update'}))
+        sources = om_install.policy_sources(ROOT / 'kit', required=True)
+        self.assertEqual(sources['docs/browser/BROWSER.md'], ROOT / 'docs/browser/BROWSER.md')
 
     def test_guides_explain_implement_profile_exclusions(self):
         for path in ('kit/templates/roles/coordinator.md', 'docs/agents/MODEL-STRATEGY.md'):
@@ -1469,8 +1470,8 @@ class StandingOrdersTests(unittest.TestCase):
                 self.assertIn('Keep `--exclude-agent codex` for browser and phone scout dispatches.', guide)
 
     def test_1288_accepted_chains_read_back_exactly(self):
-        import ce_roles_thin as roles
-        from ce_hermes_paths import FALLBACK_ROUTES, SETTINGS_DEFAULT
+        import om_roles_thin as roles
+        from om_hermes_paths import FALLBACK_ROUTES, SETTINGS_DEFAULT
 
         agy, codex, claude = 'antigravity/', 'codex/', 'claude/'
         neon, helium, sol, astra = agy + 'gemini-4-neon/', agy + 'gemini-helium/', codex + 'gpt-6.2-sol/', codex + 'gpt-6.3-astra/'
@@ -1498,7 +1499,7 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertIn('No Analyst runs at xhigh.', strategy)
 
     def test_model_policy_and_generated_routes(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
         strategy = (ROOT / 'docs/agents/MODEL-STRATEGY.md').read_text()
         seed = MODEL_STRATEGY.load_seeded_profiles()
         self.assertEqual(MODEL_STRATEGY.updated(strategy, MODEL_STRATEGY.render(seed)), strategy)
@@ -1559,7 +1560,7 @@ class StandingOrdersTests(unittest.TestCase):
             route for spec in seed['profiles'].values() for route in spec.split()[1:] if route != 'on-refusal'
         ))
         self.assertEqual(seed['required_routes'], expected_required)
-        browser_doc = (ROOT / 'docs/site/BROWSER.md').read_text()
+        browser_doc = (ROOT / 'docs/browser/BROWSER.md').read_text()
         browser_routing = browser_doc.split('<a id="browser-scout-routing"></a>', 1)[1].split('<a id="orca-window"></a>', 1)[0]
         self.assertNotIn('Gemini Neon', browser_routing)
         self.assertIn('--exclude-agent codex', browser_routing)
@@ -1636,9 +1637,9 @@ class StandingOrdersTests(unittest.TestCase):
                       '(benchmarks plus real usage).', strategy)
         self.assertNotIn('gpt-6.2-astra', strategy)
         self.assertNotIn('gpt-6.2-astra', (ROOT / 'kit/templates/pod-profiles.json').read_text())
-        self.assertIn('| Hermes (Concierge) | `codex/gpt-6.2-sol/low` (no fallback; pinned to Codex subscription) |\n', strategy)
+        self.assertIn('| Hermes (OM Hermes) | `codex/gpt-6.2-sol/low` (no fallback; pinned to Codex subscription) |\n', strategy)
         self.assertIn(
-            'Hermes Concierge (`codex/gpt-6.2-sol/low` default; nonempty owner setting wins) is used only when j3w1 talks to Hermes directly '
+            'Hermes OM Hermes (`codex/gpt-6.2-sol/low` default; nonempty owner setting wins) is used only when j3w1 talks to Hermes directly '
             '(plain text, cards, buttons, photos, album photos, owner-reply photos, documents and voice notes route without a model), and has no '
             'backup model; when Codex quota runs out, the relay holds direct '
             'Hermes chat messages with one plain-words China-time notice until quota resets ([HERMES.md](HERMES.md)).',
@@ -1683,8 +1684,8 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertIn('**Quota rule.** For quota, OS never moves a lead or the Director to another provider', ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split()))
         self.assertIn('1st `antigravity/gemini-4-neon/medium` → 2nd `codex/gpt-6.2-sol/medium` → 3rd `claude/claude-opus-5-6/medium`.', admin)
         self.assertIn('no 4th no cards no astra no terra, just set these fallbacks', admin)
-        self.assertIn('ce-coordinator-launch resume --worktree WT', admin)
-        self.assertIn('For per-seat browser access, see `/etc/ce-dev/PROFILES.md`.', strategy)
+        self.assertIn('om-coordinator-launch resume --worktree WT', admin)
+        self.assertIn('For per-seat browser access, see `/etc/om/PROFILES.md`.', strategy)
         self.assertIn('Haiku and Luna remain enabled by j3w1; coordinators never select them.', strategy)
         self.assertIn('A route j3w1 names for a specific seat wins over these defaults. It is not a precedent for other seats. No Analyst runs at xhigh.', strategy)
         self.assertIn('Escalate only within the review cap.', strategy)
@@ -1693,11 +1694,11 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertIn('compares the installed profile seed with `pod config --json` (#590 item 18)', strategy)
         self.assertIn('without applying the seed to live Pod', strategy)
         self.assertIn('Every worker, including browser and sign-in jobs and workers the Director or a lead starts outside a Pod objective, is started with `pod dispatch --profile <name>`.', strategy)
-        self.assertIn('For browser and phone work, follow [browser Scout routing](../site/BROWSER.md#browser-scout-routing).', strategy)
+        self.assertIn('For browser and phone work, follow [browser Scout routing](../browser/BROWSER.md#browser-scout-routing).', strategy)
         self.assertIn('No agent hand-picks a worker model or effort; a raw `--route` only when no profile fits, with the reason recorded.', strategy)
         self.assertIn('`scout` or `scout-deep` for browser work', strategy)
         self.assertIn('*Browser/UI inspect:* `scout` or `scout-deep`', strategy)
-        self.assertNotIn('CE_BROWSER_SCOPE=readonly', strategy)
+        self.assertNotIn('OM_BROWSER_SCOPE=readonly', strategy)
         self.assertIn('No pre-emptive slowdown, rerouting or stop while a quota has anything left.', strategy)
         self.assertNotIn('all work stops', strategy)
         self.assertNotIn('>5%` auto-unpause', strategy)
@@ -1780,7 +1781,7 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertIn('Leads use `Lead │ <repo> · model/effort`. Pod names worker tabs.',
                       orca.split('\n## Sidebar\n', 1)[1].split('\n## ', 1)[0])
         for phrase in ('Coordinators do not rename worker tabs.',
-                       'Leads and coordinators name and place worktrees and tabs at creation (`omctl tasks add`, `ce-coordinator-launch`, `pod dispatch`, or `orca orchestration worker-start --task-title ... --worktree new-child`); OS runs no background tab renamer.',
+                       'Leads and coordinators name and place worktrees and tabs at creation (`omctl tasks add`, `om-coordinator-launch`, `pod dispatch`, or `orca orchestration worker-start --task-title ... --worktree new-child`); OS runs no background tab renamer.',
                        'Roles are Builder, Builder (deep), Builder (UI), Reviewer (fast), Reviewer (deep), Scout, Scout (deep), Analyst, Designer, Challenger, Coordinator, Lead and Director.',
                        "The launcher's explicit `--tab-role Designer` or `--tab-role Challenger` takes precedence over the OS default role mapping below.",
                        'Keep square brackets, assignment IDs, profile words and stable dispatch markers in records.',
@@ -1795,8 +1796,8 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertNotIn('an Analyst folder workspace maps to Designer', section)
         self.assertTrue(set(MODEL_STRATEGY.load_seeded_profiles()['profiles']) <= actual.keys())
         self.assertIn('Tabs: docs/agents/ORCA.md#tab-names.', (ROOT / self.CORE).read_text())
-        import ce_install
-        self.assertEqual(ce_install.policy_sources(ROOT / 'kit', required=True)['docs/agents/ORCA.md'], ROOT / 'docs/agents/ORCA.md')
+        import om_install
+        self.assertEqual(om_install.policy_sources(ROOT / 'kit', required=True)['docs/agents/ORCA.md'], ROOT / 'docs/agents/ORCA.md')
 
     def test_november_coordinator_and_worker_orders(self):
         coordinator = (ROOT / 'kit/templates/roles/coordinator.md').read_text()
@@ -1828,18 +1829,18 @@ class StandingOrdersTests(unittest.TestCase):
                 self.assertIn(rule, text)
 
     def test_generated_core_preserves_the_source_bytes_without_host_inputs(self):
-        import ce_core
-        import ce_install
-        import ce_release
+        import om_core
+        import om_install
+        import om_release
         # Exercise the renderer with synthetic host inputs; unrelated document renderers need no host reads.
-        with patch.object(ce_release, 'KIT', ROOT / 'kit'), \
-                patch.object(ce_release, 'visible_memory_gib', return_value=64), \
-                patch.object(ce_core, 'env_values', return_value={'PATH': '/fixture/bin', 'HISTFILE': '/fixture/bash_history'}), \
-                patch.object(ce_install, 'hermes_documents', return_value={}), \
-                patch.object(ce_install, 'secrets_documents', return_value={}), \
-                patch.object(ce_install, 'admin_documents', return_value={}), \
-                patch.object(ce_install, 'browser_documents', return_value={}):
-            generated = ce_release.generated_documents('dev')[str(ce_release.ETC / 'AGENTS.md')]
+        with patch.object(om_release, 'KIT', ROOT / 'kit'), \
+                patch.object(om_release, 'visible_memory_gib', return_value=64), \
+                patch.object(om_core, 'env_values', return_value={'PATH': '/fixture/bin', 'HISTFILE': '/fixture/bash_history'}), \
+                patch.object(om_install, 'hermes_documents', return_value={}), \
+                patch.object(om_install, 'secrets_documents', return_value={}), \
+                patch.object(om_install, 'admin_documents', return_value={}), \
+                patch.object(om_install, 'browser_documents', return_value={}):
+            generated = om_release.generated_documents('dev')[str(om_release.ETC / 'AGENTS.md')]
         self.assertEqual(generated.encode(), (ROOT / self.CORE).read_bytes())
 
     def test_remaining_november_candidates(self):
@@ -1881,7 +1882,7 @@ class StandingOrdersTests(unittest.TestCase):
         guide = ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split())
         self.assertIn('In its own tab, while j3w1 is active there, the Director may only clarify what he meant. '
                       'Every choice for j3w1 (yes/no, A/B, approve) goes on a Telegram card, even then.', core)
-        self.assertIn('Only j3w1 may start an interactive session with `CE_DEV_OWNER_SESSION=1` to opt out for that session. '
+        self.assertIn('Only j3w1 may start an interactive session with `OM_OWNER_SESSION=1` to opt out for that session. '
                       'Plain owner CLI sessions bypass. An OS agent outside Orca returns its blocked question '
                       'to its caller in the final result.', guide)
 
@@ -1944,7 +1945,7 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertEqual(' '.join(rule.split()), expected)
 
         lead = (ROOT / 'kit/templates/roles/lead.md').read_text().splitlines()
-        link = '[Coordinator continuity](/usr/local/lib/ce-dev/docs/agents/ROLES.md#coordinator-continuity)'
+        link = '[Coordinator continuity](/usr/local/lib/om/docs/agents/ROLES.md#coordinator-continuity)'
         self.assertEqual([line for line in lead if link in line], [f'{expected} Follow {link}.'])
 
     def test_a_telegram_card_is_the_only_way_to_ask_j3w1(self):
@@ -1980,8 +1981,8 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertEqual(self.missing((ROOT / self.CORE).read_text()), [])
 
     def test_every_pointer_names_an_existing_file_and_heading(self):
-        import ce_inventory
-        installed = ce_inventory.RUNTIME_POLICY_DOCUMENTS
+        import om_inventory
+        installed = om_inventory.RUNTIME_POLICY_DOCUMENTS
         for rel in (self.CORE, *('kit/templates/roles/%s.md' % role for role in self.ROLES)):
             text = (ROOT / rel).read_text()
             for match in self.POINTER.finditer(text):
@@ -1990,19 +1991,19 @@ class StandingOrdersTests(unittest.TestCase):
         core = (ROOT / self.CORE).read_text()
         for name in ('run/ADMIN.md', 'agents/HERMES.md', 'agents/ROLES.md'):
             self.assertIn(name, installed)
-        self.assertIn('/usr/local/lib/ce-dev/templates/roles/', core)
+        self.assertIn('/usr/local/lib/om/templates/roles/', core)
 
     def test_every_role_has_installed_standing_orders(self):
-        import ce_install
-        sources = ce_install.source_files(ROOT / 'kit')
+        import om_install
+        sources = om_install.source_files(ROOT / 'kit')
         for role in self.ROLES:
             with self.subTest(role=role):
                 self.assertEqual(sources.get('templates/roles/%s.md' % role), ROOT / 'kit/templates/roles' / (role + '.md'))
         for role in ('coordinator', 'worker'):
             text = (ROOT / 'kit/templates/roles' / (role + '.md')).read_text()
-            self.assertIn('/etc/ce-dev/AGENTS.md', text)
+            self.assertIn('/etc/om/AGENTS.md', text)
             self.assertNotIn('the owner', text)
-        self.assertIn('/usr/local/lib/ce-dev/templates/roles/worker.md',
+        self.assertIn('/usr/local/lib/om/templates/roles/worker.md',
                       (ROOT / 'kit/templates/roles/coordinator.md').read_text())
 
     def test_preparation_has_no_workflows_and_public_checks_are_hosted(self):
@@ -2138,11 +2139,11 @@ class StandingOrdersTests(unittest.TestCase):
 
 class StorageGuidanceTests(unittest.TestCase):
     PROSE = ('kit/templates/AGENTS.md', 'kit/templates/agent-task-prompt.txt', 'kit/templates/admin-deploy-prompt.txt')
-    DESTINATIONS = ('/evidence/<', '/archive/<', '/.cache/ce-dev/tasks/<')
+    DESTINATIONS = ('/evidence/<', '/archive/<', '/.cache/om/tasks/<')
 
     def test_installed_prose_never_sends_output_to_the_retired_folder(self):
         for rel in self.PROSE:
-            self.assertNotIn('.local/state/ce-dev/tasks', (ROOT / rel).read_text(), rel)
+            self.assertNotIn('.local/state/om/tasks', (ROOT / rel).read_text(), rel)
 
     def test_agent_instructions_name_evidence_archive_and_scratch(self):
         for rel in ('kit/templates/AGENTS.md', 'kit/templates/agent-task-prompt.txt'):
@@ -2171,7 +2172,7 @@ class ReleaseDocumentTests(unittest.TestCase):
     def test_renamed_workstation_headings_keep_their_legacy_anchors(self):
         anchors = {
             'agents/HERMES': 'restore-decrypt-on-laptop-1-import-here',
-            'site/BROWSER': 'restore-re-encrypt-on-laptop-1-import-here',
+            'browser/BROWSER': 'restore-re-encrypt-on-laptop-1-import-here',
             'run/SSH': 'workstation-ssh-client-laptop-1-or-laptop-2',
         }
         for guide, anchor in anchors.items():
@@ -2210,7 +2211,7 @@ class ReleaseDocumentTests(unittest.TestCase):
         guide = (ROOT / 'docs/run/PROJECTS.md').read_text()
         template = (ROOT / 'kit/templates/AGENTS.md').read_text()
         reference = (ROOT / 'docs/reference/COMMANDS.md').read_text()
-        example = 'omctl tasks add os example-task main --branch-prefix orca apply'
+        example = 'omctl tasks add os example-task main --branch-prefix om apply'
         self.assertIn(example, guide)
         self.assertIn('--branch-prefix PREFIX', template)
         self.assertIn('--branch-prefix <prefix>', reference)
@@ -2243,16 +2244,16 @@ class PinCitationTests(unittest.TestCase):
             self.assertEqual(cited-{pin},set(),rel+' cites an Orca release that is not the pin')
     def test_the_hermes_guide_names_the_pinned_release(self):
         """`omctl host update pins` re-cites these documents when the Hermes pin moves."""
-        import ce_pins
+        import om_pins
         pin=json.loads((ROOT/'kit/templates/toolchain.json').read_text())['hermes']
-        for rel in ce_pins.HERMES_CITATIONS:
+        for rel in om_pins.HERMES_CITATIONS:
             text=(ROOT/rel).read_text()
             self.assertEqual(set(re.findall(r'v\d+\.\d+\.\d+',text)),{pin['tag'],'v'+pin['version']},rel)
             self.assertIn('Hermes Agent v'+pin['version'],text,rel)
 
 
 class DisplayNameTests(unittest.TestCase):
-    """#183: guide prose names the product OS, never bare "CE", "CE Devbox" or "CE DEVBOX".
+    """#183: guide prose names the product OS, never bare "CE", "OSbox" or "CE DEVBOX".
 
     Prose includes inline code spans and the comments in fenced command examples: a code span or comment that
     holds an installed identifier must be listed in KEPT_CODE with its reason, so a code-formatted product name
@@ -2267,7 +2268,7 @@ class DisplayNameTests(unittest.TestCase):
               'kit/templates/agent-task-prompt.txt', 'kit/templates/admin-deploy-prompt.txt',
               'kit/templates/hermes-seed/SOUL.md', 'kit/templates/hermes-seed/skills/**/*.md',
               'kit/templates/roles/**/*.md')
-    #: Upper-case context labels that ce_context and its peers print and match.
+    #: Upper-case context labels that om_context and its peers print and match.
     #: Each must still appear in code, so a retired label cannot keep an exemption.
     LABELS = ('CE ADMIN ADMISSION', 'CE ADMIN AGENT', 'CE ADMIN RECONCILE', 'CE BROWSER CONTROLLER', 'CE BROWSER',
               'CE CODING SANDBOX', 'CE CREDENTIAL SERVICE', 'CE GOVERNED EXECUTOR', 'CE GOVERNED FRONT',
@@ -2279,16 +2280,16 @@ class DisplayNameTests(unittest.TestCase):
                       + '|'.join(re.escape(label[3:]) for label in LABELS) + r")\b)|\bCE [Dd]evbox\b|\bCE DEVBOX\b")
     #: Kept prose on purpose, each with its reason.
     KEPT = {
-        # The Concierge guide's tag and footer: ce_hermes_paths.guide_line writes and matches the footer.
-        ('kit/templates/hermes-seed/skills/ce-operator/SKILL.md', 'tags: [CE, Concierge]'),
+        # The OM Hermes guide's tag and footer: om_hermes_paths.guide_line writes and matches the footer.
+        ('kit/templates/hermes-seed/skills/ce-operator/SKILL.md', 'tags: [CE, OM Hermes]'),
         ('kit/templates/hermes-seed/skills/ce-operator/SKILL.md', 'CE guide for omctl'),
         ('docs/run/ADMIN.md', 'CE guide for omctl'), ('docs/agents/HERMES.md', 'CE guide for omctl'),
     }
     #: Code spans and comments that hold a literal identifier, each with its reason. Matched exactly.
     KEPT_CODE = {
         # The managed MCP server's key and serverInfo name (Hermes mcp_servers, REQUIRED_MANAGED).
-        ('docs/run/ADMIN.md', 'CE'), ('docs/site/BROWSER.md', 'CE'), ('docs/agents/HERMES.md', 'CE'),
-        # The first line Default confirmations had before #183; ce_telegram_relay.LEGACY_CONFIRM_HEAD still knows it.
+        ('docs/run/ADMIN.md', 'CE'), ('docs/browser/BROWSER.md', 'CE'), ('docs/agents/HERMES.md', 'CE'),
+        # The first line Default confirmations had before #183; om_telegram_relay.LEGACY_CONFIRM_HEAD still knows it.
         ('docs/secure/SECRETS.md', 'Password Manager:'),
     }
 
@@ -2314,7 +2315,7 @@ class DisplayNameTests(unittest.TestCase):
                       else ' ' + m.group(2) + ' ', text, flags=re.S)
         return ' '.join(text.split())
 
-    def test_guides_name_the_product_ce_dev(self):
+    def test_guides_name_the_product_omctl(self):
         found = []
         for pattern in self.GUIDES:
             for path in sorted(ROOT.glob(pattern)):
@@ -2499,19 +2500,19 @@ class LinkTests(unittest.TestCase):
 
     @staticmethod
     def resolves(path, target, installed_sources):
-        prefix = '/usr/local/lib/ce-dev/'
+        prefix = '/usr/local/lib/om/'
         if target.startswith(prefix):
             source = installed_sources.get(target[len(prefix):].split('#', 1)[0])
             return source is not None and source.is_file()
         return not target.startswith(('/', '~')) and (path.parent / target.split('#', 1)[0]).exists()
 
     def test_managed_runtime_links_require_exact_source_paths(self):
-        import ce_install
-        sources = ce_install.source_files(ROOT / 'kit')
+        import om_install
+        sources = om_install.source_files(ROOT / 'kit')
         path = ROOT / 'kit/templates/roles/director.md'
-        self.assertTrue(self.resolves(path, '/usr/local/lib/ce-dev/docs/agents/ROLES.md#roles', sources))
-        for target in ('/usr/local/lib/ce-dev/docs/missing.md',
-                       '/usr/local/lib/ce-dev/docs/../../README.md',
+        self.assertTrue(self.resolves(path, '/usr/local/lib/om/docs/agents/ROLES.md#roles', sources))
+        for target in ('/usr/local/lib/om/docs/missing.md',
+                       '/usr/local/lib/om/docs/../../README.md',
                        '/home/j3w1/dev/os/docs/agents/ROLES.md', '/etc/passwd', '~/AGENTS.md'):
             with self.subTest(target=target):
                 self.assertFalse(self.resolves(path, target, sources))
@@ -2522,8 +2523,8 @@ class LinkTests(unittest.TestCase):
         if tracked.returncode != 0:
             self.skipTest('not a git checkout')
         broken = []
-        import ce_install
-        installed_sources = ce_install.source_files(ROOT / 'kit')
+        import om_install
+        installed_sources = om_install.source_files(ROOT / 'kit')
         for rel in tracked.stdout.split():
             if rel.startswith('vendor/') or rel == 'CHANGELOG.md':
                 continue
@@ -2543,7 +2544,7 @@ class LinkTests(unittest.TestCase):
         if tracked.returncode != 0:
             self.skipTest('not a git checkout')
         paths = tracked.stdout.rstrip('\0').split('\0')
-        folders = {'build', 'run', 'agents', 'site', 'secure', 'reference'}
+        folders = {'build', 'run', 'agents', 'browser', 'secure', 'reference'}
         guide_names = sorted({pathlib.PurePosixPath(p).name for p in paths
                               if p.startswith('docs/') and p.endswith('.md')})
         flat_guide = re.compile(r'docs/(?:' + '|'.join(map(re.escape, guide_names)) + r')(?![\w-])')
@@ -2572,7 +2573,9 @@ class LinkTests(unittest.TestCase):
     def test_repository_references_use_the_work_package(self):
         import subprocess
 
-        pattern = 'ce_om_' + '(board|comms|projection|inputs|status|wake)'
+        names = '(board|comms|projection|inputs|status|wake)'
+        pattern = 'ce_om_' + names
+        retired = 'om_' + names
         exclusions = [f':!{path}' for path in sorted(self.HISTORICAL)]
         git = ['git', '-C', str(ROOT)]
         tracked = subprocess.run([*git, 'ls-files', '-z', '--', *exclusions],
@@ -2580,11 +2583,19 @@ class LinkTests(unittest.TestCase):
         if tracked.returncode != 0:
             self.skipTest('not a git checkout')
         stale_paths = [path for path in tracked.stdout.split('\0')
-                       if re.search(rf'\b{pattern}\b', path)]
+                       if re.search(rf'\b(?:{pattern}|{retired})\b', path)]
         self.assertEqual(stale_paths, [])
         matches = subprocess.run([*git, 'grep', '-I', '-n', '-w', '-E', pattern, '--', *exclusions],
                                  capture_output=True, text=True)
         self.assertEqual(matches.returncode, 1, matches.stdout + matches.stderr)
+        retired_imports = (
+            rf'(^[[:space:]]*from[[:space:]]+{retired}([^[:alnum:]_]|$)'
+            rf'|^[[:space:]]*import[[:space:]]+([[:alnum:]_.]+([[:space:]]+as[[:space:]]+[[:alnum:]_]+)?[[:space:]]*,[[:space:]]*)*{retired}([^[:alnum:]_]|$)'
+            rf'''|import_module\([[:space:]]*["']{retired}["'])'''
+        )
+        import_matches = subprocess.run([*git, 'grep', '-I', '-n', '-E', retired_imports, '--', *exclusions],
+                                        capture_output=True, text=True)
+        self.assertEqual(import_matches.returncode, 1, import_matches.stdout + import_matches.stderr)
 
 
 class WorkflowSectionTests(unittest.TestCase):
@@ -2597,9 +2608,9 @@ class WorkflowSectionTests(unittest.TestCase):
         self.assertEqual(WORKFLOW.updated(self.readme), self.readme, 'run tools/render-workflow.py')
 
     def test_the_table_shows_the_committed_models_and_efforts(self):
-        import ce_roles_thin as roles
-        from ce_hermes_paths import SETTINGS_DEFAULT
-        from ce_orca_names import DEFAULT_ROUTES
+        import om_roles_thin as roles
+        from om_hermes_paths import SETTINGS_DEFAULT
+        from om_orca_names import DEFAULT_ROUTES
 
         def route(model, effort):
             name = {
@@ -2634,7 +2645,7 @@ class WorkflowSectionTests(unittest.TestCase):
             return ' → '.join(labels)
 
         expected = {
-            'Concierge (OM Hermes)': route(SETTINGS_DEFAULT['model_id'], SETTINGS_DEFAULT['effort']),
+            'OM Hermes (OM Hermes)': route(SETTINGS_DEFAULT['model_id'], SETTINGS_DEFAULT['effort']),
             'Director': standing(roles.ROUTES['director']),
             'Repository lead': (standing(roles.ROUTES['lead']) + ' (os, pod); '
                                 + standing(roles.SMALL_REPO_LEAD_ROUTE) + ' (others)'),
@@ -2655,8 +2666,8 @@ class WorkflowSectionTests(unittest.TestCase):
         self.assertEqual(cells, expected)
 
 class AnalystStandardDocTests(unittest.TestCase):
-    def test_ce_dev_artifacts_default_to_j3w1s_dark_only_theme(self):
-        from ce_coordinator_launch import DESIGNER_PERMANENT_BRIEF_HEADER
+    def test_om_artifacts_default_to_j3w1s_dark_only_theme(self):
+        from om_coordinator_launch import DESIGNER_PERMANENT_BRIEF_HEADER
 
         sources = {
             'Designer brief': DESIGNER_PERMANENT_BRIEF_HEADER,
@@ -2671,7 +2682,7 @@ class AnalystStandardDocTests(unittest.TestCase):
                 self.assertIn('The j3w1 theme is dark only and has no light mode.', guidance)
                 self.assertIn('Use another theme only when j3w1 names it.', guidance)
         analyst = ' '.join((ROOT / 'kit/templates/roles/analyst.md').read_text().split())
-        self.assertIn('/usr/local/lib/ce-dev/docs/agents/ROLES.md#names-and-presentation', analyst)
+        self.assertIn('/usr/local/lib/om/docs/agents/ROLES.md#names-and-presentation', analyst)
         self.assertNotIn('The j3w1 theme is dark only and has no light mode.', analyst)
 
     def test_every_publishing_role_uses_the_j3w1_theme_default(self):
@@ -2692,7 +2703,7 @@ class AnalystStandardDocTests(unittest.TestCase):
                 self.assertIn('The j3w1 theme is dark only and has no light mode.', guidance)
                 self.assertIn('Use another theme only when j3w1 names it.', guidance)
         self.assertIn('This applies to any agent that publishes', roles)
-        self.assertIn('/usr/local/lib/ce-dev/docs/agents/ROLES.md#names-and-presentation', analyst)
+        self.assertIn('/usr/local/lib/om/docs/agents/ROLES.md#names-and-presentation', analyst)
 
     def test_theme_release_rule_and_lock_note(self):
         roles = (ROOT / 'docs/agents/ROLES.md').read_text()
@@ -2716,7 +2727,7 @@ class AnalystStandardDocTests(unittest.TestCase):
         raw_start_section = admin_text.split('##### Start an Analyst', 1)[1].split('### Lead task records', 1)[0]
         start_section = ' '.join(raw_start_section.split())
         for phrase in (
-            '[Sidebar rule](/usr/local/lib/ce-dev/docs/agents/ORCA.md#sidebar)',
+            '[Sidebar rule](/usr/local/lib/om/docs/agents/ORCA.md#sidebar)',
             'Every Analyst seat gets its own non-root workspace under **Lab** in the **Analysts** folder project',
             'Preserve the **Lab** root workspace unchanged',
             'refused as a seat by `isMainWorktree`/native ID, not by path',
@@ -2729,8 +2740,8 @@ class AnalystStandardDocTests(unittest.TestCase):
             'running **inside the Analyst\'s own exact non-root folder workspace** (via `--profile` with the exact `id:` selector, never a new child worktree and never a Git worktree)',
             'Only the Director closes an Analyst or its Designer seat, and only after j3w1 explicitly authorizes it.',
             'without sending premature `worker_done`',
-            '/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch designer',
-            '/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch plan-review',
+            '/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch designer',
+            '/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch plan-review',
             '~/evidence/PROJECT/analysts/TASK/PLAN.md',
             '~/evidence/PROJECT/analysts/TASK',
             'Display: TASK',
@@ -2810,10 +2821,10 @@ class AnalystStandardDocTests(unittest.TestCase):
             '~/evidence/PROJECT/analysts/TASK/PLAN.md', 'evidence_dir: analysts/TASK',
             'pod open --no-delivery --seat --run', 'workspace_instance_id', 'analyst_root_invalid', 'analyst_workspace_invalid',
             'pod_folder_support_missing', 'capabilities.folder_no_delivery: true',
-            '/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch designer',
-            '/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch bind-designer',
+            '/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch designer',
+            '/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch bind-designer',
             '--legacy-analyst',
-            '/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch plan-review',
+            '/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch plan-review',
             'orca orchestration run-list --full', 'orca orchestration run-show --id RUN --full',
             'positively proved absence of a Run', 'protected pairing attestation',
         ):
@@ -2845,13 +2856,13 @@ class AnalystStandardDocTests(unittest.TestCase):
             'against open-plan names and `Touches:` lines (never colours)',
             'Every round, each Analyst checks `Touches:` (with each Plan so far) and agrees ownership directly with the other Analyst',
             'An on-request overlap sweep over all open plans and issues is a task for the Analyst (Scout reads, Analyst judges), never a new seat; the Ready sweep runs inside the ready check.',
-            'One extra check only under [Second opinion](/usr/local/lib/ce-dev/docs/agents/ROLES.md#second-opinion)',
+            'One extra check only under [Second opinion](/usr/local/lib/om/docs/agents/ROLES.md#second-opinion)',
             '| Helper | When used | Route | Never do |',
             '`challenger` ([Challenger routes]',
             'Only when the plan redesigns a UI or j3w1 explicitly asks for an artifact or mockup; never for docs, workflow or backend plans',
             'orca worktree set --worktree <Workspace-Selector> --comment "<square> <stage> · <what it waits on>"',
             'Close all N',
-            'ce-coordinator-launch close-analyst --workspace id:WORKSPACE --words WORDS',
+            'om-coordinator-launch close-analyst --workspace id:WORKSPACE --words WORDS',
             'as its last step, renames the `.analyst` record to `.analyst.closed`',
             'the Director checks PES drafts only against `DECISIONS.md` D-numbers and ✔/★ lists',
             'the lead files PES and SEAL, closes superseded issues and checks each draft as it files',
@@ -2869,13 +2880,13 @@ class AnalystStandardDocTests(unittest.TestCase):
             self.assertNotIn(gone, analyst.lower())
 
         self.assertLessEqual(len(director_lines), 40)
-        self.assertIn('/usr/local/lib/ce-dev/templates/roles/analyst.md#stages-and-triage', director_lines[18])
+        self.assertIn('/usr/local/lib/om/templates/roles/analyst.md#stages-and-triage', director_lines[18])
         self.assertIn(read_only_exc, roles)
         cleanup_section = ' '.join(
             (ROOT / 'docs/agents/ROLES.md').read_text().split('\n## Completion and evidence-led cleanup\n', 1)[1].split('\n## ', 1)[0].split()
         )
         self.assertIn(cleanup_rule, cleanup_section)
-        self.assertIn("Role seats' comments are OS-managed (`ce_orca_names.apply`); Lab rows' comments are the Analyst's.", orca_sidebar)
+        self.assertIn("Role seats' comments are OS-managed (`om_orca_names.apply`); Lab rows' comments are the Analyst's.", orca_sidebar)
         self.assertIn('orca worktree set --worktree <selector> --comment "<square> <stage> · <what it waits on>"', orca_sidebar)
 
     def test_analyst_lifecycle_routing_r5_guide_amendments(self):
@@ -2886,13 +2897,13 @@ class AnalystStandardDocTests(unittest.TestCase):
 
         for phrase in (
             'Default theme (link in any Designer spec):',
-            'The Director runs `ce-coordinator-launch close-analyst',
+            'The Director runs `om-coordinator-launch close-analyst',
             'Every plan not closed carries line 3; `Touches: forming` while its goal forms, never matched by topic words.',
             "At triage, the Director first runs `grep -H -m1 '^Touches:' $(grep -L '^Workboard: [0-9]* / closed' ~/evidence/*/analysts/*/PLAN.md) </dev/null`, then matches repo-qualified issue numbers and topic words against open-plan names and `Touches:` lines (never colours)",
             '| Designer | Only when the plan redesigns a UI or j3w1 explicitly asks for an artifact or mockup; never for docs, workflow or backend plans. With no route j3w1 names, use `ui-light` for report and data mockups and restyles and `ui-design` for new UI or full redesigns; state the choice and why in `ROUND-N.md`.',
-            '/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch designer --title TITLE --spec-file PATH --profile NAME',
+            '/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch designer --title TITLE --spec-file PATH --profile NAME',
             '--route AGENT/MODEL/EFFORT --reason TEXT',
-            '/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch plan-review --plan ~/evidence/PROJECT/analysts/TASK/PLAN.md --title TITLE --repo PROJECT --task TASK',
+            '/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch plan-review --plan ~/evidence/PROJECT/analysts/TASK/PLAN.md --title TITLE --repo PROJECT --task TASK',
         ):
             self.assertIn(phrase, analyst)
         for gone in (
@@ -2905,24 +2916,24 @@ class AnalystStandardDocTests(unittest.TestCase):
         self.assertNotIn('For the `ui-design` profile', strategy)
 
         self.assertIn(
-            "/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch close-analyst --workspace id:WORKSPACE --words 'j3w1 authorization'",
+            "/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch close-analyst --workspace id:WORKSPACE --words 'j3w1 authorization'",
             admin,
         )
         self.assertIn('Status: Closed (YYYY-MM-DD, analyst closed)', admin)
         self.assertIn(
-            '/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch backfill-closed-plans',
+            '/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch backfill-closed-plans',
             admin,
         )
         self.assertIn(
-            '/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch backfill-closed-plans apply',
+            '/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch backfill-closed-plans apply',
             admin,
         )
         self.assertIn(
-            "/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch designer --title 'TITLE' --spec-file PATH --profile NAME --route AGENT/MODEL/EFFORT --reason 'TEXT'",
+            "/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch designer --title 'TITLE' --spec-file PATH --profile NAME --route AGENT/MODEL/EFFORT --reason 'TEXT'",
             admin,
         )
         self.assertIn(
-            "/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch plan-review --plan ~/evidence/PROJECT/analysts/TASK/PLAN.md --title 'TITLE' --repo PROJECT --task TASK",
+            "/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch plan-review --plan ~/evidence/PROJECT/analysts/TASK/PLAN.md --title 'TITLE' --repo PROJECT --task TASK",
             admin,
         )
 
@@ -2943,17 +2954,17 @@ class AnalystStandardDocTests(unittest.TestCase):
             'exact words, original Telegram update and message IDs, and the original China time',
             'reacts with `👍` after Orca proves it stored the message',
             'OS checks an uncertain send by native readback only',
-            'An older Concierge request held for the Director keeps its exact words',
+            'An older OM Hermes request held for the Director keeps its exact words',
         ):
             self.assertIn(phrase, hermes)
         for phrase in (
             'Fresh accepted ordinary messages receive a `👀` reaction',
             'Fresh top-level Telegram text with no exact address, including a project, board, issue or PR reference | Director',
-            'A request in Concierge custody that names an issue',
+            'A request in OM Hermes custody that names an issue',
             'Fresh top-level text without an exact address goes to the Director even if it references an existing repository task.',
-            'The preference for a verified owning lead or coordinator applies to named repository work already in Concierge custody.',
+            'The preference for a verified owning lead or coordinator applies to named repository work already in OM Hermes custody.',
             'Fresh top-level text that defaults to a parked Director goes to the verified retained local Orca Run mailbox.',
-            'An older request already held in Concierge custody waits for the Director to resume.',
+            'An older request already held in OM Hermes custody waits for the Director to resume.',
             'Verified direct deliveries receive `👍` as their only receipt',
             'tg:<update_id>:receipt',
             'Definite or final failures receive `👎`',
@@ -2982,7 +2993,7 @@ class AnalystStandardDocTests(unittest.TestCase):
             analyst,
         )
         paragraph = next(line for line in analyst.splitlines() if line.startswith('**Plan so far:**'))
-        self.assertIn('[Plan so far layout](/usr/local/lib/ce-dev/docs/agents/HERMES.md#telegram-text-standard)', paragraph)
+        self.assertIn('[Plan so far layout](/usr/local/lib/om/docs/agents/HERMES.md#telegram-text-standard)', paragraph)
         self.assertIn('After the title, start every Plan so far with a bold **🧾 TL;DR** of the whole plan', paragraph)
         hermes = (ROOT / 'docs/agents/HERMES.md').read_text()
         standard = ' '.join(hermes.split('\n### Telegram text standard\n', 1)[1].split('\n| Message |', 1)[0].split())
@@ -3048,7 +3059,7 @@ class AnalystStandardDocTests(unittest.TestCase):
             self.assertIn(phrase, flat)
         self.assertIn('HERMES.md#telegram-text-standard', (ROOT / 'docs/agents/ROLES.md').read_text())
         director = (ROOT / 'kit/templates/roles/director.md').read_text()
-        self.assertIn('/usr/local/lib/ce-dev/docs/agents/HERMES.md#telegram-text-standard', director)
+        self.assertIn('/usr/local/lib/om/docs/agents/HERMES.md#telegram-text-standard', director)
         result_guidance = next(line for line in director.splitlines()
                                if line.startswith('Read and consume Director requests'))
         self.assertIn(
@@ -3091,7 +3102,7 @@ class AnalystStandardDocTests(unittest.TestCase):
 
     def test_every_post_kind_has_a_hermes_anchor_and_release_notice_home(self):
         """#938 c6: every tasks result --post-kind maps to an existing HERMES.md anchor, and MAINTAIN.md links it."""
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         hermes = (ROOT / 'docs/agents/HERMES.md').read_text()
         anchors = set()
@@ -3148,7 +3159,7 @@ class AnalystStandardDocTests(unittest.TestCase):
 
     def test_network_alert_has_hermes_standard_entry_and_anchor(self):
         """#951: HERMES.md#telegram-text-standard has a Network alert entry and #network-alert anchor."""
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         hermes = (ROOT / 'docs/agents/HERMES.md').read_text()
         anchors = set()
@@ -3194,14 +3205,14 @@ class AnalystStandardDocTests(unittest.TestCase):
             'external or thread replies',
             'Only direct Hermes chat',
             'ordinary eligible plain-text replies to OS bot messages (including quotes) follow [Records, questions and results](ROLES.md#records-questions-and-results)',
-            'For inputs that remain on the Concierge custody path',
+            'For inputs that remain on the OM Hermes custody path',
             'The asking agent\'s recommendation is marked with ★ on its button.',
         ):
             self.assertIn(required, hermes)
         for stale in (
             'replies (including external, thread and quote)',
-            'Definite refusals enter ordinary Concierge custody immediately.',
-            'At the cutoff the relay durably transfers the saved update to ordinary Concierge custody',
+            'Definite refusals enter ordinary OM Hermes custody immediately.',
+            'At the cutoff the relay durably transfers the saved update to ordinary OM Hermes custody',
             '**Ask a question first** and **Ask for changes**',
             'Lead recommends:',
         ):
@@ -3295,21 +3306,21 @@ class SidebarRuleTests(unittest.TestCase):
 
     def test_share_link_hard_download_staging_cap_contract_is_documented(self):
         hermes = ' '.join((ROOT / 'docs/agents/HERMES.md').read_text().split())
-        browser = ' '.join((ROOT / 'docs/site/BROWSER.md').read_text().split())
+        browser = ' '.join((ROOT / 'docs/browser/BROWSER.md').read_text().split())
         maintain = ' '.join((ROOT / 'docs/run/MAINTAIN.md').read_text().split())
         for phrase in (
             'omctl host browser status --json',
             'download_cap.ok',
-            'units["ce-browser.service"].active == "active"',
+            'units["om-browser.service"].active == "active"',
             'profile.restart_needed',
             'controller_restarts.main.state',
             'uncapped ordinary browser use can continue before',
-            'All share-link exports must use the provisioned, authorized `ce-browser` profile',
+            'All share-link exports must use the provisioned, authorized `om-browser` profile',
             'Decline any link that requires a different profile',
             'never switch to an unauthorized account',
             'never send a share-link download to uncapped staging',
             'Hard 2 GB (2,000,000,000 bytes) staging bound',
-            'home-j3w1-Downloads-ce\\x2dbrowser.mount',
+            'home-j3w1-Downloads-om\\x2dbrowser.mount',
             'rw,nodev,nosuid,noexec',
             'no fallback to uncapped `/home`',
             'aggregate staging',
@@ -3319,7 +3330,7 @@ class SidebarRuleTests(unittest.TestCase):
             'only the scout\'s own verified staged copy',
             'never enters the relay inbox',
             '`python3 -I`',
-            '[browser scout routing and profile rules](../site/BROWSER.md#browser-scout-routing)',
+            '[browser scout routing and profile rules](../browser/BROWSER.md#browser-scout-routing)',
             'pod dispatch --profile scout --exclude-agent codex',
         ):
             self.assertIn(phrase, hermes)
@@ -3330,10 +3341,10 @@ class SidebarRuleTests(unittest.TestCase):
             self.assertNotIn(stale, hermes)
         for phrase in (
             '### Download staging cap',
-            '/home/.ce-browser-downloads/downloads.img',
-            '/etc/ce-dev/browser-download-cap.json',
-            'ce-download-cap.conf',
-            'home-j3w1-Downloads-ce\\x2dbrowser.mount',
+            '/home/.om-browser-downloads/downloads.img',
+            '/etc/om/browser-download-cap.json',
+            'om-download-cap.conf',
+            'home-j3w1-Downloads-om\\x2dbrowser.mount',
             '2,000,000,000-byte',
             'loop,rw,nodev,nosuid,noexec',
             'download-mount-check',
@@ -3348,13 +3359,13 @@ class SidebarRuleTests(unittest.TestCase):
         ):
             self.assertIn(phrase, browser)
         for phrase in (
-            'home-j3w1-Downloads-ce\\x2dbrowser.mount',
-            '/etc/ce-dev/browser-download-cap.json',
-            'ce-download-cap.conf',
-            'ce-browser-controller.socket',
+            'home-j3w1-Downloads-om\\x2dbrowser.mount',
+            '/etc/om/browser-download-cap.json',
+            'om-download-cap.conf',
+            'om-browser-controller.socket',
             'sudo omctl host browser setup',
             'sudo omctl host browser setup apply',
-            '/home/.ce-browser-downloads/migrated-originals-*',
+            '/home/.om-browser-downloads/migrated-originals-*',
             '### Download staging recovery',
             'Never delete unverified owner files',
             'interrupted-migration',
@@ -3373,7 +3384,7 @@ class SidebarRuleTests(unittest.TestCase):
             lines = (ROOT / rel).read_text().splitlines()
             self.assertLessEqual(len(lines), cap_lines)
             joined = ' '.join(lines)
-            self.assertIn('authorized main `ce-browser` only', joined)
+            self.assertIn('authorized main `om-browser` only', joined)
             self.assertIn('host browser status --json', joined)
             self.assertIn('download_cap.ok', joined)
             self.assertIn('decline links needing uncapped profiles', joined)
@@ -3394,7 +3405,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
     """#941: owner rules live in one authoritative home each, matching code constants."""
 
     def test_decision_labels_in_roles_match_code_constant_in_order(self):
-        import ce_owner_requests
+        import om_owner_requests
 
         roles = (ROOT / 'docs/agents/ROLES.md').read_text()
         card_section = ' '.join(
@@ -3402,7 +3413,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
             .split('<a id="owner-fixable-waits"></a>', 1)[0]
             .split()
         )
-        labels = ce_owner_requests.DECISION_LABELS
+        labels = om_owner_requests.DECISION_LABELS
         expected = f"using {', '.join(labels[:-1])} or {labels[-1]} where applicable."
         self.assertIn(expected, card_section)
         self.assertIn('do not repeat the options in the question text', card_section)
@@ -3481,7 +3492,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
                     self.assertNotIn(rule, role_text)
 
     def test_1095_lead_ordered_coordinator_route_switch_docs(self):
-        cmd_fragment = 'ce-coordinator-launch resume --worktree WT --route AGENT/MODEL/EFFORT (--owner-card oq-... | --words'
+        cmd_fragment = 'om-coordinator-launch resume --worktree WT --route AGENT/MODEL/EFFORT (--owner-card oq-... | --words'
         for rel in ('docs/agents/ROLES.md', 'docs/agents/MODEL-STRATEGY.md', 'docs/run/ADMIN.md'):
             text = ' '.join((ROOT / rel).read_text(encoding='utf-8').split())
             with self.subTest(doc=rel):
@@ -3508,7 +3519,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
         coordinator = ' '.join((ROOT / 'kit/templates/roles/coordinator.md').read_text().split())
         maintain = ' '.join((ROOT / 'docs/run/MAINTAIN.md').read_text().split())
         for name, text in (('coordinator.md', coordinator), ('MAINTAIN.md', maintain)):
-            self.assertIn('ce_roles_thin.coordinator_issue_tier', text, name)
+            self.assertIn('om_roles_thin.coordinator_issue_tier', text, name)
             self.assertIn('failing closed to `unproved` (`review-deep` required)', text, name)
 
     def test_1186_director_four_habit_fixes_documented(self):
@@ -3519,7 +3530,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
         director = ' '.join(lines)
         for habit in (
             'Put lasting rules in the guides, not just mail.',
-            'Stuck twice or before a costly step: [second opinion](/usr/local/lib/ce-dev/docs/agents/ROLES.md#second-opinion)',
+            'Stuck twice or before a costly step: [second opinion](/usr/local/lib/om/docs/agents/ROLES.md#second-opinion)',
             'Before saying healthy, done or fixed, run the status command and quote its result.',
             "Before relaying an order to another seat, quote j3w1's exact words.",
             "In each turn, answer j3w1's question before handling mail.",
@@ -3540,7 +3551,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
             'run `omctl tasks needs-you --json` '
             'and quote its result.',
             'Rules go in guides, not just mail.',
-            'Stuck twice or before a costly step: [second opinion](/usr/local/lib/ce-dev/docs/agents/ROLES.md#second-opinion)',
+            'Stuck twice or before a costly step: [second opinion](/usr/local/lib/om/docs/agents/ROLES.md#second-opinion)',
         ):
             with self.subTest(habit=habit):
                 self.assertIn(habit, lead)
@@ -3548,16 +3559,16 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
     def test_1289_no_command_screen_or_guide_mentions_an_advisor(self):
         """Only Hermes' own feature, past usage and the reader of already running seats may name one."""
         allowed = {
-            'docs/agents/HERMES.md': 1, 'kit/templates/hermes-managed.yaml': 1, 'kit/lib/ce_hermes_paths.py': 1,
-            'kit/lib/ce_hermes_state.py': 1, 'kit/lib/ce_orca_restart.py': 1,
-            'kit/browser/ui/static/ce-agent-map.js': 1,      # a layout comment in the pinned engine
+            'docs/agents/HERMES.md': 1, 'kit/templates/hermes-managed.yaml': 1, 'kit/lib/om_hermes_paths.py': 1,
+            'kit/lib/om_hermes_state.py': 1, 'kit/lib/om_orca_restart.py': 1,
+            'kit/browser/ui/static/om-agent-map.js': 1,      # a layout comment in the pinned engine
         }
         found = {}
         for top in ('docs', 'kit', 'tools', 'README.md', 'AGENTS.md', 'install.sh'):
             base = ROOT / top
             for path in sorted(base.rglob('*')) if base.is_dir() else [base]:
                 rel = str(path.relative_to(ROOT))
-                if not path.is_file() or '__pycache__' in rel or rel == 'kit/lib/ce_work/token_usage.py':
+                if not path.is_file() or '__pycache__' in rel or rel == 'kit/lib/om_work/token_usage.py':
                     continue
                 count = sum(bool(re.search(r'advisor(?!y|ies)', line, re.I))
                             for line in path.read_text(errors='replace').splitlines())
@@ -3611,10 +3622,10 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
             'The ledger closes after its members, never before.',
             "A member closes on install plus a live check wherever mocks can't show the behaviour.",
             'Routes are fixed at open.',
-            '`ce_coordinator_launch`',
-            '`ce_roles_thin`',
-            '`ce_orca_resume`',
-            '`ce_monitor`',
+            '`om_coordinator_launch`',
+            '`om_roles_thin`',
+            '`om_orca_resume`',
+            '`om_monitor`',
             'Other lanes never pause: priority orders slots only.',
             'Review rounds and cap cards stay; passed work keeps its pass.',
             'The ledger is one issue with a member table: prior fails, slice, status, release, live check.',
@@ -3681,13 +3692,13 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
         for rel, expected in (
             ('kit/templates/roles/analyst.md',
              'Draft every PES, SEAL and issue body starting with `## ELI5` per '
-             '[records, questions and results](/usr/local/lib/ce-dev/docs/agents/ROLES.md#records-questions-and-results)'),
+             '[records, questions and results](/usr/local/lib/om/docs/agents/ROLES.md#records-questions-and-results)'),
             ('kit/templates/roles/lead.md',
-             'Follow [questions and results](/usr/local/lib/ce-dev/docs/agents/ROLES.md#records-questions-and-results). '
+             'Follow [questions and results](/usr/local/lib/om/docs/agents/ROLES.md#records-questions-and-results). '
              'Start every filed issue and PR (including ship PRs) with `## ELI5` per that section.'),
             ('kit/templates/roles/coordinator.md',
              'Start every issue and pull request body with `## ELI5` per '
-             '[records, questions and results](/usr/local/lib/ce-dev/docs/agents/ROLES.md#records-questions-and-results).'),
+             '[records, questions and results](/usr/local/lib/om/docs/agents/ROLES.md#records-questions-and-results).'),
         ):
             with self.subTest(role_guide=rel):
                 text = ' '.join((ROOT / rel).read_text().split())
@@ -3812,7 +3823,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
         )
         self.assertIn(core_line, ask_section)
         self.assertIn('Ban request_user_input(_async).', ask_section)
-        self.assertIn('Only j3w1 sets CE_DEV_OWNER_SESSION=1.', ask_section)
+        self.assertIn('Only j3w1 sets OM_OWNER_SESSION=1.', ask_section)
 
         roles_raw = (ROOT / 'docs/agents/ROLES.md').read_text()
         self.assertIn('<a id="ask"></a>', roles_raw)
@@ -3847,7 +3858,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
             with self.subTest(roles_phrase=phrase):
                 self.assertIn(phrase, rule_section)
 
-        for rel in ('docs/site/BROWSER.md',):
+        for rel in ('docs/browser/BROWSER.md',):
             with self.subTest(linked_guide=rel):
                 text = ' '.join((ROOT / rel).read_text().split())
                 self.assertIn('../agents/ROLES.md#ask', text)

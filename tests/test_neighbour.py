@@ -8,13 +8,13 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_browser_instances as instances
-import ce_neighbour as own
-import ce_orca_maintenance as window
-import ce_orca_update as update
-import ce_pm_api as api
-import ce_roles_thin as roles
-import ce_secrets_broker as broker
+import om_browser_instances as instances
+import om_neighbour as own
+import om_orca_maintenance as window
+import om_orca_update as update
+import om_pm_api as api
+import om_roles_thin as roles
+import om_secrets_broker as broker
 
 UNIT = 'example-controller.service'
 GROUP = '/example.slice/' + UNIT
@@ -138,10 +138,10 @@ class Independent(unittest.TestCase):
               patch.object(update, '_transaction', return_value={'action': 'current'}) as tx,
               patch.object(update, 'update_progress', return_value=contextlib.nullcontext({})),
               patch.object(update, 'governed_vendor_source', return_value=contextlib.nullcontext()),
-              patch('ce_orca_resume.batch', return_value=contextlib.nullcontext()),
-              patch('ce_admin_fam_dev._transaction', return_value={}),
-              patch('ce_admin_fam_dev.PACMAN_LOCK', self.root/'lock'),
-              patch('ce_core.boot_id', return_value='boot'),
+              patch('om_orca_resume.batch', return_value=contextlib.nullcontext()),
+              patch('om_admin_fam_dev._transaction', return_value={}),
+              patch('om_admin_fam_dev.PACMAN_LOCK', self.root/'lock'),
+              patch('om_core.boot_id', return_value='boot'),
               patch.object(window, 'drain_census', return_value={'down': True, 'rows': []})):
             for governed in (True, False):
                 update._transact(None, None, allow_pending=governed)
@@ -160,7 +160,7 @@ class Independent(unittest.TestCase):
 
 class CoordinatorTarget(unittest.TestCase):
     def test_all_launches_use_main(self):
-        import ce_coordinator_launch as launch
+        import om_coordinator_launch as launch
         route = roles.COORDINATOR_ROUTES_BY_TIER['standard'][0]
         for project, target in [('os', 'main'), ('pod', 'main'), ('example-tools', 'main')]:
             worktree = f'/worktrees/{project}/issue-464'

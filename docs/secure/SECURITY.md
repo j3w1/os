@@ -21,12 +21,12 @@ security facts behind them ([OM Hermes](#om-hermes) has its own section):
 - **Orca terminals and agents.** Trusted-owner execution as `j3w1`, never root as the service
   identity. Coordinators, implementers and reviewers have working owner sudo, the real HOME, owner
   tools, SSH keys, user processes and D-Bus. The service retains firewall admission, the shared
-  `ce-workloads.slice`, restart and kill settings. Its former security, runtime and project
+  `om-workloads.slice`, restart and kill settings. Its former security, runtime and project
   restriction drop-ins are removed transactionally when policy is staged; existing descendants
   keep their inherited confinement until the scheduled restart.
   - `catatonit` remains a signal-forwarding subreaper, now in the host PID namespace, to retain
     orphan cleanup (stablyai/orca#28147). Orca no longer needs a private devpts instance: with owner
-    authority it already reaches owner terminals. The `ce-owner-pts` lifecycle stays on confined units.
+    authority it already reaches owner terminals. The `om-owner-pts` lifecycle stays on confined units.
 - **Workers** from `omctl agents run apply`. Explicit confinement, independently built from
   Orca's unit: no-new-privileges, read-only system and home, hidden SSH and privileged bus, private
   processes and terminal, and writes to one project plus approved tool folders.
@@ -34,8 +34,8 @@ security facts behind them ([OM Hermes](#om-hermes) has its own section):
   also clears what it inherits from PID1: changing uid and setting NoNewPrivileges alone leaves the
   inheritable set.
 - **The public `omctl agents admin` launcher is retired.** Use a trusted-owner Orca terminal
-  instead. Internal `ce-admin-*` units remain.
-- **OS owner-level runs** (`owner.exec`) are the same kind of unit, `ce-admin-HEX`, with
+  instead. Internal `om-admin-*` units remain.
+- **OS owner-level runs** (`owner.exec`) are the same kind of unit, `om-admin-HEX`, with
   the same label and the same `NOPASSWD: ALL`. Root admission starts them on a verified owner
   instruction, and the administrator's operation record, not the sessions file, records them
   ([the administrator](#the-governed-administrator)).
@@ -57,7 +57,7 @@ what it cannot.
 
 ### Where confined workers may write
 
-`writable_profiles` in `/etc/ce-dev/config.json` is the write list for explicit confined workers.
+`writable_profiles` in `/etc/om/config.json` is the write list for explicit confined workers.
 
 - `~/evidence` is on it, so agents can record findings. It is shared by all projects and never read
   as authority: a folder an agent can write is where you read its claims, never where you verify
@@ -66,11 +66,11 @@ what it cannot.
   session. The grant is the whole folder, deleting included: any agent on any project can change or
   remove what is in it. It provides no independent protection against loss; the grant does not
   authorize discretionary archives or backups ([Owner defaults](../agents/ROLES.md#owner-defaults)).
-- `~/.local/state/ce-dev/tasks`, `~/.local/share/claude`, `~/.local/share/junie` and
+- `~/.local/state/om/tasks`, `~/.local/share/claude`, `~/.local/share/junie` and
   `~/.local/share/agy` are never on
   it: the kit drops them by name, even when an operator added them, and keeps every other entry an
   operator added.
-- `~/.local/state/ce-dev/cleanup` is refused outright, like `~/.local/state/ce-dev` itself: it
+- `~/.local/state/om/cleanup` is refused outright, like `~/.local/state/om` itself: it
   holds project cleanup's run records and keeps ([cleanup authority](#om-hermes)).
 
 Changing `writable_profiles` invalidates the
@@ -126,7 +126,7 @@ what the owner runs next.
 - `PrivateDevices=yes` keeps the outer `/dev/pts`, so on its own it does not separate owner
   terminals. Each confined owner unit therefore gets a fresh devpts instance and a matching
   `/dev/ptmx` bind:
-  - A fixed root helper prepares them under root-only `/run/ce-owner-pts` before the payload starts
+  - A fixed root helper prepares them under root-only `/run/om-owner-pts` before the payload starts
     and removes them after the unit ends. Its only inputs are `prepare` or `cleanup` and one
     validated service name. It runs as a `+` lifecycle command in PID1's mount namespace; the main
     command still runs as `j3w1` with every confinement property. Transient builders pass literal
@@ -139,21 +139,21 @@ what the owner runs next.
 ### What the worker acceptance record proves
 
 `omctl agents test REPO apply` writes its result to
-`/var/lib/ce-dev/standalone-agent-boundary.json`, owned by root and outside every writable
+`/var/lib/om/standalone-agent-boundary.json`, owned by root and outside every writable
 folder, so a confined worker cannot write its own certificate. `omctl host check` refuses a
 record that is not root-owned or that others can write.
 
 The record is tied to the current boot and to a hash of every input that decides what a worker may
-write: `ce_agent.py`, `ce-sandbox-probe`, `ce_policy.py`, `ce_core.py`, `ce_context.py`,
-`ce_owner_pts.py` and `ce-owner-pts` (private terminal preparation and cleanup), and
-`/etc/ce-dev/config.json`. Changing any of them, or rebooting, turns `host check`'s answer back
+write: `om_agent.py`, `om-sandbox-probe`, `om_policy.py`, `om_core.py`, `om_context.py`,
+`om_owner_pts.py` and `om-owner-pts` (private terminal preparation and cleanup), and
+`/etc/om/config.json`. Changing any of them, or rebooting, turns `host check`'s answer back
 to `NOT_TESTED` until the test runs again.
 
 The probe checks the project folder, the home root, `~/.local/bin` and `~/.ssh`. It does **not**
 walk every `writable_profiles` entry, so a new entry is not proven safe by it: review each addition
 on its own merits. The kit only rejects the known-dangerous roots.
 
-`/var/lib/ce-dev/project-migrations.jsonl`, written by `omctl projects migrate`, follows the
+`/var/lib/om/project-migrations.jsonl`, written by `omctl projects migrate`, follows the
 same rule for the same reason: an agent that could write it could claim its own migration had
 finished.
 
@@ -161,19 +161,19 @@ finished.
 
 OM Hermes ([HERMES.md](../agents/HERMES.md)) adds a sixth identity and a new remote control channel. This
 section is the boundary of its own account. [The role contract](../agents/ROLES.md) assigns the
-Concierge record reads and handovers; native operation callers have the separate
+OM Hermes record reads and handovers; native operation callers have the separate
 [administrator boundary](#the-governed-administrator).
 
 **Cleanup authority.** OS has no cleanup engine. Each repository's lead removes its finished worktrees,
 branches, tabs and scratch by hand ([the role contract](../agents/ROLES.md#completion-and-evidence-led-cleanup)),
-with the access its own session has and nothing more. The one root helper left, `ce_cleanup_state.py`, only
+with the access its own session has and nothing more. The one root helper left, `om_cleanup_state.py`, only
 reads: `role-reservations` answers which role worktrees the ordinary worktree commands must never remove,
 `presentation` answers the display bindings, and `terminal-cwds` answers local Orca pane process cwds for
 worktree-removal checks. It changes nothing.
 
 **Fresh package metadata.** A fixed installed root reader refreshes only a disposable package
-database in `/var/cache/ce-dev/package-metadata`, retaining content-bound protected snapshots.
-Each maintenance plan is also saved root-owned under `/var/cache/ce-dev/package-metadata/plans`
+database in `/var/cache/om/package-metadata`, retaining content-bound protected snapshots.
+Each maintenance plan is also saved root-owned under `/var/cache/om/package-metadata/plans`
 keyed by its `plan_digest` and bounded in age (2 hours / 7200s); `dev.system.maintain` admission
 and effect verify that stored plan and snapshot against the digest instead of re-reading live
 mirrors, failing closed with a prompt to plan again if missing, tampered or expired.
@@ -183,15 +183,15 @@ Transactions bind accepted metadata over the live sync path only in a private, n
 mount namespace; the real local database and native lock remain in use. A native pre-transaction
 hook revalidates exact inputs. No checkout code or owner-writable Pod module is imported as root.
 
-**Its own account.** `ce-hermes.service` runs as the system user `ce-hermes`, never in `wheel`,
+**Its own account.** `om-hermes.service` runs as the system user `om-hermes`, never in `wheel`,
 with "no new privileges"; the owner is never in its group. `/home` is an empty mount except for
-`/home/ce-hermes`, so none of `j3w1`'s files, SSH keys or cloud logins exist for it. Its program is
-root-owned under `/opt/ce-hermes`. Its own Codex login lives in its home and is never copied from
+`/home/om-hermes`, so none of `j3w1`'s files, SSH keys or cloud logins exist for it. Its program is
+root-owned under `/opt/om-hermes`. Its own Codex login lives in its home and is never copied from
 `j3w1`'s.
 
-**One root helper, the new privileged surface.** `ce-hermes-broker@.service` answers one JSON
+**One root helper, the new privileged surface.** `om-hermes-broker@.service` answers one JSON
 request from a fixed action table.
-- It keeps only `CAP_DAC_READ_SEARCH` and writes only `/var/lib/ce-dev/hermes`. It can reach the
+- It keeps only `CAP_DAC_READ_SEARCH` and writes only `/var/lib/om/hermes`. It can reach the
   system bus, which `systemd-run --wait` needs; as root it already reaches PID1 through
   `/run/systemd/private`, so the bus gives it nothing new.
 - Observations run one fixed command each as `j3w1` under the worker invariants, with the PATH cut
@@ -227,15 +227,15 @@ request from a fixed action table.
   unit still share its view; installed boundary acceptance is required.
 - A unit's stdin is always a pipe from the broker, never the broker's own connection to Hermes. An
   observation's status travels as its exit code through PID1, not through a pipe.
-- Authority comes from the peer: `SO_PEERCRED` must be `ce-hermes`, and the peer's cgroup must be
-  the gateway, an owner-launched `ce-hermes-chat-HEX` unit or a recognized historical investigation unit. The
+- Authority comes from the peer: `SO_PEERCRED` must be `om-hermes`, and the peer's cgroup must be
+  the gateway, an owner-launched `om-hermes-chat-HEX` unit or a recognized historical investigation unit. The
   connector is pinned by its pidfd and every message carries its own credentials
   ([below](#the-governed-administrator)), so a recycled pid or a passed descriptor borrows nothing.
 - A chat's task scope is read from PID1, where only the owner's `sudo systemd-run` could have set
   it: a chat the owner opened for one task works only in that task.
-- Gateway/chat broker requests are narrowed to the Concierge record/handover allowlist before
+- Gateway/chat broker requests are narrowed to the OM Hermes record/handover allowlist before
   any legacy action dispatch. Retained observation and task runners serve admitted native callers;
-  their presence grants no Concierge operation authority.
+  their presence grants no OM Hermes operation authority.
 - No broker action itself publishes, pushes, merges, deploys or deletes; that work runs through
   [the administrator](#the-governed-administrator). Once the administrator is set up, every broker
   tool is an administrator request too: recorded, held by a stop, and a change names the owner
@@ -273,14 +273,14 @@ access and the owner's configured logins. The administrator no longer starts or 
   message, kept in memory.
 - Hermes long-polls the Bot API. On dev, `host check` permits one TCP listener at exactly
   `127.0.0.1` when the `ss` kernel cgroup filter confirms the same socket in the exact
-  `ce-hermes.service` cgroup.
+  `om-hermes.service` cgroup.
   The check fails on another Hermes listener, a Hermes UDP socket, a different listen address
   or a different socket cgroup. Scans outside the host namespaces report NOT_TESTED.
-- The bot token is written from a hidden prompt to `/etc/ce-dev/hermes/telegram.env`, root-only,
-  and systemd hands it to `ce-hermes.service` alone. Chat, task, probe and observation units never
+- The bot token is written from a hidden prompt to `/etc/om/hermes/telegram.env`, root-only,
+  and systemd hands it to `om-hermes.service` alone. Chat, task, probe and observation units never
   receive it, Hermes strips it from the commands its agent runs, and it is never preserved.
   Hermes's own helpers, such as a shell hook, run with the gateway's environment.
-  - Residual: the token is in the gateway process's environment, so another `ce-hermes` process
+  - Residual: the token is in the gateway process's environment, so another `om-hermes` process
     could read it through `/proc` (the same-account limit above). Anyone holding it can impersonate
     the bot to you, read what you send it and take delivery away from Hermes (a webhook, or polling
     first), but cannot send as you, so cannot impersonate you. Revoke it with @BotFather
@@ -318,7 +318,7 @@ access and the owner's configured logins. The administrator no longer starts or 
   preservation excludes any WhatsApp pairing left on disk.
 
 **Managed configuration is a control.**
-`/etc/hermes/config.yaml` is root-owned and read-only to `ce-hermes`. Hermes enforces it: no other
+`/etc/hermes/config.yaml` is root-owned and read-only to `om-hermes`. Hermes enforces it: no other
 providers or fallbacks, history pruning off, no borrowed Codex login, no lazy installs, and the
 owner's preferences (busy messages, memory notices, scheduling and its bounds) exactly as
 `hermes.json` sets them. The start guard refuses a start if it is missing, drifted or unparseable.
@@ -338,8 +338,8 @@ prompt-injected turn could:
 
 So:
 - The unit runs Hermes's Python with `-I`, so no working directory is ever on its import path.
-- Every start of the gateway and of every chat first runs `ce-assist-state effective`, as
-  `ce-hermes`, in the same unit and environment:
+- Every start of the gateway and of every chat first runs `om-assist-state effective`, as
+  `om-hermes`, in the same unit and environment:
   1. Before importing any Hermes code, it refuses any plugin, gateway hook handler or enabled
      `secrets:` helper; a `config.yaml` that does not parse as a mapping when read as Hermes reads
      it (UTF-8, libyaml) and identically by the pure-Python parser (otherwise Hermes silently falls
@@ -370,7 +370,7 @@ So:
   5. Only its explicit verdict passes. A check that cannot finish, or takes over 60 s, refuses with
      the same exit code. Its message names paths and variables, never a value, and `restart apply`
      prints it.
-- The guard and this check are `ExecCondition=`s of `ce-hermes.service`: a refusal (exit 3) skips
+- The guard and this check are `ExecCondition=`s of `om-hermes.service`: a refusal (exit 3) skips
   the start, and systemd does not retry it. (As an `ExecStartPre=` the guard would be retried every
   5 s, because `RestartPreventExitStatus=` covers only the main process.)
 - The units pin `HERMES_MANAGED_DIR=/etc/hermes`, which `.op.env` never overrides. `.env` can, and
@@ -381,7 +381,7 @@ So:
   start, which then refuses it. The protected environment closes this for `.env`.
 - Every Hermes command imports the home's model-provider plugins, so OS runs none unchecked. The
   planned-stop mark, the health check after a start and `hermes pause` after a restore run behind
-  `ce-assist-state guarded`, which applies the same home and `.env` checks first; a refusal skips
+  `om-assist-state guarded`, which applies the same home and `.env` checks first; a refusal skips
   the stop mark (the stop just goes unmarked) and fails the health check or the restore. The cgroup
   sweep after a stop runs as its own file, needing only the standard library. The compatibility run
   of a new release checks its copy of `config.yaml` first.
@@ -406,11 +406,11 @@ So:
   enforces for every change is the age of the cited instruction: the owner input OS last handed Hermes within
   the hour, a named Telegram message at most a day old, a GitHub issue or pull request created at
   most a day ago, or a comment or review last edited at most a day ago (`source_stale` otherwise);
-  scheduled turns have the same narrowed Concierge capabilities. The [control contract](../agents/ROLES.md#stop-pause-and-resume)
+  scheduled turns have the same narrowed OM Hermes capabilities. The [control contract](../agents/ROLES.md#stop-pause-and-resume)
   still holds. Jobs in `cron/jobs.json` from before 4.1.0, when OS kept an empty store over it, were
   moved to `cron/restored-inert/` once and never fire.
 - A learned skill never gains authority beyond the tool it calls.
-- **OS's Concierge guide is read-only.** Every Hermes unit binds the installed release's `ce-operator` folder
+- **OS's OM Hermes guide is read-only.** Every Hermes unit binds the installed release's `ce-operator` folder
   read-only over `~/.hermes/skills/ce-operator`, so the guide in force is the reviewed one and
   Hermes cannot rewrite it; what it learns goes to its own `ce-operator-notes`, which grants
   nothing. An activation that changes the guide clears the stored prompt and tool list of
@@ -418,7 +418,7 @@ So:
   Preservation leaves `skills/ce-operator/` out, and OS's helper units (inventory, capture,
   restore, probes) run without the mount.
 - The linked role, operation and runtime homes are release-bound installed copies
-  under `/usr/local/lib/ce-dev/docs/`, readable outside the hidden owner home.
+  under `/usr/local/lib/om/docs/`, readable outside the hidden owner home.
   Their only authored sources remain in repository `docs/`, included as installer
   inputs. The existing atomic source install, change detection and integrity
   manifest cover them. Missing or linked policy input refuses promotion before
@@ -426,7 +426,7 @@ So:
 - **One process on the Hermes home.** A chat the owner opens, or a historical investigation still settling, pauses the
   gateway (`Conflicts=`, `After=`, and a hand-back that starts it again). They run as the same
   account: side by side, the Telegram-facing gateway could open the owner's chat terminal (a
-  `ce-hermes`-owned pty) to read what the owner types or write escape sequences into the SSH
+  `om-hermes`-owned pty) to read what the owner types or write escape sequences into the SSH
   session, and an investigation could read the relay client token from the gateway's environment.
   Taking turns keeps a model that Telegram or a log can reach away from both.
 - **A declared MCP server is the owner's own trusted code.** It runs inside Hermes's gateway, with
@@ -443,7 +443,7 @@ environment at every call (`hermes_cli/managed_scope.py`), so a value in its own
 move the overlay. Once `sudo omctl host admin setup apply` brings the administrator up, the
 `.env` Hermes reads is OS's:
 - Hermes edits `~/.hermes/user.env`. Root renders its ordinary keys into
-  `/var/lib/ce-dev/hermes/env/effective.env` in `ce-hermes-env.service`, which reads the file as
+  `/var/lib/om/hermes/env/effective.env` in `om-hermes-env.service`, which reads the file as
   data, without following links, and never imports Hermes. It refuses the protected subset
   ([HERMES.md](../agents/HERMES.md#administrator-mode-protected-environment-and-relay)) and any key the two
   parsers Hermes uses would read differently or interpolate. It writes in place, keeping the inode
@@ -460,11 +460,11 @@ move the overlay. Once `sudo omctl host admin setup apply` brings the administra
 - Residual: OS's preservation units, which run no Hermes code, see the real files, as they must to
   capture and restore them.
 
-**The state repository.** Backup and restore require an explicit `state_repo` in `/etc/ce-dev/hermes.json`.
+**The state repository.** Backup and restore require an explicit `state_repo` in `/etc/om/hermes.json`.
 Before reusing a checkout, preservation checks its fetch and push destinations. Pending uploads
 must match both the repository and branch. Preservation pushes as root with a repository-scoped deploy key in
-`/etc/ce-dev/hermes/deploy_key` (root-only, one repository, never printed). It pins GitHub's host
-key and fixes the LFS endpoint, with hooks off. The snapshot is built as `ce-hermes` with no network.
+`/etc/om/hermes/deploy_key` (root-only, one repository, never printed). It pins GitHub's host
+key and fixes the LFS endpoint, with hooks off. The snapshot is built as `om-hermes` with no network.
 History is encrypted to an `age` recipient whose identity never exists on this machine.
 - **Recovery.** That identity never comes to dev, not even by prompt. The owner decrypts on their workstation
   and re-encrypts each component, in memory, to a one-use transport key made on dev, root-only. The
@@ -475,7 +475,7 @@ History is encrypted to an `age` recipient whose identity never exists on this m
   made it: anyone can encrypt to the public recipient, but not to those digests.
 - A credential path inside an archive is refused, never written over the credentials a restore
   keeps.
-- The preview's decryption and a scratch import run as `ce-hermes`, in units that see only the
+- The preview's decryption and a scratch import run as `om-hermes`, in units that see only the
   clone and the scratch folder, with no network and no live home. A live import decrypts again in
   the restore unit, which sees the live home it replaces.
 - Residual: the transport key and the decrypted state exist in those units for the import's
@@ -485,7 +485,7 @@ History is encrypted to an `age` recipient whose identity never exists on this m
   anything, so no operation requested before the restore starts after it.
 - A backup puts nothing readable on GitHub: four age-encrypted parts with fixed names, and a manifest, a commit
   and messages that name no file, folder, database or link. Names of files that cannot be read go only into
-  `/var/lib/ce-dev/hermes/preserve-unreadable.txt`, readable by root alone.
+  `/var/lib/om/hermes/preserve-unreadable.txt`, readable by root alone.
 - Root takes the parts from the capture through one check (no links, one name, that account), refuses a file
   that does not start as age output, and compares size and digest. It cannot look inside a part, because the
   recovery key is not on the machine: the content is the capture's.
@@ -493,7 +493,7 @@ History is encrypted to an `age` recipient whose identity never exists on this m
   inside a capture or a restore.
 
 **The acceptance record.** `start apply` and `restart apply` write
-`/var/lib/ce-dev/hermes/boundary.json`, root-owned, tied to the boot and to a hash of the broker,
+`/var/lib/om/hermes/boundary.json`, root-owned, tied to the boot and to a hash of the broker,
 the Hermes policy and unit files, and `hermes.json`. Any change turns it back to `NOT_TESTED`.
 
 <a id="the-governed-administrator"></a>
@@ -502,11 +502,11 @@ the Hermes policy and unit files, and `hermes.json`. Any change turns it back to
 
 [ROLES.md](../agents/ROLES.md) is the role and decision contract;
 [ADMIN.md](../run/ADMIN.md) owns operation safety. This section documents the actual security boundaries.
-The Concierge holds no typed execution lane. Existing root/owner executors remain available only
+The OM Hermes holds no typed execution lane. Existing root/owner executors remain available only
 through OS's verified native caller/duty binding and the owner's own supported interfaces.
 
 **Owner-level authority, not a sandbox.** Admitted native callers may request `owner.exec`, which
-runs as `j3w1` in a `ce-admin-HEX` unit with passwordless sudo, native logins and the vault through
+runs as `j3w1` in a `om-admin-HEX` unit with passwordless sudo, native logins and the vault through
 `omctl secrets`. Trusted-owner Orca already holds this authority independently of OS.
 The capability table describes reliable operations; its caller allowlists and source/scope checks
 remain admission boundaries. A role label, a board display or copied sender dictionary grants nothing.
@@ -521,7 +521,7 @@ remain admission boundaries. A role label, a board display or copied sender dict
   `unknown` until it is read back natively.
 - **The protected install of exact commits.** Root installs only a verified copy of one commit
   ([below](#root-installs-only-a-protected-copy-of-one-commit)).
-- **Executor confinement** of the typed `ce-govx` steps ([below](#executors)).
+- **Executor confinement** of the typed `om-govx` steps ([below](#executors)).
 - **Credential custody.** Each executor step receives its credentials for that step alone; Hermes
   never holds one. Coding workers never get admin-audience vault values or the edge key. The relay
   alone holds the bot token. Hermes's `.env` is OS's protected environment
@@ -534,7 +534,7 @@ remain admission boundaries. A role label, a board display or copied sender dict
   misread instruction or a wrong step can do anything the owner can, root included, until someone
   stops it. With root, a command can also change any local control: the administrator's store,
   policy and records, the managed Hermes configuration and its protected environment. Everything
-  OS enforces against the `ce-hermes` account holds for Hermes's own tools, not for an owner-level
+  OS enforces against the `om-hermes` account holds for Hermes's own tools, not for an owner-level
   command. Records and notices make the work visible; they do not limit it.
 - **Provenance proves who wrote an instruction, not that it was interpreted correctly.** It proves
   the account, not the person: anything that holds the owner's GitHub login, Orca terminals and
@@ -581,7 +581,7 @@ remain admission boundaries. A role label, a board display or copied sender dict
 - **GitHub:** an issue, pull request, comment or review that GitHub's API attributes to the owner,
   by login and numeric account id. Setup binds both from the owner's own gh login. A
   `github.attribution` step reads the object again: another author is evidence
-  (`source_not_owner`), an OS receipt carrying a `ce-op` marker is output (`source_receipt`), an
+  (`source_not_owner`), an OS receipt carrying a `om-op` marker is output (`source_receipt`), an
   edit since Hermes read it is refused (`source_changed`), and for a change an issue or pull
   request must have been created within a day, a comment or review last edited within a day
   (`source_stale`). An issue's last activity moves with every comment, OS's own receipts included,
@@ -603,19 +603,19 @@ on j3w1's explicit route choice, admitted through the owner SSH terminal or j3w1
 (generic delivered WorkRecords handover requests were retired in R3). Stored quota operations are retired records:
 they load, show and settle, and nothing admits, plans or resumes one.
 
-**The Director's typed rows (OS OM).** The registered Director (role record `director`,
+**The Director's typed rows (OS status).** The registered Director (role record `director`,
 caller role `director`) is deny-by-default at the same native caller endpoint, with the same terminal,
 incarnation, Run, worktree and route checks at admission. It calls only its enumerated
-rows ([ce_admin_callers.py](../../kit/lib/ce_admin_callers.py), `CLAUDE_DIRECTOR_ROWS`): host and
+rows ([om_admin_callers.py](../../kit/lib/om_admin_callers.py), `CLAUDE_DIRECTOR_ROWS`): host and
 record reads. `owner.exec`, every `secrets.*` row and every repository row always refuse
 (`director_scope_refused`). Generic delivered WorkRecords handover requests currently refuse
-(`ce_admin_callers._request` retired WorkRecords request authority in R3), including for all listed host rows.
+(`om_admin_callers._request` retired WorkRecords request authority in R3), including for all listed host rows.
 The active authorities that admit a Director row are:
 
 - `director-record-read`: `admin.capabilities`, `work.overview`, and own-role `dev.roles.status`.
 - `director-status-sweep`: the eight observation rows, with no arguments.
 - `director-standing-delegation`: a host row that is not on the confirmation list
-  (`ce_decisions.confirm_row`, the one predicate). The list is `dev.reboot`, `dev.system.maintain`,
+  (`om_decisions.confirm_row`, the one predicate). The list is `dev.reboot`, `dev.system.maintain`,
   `dev.release.install`, `dev.config.replace`, `dev.orca.maintain` with action `restart` or `drain:true`
   (`restart`/`update`), `dev.roles.start`, `dev.roles.retire`, `dev.roles.switch`, and `dev.roles.resume` or
   `dev.roles.reestablish` that carries `model`, `effort` or `agent`.
@@ -637,7 +637,7 @@ The role claim excludes other OS mutations for that role. Orca slot and Run witn
 create and bind because Orca 1.4.261 cannot compare them atomically.
 
 For release installations, `dev.release.install` requires the
-sealed `oq-…` ship card, merged PR and exact merged SHA through `ce-govr`, and by operating rule agents must
+sealed `oq-…` ship card, merged PR and exact merged SHA through `om-govr`, and by operating rule agents must
 use that governed typed flow rather than direct CLI sudo (working sudo in a Director Orca tab grants no
 direct post-merge dev release install). Raw `sudo omctl host update apply` checks the verified archive on OS
 and the exact protected checkout copy on legacy hosts. The `host admin` SSH principal guard applies separately.
@@ -659,18 +659,18 @@ application error or claiming no change.
   pidfd (`SO_PEERPIDFD`), every message must carry that connector's credentials (`SCM_CREDENTIALS`,
   `PassCredentials=yes`), and the caller's uids, NoNewPrivileges and cgroup are read again before
   each effect. A recycled pid or a passed descriptor borrows nothing.
-- **The Telegram relay** uses a second socket, `/run/ce-admin/admission.sock` (root:ce-admin 0660),
-  with the same pinning. Its requests include `/ce_*` commands, Hermes's turn state
+- **The Telegram relay** uses a second socket, `/run/om-admin/admission.sock` (root:om-admin 0660),
+  with the same pinning. Its requests include `/om_*` commands, Hermes's turn state
   and fixed native message-count confirmation,
   the owner's protected input for a waiting operation (`pm.input.deliver`, one sealed memory file
   that admission never reads, only checks and hands on) and the classification of an OM Browser
   controller peer from its pidfd (`peer.classify`, below). A descriptor comes with a request only
   for those two, and every message still carries the connector's credentials.
-- **The monitor** runs as root in `ce-monitor.service` and calls admission in process. It is
+- **The monitor** runs as root in `om-monitor.service` and calls admission in process. It is
   identified from its own process, and the table lets it observe, run routine repair and stop
   administration, nothing else.
-- **Ordinary owner requests** use `/run/ce-admin/owner-requests.sock` (0660 root:j3w1), served by
-  `ce-owner-requests@.service`: the root admission program in the admission unit's sandbox.
+- **Ordinary owner requests** use `/run/om-admin/owner-requests.sock` (0660 root:j3w1), served by
+  `om-owner-requests@.service`: the root admission program in the admission unit's sandbox.
   Orca agents may ask questions and acknowledge or close their own requests;
   a non-Orca owner process may read Needs you for ordinary questions and the generated `work.status`
   projection. The private browser controller uses fixed reads for status, the Workboard and read-only yolo
@@ -710,7 +710,7 @@ application error or claiming no change.
   card (`kind=question`, `Ship it` / `Decline`) only after merge when the verified Director requests
   `dev.release.install` with the exact merged SHA and `"authority":{"request":"oq-…"}` (tapping `Ship it`
   admits nothing by itself). No other socket, request field or typed caller reaches `Admin.admit_card`.
-  - **What it can admit:** exactly the confirmation list (`ce_decisions.CONFIRM`): `dev.reboot`,
+  - **What it can admit:** exactly the confirmation list (`om_decisions.CONFIRM`): `dev.reboot`,
     `dev.system.maintain`, `dev.release.install` (sealed ship card with exact 40-hex candidate SHA, admitted
     once post-merge for the exact verified merged SHA), `dev.config.replace` (REPLACE card bound to the exact
     diff SHA-256 delivered via `owner.file.send`), `dev.orca.maintain` (`restart`, or `restart`/`update` with
@@ -736,10 +736,10 @@ application error or claiming no change.
     An install-only card issued after merge seals the exact merged SHA, with the named candidate as second
     parent, and its tap must be at or after `merged_at`. Root establishes `watch=True` atomically in the
     locked creation/spend transaction, enforces 24-hour tap
-    freshness (`ce_decisions.ship_tap_fresh`) at every unclaimed effect boundary, and carries the authenticated
-    card binding/spend, operation and epoch as a root launch proof through `ce-govr` (recording a locked
+    freshness (`om_decisions.ship_tap_fresh`) at every unclaimed effect boundary, and carries the authenticated
+    card binding/spend, operation and epoch as a root launch proof through `om-govr` (recording a locked
     verification-start claim `verifying` checked atomically with Stop/epoch and tap freshness before
-    `ce_kit.verify_tree` without holding the lock during verification or conveying finish policy, and
+    `om_kit.verify_tree` without holding the lock during verification or conveying finish policy, and
     separately recording the updater-dispatch claim `dispatching` after rechecking all conditions under the
     store lock right before the updater runs). Exact spent-card readback is strictly read-only (never mutating
     the card or operation or rearming Watch) and returns the original operation to the authorized Director for
@@ -829,16 +829,16 @@ permission:
 - `owner.file.send` is a root step too. Root never opens a path in the owner's home: the file is
   read as the owner, in the same confinement as the owner probes (no sudo, `~/.ssh` and `/run/user`
   hidden), component by component without following links, and only under `~/archive`, `~/evidence`,
-  `~/dev`, `~/worktrees` and `~/.cache/ce-dev/tasks`. Root scans the file for credentials (what
+  `~/dev`, `~/worktrees` and `~/.cache/om/tasks`. Root scans the file for credentials (what
   reads as text, UTF-16 with a byte-order mark and Latin-1 included; a refusal names the first
   line), writes the bytes into a sealed memory file and passes its descriptor to the relay, which
   checks size and digest and uploads it to the owner's DM alone. Nothing is staged on disk. Hermes's
   own `ProtectHome=tmpfs` is unchanged: it never sees the owner's home directly. Through OM Browser's DevTools,
-  desktop input can show the files the browser unit reads ([OM Browser limits](../site/BROWSER.md#limits)).
+  desktop input can show the files the browser unit reads ([OM Browser limits](../browser/BROWSER.md#limits)).
 
 <a id="the-telegram-chain"></a>
 
-**The Telegram chain.** The OS relay (`ce-telegram-relay.service`) is the only holder of the bot
+**The Telegram chain.** The OS relay (`om-telegram-relay.service`) is the only holder of the bot
 token and the only poller of the bot.
 - **What Hermes gets.** The gateway talks to the relay on loopback with a client token, so it does
   not hold the bot token. The relay answers Hermes only for the owner's private chat, and blocks
@@ -894,14 +894,14 @@ token and the only poller of the bot.
   if its request is still open then. If `sensitive.json` cannot be read,
   the relay fails closed: every copy of an owner message reaches Hermes as the placeholder, every
   external quote is dropped and Hermes may quote nothing (`redaction: fail_closed`), across restarts. To
-  accept that the lost marks are gone, the owner stops `ce-telegram-relay`, removes
-  `/var/lib/ce-telegram/sensitive.json` and starts it again. Before any update or Bot API
+  accept that the lost marks are gone, the owner stops `om-telegram-relay`, removes
+  `/var/lib/om-telegram/sensitive.json` and starts it again. Before any update or Bot API
   answer reaches Hermes, a copy of such a message in `reply_to_message` or `pinned_message` keeps
   only its ids and a fixed placeholder text, and a `quote` of it is dropped. This covers replies,
   quotes, edits of replies and pins, and it happens before a message is held while Hermes works.
   Text the owner copies out of a reveal and sends again is an ordinary message.
 - **OM Browser requests and protected input (#137).** The OM Browser controller asks the owner through
-  the relay's `browser.sock` (`/run/ce-telegram/browser.sock`, 0660, group `ce-browser-auth`, whose
+  the relay's `browser.sock` (`/run/om-telegram/browser.sock`, 0660, group `om-browser-auth`, whose
   only members are the relay and the controller unit). A peer is served only when its
   `SO_PEERCRED` uid is the owner's and admission, reading the process its pidfd pins, classifies it
   as `CE BROWSER CONTROLLER` (the relay itself cannot read another user's `/proc`). The relay sends
@@ -935,7 +935,7 @@ token and the only poller of the bot.
     asking when Telegram dated it (never one whose prompt Telegram dated later), so it is decided the same
     way if Telegram offers it again after a restart. An answer offered again after a restart whose id OS
     already marked is never used; if its request is still open, the owner is asked to reply again.
-  - Codes and human-step answers go to the controller's socket, `/run/ce-browser-api/control.sock`, after the
+  - Codes and human-step answers go to the controller's socket, `/run/om-browser-api/control.sock`, after the
     relay checks that it is served by the owner's uid; a password goes to admission as above. When
     the consumer is unreachable or refuses, the value is dropped and the owner is told OS did not use
     it. An edited reply, a forwarded or wrong-thread reply, one to an expired, cancelled or answered
@@ -960,7 +960,7 @@ token and the only poller of the bot.
   own changes need no confirmation ([SECRETS.md](SECRETS.md#default-changes)).
   - **The request.** Only the secrets broker asks: `confirm.request` on the relay's `control.sock`, which admits
     uid 0 alone, with the old and new values in one sealed memory file and never in JSON text. The broker's
-    unit reaches that socket through the groups `ce-admin` and `ce-browser-auth`, not a capability:
+    unit reaches that socket through the groups `om-admin` and `om-browser-auth`, not a capability:
     `CAP_DAC_READ_SEARCH` would let it read every file, and every other socket open to those groups classifies
     its peer and serves the broker nothing. The relay checks the request's exact shape: the proposal id, the
     account and entry ids, a 32-hex nonce, an expiry of at most 15 minutes, the proposer as one of OS's own
@@ -993,10 +993,10 @@ token and the only poller of the bot.
     short notice and the proposal stays open. A plain "yes" that is not a reply goes to Hermes and confirms
     nothing.
   - **Recording it.** The relay consumes the request first (single use, persisted like a code request across
-    restarts), then connects to the broker's relay socket, `/run/ce-secrets/relay.sock` (root:ce-telegram
+    restarts), then connects to the broker's relay socket, `/run/om-secrets/relay.sock` (root:om-telegram
     0660), checks that root serves it, and sends `pm.confirm` with the binding (account, old entry, new entry
     and the proposal's nonce) and the Telegram ids as evidence, its credentials on every message. That socket
-    serves the relay's own unit alone (uid `ce-telegram`, NoNewPrivileges, its cgroup) and only `pm.confirm`
+    serves the relay's own unit alone (uid `om-telegram`, NoNewPrivileges, its cgroup) and only `pm.confirm`
     on channel `telegram`; the broker's main socket never serves the relay, and no other caller may confirm through
     the relay socket (`refused`). The authenticated `owner_ui` caller confirms on channel `ui`, under the private
     UI's existing session and request checks. The relay never sends an answer twice: a lost answer or a restart while recording leaves the
@@ -1057,7 +1057,7 @@ token and the only poller of the bot.
 <a id="executors"></a>
 
 **Executors.** A typed step runs in a transient unit outside the requester's cgroup and lifetime.
-Unless it must be root (root steps, below) or runs as the owner (above), that is a `ce-govx-…`
+Unless it must be root (root steps, below) or runs as the owner (above), that is a `om-govx-…`
 unit:
 - **Identity:** a dynamic uid of its own per step.
 - **Confinement:** no capabilities, NoNewPrivileges, no home; only its own processes visible; no
@@ -1077,19 +1077,19 @@ unit:
 - **Residual.** An executor that runs git, ssh or an HTTP client holds that operation's credential
   while it runs, so a defect in those programs exposes that one credential. The dynamic uid stops it
   spreading to later operations or persisting.
-- **Egress.** A `ce-govx` unit may reach the internet (GitHub's API), never the LAN, the tailnet or
+- **Egress.** A `om-govx` unit may reach the internet (GitHub's API), never the LAN, the tailnet or
   local services; DNS goes through the local resolver stub. An edge step may also reach the accepted
   policy's edge address, and nothing else.
 - **Root steps.** OS's own root operations (release installs, maintenance, unit starts, a Hermes
   restart or setting, Orca maintenance, the full host check, a reboot, `secrets.reveal`,
-  `owner.file.send`) run in `ce-govr-…` units, as root. The Orca updater's
-  governed path accepts only such a unit (root, in a `ce-govr-…` cgroup) and a drain gate passed
+  `owner.file.send`) run in `om-govr-…` units, as root. The Orca updater's
+  governed path accepts only such a unit (root, in a `om-govr-…` cgroup) and a drain gate passed
   as a function; its interactive path still asks DRAINED and still refuses Orca and workers.
   That is no sandbox. They are bounded by running only root-owned installed code with `python3 -I`,
   only the step the plan bound, with a clean environment, NoNewPrivileges, and credentials only
   through `LoadCredential=`. A family front started after its blocker settled, such as a Pod start,
-  runs in a `ce-govf-…` unit, which starts the owner-confined units itself. The boundary probe
-  covers `ce-govx` units only.
+  runs in a `om-govf-…` unit, which starts the owner-confined units itself. The boundary probe
+  covers `om-govx` units only.
 
 **Orca session recovery.** A private root-owned manifest records only native role/terminal,
 session/process, route and fixed launch metadata, never prompt text, transcripts, environment
@@ -1112,7 +1112,7 @@ nonblocking records-only source fence and fixed input. These sequential native o
 atomic. Claude per-invocation false settings/statusLine and override removal do not permit clearing
 or ignoring real draft text. Exact HOLD codes and manual commands remain in the independent report.
 
-The existing `ce_orca_window` module owns the sole fixed-unit stop/start/restart port. A live
+The existing `om_orca_window` module owns the sole fixed-unit stop/start/restart port. A live
 session-ending effect requires the current caller's existing admission, its window and the sealed
 resume manifest before the unit command. Only positive native down/PID-zero/empty-cgroup facts permit
 a recorded no-live skip. Interrupted recovery retains the current maintenance admission; every
@@ -1202,7 +1202,7 @@ The dedicated root-entry case is:
   at its final gate.
 
 For other already-admitted typed callers on governed executor steps, the launcher records a digest
-after its native check. For `ce-govx` steps, the launcher makes the final native caller observation.
+after its native check. For `om-govx` steps, the launcher makes the final native caller observation.
 The digest binds the protected operation, exact unit, step and credential set. Delivery rechecks the
 saved proof and the protected role, caller, source and cancellation records under the store lock before
 reading any credential. Only registered executor steps, the known intermediate probes, the
@@ -1262,7 +1262,7 @@ commands and OS operations. Someone deliberately running the underlying binary,
 changing PATH or using the website can bypass it. It cannot read words drawn into
 pixels. An SVG that embeds a picture needs visual review too.
 
-The lead maintains two root-owned files under `/etc/ce-dev`, mode 0640 with the
+The lead maintains two root-owned files under `/etc/om`, mode 0640 with the
 owner's group. Never copy them into a repository, report or message.
 
 - `private-words` is UTF-8, one `literal:TEXT` substring or `regex:PATTERN` Python
@@ -1338,7 +1338,7 @@ a native readback or a resolution after checking the native state releases that 
   new reference. Receipts keep this protection for their 30-day retention.
 
 **Tools-only host maintenance.** A tools-only update (`--only`) updates developer tools in the owner's home
-or builds OM Hermes (`--only hermes`) from `/opt/ce-hermes`. It runs only the installed release's own
+or builds OM Hermes (`--only hermes`) from `/opt/om-hermes`. It runs only the installed release's own
 installers, or Hermes's protected copy of that commit, and refuses from anywhere else.
 
 <a id="stop"></a>
@@ -1359,14 +1359,14 @@ trusted-owner authority, the owner's gh and cloud logins, and the assigned works
 
 **Messages to a Pod objective (4.3.29).** OS's source-bound messages and returned results reach a
 coordinator through its Orca Run mailbox. A short-lived OS relay terminal posts each one under that
-terminal's own handle, never `--from`. Its request waits in `/var/lib/ce-dev/admin/relay`, the one
+terminal's own handle, never `--from`. Its request waits in `/var/lib/om/admin/relay`, the one
 part of the admin store that is not root's alone:
 - The folder is 2750 root:j3w1 and each file 0640, bound to the boot. The setgid bit gives each request the
   owner's group, so the broker that writes it needs no CAP_CHOWN (it has none). A request expires two minutes after
   it is written, and OS removes it once its relay is done; tmpfiles empties anything older than a day.
 - Any process running as j3w1 (Orca terminals and their agents) can read a pending request: the same
   text Orca's mailbox then holds for every Orca process. None of them can write one.
-- In that window such a process could run `ce-hermes-relay send <operation>` itself. Orca would then
+- In that window such a process could run `om-hermes-relay send <operation>` itself. Orca would then
   record exactly OS's text from that process's terminal. OS settles the operation `unknown` (or delivered,
   when its own create reply was lost and that process ran in a new terminal in OS's canonical checkout)
   and never sends it again.
@@ -1379,7 +1379,7 @@ coordinator treats a mailbox message as data, never as the owner's authority.
 [Consent and yolo](../agents/ROLES.md#consent-and-yolo) owns the user and role contract;
 [ADMIN.md](../run/ADMIN.md#consent-cards-and-yolo-operations) owns the commands. OS stores
 confirmation and yolo-default decisions (and the lead-answer decisions an earlier release recorded) in the existing root-owned
-`/var/lib/ce-dev/admin/owner-requests/oq-*.json` store (directory `0700`, files `0600`).
+`/var/lib/om/admin/owner-requests/oq-*.json` store (directory `0700`, files `0600`).
 The service validates the exact decision shape and renders card text from its saved binding.
 Only a nonce-bound option tap from the configured owner in the exact private chat/message
 answers a decision card. Text, Other answer, Explain, `answer_in_tab`, an ordinary question
@@ -1494,12 +1494,12 @@ The viewer checks identity at the tailnet boundary, then checks the exact origin
 For a named viewer, the TLS listener accepts only the configured SNI and the trusted proxy connection.
 The gateway signs a request for that name. Its restricted account cannot use this grant to sign a wildcard.
 The private key stays on the development host. Verify the name, key and trust chain before installation.
-The owner's browser workstation ([BROWSER.md](../site/BROWSER.md)) is shared by the owner, OM Hermes and the
+The owner's browser workstation ([BROWSER.md](../browser/BROWSER.md)) is shared by the owner, OM Hermes and the
 coding agents. Its controller coordinates them; it does not isolate them from code that runs as the owner.
 
-- Only the OM Browser units' group opens the browser's CDP and display sockets in `/run/ce-browser`; every
+- Only the OM Browser units' group opens the browser's CDP and display sockets in `/run/om-browser`; every
   other process reaches the browser through the controller, its only CDP client.
-- Root creates the controller's socket, `/run/ce-browser-api/control.sock`, in root's folder, so no owner
+- Root creates the controller's socket, `/run/om-browser-api/control.sock`, in root's folder, so no owner
   process can replace it and pose as the controller (to receive 2FA codes, for example). The controller
   classifies every connection from the kernel's view of the peer (`SO_PEERCRED`, a pinned pidfd, the
   cgroup), checks it again before every effect and refuses unknown contexts; what a client says about
@@ -1569,11 +1569,11 @@ coding agents. Its controller coordinates them; it does not isolate them from co
   browser policy). A load that took the id is undone, and the native
   host waits meanwhile. Network lists, request bodies, request headers and URLs are returned to agents, with the
   engine's text masking described below. OM Browser's managed Chromium policy blocks original file pages,
-  permits only checked staging copies through its exact browser allowlist, and blocks `chrome://inspect`, the extensions page, the OS Password Manager extension's own pages and the worker list for every
+  permits only checked staging copies through its exact browser allowlist, and blocks `chrome://inspect`, the extensions page, the Password Manager extension's own pages and the worker list for every
   principal. DevTools stays available (the owner's decision), so desktop input can run code in a page (the OS Password
   Manager's content script world in it included) and open the folders the browser unit reads, but not beside the OS
   Password Manager extension's worker
-  ([OM Browser limits](../site/BROWSER.md#limits)).
+  ([OM Browser limits](../browser/BROWSER.md#limits)).
 - The viewer writes the desktop's clipboard to the owner's device while the owner holds control, and puts the
   device's on the desktop for a paste. The RFB filter forwards every clipboard request, peek, notify and provide only
   then: only the capabilities pass without control.
@@ -1678,11 +1678,11 @@ coding agents. Its controller coordinates them; it does not isolate them from co
     controller (for the agent whose tab shows it) accept and revoke them; it is no Default change, so nobody is
     asked, and the audit names who did it.
   - **The window.** Chromium's only per-host switch is the policy `SSLErrorOverrideAllowedForOrigins`. While the
-    controller applies an exception, the secrets broker writes `/etc/ce-dev/browser-policies/ce-cert-window.json`,
-    beside OM Browser's policy in the folder `ce-browser.service` binds read-only onto Chromium's managed-policy
+    controller applies an exception, the secrets broker writes `/etc/om/browser-policies/ce-cert-window.json`,
+    beside OM Browser's policy in the folder `om-browser.service` binds read-only onto Chromium's managed-policy
     folder, as exactly that one key for that one host, only when the ledger holds that host and leaf, and closes it
     again (`[]`) right after; a window older than 60 s is closed by the next broker request, or, with none, by
-    `ce-browser-cert-window.service` (root, no network, writing only that folder and the broker's state) within a
+    `om-browser-cert-window.service` (root, no network, writing only that folder and the broker's state) within a
     second of its deadline, under the window's own lock, which the broker holds only around a look and a write, never
     behind a long store write, and every release writes it closed; OM Browser refuses to start while a window has held a
     host for more than 75 s. Both treat an open file timestamp more than 5 s ahead of the wall clock as expired,
@@ -1691,7 +1691,7 @@ coding agents. Its controller coordinates them; it does not isolate them from co
     delay; it is not a Chromium acknowledgement of policy reload. A named host gets an exception or a window
     only while the broker resolves it to private
     addresses alone. The broker writes there because that folder is root's and the browser unit only reads it;
-    `ce-secrets-broker@.service` gets `ReadWritePaths=-/etc/ce-dev/browser-policies` for it (the rest of `/etc`
+    `om-secrets-broker@.service` gets `ReadWritePaths=-/etc/om/browser-policies` for it (the rest of `/etc`
     stays read-only under `ProtectSystem=strict`), and the code writes that one file, atomically, root 0644, with no
     other key. The relay and adoption units get no such access.
   - **The flow and the guard.** The controller reloads the tab until Chromium lets its warning proceed, reads the
@@ -1707,7 +1707,7 @@ coding agents. Its controller coordinates them; it does not isolate them from co
     Proceed: check the device address and DNS before retrying, and tell the owner about a public resolution. The
     agents' backstop holds while a warning shows, during a reconnect's certificate scan, and from before the controller
     asks to open a policy window until at least 20 s after its successful close. The broker orders policy writes
-    with a bounded singleton in `/var/lib/ce-secrets-broker/window-fence.json` (root 0600, no-follow bounded reads,
+    with a bounded singleton in `/var/lib/om-secrets-broker/window-fence.json` (root 0600, no-follow bounded reads,
     atomic replace and file/folder fsync under the window lock). Prepare replaces the prior permit and binds a new
     one to host/leaf. Open consumes it durably before writing policy; close retires it before writing CLOSED, even
     when open is still in the socket queue. Duplicate, consumed or replaced permits are refused. A queued service's
@@ -1771,7 +1771,7 @@ coding agents. Its controller coordinates them; it does not isolate them from co
 - A backup carries the key store's unlock secret (the host-key credential cannot be opened on a rebuilt
   machine), so root streams it through `age` to the owner's recovery recipient and nothing unencrypted
   reaches the disk. The recovery identity never comes to this machine: a restore decrypts only with a
-  one-use transport key the owner uses for re-encryption on their workstation. Backups publish to their own `ce-browser` branch
+  one-use transport key the owner uses for re-encryption on their workstation. Backups publish to their own `om-browser` branch
   of the state repository, never force-pushed, and leave room for OM Hermes in the LFS cap.
 
 ## Cloud credentials
@@ -1791,7 +1791,7 @@ authentication answers; credential presence alone never proves ready. It records
 sanitized facts, never raw native output. Neon keys enter only the child's environment, and checks
 never start a browser login, Hermes, a model session or a credential repair. When root runs these
 checks, `host check --auth` included, every provider command and GitHub credential-helper
-inspection uses the protected `ce_core.as_owner` drop (see
+inspection uses the protected `om_core.as_owner` drop (see
 [below](#root-installs-only-a-protected-copy-of-one-commit)); the child's PATH stays
 `/usr/local/bin:/usr/bin`, and credential values stay in its environment. The provider registry and
 the credential setup and repair guards are authority paths.
@@ -1817,13 +1817,13 @@ result or a log does not stop work, raise an incident, ask anyone when to rotate
 Orca restart for it: Orca replaces these tokens on its normal restarts.
 
 Printing or copying a token value on purpose stays avoided, as the never-print rule in
-`/etc/ce-dev/AGENTS.md` says. Every other secret keeps its current handling: provider keys, bot
+`/etc/om/AGENTS.md` says. Every other secret keeps its current handling: provider keys, bot
 tokens, SSH keys, Password Manager entries, `.env` contents, pairing invites and license keys.
 
 ## Fleet status output
 
 `omctl net status` removes secrets from everything it prints or returns as JSON
-(`kit/lib/ce_redact.py` runs before rendering text or serialising JSON).
+(`kit/lib/om_redact.py` runs before rendering text or serialising JSON).
 
 This is a safety net, not the main control. The main control is that commands which handle
 credentials do not print them: `omctl auth status` reports only placement and permissions,
@@ -1870,10 +1870,11 @@ release identity. It removes the temporary files and grants no installation auth
 
 The verified OS updater requires those same checks for each automatic install.
 Before running target code, it reads two declarations as data from the verified
-target’s `kit/lib/ce_release.py`. The single line `INSTALL_LAYOUT = 'ce-dev'`
-identifies the expected OS folders, accounts and services. An absent declaration
-means the original `ce-dev` layout. A different, malformed or repeated declaration
-stops automatic handover. Use the target release’s manual migration steps.
+target’s `kit/lib/om_release.py`. The single line `INSTALL_LAYOUT = 'om'`
+identifies the expected OS folders, accounts and services. An absent, different,
+malformed or repeated declaration stops automatic handover. The previous updater
+reads a separate data declaration in the old location and refuses this layout.
+Use the [manual layout move](../run/MAINTAIN.md#move-the-installed-layout).
 
 The second declaration is `LOCKED_RELEASE_BASE = True`. A missing marker
 requires the [manual procedure](../run/MAINTAIN.md#first-switch-and-manual-upgrades)
@@ -1922,18 +1923,18 @@ the same writable tree, so it proves nothing about that tree. So on dev,
    worker can write) and the version over the installed release. A 12-digit prefix is not enough,
    because two commits can be ground to share it. Nothing else pre-answers the question.
 4. **Root installs only the copy.** Root writes that commit's files into a fresh root-owned folder
-   under `/var/lib/ce-dev/release-src`, verifies them against the commit's own manifest without
+   under `/var/lib/om/release-src`, verifies them against the commit's own manifest without
    git, and hands over to the copy's updater. `release.json` records the commit and the tree id root
    verified.
 
 The administrator's release and maintenance steps install from the same protected copies.
 Distinguish governed typed enforcement from the operating rule: `dev.release.install` enforces the sealed
-`oq-…` ship card, merged PR and exact merged SHA through `ce-govr-…`, and by operating rule agents must use
+`oq-…` ship card, merged PR and exact merged SHA through `om-govr-…`, and by operating rule agents must use
 it for post-merge `main` dev installs (working sudo in a Director Orca tab grants no direct post-merge dev
 release install under the Standing Orders). Raw `sudo omctl host update apply` checks the verified archive on
 OS and the exact protected checkout copy on legacy hosts. The `host admin` SSH principal guard applies separately.
 `sudo omctl host admin` has no `dev.release.install` subcommand (a typed planner contract in
-`ce_admin_fam_dev.py` does not create an owner CLI subcommand). Separate from the Director's post-merge
+`om_admin_fam_dev.py` does not create an owner CLI subcommand). Separate from the Director's post-merge
 `main` flow, j3w1's own owner SSH apply is `omctl host update plan` and
 `sudo omctl host update apply --commit FULL_COMMIT`. Hermes cannot start `dev.release.install`.
 
@@ -1960,7 +1961,7 @@ prevents step booking while keeping the card durably spent (never releasing a bo
 operation), allows the asking Director to withdraw pre-dispatch ship authority via `resolve-request` even after
 tap delivery and `confirm_operation` (preserving the immutable receipt, operation ID and readback while blocking
 every unclaimed effect including during verification), carries the authenticated card binding/spend, operation
-and epoch as a root launch proof through `ce-govr-…`, records a locked verification-start claim (`verifying`)
+and epoch as a root launch proof through `om-govr-…`, records a locked verification-start claim (`verifying`)
 checked atomically with Stop/epoch and tap freshness before candidate verification runs (holding no lock during
 verification and conveying no finish policy), and separately rechecks all conditions under the store lock to
 record the updater-dispatch claim (`dispatching`) right before the updater runs (so Stop, withdrawal or expiry
@@ -2000,7 +2001,7 @@ identity has no owner-recovery membership. [SECRETS.md](SECRETS.md) gives the ex
 
 Ordinary domains now have the validated tree and create/set/delete interface described below.
 The Password Manager's vault write path remains its sync. The owner's accounts live in the root secrets
-broker's local store of record, root-only files under `/var/lib/ce-secrets-broker/pm` with the vault
+broker's local store of record, root-only files under `/var/lib/om-secrets-broker/pm` with the vault
 bootstrap's protection and no encryption at rest. The `password-manager` project, bound in catalog schema 4
 and addressed only through the reserved aliases `password-manager` and `password-manager-dev`, receives only
 what sync writes for marked accounts: the Default as `PASSWORD`, the note as `NOTE`, the nonsecret `ACCOUNT` record,
@@ -2021,7 +2022,7 @@ The catalog must contain exactly that name and the four fixed ordinary names, wi
 project IDs. The machine settings check compares names without printing the catalog.
 Unknown or ambiguous targets, reserved bootstrap keys and owner-recovery are
 refused before authentication, as is a missing writable grant. The controller/owner UI, bare
-ce-hermes account, browser/children, relay, typed executor steps and ambiguous contexts get nothing.
+om-hermes account, browser/children, relay, typed executor steps and ambiguous contexts get nothing.
 Explicit ordinary get serves eligible targets and aliases privately, including notes and tags. Hermes
 reveals straight to the owner. Write receipts never return the private readback value.
 
@@ -2054,8 +2055,8 @@ systemd starts that unit, the pinned peer), never from what a request says
 - The controller performing a login: `pm.fill`, `pm.totp` and `pm.login_result`. It hands a value onward only to
   a page it fills ([OM Browser](#om-browser)).
 - The Telegram relay, on its own socket: the owner's confirmation, nothing else.
-- Nothing for the `ce-hermes` account, the browser and its children (the native-messaging host included),
-  typed executor steps (`ce-govx`), any other root and ambiguous contexts. `run` never injects an account.
+- Nothing for the `om-hermes` account, the browser and its children (the native-messaging host included),
+  typed executor steps (`om-govx`), any other root and ambiguous contexts. `run` never injects an account.
 
 **Accepted risks and limits.** These follow from the owner's decisions and are facts, not defects:
 - Any process in an Orca terminal or a coding worker can read and change every Password Manager password,

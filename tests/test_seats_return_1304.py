@@ -20,13 +20,13 @@ from unittest.mock import Mock, patch
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'kit/lib'))
 
-import ce_admin_store as st  # noqa: E402
-import ce_core  # noqa: E402
-import ce_orca  # noqa: E402
-import ce_orca_restart as restart  # noqa: E402
-import ce_orca_resume  # noqa: E402
-import ce_orca_status_prune as saved  # noqa: E402
-import ce_roles_thin as roles  # noqa: E402
+import om_admin_store as st  # noqa: E402
+import om_core  # noqa: E402
+import om_orca  # noqa: E402
+import om_orca_restart as restart  # noqa: E402
+import om_orca_resume  # noqa: E402
+import om_orca_status_prune as saved  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
 from test_coordinator_recovery_1166 import _fake_proc  # noqa: E402
 from test_seat_report import OrcaRuns  # noqa: E402
 
@@ -51,8 +51,8 @@ class RestartSettingTests(unittest.TestCase):
             ''')
         # The JSON file Orca left behind says the opposite, so a reader of that file fails here.
         self.stale = self.profile.with_name('orca-data.json')
-        self.enterContext(patch.object(ce_orca, 'profile_path', return_value=self.stale))
-        self.enterContext(patch.object(ce_core, 'uidgid', return_value=(os.getuid(), os.getgid())))
+        self.enterContext(patch.object(om_orca, 'profile_path', return_value=self.stale))
+        self.enterContext(patch.object(om_core, 'uidgid', return_value=(os.getuid(), os.getgid())))
         self.enterContext(patch.object(saved, '_as_owner', support.SAVED_PROFILE_SEAM))
         self.enterContext(patch.object(saved.os, 'geteuid', return_value=0))
         run = saved.subprocess.run
@@ -166,7 +166,7 @@ class ServiceCase(unittest.TestCase):
 
 
 class ServiceTests(ServiceCase):
-    """R4: one automatic start per Orca start, inside ce-orca-restart-report.service."""
+    """R4: one automatic start per Orca start, inside om-orca-restart-report.service."""
 
     def test_a_finished_pass_is_one_try_one_message_and_one_saved_result(self):
         self.assertTrue(self.serve(outcome(seat())))
@@ -175,7 +175,7 @@ class ServiceTests(ServiceCase):
         self.assertIsNone(self.saved(LATER_START))
 
     def test_a_killed_try_leaves_the_outcome_of_every_seat_it_settled(self):
-        import ce_orca_resume as resume
+        import om_orca_resume as resume
 
         def killed(_store, *, on_item, **_options):
             on_item({'label': 'Director', 'status': 'back', 'code': 'already_live', 'seconds': 2.5, 'message': 'x'})
@@ -284,10 +284,10 @@ class ServiceTests(ServiceCase):
 
     def real_notice(self, *replies):
         """The real notice code over a relay that, like the real one, keeps one message per key."""
-        import ce_admin
-        from ce_owner_requests import Requests
+        import om_admin
+        from om_owner_requests import Requests
         base = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        store = ce_admin.st.Store(base / 'admin', base / 'anchor')
+        store = om_admin.st.Store(base / 'admin', base / 'anchor')
         store.init()
         replies, bubbles, keys = list(replies), {}, []
 
@@ -301,9 +301,9 @@ class ServiceTests(ServiceCase):
             bubbles.setdefault(request['dedupe_key'], request['text_html'])
             return None if reply == 'unclear' else {'ok': True, 'message_id': 42}
 
-        self.enterContext(patch.object(ce_admin.c, 'config', return_value={'repos': []}))
-        self.enterContext(patch.object(ce_admin, 'POLICY', base / 'policy.json'))
-        self.enterContext(patch.object(ce_admin, '_relay_control', side_effect=relay))
+        self.enterContext(patch.object(om_admin.c, 'config', return_value={'repos': []}))
+        self.enterContext(patch.object(om_admin, 'POLICY', base / 'policy.json'))
+        self.enterContext(patch.object(om_admin, '_relay_control', side_effect=relay))
 
         def say(*seats):
             return restart._notify(store, START[:12], dict(outcome(*seats), ok=all(
@@ -312,7 +312,7 @@ class ServiceTests(ServiceCase):
 
     def test_a_report_that_never_went_out_says_what_is_true_when_it_does(self):
         """Review a1.1: the stored text of the failed try was sent again, although the seats had come back since."""
-        import ce_telegram_relay as telegram
+        import om_telegram_relay as telegram
 
         say, bubbles, keys, rows = self.real_notice('refused', 'refused')
         held, back = seat('seat_mid_turn', waiting=True), seat()
@@ -373,7 +373,7 @@ class ServiceTests(ServiceCase):
 class SweepTests(ServiceCase):
     """R4.5: the sweep starts the service, at most once per sweep, and never recovers by itself."""
 
-    COMMAND = [['systemctl', 'start', '--no-block', 'ce-orca-restart-report.service']]
+    COMMAND = [['systemctl', 'start', '--no-block', 'om-orca-restart-report.service']]
 
     def wake(self, start=START, active='active', older=False):
         started = []
@@ -404,7 +404,7 @@ class SweepTests(ServiceCase):
         self.assertIn('sudo omctl host orca resume-owed apply', detail)
 
     def test_the_seat_report_says_when_the_service_did_not_run_and_what_to_do(self):
-        import ce_seat_report
+        import om_seat_report
 
         gap = lambda start=START, active='active', at=0: restart.service_gap(
             self.store, service=lambda: {'ActiveState': active, 'InvocationID': start}, clock=lambda: at)
@@ -418,8 +418,8 @@ class SweepTests(ServiceCase):
         self.assertIsNone(gap(at=10 ** 10))
         self.assertIn('has no result', gap(LATER_START))
         report = {'counts': {}, 'sources': {}, 'seats': [], 'seat_return': gap(LATER_START)}
-        text = ce_seat_report.format_report(report)
-        self.assertIn('Seats after the Orca start: ce-orca-restart-report.service has no result', text)
+        text = om_seat_report.format_report(report)
+        self.assertIn('Seats after the Orca start: om-orca-restart-report.service has no result', text)
         self.assertIn('sudo omctl host orca resume-owed apply', text)
 
     def test_seats_owed_after_an_orca_rollback_come_back(self):
@@ -469,7 +469,7 @@ def asleep(pane):
 
 
 ROUTE = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'}
-SESSION_CHECK = ce_orca_resume.check_no_restored_role_session  # The bench replaces it.
+SESSION_CHECK = om_orca_resume.check_no_restored_role_session  # The bench replaces it.
 
 
 class SleepingOrca(OrcaRuns):
@@ -550,7 +550,7 @@ class DeadTabTests(unittest.TestCase):
 
     def test_only_a_provider_holds_the_conversation_not_a_process_that_names_it(self):
         """Dec 24: 23 of 59 live conversations were named by the seat's own shells, and none by a second provider."""
-        import ce_coordinator_launch as coordinators
+        import om_coordinator_launch as coordinators
 
         output = f'/tmp/{SESSION}/tasks/a.output'
         cases = (('shell', False, ['/usr/bin/zsh', '-c', 'orca agent list | grep ' + SESSION], {}),
@@ -580,7 +580,7 @@ class DeadTabTests(unittest.TestCase):
 
     def test_claudes_search_tool_is_no_holder_but_a_second_claude_beside_it_is(self):
         """Both are the same file and children of the same parent. Only the name they run under differs."""
-        import ce_coordinator_launch as coordinators
+        import om_coordinator_launch as coordinators
 
         program = self.proc.parent / 'claude/versions/2.1.357'
         program.parent.mkdir(parents=True)
@@ -594,7 +594,7 @@ class DeadTabTests(unittest.TestCase):
         self.assertEqual(self.close(), 'closed')
 
     def test_a_process_that_ends_while_it_is_read_is_gone_only_after_a_second_read(self):
-        import ce_coordinator_launch as coordinators
+        import om_coordinator_launch as coordinators
 
         real = roles.runs_provider
 
@@ -807,8 +807,8 @@ class SavedPaneProofTests(unittest.TestCase):
         (profile / 'orca-data.json').write_text('{}')
         self.db = profile / 'profile-state.db'
         self.db.with_suffix('.db.authority').write_text('sqlite\n')
-        self.enterContext(patch('ce_orca.PROFILES', profile.parent))
-        self.enterContext(patch('ce_orca.PROFILE_INDEX', profile.parent / 'missing.json'))
+        self.enterContext(patch('om_orca.PROFILES', profile.parent))
+        self.enterContext(patch('om_orca.PROFILE_INDEX', profile.parent / 'missing.json'))
 
     def save(self, root, *, hosts=None, revision=7):
         tabs = {'tabsByWorktree': {self.TERM['worktreeId']: [{'id': 'tab_1'}]}}
@@ -878,7 +878,7 @@ class OneRouteTests(unittest.TestCase):
     SEATS = (('director', None), ('lead', 'pod'))
 
     def bench(self, role, project):
-        import ce_orca_resume as resume
+        import om_orca_resume as resume
         import test_seat_recovery_663 as before
 
         base = before.CarriedStandingRoles1165Tests()
@@ -1085,7 +1085,7 @@ class OneRouteTests(unittest.TestCase):
         self.assertEqual((self.orca.closed(), self.started), ([], []))
 
     def test_administration_that_stops_at_any_read_closes_and_starts_nothing_after_it(self):
-        from ce_admin import Refusal
+        from om_admin import Refusal
 
         for role, project in self.SEATS:
             self.bench(role, project)
@@ -1168,14 +1168,14 @@ class OneRouteTests(unittest.TestCase):
 
     def whole_pass(self, **options):
         """The service's own pass over this seat, which finds Orca's current runtime by itself."""
-        import ce_coordinator_launch as cl
-        import ce_orca_resume as resume
+        import om_coordinator_launch as cl
+        import om_orca_resume as resume
 
         real, idle = roles.recover_standing_roles, {'ok': True, 'state': 'ran', 'items': [], 'errors': []}
         with tempfile.TemporaryDirectory() as manifests, \
                 patch.object(roles, 'recover_standing_roles', lambda *a, **k: real(*a, **k, proc=self.proc)), \
                 patch.object(cl, 'relink_restored_analysts', return_value=dict(idle)), \
-                patch('ce_coordinator_launch.recover_restored_coordinators', return_value=dict(idle)):
+                patch('om_coordinator_launch.recover_restored_coordinators', return_value=dict(idle)):
             return resume.resume_boot_owed(self.store, native=self.orca, manifest_root=manifests, use_management_lock=False,
                                            start=START, **options)
 
@@ -1357,7 +1357,7 @@ class RecoveryPassTests(unittest.TestCase):
 
     def full_pass(self, analysts, coordinators, **options):
         """One pass whose Analyst and coordinator steps are these functions."""
-        import ce_coordinator_launch as cl
+        import om_coordinator_launch as cl
 
         def role(_store, _adapter, *, only, **_options):
             return {'items': [dict(role=only[0], project=only[1], status='back', code='already_live', fenced=True,
@@ -1366,7 +1366,7 @@ class RecoveryPassTests(unittest.TestCase):
         desk = self.base.desk()
         with patch.object(roles, 'recover_standing_roles', side_effect=role), \
                 patch.object(cl, 'relink_restored_analysts', side_effect=analysts), \
-                patch('ce_coordinator_launch.recover_restored_coordinators', side_effect=coordinators):
+                patch('om_coordinator_launch.recover_restored_coordinators', side_effect=coordinators):
             return self.base.run_desk(desk, start=START, **options)
 
     def test_coordinators_come_back_beside_the_analysts_after_the_roles(self):
@@ -1409,8 +1409,8 @@ class RecoveryPassTests(unittest.TestCase):
 
     def test_two_starts_at_the_same_second_bring_each_seat_back_once(self):
         """PoD#3: the service and a second start share the management lock, so the later one touches no seat."""
-        import ce_core
-        import ce_orca_update
+        import om_core
+        import om_orca_update
 
         desk, asked, second = self.base.desk(), [], []
         path = str(pathlib.Path(self.base.store.root) / 'management.lock')
@@ -1426,7 +1426,7 @@ class RecoveryPassTests(unittest.TestCase):
             return {'items': [dict(role=only[0], project=only[1], status='back', code='already_live', fenced=True,
                                    associated=True)]}
 
-        with patch.object(ce_orca_update, 'management', lambda: ce_core.lock(path, timeout=0)), \
+        with patch.object(om_orca_update, 'management', lambda: om_core.lock(path, timeout=0)), \
                 patch.object(roles, 'recover_standing_roles', side_effect=recover):
             first = run()
         self.assertEqual((second[0]['status'], second[0]['reason']), ('busy', 'management_lock_busy'))

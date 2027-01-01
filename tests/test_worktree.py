@@ -1,6 +1,6 @@
 """Worktree refusals.
 
-`ce_worktree` decides whether a directory containing someone's unpushed work gets
+`om_worktree` decides whether a directory containing someone's unpushed work gets
 deleted. A dirty tree, a tree whose state cannot be read, a symlinked worktree and
 a symlinked canonical root are all refused, and there is no force option.
 
@@ -20,15 +20,15 @@ from unittest.mock import patch
 import support  # noqa: F401  (kit/lib on the path; owner guard)
 
 
-import ce_worktree
-from ce_orca_names import validate_parent
+import om_worktree
+from om_orca_names import validate_parent
 
 
 class WorktreeSafetyTests(unittest.TestCase):
     """Each test runs main() against a temporary HOME with a registered 'demo'."""
 
     def setUp(self, *, mock_parent=True):
-        self.mod = ce_worktree
+        self.mod = om_worktree
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = pathlib.Path(self.tmp.name)
@@ -41,8 +41,8 @@ class WorktreeSafetyTests(unittest.TestCase):
         self.context = lambda: 'owner shell'   # an ordinary SSH owner shell unless a test says otherwise
         self.lead = str(self.wt / 'lead')
         if mock_parent:
-            for p in (patch.object(ce_worktree, 'project_lead', return_value=self.lead),
-                      patch('ce_orca_names.validate_parent', return_value='id:wt-lead')):
+            for p in (patch.object(om_worktree, 'project_lead', return_value=self.lead),
+                      patch('om_orca_names.validate_parent', return_value='id:wt-lead')):
                 p.start()
                 self.addCleanup(p.stop)
 
@@ -63,11 +63,11 @@ class WorktreeSafetyTests(unittest.TestCase):
             return rc, out
 
         printed = []
-        import ce_orca_names
+        import om_orca_names
         from unittest.mock import Mock
         # Every add names its worktree in Orca (#654); keep Orca faked unless the test already patched it.
-        names = (contextlib.nullcontext() if isinstance(ce_orca_names.created, Mock)
-                 else patch('ce_orca_names.created', return_value={'ok': True}))
+        names = (contextlib.nullcontext() if isinstance(om_orca_names.created, Mock)
+                 else patch('om_orca_names.created', return_value={'ok': True}))
         with contextlib.redirect_stderr(io.StringIO()), names, \
              patch.object(m, 'require_host'), \
              patch('os.geteuid', return_value=1000), \
@@ -79,7 +79,7 @@ class WorktreeSafetyTests(unittest.TestCase):
              patch.object(m, 'assert_not_role'), \
              patch.object(m, 'assert_not_in_use'), \
              patch.object(m, 'caller_context', side_effect=lambda *a, **k: self.context()), \
-             patch('ce_project_contract.enforce', self.enforce), \
+             patch('om_project_contract.enforce', self.enforce), \
              patch('builtins.print', lambda *a, **k: printed.append(' '.join(str(x) for x in a))):
             try:
                 return m.main(argv), '\n'.join(printed)
@@ -159,7 +159,7 @@ class WorktreeSafetyTests(unittest.TestCase):
 
     def test_option_like_base_ref_past_the_parser_hits_the_guard(self):
         """`--` makes argparse hand a leading-dash value through as a positional, so
-        the explicit check in ce-worktree is the thing that actually stops it."""
+        the explicit check in om-worktree is the thing that actually stops it."""
         for base in ('--upload-pack=evil', '-x'):
             with self.subTest(base=base):
                 self.commands.clear()
@@ -181,21 +181,21 @@ class WorktreeSafetyTests(unittest.TestCase):
         self.assertEqual(self.git_commands(), [], 'a plan must not execute git')
 
     def test_issue_worktree_add_refuses_a_declared_path_in_another_task(self):
-        from ce_work_overlap import TaskPaths
+        from om_work_overlap import TaskPaths
 
         issue = {'number': 12, 'state': 'OPEN', 'body': 'Touches: kit/lib/module.py'}
         tasks = [TaskPaths('other-9', 9, frozenset({'kit/lib/module.py'}))]
-        with (patch('ce_work_overlap.PROJECT', 'demo'),
-              patch('ce_priority.read_issue', return_value=issue),
-              patch('ce_start_ready._list_open_github_issues', return_value=[issue]),
-              patch('ce_work_overlap.open_task_paths', return_value=tasks)):
+        with (patch('om_work_overlap.PROJECT', 'demo'),
+              patch('om_priority.read_issue', return_value=issue),
+              patch('om_start_ready._list_open_github_issues', return_value=[issue]),
+              patch('om_work_overlap.open_task_paths', return_value=tasks)):
             result, _ = self.run_main(['add', 'demo', 'issue-12', 'apply'])
-        self.assertIsInstance(result, ce_worktree.Refused)
+        self.assertIsInstance(result, om_worktree.Refused)
         self.assertIn("overlaps #9 (other-9) on 'kit/lib/module.py'", str(result))
         self.assertEqual(self.git_commands(), [])
 
     def test_overlap_inventory_prefers_the_diff_and_uses_declarations_before_commits(self):
-        from ce_work_overlap import open_task_paths
+        from om_work_overlap import open_task_paths
 
         base, head = 'a' * 40, 'b' * 40
         git = unittest.mock.Mock(side_effect=[base + '\n',
@@ -214,7 +214,7 @@ class WorktreeSafetyTests(unittest.TestCase):
         result, printed = self.run_main(['add', 'demo', 'task', 'main', 'apply'])
         self.assertEqual(result, 0)
         self.assertEqual(self.git_commands(), [[
-            'git', '-C', str(self.root), 'worktree', 'add', '-b', 'agent/task',
+            'git', '-C', str(self.root), 'worktree', 'add', '-b', 'om/task',
             str(self.wt / 'task'), 'main']])
         self.assertIn('PLAN:', printed)
 
@@ -244,7 +244,7 @@ class WorktreeSafetyTests(unittest.TestCase):
         self.assertIn('orca/task', printed)
 
     def test_successful_git_creation_with_failed_metadata_has_a_distinct_receipt(self):
-        with patch('ce_orca_names.created', side_effect=ValueError('Native metadata unavailable.')):
+        with patch('om_orca_names.created', side_effect=ValueError('Native metadata unavailable.')):
             result, printed = self.run_main(['add', 'demo', 'task', '--display-name', 'Fixture task', 'apply'])
         self.assertEqual(result, self.mod.CREATED_METADATA_PENDING)
         self.assertIn('Worktree created; Orca metadata needs attention', printed)
@@ -253,7 +253,7 @@ class WorktreeSafetyTests(unittest.TestCase):
         self.assertEqual(self.git_commands()[0][3:5], ['worktree', 'add'])
 
     def test_malformed_envelope_from_metadata_created_returns_rc4_without_redoing_git(self):
-        with patch('ce_orca_names.created', side_effect=KeyError('result')):
+        with patch('om_orca_names.created', side_effect=KeyError('result')):
             result, printed = self.run_main(['add', 'demo', 'task', '--display-name', 'Fixture task', 'apply'])
         self.assertEqual(result, self.mod.CREATED_METADATA_PENDING)
         self.assertIn('Worktree created; Orca metadata needs attention', printed)
@@ -262,12 +262,12 @@ class WorktreeSafetyTests(unittest.TestCase):
         self.assertEqual(self.git_commands()[0][3:5], ['worktree', 'add'])
 
     def test_delayed_selector_not_found_timeout_retains_checkout_and_returns_rc4(self):
-        import ce_orca_names as names
+        import om_orca_names as names
         timeout_err = names.MetadataError(
             'Orca did not register /wt within 120s (selector_not_found). Inspect with `orca worktree show --worktree path:/wt --json`.',
             'selector_not_found',
         )
-        with patch('ce_orca_names.created', side_effect=timeout_err):
+        with patch('om_orca_names.created', side_effect=timeout_err):
             result, printed = self.run_main(['add', 'demo', 'task', '--display-name', 'Analyst · Topic', 'apply'])
         self.assertEqual(result, self.mod.CREATED_METADATA_PENDING)
         self.assertIn('selector_not_found', printed)
@@ -332,15 +332,15 @@ class WorktreeSafetyTests(unittest.TestCase):
         self.assertEqual(self.commands, [])
 
     def test_creation_validation_refusal_is_typed_before_any_git_effect(self):
-        from ce_dev.model import Refused
-        with patch('ce_orca_names.validate_parent', side_effect=ValueError('Parent is not ready.')):
+        from omctl.model import Refused
+        with patch('om_orca_names.validate_parent', side_effect=ValueError('Parent is not ready.')):
             result, _ = self.run_main(['add', 'demo', 'task', '--parent', 'path:/missing', 'apply'])
         self.assertIsInstance(result, Refused)
         self.assertIsInstance(result, ValueError)
         self.assertEqual(self.commands, [])
 
     def test_git_creation_error_is_not_a_pre_effect_refusal(self):
-        from ce_dev.model import Refused
+        from omctl.model import Refused
         with patch.object(self.mod, 'execute', side_effect=subprocess.CalledProcessError(128, ['git', 'worktree', 'add'])):
             result, _ = self.run_main(['add', 'demo', 'task', 'apply'])
         self.assertIsInstance(result, subprocess.CalledProcessError)
@@ -380,22 +380,22 @@ class RealGitBranchValidationTests(unittest.TestCase):
         (self.repo / 'tracked').write_text('initial\n')
         subprocess.run(['git', '-C', str(self.repo), 'add', 'tracked'], check=True)
         subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=CE Test',
-                        '-c', 'user.email=ce-test@example.invalid', 'commit', '-qm', 'initial'],
+                        '-c', 'user.email=om-test@example.invalid', 'commit', '-qm', 'initial'],
                        check=True)
 
     def test_git_accepts_literal_hierarchical_and_unicode_branches(self):
         for branch in ('feature/team/topic', 'feature/café', 'release/東京'):
             with self.subTest(branch=branch):
-                self.assertEqual(ce_worktree.explicit_branch(self.repo, branch), branch)
+                self.assertEqual(om_worktree.explicit_branch(self.repo, branch), branch)
 
     def test_git_rejects_invalid_branch_name(self):
         with self.assertRaisesRegex(ValueError, 'Invalid Git branch name'):
-            ce_worktree.explicit_branch(self.repo, 'feature//topic')
+            om_worktree.explicit_branch(self.repo, 'feature//topic')
 
     def test_missing_root_is_not_misreported_as_an_invalid_branch(self):
         missing = pathlib.Path(self.tmp.name) / 'missing-repository'
         with self.assertRaises(ValueError) as caught:
-            ce_worktree.explicit_branch(missing, 'feature/team/topic')
+            om_worktree.explicit_branch(missing, 'feature/team/topic')
         self.assertIn('Cannot inspect canonical Git repository', str(caught.exception))
         self.assertIn(str(missing), str(caught.exception))
         self.assertNotIn('Invalid Git branch name', str(caught.exception))
@@ -404,18 +404,18 @@ class RealGitBranchValidationTests(unittest.TestCase):
         subprocess.run(['git', '-C', str(self.repo), 'switch', '-qc', 'side'], check=True)
         subprocess.run(['git', '-C', str(self.repo), 'switch', '-q', 'main'], check=True)
         with self.assertRaisesRegex(ValueError, 'shorthand is not allowed') as caught:
-            ce_worktree.explicit_branch(self.repo, '@{-1}')
+            om_worktree.explicit_branch(self.repo, '@{-1}')
         self.assertIn("'side'", str(caught.exception))
 
     def test_prefix_validation_uses_real_git_rules(self):
         for prefix in ('orca', 'feature/team'):
             with self.subTest(prefix=prefix):
-                self.assertEqual(ce_worktree.explicit_branch(self.repo, prefix + '/task'),
+                self.assertEqual(om_worktree.explicit_branch(self.repo, prefix + '/task'),
                                  prefix + '/task')
         for prefix in ('', 'orca/', 'feature//team', 'bad..name', 'bad.lock', '@{-1}'):
             with self.subTest(prefix=prefix):
                 with self.assertRaises(ValueError):
-                    ce_worktree.explicit_branch(self.repo, prefix + '/task')
+                    om_worktree.explicit_branch(self.repo, prefix + '/task')
 
 
 class WorktreeReportTests(unittest.TestCase):
@@ -438,8 +438,8 @@ class WorktreeReportTests(unittest.TestCase):
             if 'symbolic-ref' in cmd:
                 return 0, 'refs/remotes/origin/main'
             return 1, ''
-        with patch.object(ce_worktree, 'HOME', home), patch.object(ce_worktree, 'capture', capture):
-            text = ce_worktree.render('demo', root, ce_worktree.entries(porcelain))
+        with patch.object(om_worktree, 'HOME', home), patch.object(om_worktree, 'capture', capture):
+            text = om_worktree.render('demo', root, om_worktree.entries(porcelain))
         rows = {l.split()[0]: l for l in text.split('\n') if l.startswith('  ') and l.split()}
         self.assertIn('main', rows['(canonical)'])
         self.assertTrue(rows['done'].rstrip().endswith('clean, merged'))
@@ -449,24 +449,24 @@ class WorktreeReportTests(unittest.TestCase):
 
     def test_an_unanswered_status_is_unknown_never_clean(self):
         porcelain = 'worktree /h/worktrees/demo/t\nHEAD ' + 'a' * 40 + '\nbranch refs/heads/agent/t\n'
-        with patch.object(ce_worktree, 'capture', return_value=(128, 'fatal')):
-            text = ce_worktree.render('demo', pathlib.Path('/h/dev/demo'), ce_worktree.entries(porcelain))
+        with patch.object(om_worktree, 'capture', return_value=(128, 'fatal')):
+            text = om_worktree.render('demo', pathlib.Path('/h/dev/demo'), om_worktree.entries(porcelain))
         self.assertTrue(text.split('\n')[2].rstrip().endswith('unknown'))
 
     def test_an_applied_command_ends_with_what_happened(self):
         add = ['git', '-C', '/home/j3w1/dev/demo', 'worktree', 'add', '-b', 'agent/t', '/home/j3w1/worktrees/demo/t', 'main']
         rm = ['git', '-C', '/home/j3w1/dev/demo', 'worktree', 'remove', '/home/j3w1/worktrees/demo/t']
-        with patch.object(ce_worktree, 'HOME', pathlib.Path('/home/j3w1')):
-            self.assertIn('Created ~/worktrees/demo/t on branch agent/t from main', ce_worktree.done(add))
-            self.assertIn('Removed ~/worktrees/demo/t. Its branch is kept', ce_worktree.done(rm))
+        with patch.object(om_worktree, 'HOME', pathlib.Path('/home/j3w1')):
+            self.assertIn('Created ~/worktrees/demo/t on branch agent/t from main', om_worktree.done(add))
+            self.assertIn('Removed ~/worktrees/demo/t. Its branch is kept', om_worktree.done(rm))
 
     def test_git_output_is_kept_for_a_failure(self):
         boom = subprocess.CalledProcessError(128, ['git'], output="fatal: 'x' is already checked out")
         printed = []
-        with patch.object(ce_worktree, 'run', side_effect=boom), \
-             patch.object(ce_worktree, 'echo', side_effect=printed.append):
+        with patch.object(om_worktree, 'run', side_effect=boom), \
+             patch.object(om_worktree, 'echo', side_effect=printed.append):
             with self.assertRaises(subprocess.CalledProcessError):
-                ce_worktree.execute(['git', 'worktree', 'add'])
+                om_worktree.execute(['git', 'worktree', 'add'])
         self.assertIn('already checked out', printed[0])
 
 
@@ -480,9 +480,9 @@ class WorktreePlacementTests(unittest.TestCase):
 
     def test_explicit_no_parent_is_supported_and_conflicts_with_parent(self):
         self.context = lambda: 'orca agent'
-        with patch('ce_orca_names.created') as created, \
-             patch.object(ce_worktree, 'verified_seat', return_value=('lead', self.lead)), \
-             patch('ce_orca_names.validate_parent', return_value=None):
+        with patch('om_orca_names.created') as created, \
+             patch.object(om_worktree, 'verified_seat', return_value=('lead', self.lead)), \
+             patch('om_orca_names.validate_parent', return_value=None):
             result, _ = self.run_main(['add', 'demo', 'task', '--no-parent', 'apply'])
             self.assertEqual(result, 0)
             self.assertTrue(created.call_args.kwargs['no_parent'])
@@ -500,8 +500,8 @@ class DefaultParentTests(unittest.TestCase):
     git_commands = WorktreeSafetyTests.git_commands
 
     def setUp(self):
-        import ce_coordinator_launch as launch
-        import ce_core
+        import om_coordinator_launch as launch
+        import om_core
         self.setUp_(mock_parent=False)
         self.launch = launch
         self.context = lambda: 'orca agent'
@@ -509,7 +509,7 @@ class DefaultParentTests(unittest.TestCase):
         self.rows = []
         self.receipt = None
         self.director_ok = False
-        for patcher in (patch.object(ce_core, 'HOME', self.home),
+        for patcher in (patch.object(om_core, 'HOME', self.home),
                         patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'term_seat', 'ORCA_PANE_KEY': 'tab:leaf'}),
                         patch.object(launch, '_local_call', side_effect=self.orca),
                         patch.object(launch, 'analyst_pane_matches', side_effect=lambda proc, b, **k: self.pane),
@@ -518,7 +518,7 @@ class DefaultParentTests(unittest.TestCase):
                                      side_effect=lambda term, inv: ({'unverifiableTerminalCount': 0}, ['i', None, None])),
                         patch.object(launch, 'read_coordinator_launch', side_effect=lambda term, where: self.receipt),
                         patch.object(launch, '_verified_director_caller', side_effect=self.director),
-                        patch('ce_orca_names.validate_parent', side_effect=self.validate)):
+                        patch('om_orca_names.validate_parent', side_effect=self.validate)):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.pane = True
@@ -555,7 +555,7 @@ class DefaultParentTests(unittest.TestCase):
         return selector if selector.startswith('id:') else 'id:' + selector.removeprefix('path:')
 
     def add(self, *extra, apply=True):
-        with patch('ce_orca_names.created') as created:
+        with patch('om_orca_names.created') as created:
             result, printed = self.run_main(['add', 'demo', 'task', 'main', *extra] + (['apply'] if apply else []))
         return result, printed, created
 
@@ -573,7 +573,7 @@ class DefaultParentTests(unittest.TestCase):
 
     @staticmethod
     def mod_refused():
-        from ce_dev.model import Refused
+        from omctl.model import Refused
         return Refused
 
     def test_verified_lead_gets_its_own_worktree_and_the_plan_shows_it(self):
@@ -589,7 +589,7 @@ class DefaultParentTests(unittest.TestCase):
         self.assert_parent(created, lead)
 
     def test_pod_coordinator_defaults_to_the_reserved_lead(self):
-        import ce_orca_names as metadata
+        import om_orca_names as metadata
 
         own = self.home / 'worktrees/demo/objective-12'
         lead = self.wt / 'lead'
@@ -607,9 +607,9 @@ class DefaultParentTests(unittest.TestCase):
             return {'worktree': {'path': str(self.wt / 'task'), 'id': 'wt-task', 'hostId': 'local',
                                  'isMainWorktree': False, 'parentWorktreeId': 'wt-lead'}}
 
-        with patch('ce_orca_names._call_local', side_effect=native), \
-             patch('ce_orca_names.validate_parent', validate_parent), \
-             patch('ce_orca_names.created', wraps=metadata.created) as created:
+        with patch('om_orca_names._call_local', side_effect=native), \
+             patch('om_orca_names.validate_parent', validate_parent), \
+             patch('om_orca_names.created', wraps=metadata.created) as created:
             result, printed = self.run_main(['add', 'demo', 'task', 'apply'])
         self.assertEqual(result, 0, (result, printed))
         self.assertIn('Orca parent: id:wt-lead [coordinator: project lead]', printed)
@@ -617,7 +617,7 @@ class DefaultParentTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][:2], ('worktree', 'set'))
 
     def test_inferred_parent_refuses_a_different_local_registration_before_mutation(self):
-        import ce_orca_names as metadata
+        import om_orca_names as metadata
 
         lead = self.wt / 'lead'
         self.rows = [{'role': 'lead', 'project': 'demo', 'worktree': str(lead), 'terminal': 'term_seat',
@@ -625,9 +625,9 @@ class DefaultParentTests(unittest.TestCase):
         other = self.wt / 'other'
         other.mkdir()
         reply = {'worktree': {'path': str(other), 'id': 'wt-other', 'hostId': 'local', 'isMainWorktree': False}}
-        with patch('ce_orca_names._call_local', return_value=reply) as native, \
-             patch('ce_orca_names.validate_parent', validate_parent), \
-             patch('ce_orca_names.created', wraps=metadata.created) as created:
+        with patch('om_orca_names._call_local', return_value=reply) as native, \
+             patch('om_orca_names.validate_parent', validate_parent), \
+             patch('om_orca_names.created', wraps=metadata.created) as created:
             result, _ = self.run_main(['add', 'demo', 'task', 'apply'])
         native.assert_called_once_with(metadata.orca, ('worktree', 'show', '--worktree', 'path:' + str(lead)))
         self.assert_refused(result, created)
@@ -652,7 +652,7 @@ class DefaultParentTests(unittest.TestCase):
         result, _, created = self.add()
         self.assert_refused(result, created)
         self.rows.append({'role': 'lead', 'project': 'demo', 'worktree': str(self.wt / 'lead'), 'state': 'running'})
-        with patch('ce_orca_names.validate_parent', side_effect=ValueError('Lead worktree is absent in Orca.')):
+        with patch('om_orca_names.validate_parent', side_effect=ValueError('Lead worktree is absent in Orca.')):
             result, _, created = self.add()
         self.assert_refused(result, created)
 
@@ -796,12 +796,12 @@ class DefaultNameTests(unittest.TestCase):
                       'state': 'running'}]
 
     def add(self, task, *extra, apply=True):
-        import ce_orca_names as metadata
+        import om_orca_names as metadata
 
         def orca_absent(*_argv, **_kw):
             raise metadata.MetadataError('absent', 'selector_not_found')
 
-        with patch('ce_orca_names.created') as created, patch('ce_orca_names.orca', side_effect=orca_absent):
+        with patch('om_orca_names.created') as created, patch('om_orca_names.orca', side_effect=orca_absent):
             result, printed = self.run_main(['add', 'demo', task, 'main', *extra] + (['apply'] if apply else []))
         return result, printed, created
 
@@ -822,11 +822,11 @@ class DefaultNameTests(unittest.TestCase):
         director = self.home / 'worktrees/os/director'
         self.seat(director)
         self.director_ok = True
-        result, printed, created = self.add('lead', '--branch', 'orca/ce-lead', apply=False)
+        result, printed, created = self.add('lead', '--branch', 'os/demo-lead', apply=False)
         self.assertEqual(result, 0, printed)
         self.assertIn('Orca name: ◆ Lead · demo [default]', printed)
         created.assert_not_called()
-        result, printed, created = self.add('lead', '--branch', 'orca/ce-lead')
+        result, printed, created = self.add('lead', '--branch', 'os/demo-lead')
         self.assertEqual(result, 0, printed)
         self.assertEqual(created.call_args.kwargs, {
             'name': '◆ Lead · demo', 'parent': 'id:' + str(director), 'no_parent': False,
@@ -835,7 +835,7 @@ class DefaultNameTests(unittest.TestCase):
     def test_standing_lead_checkout_cannot_be_created_by_a_coordinator(self):
         self.seat(self.home / 'worktrees/demo/coordinator')
         self.receipt = {'role': 'coordinator'}
-        result, _, created = self.add('lead', '--branch', 'orca/ce-lead')
+        result, _, created = self.add('lead', '--branch', 'os/demo-lead')
         self.assertIn('owner shell or verified Director', str(result))
         self.assertFalse(any(command[3:5] == ['worktree', 'add'] for command in self.commands))
         created.assert_not_called()
@@ -867,17 +867,17 @@ class DefaultNameTests(unittest.TestCase):
         self.assertIn('Orca name: Remove bs #328 [default]', printed)
         created.assert_not_called()
         self.assertEqual(self.git_commands(), [])
-        with patch('ce_orca_names.created', side_effect=ValueError('Orca is down.')):
+        with patch('om_orca_names.created', side_effect=ValueError('Orca is down.')):
             result, printed = self.run_main(['add', 'demo', 'remove-bs-329', 'main', 'apply'])
         self.assertEqual(result, self.mod.CREATED_METADATA_PENDING)
         self.assertIn('Orca metadata needs attention: Orca is down.', printed)
         self.assertEqual(len(self.git_commands()), 1)
-        with patch('ce_orca_names.created', side_effect=ValueError('Orca is down.')):
+        with patch('om_orca_names.created', side_effect=ValueError('Orca is down.')):
             result, printed = self.run_main(['add', 'demo', 'remove-bs-330', 'main', '--no-parent', 'apply'])
         self.assertEqual(result, self.mod.CREATED_METADATA_PENDING)    # an explicit choice that failed stays owed
 
     def test_review_a4_a_versioned_slug_drops_version_and_keeps_its_issue_at_the_setter(self):
-        import ce_orca_names
+        import om_orca_names
         self.lead_seat()
         sets = []
 
@@ -891,8 +891,8 @@ class DefaultNameTests(unittest.TestCase):
                            ('demo-messages-539-v5', 'Demo messages #539'),
                            ('report-654-v10000', 'Report #654'),
                            ('demo-receipts-598-611-v2', 'Demo receipts #598 #611')):
-            with self.subTest(task=task), patch('ce_orca_names.created', wraps=ce_orca_names.created), \
-                    patch('ce_orca_names.orca', side_effect=native):
+            with self.subTest(task=task), patch('om_orca_names.created', wraps=om_orca_names.created), \
+                    patch('om_orca_names.orca', side_effect=native):
                 result, printed = self.run_main(['add', 'demo', task, 'main', '--no-parent', 'apply'])
                 self.assertEqual(result, 0, printed)
                 self.assertIn('Orca name: ' + name + ' [default]', printed)
@@ -902,7 +902,7 @@ class DefaultNameTests(unittest.TestCase):
 
     def test_issue_slug_uses_fetched_issue_title_and_falls_back_when_unavailable(self):
         self.lead_seat()
-        with patch('ce_orca_names.fetch_issue_title',
+        with patch('om_orca_names.fetch_issue_title',
                    return_value='PES: Telegram routing without a model: extra') as fetch_mock:
             result, printed, created = self.add('issue-950')
         self.assertEqual(result, 0)
@@ -910,26 +910,26 @@ class DefaultNameTests(unittest.TestCase):
         self.assertEqual(created.call_args.kwargs['name'], '#950 Telegram routing without a model')
         self.assertIn('Orca name: #950 Telegram routing without a model [default]', printed)
 
-        with patch('ce_orca_names.fetch_issue_title', return_value=None) as fetch_none:
+        with patch('om_orca_names.fetch_issue_title', return_value=None) as fetch_none:
             result, printed, created = self.add('issue-951')
         self.assertEqual(result, 0)
         fetch_none.assert_called_once_with('demo', 951)
         self.assertEqual(created.call_args.kwargs['name'], 'Issue #951')
 
-        with patch('ce_orca_names.fetch_issue_title') as fetch_skip:
+        with patch('om_orca_names.fetch_issue_title') as fetch_skip:
             result, _, created = self.add('issue-952', '--display-name', 'Custom name')
         self.assertEqual(result, 0)
         fetch_skip.assert_not_called()
         self.assertEqual(created.call_args.kwargs['name'], 'Custom name')
 
 
-ORCA_CGROUP = '/ce.slice/ce-workloads.slice/orca-serve.service'
+ORCA_CGROUP = '/om.slice/om-workloads.slice/orca-serve.service'
 TMUX_CGROUP = '/user.slice/user-1000.slice/user@1000.service/tmux-spawn-5f2c.scope'
 SSH_CGROUP = '/user.slice/user-1000.slice/session-4.scope'
 
 
 def kernel(kind, cgroup, nnp=0):
-    return patch('ce_owner_requests.caller_facts',
+    return patch('om_owner_requests.caller_facts',
                  return_value={'who': {'kind': kind}, 'cgroup': cgroup, 'nnp': nnp})
 
 
@@ -940,10 +940,10 @@ class CallerContextTests(unittest.TestCase):
     def context(self, kind, cgroup, nnp=0, *, ancestor=False, identity=None, lookup=None):
         term = {'agentIdentity': identity}
         call = lookup or (lambda native, *argv, timeout=None: {'terminal': term})
-        with kernel(kind, cgroup, nnp), patch.object(ce_worktree, 'agent_ancestor', return_value=ancestor), \
-                patch('ce_coordinator_launch._local_call', side_effect=call), \
+        with kernel(kind, cgroup, nnp), patch.object(om_worktree, 'agent_ancestor', return_value=ancestor), \
+                patch('om_coordinator_launch._local_call', side_effect=call), \
                 patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'term_x', 'CLAUDECODE': '1', 'AI_AGENT': 'x'}):
-            return ce_worktree.caller_context()
+            return om_worktree.caller_context()
 
     def test_classification(self):
         view = 'owner-question-view'
@@ -954,8 +954,8 @@ class CallerContextTests(unittest.TestCase):
         self.assertEqual(self.context(view, TMUX_CGROUP), 'owner shell', 'a tmux pane j3w1 types in')
         self.assertEqual(self.context(view, TMUX_CGROUP, ancestor=True), 'unrecognised', 'an agent in tmux')
         self.assertEqual(self.context(view, SSH_CGROUP, ancestor=True), 'unrecognised')
-        self.assertEqual(self.context(view, '/ce.slice/ce-agent-demo.service', nnp=1), 'unrecognised')
-        self.assertEqual(self.context(view, '/system.slice/ce-hermes.service', nnp=1), 'unrecognised')
+        self.assertEqual(self.context(view, '/om.slice/om-agent-demo.service', nnp=1), 'unrecognised')
+        self.assertEqual(self.context(view, '/system.slice/om-hermes.service', nnp=1), 'unrecognised')
         self.assertEqual(self.context(view, TMUX_CGROUP, nnp=1), 'unrecognised', 'confined is never a plain shell')
 
     def test_an_unanswered_orca_lookup_leaves_the_process_tree_to_decide(self):
@@ -992,7 +992,7 @@ class CallerContextTests(unittest.TestCase):
         }
         for label, (processes, expected) in cases.items():
             with self.subTest(label):
-                self.assertIs(ce_worktree.agent_ancestor(30, proc=self.tree(*processes)), expected)
+                self.assertIs(om_worktree.agent_ancestor(30, proc=self.tree(*processes)), expected)
 
 
 class PlainShellEndToEndTests(unittest.TestCase):
@@ -1000,16 +1000,16 @@ class PlainShellEndToEndTests(unittest.TestCase):
     setUp = WorktreeSafetyTests.setUp
     run_main = WorktreeSafetyTests.run_main
     git_commands = WorktreeSafetyTests.git_commands
-    real_context = staticmethod(ce_worktree.caller_context)
+    real_context = staticmethod(om_worktree.caller_context)
 
     def add(self, kind, cgroup, *, ancestor=False, identity=None):
         self.context = lambda: self.real_context()
         term = {'agentIdentity': identity}
-        with kernel(kind, cgroup), patch.object(ce_worktree, 'agent_ancestor', return_value=ancestor), \
-                patch('ce_coordinator_launch._local_call',
+        with kernel(kind, cgroup), patch.object(om_worktree, 'agent_ancestor', return_value=ancestor), \
+                patch('om_coordinator_launch._local_call',
                       side_effect=lambda native, *argv, timeout=None: {'terminal': term}), \
                 patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'term_x'}), \
-                patch('ce_orca_names.created') as created:
+                patch('om_orca_names.created') as created:
             result, printed = self.run_main(['add', 'demo', 'task', 'main', 'apply'])
         return result, printed, created
 
@@ -1027,7 +1027,7 @@ class PlainShellEndToEndTests(unittest.TestCase):
         self.assert_lead_parent(*self.add('orca-question', ORCA_CGROUP))
 
     def test_agent_in_a_tmux_pane_without_a_seat_is_refused(self):
-        from ce_dev.model import Refused
+        from omctl.model import Refused
         result, _, created = self.add('owner-question-view', TMUX_CGROUP, ancestor=True)
         self.assertIsInstance(result, Refused)
         self.assertIn('fix:', str(result))
@@ -1045,7 +1045,7 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
     git_commands = WorktreeSafetyTests.git_commands
 
     def setUp(self):
-        import ce_core
+        import om_core
         self.setUp_()
         self.enterContext(patch.dict(os.environ, {'XDG_STATE_HOME': str(self.home / '.local/state')}))
         os.environ.pop('POD_STATE_HOME', None)
@@ -1069,14 +1069,14 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
             'agents': [],
         }
         for patcher in (
-            patch.object(ce_core, 'STATE', self.state),
-            patch.object(ce_core, 'VAR', self.var),
+            patch.object(om_core, 'STATE', self.state),
+            patch.object(om_core, 'VAR', self.var),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
 
     def _write_install(self, job_id, state, worktree):
-        import ce_release_jobs as jobs
+        import om_release_jobs as jobs
         import uuid
 
         commit, suffix = job_id.split('-')
@@ -1146,7 +1146,7 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
              patch.object(m, '_run_orca_terminals', side_effect=fake_orca), \
              patch.object(m, '_run_orca_terminal_cwds', side_effect=fake_cwds), \
              patch.object(m, '_run_orca_agents', side_effect=fake_agents), \
-             patch('ce_project_contract.enforce', self.enforce), \
+             patch('om_project_contract.enforce', self.enforce), \
              patch('builtins.print', lambda *a, **k: printed.append(' '.join(str(x) for x in a))):
             try:
                 return m.main(argv), '\n'.join(printed)
@@ -1934,7 +1934,7 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
                 stderr='',
             )
 
-        with patch('ce_orca_names.local_orca_env', return_value={}), \
+        with patch('om_orca_names.local_orca_env', return_value={}), \
              patch('subprocess.run', side_effect=fake_run):
             with self.assertRaisesRegex(ValueError, 'invalid JSON'):
                 m._run_orca_agents()

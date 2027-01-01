@@ -25,8 +25,8 @@ from xml.etree import ElementTree as ET
 
 import support  # noqa: F401  (kit/lib on the path)
 from support import ROOT
-import ce_browser_instances as instances
-from ce_browser_ui.server import Assets
+import om_browser_instances as instances
+from om_browser_ui.server import Assets
 from test_browser_engine_suite import engine_modules, node_major
 
 UI = ROOT / 'kit' / 'browser' / 'ui'
@@ -39,7 +39,7 @@ PAGES = (
     ('renovation/browser.html', instances.MAIN, '/browser'),
 )
 SCRIPTS = ('common.js', 'shell.js', 'routes.js', 'panel.js', 'viewer.js', 'presence.js')
-ADAPTER_SCRIPTS = ('ce-ui.js', 'ce-site.js', 'ce-passwords.js', 'ce-files.js')
+ADAPTER_SCRIPTS = ('om-ui.js', 'om-site.js', 'om-passwords.js', 'om-files.js')
 TONES = ('danger', 'warning', 'success', 'info', 'neutral')
 #: The CSS named colours (CSS Color 4) and the colour keywords: none may appear in the layout stylesheet.
 NAMED = frozenset('''aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown
@@ -118,7 +118,7 @@ def page(name, csrf='CSRF-TOKEN-1'):
 
 def stage_chromium_pages(pages, instance):
     """Serve the actual page assembly for the fixture's instance."""
-    from ce_browser_ui import server
+    from om_browser_ui import server
 
     assets = Assets()
     pages.mkdir()
@@ -165,11 +165,11 @@ class Tree(HTMLParser):
 
 
 def browser_drawer_html():
-    """The real embedded Passwords quick-fill drawer markup from ce-browser.js, for Node DOM tests."""
-    src = (UI / 'static' / 'ce-browser.js').read_text()
-    # Extract the exact Passwords drawer inner markup from ce-browser.js (no duplicated hand-written DOM).
+    """The real embedded Passwords quick-fill drawer markup from om-browser.js, for Node DOM tests."""
+    src = (UI / 'static' / 'om-browser.js').read_text()
+    # Extract the exact Passwords drawer inner markup from om-browser.js (no duplicated hand-written DOM).
     m = re.search(r"const passwords = drawer\('passwords', '([^']+)', `([\s\S]*?)`,\s*'([^']*)'\);", src)
-    assert m is not None, 'ce-browser.js defines the passwords drawer'
+    assert m is not None, 'om-browser.js defines the passwords drawer'
     title, body, sub = m.groups()
     body = body.replace("${ic('close', 'ic-sm')}", '').replace("${C.url('/passwords/vault')}", '/passwords/vault')
     body = re.sub(
@@ -184,7 +184,7 @@ def browser_drawer_html():
         body,
     )
     return (
-        '<!doctype html><html><head><meta name="ce-csrf" content="CSRF-TOKEN-1"></head><body>'
+        '<!doctype html><html><head><meta name="om-csrf" content="CSRF-TOKEN-1"></head><body>'
         f'<section id="passwords-drawer" class="browser-drawer" hidden><h2>{title}</h2>{sub}{body}</section>'
         '</body></html>'
     )
@@ -254,7 +254,7 @@ class PageMarkupTests(unittest.TestCase):
             with self.subTest(name):
                 sheets = re.findall(r'<link[^>]+rel="stylesheet"[^>]+href="([^"]+)"', text)
                 self.assertGreaterEqual(len(sheets), 2, sheets)
-                self.assertEqual(sheets[:2], [prefix + 'app/ce-font.css', prefix + 'app/ce-ui.css'])
+                self.assertEqual(sheets[:2], [prefix + 'app/om-font.css', prefix + 'app/om-ui.css'])
                 sheet_names = [href.rsplit('/', 1)[-1] for href in sheets]
                 for legacy in ('theme.css', 'ui.css'):
                     self.assertNotIn(legacy, sheet_names)
@@ -276,7 +276,7 @@ class PageMarkupTests(unittest.TestCase):
     def test_viewer_and_template_adapters_keep_their_control_boundaries(self):
         self.assertFalse((UI / 'pages' / 'index.html').exists(), 'legacy index.html is retired')
         self.assertFalse((UI / 'static' / 'boot.js').exists(), 'legacy boot.js is retired')
-        for adapter_name, bar_marker in (('ce-browser.js', 'id="viewer-bar"'),):
+        for adapter_name, bar_marker in (('om-browser.js', 'id="viewer-bar"'),):
             src = (UI / 'static' / adapter_name).read_text()
             self.assertIn(bar_marker, src, adapter_name)
             self.assertIn('id="screen-wrap"', src, adapter_name)
@@ -284,18 +284,18 @@ class PageMarkupTests(unittest.TestCase):
                 self.assertNotIn('id="' + removed + '"', src, adapter_name)
             self.assertNotIn('class="toolbar tools"', src, adapter_name)
         self.assertIn('startShell(', (UI / 'static' / 'viewer.js').read_text())
-        for name, script in (('browser', 'ce-browser.js'),
-                             ('files', 'ce-files.js'), ('passwords', 'ce-passwords.js'), ('phone', 'ce-phone.js')):
+        for name, script in (('browser', 'om-browser.js'),
+                             ('files', 'om-files.js'), ('passwords', 'om-passwords.js'), ('phone', 'om-phone.js')):
             with self.subTest(name=name):
                 fragment = (UI / 'pages' / 'renovation' / f'{name}.html').read_text()
                 entry = (UI / 'static' / script).read_text()
-                self.assertIn(f'data-ce-mount="{name}"', fragment)
+                self.assertIn(f'data-om-mount="{name}"', fragment)
                 self.assertRegex(entry, r"\.mount\('" + name + "',")
                 self.assertNotIn('startShell(', entry)
 
     def test_every_class_the_pages_and_scripts_use_is_defined_by_the_stylesheets(self):
         defined = defined_classes()
-        browser_defined = defined_classes(UI / 'static' / 'ce-ui.css', UI / 'static' / 'ce-browser.css')
+        browser_defined = defined_classes(UI / 'static' / 'om-ui.css', UI / 'static' / 'om-browser.css')
         #: Hooks the scripts find or the body names, which no rule needs to style.
         hooks = {'app', 'page-viewer', 'page-files', 'page-passwords', 'pm'}
         for name, _, text in self._rendered_pages():
@@ -389,7 +389,7 @@ class PageMarkupTests(unittest.TestCase):
                     self.assertTrue(re.sub(r'<[^>]+>', '', inner).strip() or 'aria-label=' in attrs, attrs)
 
     def test_wireframes_are_plain_vectors_and_docs_explain_capture_and_keyboard_limits(self):
-        docs = (ROOT / 'docs/site/BROWSER-UI.md').read_text()
+        docs = (ROOT / 'docs/browser/BROWSER-UI.md').read_text()
         stems = ('desktop', 'more', 'takeover', 'request', 'passwords', 'phone', 'phone-landscape')
         for stem in stems:
             name = 'browser-viewer-' + stem + '.svg'
@@ -404,7 +404,7 @@ class PageMarkupTests(unittest.TestCase):
                     self.assertFalse(any('href' in key or key.startswith('on') for key in node.attrib))
                 self.assertNotRegex(image.read_text(), r'(?i)base64|data:|foreignObject|<script|<image|<use')
         self.assertEqual(list((ROOT / 'docs/images').glob('browser-viewer-*.png')), [])
-        self.assertIn('CE_BROWSER_UI_SCREENSHOTS=', docs)
+        self.assertIn('OM_BROWSER_UI_SCREENSHOTS=', docs)
         self.assertIn('tools/run-tests.py --only test_browser_ui_layout --jobs 1', docs)
         self.assertIn('as evidence outside the repository', docs)
         limits = docs.split('## Limits', 1)[1]
@@ -424,7 +424,7 @@ class PageMarkupTests(unittest.TestCase):
         pw_q_tag = re.search(r'<input[^>]*\bid="pw-q"[^>]*>', drawer).group(0)
         self.assertNotIn('rel-q', pw_q_tag)
 
-        css = re.sub(r'/\*.*?\*/', '', (UI / 'static' / 'ce-browser.css').read_text(), flags=re.S)
+        css = re.sub(r'/\*.*?\*/', '', (UI / 'static' / 'om-browser.css').read_text(), flags=re.S)
         rules = []
         for match in re.finditer(r'([^{}]+)\{([^{}]+)\}', css):
             selectors = [' '.join(part.split()) for part in match.group(1).split(',') if part.strip()]
@@ -635,7 +635,7 @@ function build(spec) {
   for (const c of children) el.appendChild(build(c));
   return el;
 }
-const root = build(JSON.parse(process.env.CE_PAGE)[2].find((n) => Array.isArray(n) && n[0] === 'html'));
+const root = build(JSON.parse(process.env.OM_PAGE)[2].find((n) => Array.isArray(n) && n[0] === 'html'));
 const body = root.querySelector('body');
 globalThis.document = {
   documentElement: root, body, activeElement: null, visibilityState: 'visible',
@@ -667,9 +667,9 @@ globalThis.WebSocket = class { constructor(url) { this.url = url; globalThis.__s
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: {
   writeText: async (t) => { log.push(['clipboard', t]); },
 } } });
-if (root.querySelector('[data-ce-mount]')) {
-  await import('./static/ce-ui.js');
-  await import('./static/ce-site.js');
+if (root.querySelector('[data-om-mount]')) {
+  await import('./static/om-ui.js');
+  await import('./static/om-site.js');
   globalThis.CEUI = window.CEUI;
   const site = window.CESite;
   globalThis.CESite = window.CESite = {
@@ -739,7 +739,7 @@ globalThis.__answer = async (call) => {
   if (call.path === '/api/pm/pending') return { ok: true, proposals: 0 };
   return { ok: true, entries: [] };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 await type($('q'), 'Example 1'); await sleep(250);
 await click(find('Example 1', $('accounts')));
 const reveal = find('Reveal the Default password of Example 1', $('detail'));
@@ -768,7 +768,7 @@ globalThis.__answer = async (call) => {
   if (call.path === '/api/pm/write') return { ok: true, result: { changed: true } };
   return { ok: true, entries: [] };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 await click(find('Example 1')); await click(find('Edit details'));
 const form = $('account-form').querySelector('form');
 form.elements.label.value = 'Updated label';
@@ -792,7 +792,7 @@ globalThis.__answer = async (call) => {
   }
   return { ok: true, entries: [] };
 };
-await import('./static/ce-passwords.js'); await sleep(30); await click(find('Example 1'));
+await import('./static/om-passwords.js'); await sleep(30); await click(find('Example 1'));
 let form, otherNote;
 if (mode === 'meta') {
   await click(find('Show and edit the note')); otherNote = $('detail').querySelector('textarea'); otherNote.value = 'Synthetic other draft';
@@ -848,7 +848,7 @@ globalThis.__answer = async (call) => {
   if (call.path === '/api/pm/write') return { ok: false, code: 'conflict' };
   return { ok: true, entries: [] };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 await click(find('Example 1')); await click(find('Edit details'));
 const form = $('account-form').querySelector('form'); form.elements.label.value = 'Retained draft';
 const copy = find('Copy the Default password of Example 1', $('detail'));
@@ -881,7 +881,7 @@ globalThis.__answer = async (call) => {
   if (call.path === '/api/pm/pending') return { ok: true, proposals: 0 };
   return { ok: true, entries: [] };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 await click(find('Example 1'));
 const reveal = find('Reveal the Default password of Example 1', $('detail'));
 await intervals.find((i) => i.ms === 30000).fn(); await sleep(20);
@@ -900,7 +900,7 @@ globalThis.__answer = async (call) => {
   if (call.path === '/api/fill') return { ok: false, code, message: 'must never be rendered' };
   return { ok: true };
 };
-const { startPasswords } = await import('./static/ce-passwords.js');
+const { startPasswords } = await import('./static/om-passwords.js');
 const mgr = await startPasswords($('passwords-drawer'), { embedded: true });
 await mgr.resume(); await sleep(30);
 const results = {};
@@ -926,7 +926,7 @@ globalThis.__answer = async (call) => {
   if (call.path === '/api/pm/cert/revoke') { removed = true; return { ok: true, result: { removed: 1 } }; }
   return { ok: true };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 await click($('certificates-open'));
 if (revoke) await click(find('Revoke the certificate exceptions for nas.lan', $('certificates-list')));
 await sleep(15);
@@ -946,7 +946,7 @@ globalThis.__answer = async (call) => {
     : { ok: true, result: { accepted: 'added', host: 'nas.lan', proceeded: false, why: 'window_' + code, account: { label: 'NAS' } } };
   return { ok: true };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 await click(find('Accept this certificate of nas.lan', $('cert-tabs')));
 done({ error: text($('cert-outcome')) });
 """,
@@ -961,7 +961,7 @@ globalThis.__answer = async (call) => {
   if (['/api/pm/write', '/api/pm/import'].includes(call.path)) return { ok: false, code: 'too_large', message: 'must never be rendered' };
   return { ok: true };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 if (mode === 'import') {
   $('csv').files = [{ __file: true, name: 'synthetic.csv', size: 10 }];
   await $('csv').fire('change'); await click($('csv-preview'));
@@ -979,7 +979,7 @@ import { $, click, done, find, sleep, text } from './dom.mjs';
 let fail = true;
 globalThis.__answer = async (call) => fail ? { ok: false, code: 'unavailable', message: 'must never be rendered' }
   : { ok: true, tabs: [], offers: [] };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 const states = ['offers-status', 'cert-tabs-status'];
 const errors = states.map((id) => text($(id)));
 const falseEmpty = ['offers-list', 'cert-tabs'].some((id) => text($(id)).includes('None.'));
@@ -1000,7 +1000,7 @@ globalThis.__answer = async (call) => {
     accounts: [{ id: TREE.accounts[0].id, label: 'Example account', username: 'user1', path: TREE.accounts[0].path }] }] };
   return { ok: true };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 const update = find('Update Example account', $('offers-list')),
   accept = find('Accept this certificate of nas.lan', $('cert-tabs'));
 const offers = $('offers-list').querySelector('tbody tr');
@@ -1029,7 +1029,7 @@ globalThis.__answer = async (call) => {
   if (call.path === '/api/pm/cert/revoke') { revoked = true; return { ok: true, result: { removed: 1 } }; }
   return { ok: true };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 const listed = text($('certificates-list'));
 await click(find('Revoke the certificate exceptions for nas.lan', $('certificates-list'))); await sleep(20);
 done({ devShown: listed.includes('dev'), accountShown: listed.includes('Dev NAS'), hostShown: listed.includes('nas.lan'),
@@ -1051,7 +1051,7 @@ globalThis.__answer = async (call) => {
   if (call.path === '/api/pm/write') return { ok: false, code: 'conflict', message: 'must never be rendered' };
   return { ok: true, entries: [] };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 await click(find('Example 1')); await click(find('Show and edit the note')); await click(find('Edit details'));
 const note = $('detail').querySelector('textarea');
 const noteForm = note.closest('form');
@@ -1085,7 +1085,7 @@ globalThis.__answer = async (call) => {
   }
   return { ok: true };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 const oldCard = $('proposal-cards').querySelector('article');
 const oldValues = oldCard.querySelectorAll('code');
 stage = 1;
@@ -1108,7 +1108,7 @@ globalThis.__answer = async (call) => {
   if (call.path === '/api/pm/proposal') return { ok: true, proposal: { ...PROPOSAL, state: 'applied' }, old: null, new: null };
   return { ok: true };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 done({ actions: $('proposal-cards').querySelectorAll('button').length });
 """,
     'stable-remove': """
@@ -1118,7 +1118,7 @@ globalThis.__answer = async (call) => {
   if (call.path === '/api/pm/pending') return { ok: true, proposals: 0 };
   return { ok: true, result: {}, entries: [] };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 await click(find('Example 1'));
 await click(find('Remove account…'));
 const form = $('account-form').querySelector('form');
@@ -1139,7 +1139,7 @@ globalThis.__answer = async (call) => {
   }
   return { ok: true };
 };
-await import('./static/ce-passwords.js');
+await import('./static/om-passwords.js');
 await sleep(30);
 const listed = $('accounts').querySelectorAll('tbody tr').length;
 const q = $('q');
@@ -1171,7 +1171,7 @@ globalThis.__answer = async (call) => {
   if (call.path === '/api/pm/value') return { ok: true, field: 'PASSWORD', value: VALUE, entry: 'e000000000000001a', default: true };
   return { ok: true };
 };
-await import('./static/ce-passwords.js');
+await import('./static/om-passwords.js');
 await sleep(30);
 const row = $('accounts').querySelectorAll('tbody tr')[0];
 const before = calls.length;
@@ -1203,7 +1203,7 @@ globalThis.__answer = async (call) => {
   if (call.path === '/api/pm/confirm') return { ok: true, result: { state: 'applied', account: PROPOSAL.account.id, revision: 4, sync: 'pending' } };
   return { ok: true };
 };
-await import('./static/ce-passwords.js');
+await import('./static/om-passwords.js');
 await sleep(40);
 const card = text($('proposal-cards'));
 const pending = text(document.querySelector('[data-pw-tab="proposals"] .cnt'));
@@ -1223,7 +1223,7 @@ globalThis.__answer = async (call) => {
       changed: { password: true, fields: [] }, versions: { before: { PASSWORD: null }, after: { PASSWORD: 1 } } } }) };
   return { ok: true };
 };
-await import('./static/ce-passwords.js');
+await import('./static/om-passwords.js');
 await sleep(30);
 const boxes = $('accounts').querySelectorAll('input[type="checkbox"]');
 for (const box of boxes) { box.checked = true; await box.fire('change'); }
@@ -1238,7 +1238,7 @@ import { $, calls, click, done, find, sleep, text } from './dom.mjs';
 globalThis.__answer = async (call) => {
   if (call.path === '/api/pm/tree') return { ok: true, tree: TREE };
   if (call.path === '/api/pm/pending') return { ok: true, proposals: 0 };
-  if (call.path === '/api/pm/import' && call.headers['X-CE-Import'] === 'preview') return { ok: true, result: { mode: 'preview',
+  if (call.path === '/api/pm/import' && call.headers['X-OM-Import'] === 'preview') return { ok: true, result: { mode: 'preview',
     csv_sha256: 'a'.repeat(64), reading: 'header', refused: [{ row: 4, reason: 'bad_quoting' }],
     counts: { records: 4, rows_valid: 3, rows_refused: 1, accounts_new: 2, entries_new: 3, duplicates_skipped: 0,
       sites: { https: 2, private_http: 1 } } } };
@@ -1246,7 +1246,7 @@ globalThis.__answer = async (call) => {
     counts: { accounts_new: 2, entries_new: 3 } } };
   return { ok: true };
 };
-await import('./static/ce-passwords.js');
+await import('./static/om-passwords.js');
 await sleep(30);
 await click($('import-open'));
 const file = { __file: true, name: 'passwords.csv', size: 120 };
@@ -1275,7 +1275,7 @@ globalThis.__answer = async (call) => {
   if (call.path === '/api/pm/sync') return { ok: true, result: { outcome: 'added' } };
   return { ok: true, waits: [], offers: [], tabs: [], accounts: [] };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 const switches = $('accounts').querySelectorAll('button.sw[role="switch"]').map((b) => ({
   label: b.getAttribute('aria-label'), checked: b.getAttribute('aria-checked'),
   disabled: b.disabled, cls: b.className,
@@ -1310,7 +1310,7 @@ globalThis.__answer = async (call) => {
   }
   return { ok: true, waits: [], offers: [], tabs: [], accounts: [] };
 };
-const { syncText } = await import('./static/ce-passwords.js'); await sleep(30);
+const { syncText } = await import('./static/om-passwords.js'); await sleep(30);
 const seen = [];
 const toggle = () => $('detail').querySelectorAll('button[role="switch"]').find((b) => b.getAttribute('aria-label').startsWith('Sync the TOTP seed of'));
 await click($('accounts').querySelectorAll('tbody tr a.t-h')[0]); await sleep(20);
@@ -1361,7 +1361,7 @@ class PageScriptTests(unittest.TestCase):
             (root / 'run.mjs').write_text(lines[0] + '\n' + prelude + '\n'.join(lines[1:]) + '\n')
             p = subprocess.run(['node', str(root / 'run.mjs'), scenario, *args], capture_output=True, text=True,
                                timeout=60, cwd=d, env={'PATH': os.environ.get('PATH', '/usr/bin'), 'HOME': d,
-                                                       'CE_PAGE': json.dumps(tree_of(name))})
+                                                       'OM_PAGE': json.dumps(tree_of(name))})
         self.assertEqual(p.returncode, 0, p.stderr[-3000:])
         return json.loads(p.stdout.strip().splitlines()[-1])
 
@@ -1369,7 +1369,7 @@ class PageScriptTests(unittest.TestCase):
         return [c for c in out['calls'] if c['path'] == path]
 
     def test_refresh_of_unchanged_search_result_keeps_focus_and_draft(self):
-        from ce_browser_ui.server import pm_search_view, pm_tree_view
+        from om_browser_ui.server import pm_search_view, pm_tree_view
 
         rows = {'accounts': [account(1)]}
         snapshots = {'tree': pm_tree_view(rows), 'search': pm_search_view(rows)}
@@ -1378,7 +1378,7 @@ class PageScriptTests(unittest.TestCase):
         self.assertEqual({key: out[key] for key in expected}, expected)
 
     def test_meta_write_uses_account_revision_from_trimmed_tree(self):
-        from ce_browser_ui.server import pm_tree_view
+        from om_browser_ui.server import pm_tree_view
 
         record = account(1, revision=37, versions={'ACCOUNT': 37, 'PASSWORD': 37, 'TOTP_SEED': 2})
         tree = pm_tree_view({'accounts': [record]})
@@ -1521,7 +1521,7 @@ class PageScriptTests(unittest.TestCase):
             self.assertNotIn('nonce', body)
             self.assertNotIn('binding', body)
             self.assertNotIn('?', c['path'], 'nothing travels in a URL')
-            self.assertEqual(c['headers'].get('X-CE-CSRF'), 'CSRF-TOKEN-1', c['path'])
+            self.assertEqual(c['headers'].get('X-OM-CSRF'), 'CSRF-TOKEN-1', c['path'])
 
     def test_search_as_the_owner_types_keeps_the_newest_answer(self):
         out = self.run_page('search')
@@ -1591,10 +1591,10 @@ class PageScriptTests(unittest.TestCase):
     def test_an_import_is_previewed_then_exactly_that_file_applied(self):
         out = self.run_page('import')
         preview, apply = self.posted(out, '/api/pm/import')
-        self.assertEqual((preview['method'], preview['body'], preview['headers']['X-CE-Import']),
+        self.assertEqual((preview['method'], preview['body'], preview['headers']['X-OM-Import']),
                          ('POST', {'file': 'passwords.csv'}, 'preview'))
-        self.assertNotIn('X-CE-Preview-SHA256', preview['headers'])
-        self.assertEqual((apply['body'], apply['headers']['X-CE-Import'], apply['headers']['X-CE-Preview-SHA256']),
+        self.assertNotIn('X-OM-Preview-SHA256', preview['headers'])
+        self.assertEqual((apply['body'], apply['headers']['X-OM-Import'], apply['headers']['X-OM-Preview-SHA256']),
                          ({'file': 'passwords.csv'}, 'apply', 'a' * 64))
         self.assertEqual(preview['headers']['Content-Type'], 'text/csv')
         for text in ('Preview: nothing has changed yet', 'Read with its header row', 'New accounts 2', 'Refused rows 1',
@@ -1679,7 +1679,7 @@ function answer(p, body) {
   if (p === '/api/auth/waits') return { ok: true, waits: [{ request_id: 'r1', kind: 'code', state: 'pending', service_label: 'Example', account_label: 'user1', task_label: 'checkout', expires_at: '2026-10-16T06:10:00Z' }] };
   if (p === '/api/pm/offers') return { ok: true, offers: [{ offer_id: 'O1', frame_origin: 'https://example.test', username: 'user1', state: 'open', since: '2026-10-16T06:00:00Z', action: 'update', update: [{ account_id: 'A1', label: accounts[0].label, password_version: 3 }], create: { path: '/web/example-test/user1-2/', label: 'example.test (user1)' } }] };
   if (p === '/api/fill/tabs') return { ok: true, tabs: [{ tab: 'T1', origin: 'https://example.test', title: 'Sign in to Example' }] };
-  if (p === '/api/files') return { ok: true, downloads: [{ name: 'a-report-with-a-long-file-name-2026-10-16.pdf', size: 123456, state: 'complete', completed_at: '2026-10-16T05:00:00Z' }, { name: 'b.zip', size: 5, state: 'in_progress' }], free_bytes: 1e10, folder: '/home/j3w1/Downloads/ce-browser' };
+  if (p === '/api/files') return { ok: true, downloads: [{ name: 'a-report-with-a-long-file-name-2026-10-16.pdf', size: 123456, state: 'complete', completed_at: '2026-10-16T05:00:00Z' }, { name: 'b.zip', size: 5, state: 'in_progress' }], free_bytes: 1e10, folder: '/home/j3w1/Downloads/om-browser' };
   return { ok: true };
 }
 const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png' };
@@ -1822,10 +1822,10 @@ async function geometry(page) {
   });
 }
 async function fixtureScreenshot(page, name) {
-  if (process.env.CE_BROWSER_UI_SCREENSHOTS) {
-    fs.mkdirSync(process.env.CE_BROWSER_UI_SCREENSHOTS, { recursive: true });
+  if (process.env.OM_BROWSER_UI_SCREENSHOTS) {
+    fs.mkdirSync(process.env.OM_BROWSER_UI_SCREENSHOTS, { recursive: true });
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    await page.screenshot({ path: path.join(process.env.CE_BROWSER_UI_SCREENSHOTS, name + '.png') });
+    await page.screenshot({ path: path.join(process.env.OM_BROWSER_UI_SCREENSHOTS, name + '.png') });
   }
 }
 // #526 review: the pinned phone bar survives Esc, a double tap never hands control straight back, and the Phone view
@@ -1901,7 +1901,7 @@ async function phoneFixes526(browser) {
         await page.locator('.utb-place').tap();
       }
       await navLink.tap();
-      await page.locator('[data-ce-mount="phone"]').waitFor();
+      await page.locator('[data-om-mount="phone"]').waitFor();
       const before = input.length;
       await page.keyboard.type('ab');
       await page.keyboard.press('Enter');
@@ -2077,9 +2077,9 @@ async function phoneNavigation526(browser) {
       await page.locator('.utb-nav a', { hasText: 'Phone' }).click();
       await page.waitForURL(expected);
       r.phone = { url: page.url(), localBefore };
-        await page.locator('[data-ce-mount="phone"]').waitFor();
+        await page.locator('[data-om-mount="phone"]').waitFor();
         await page.locator('.utb-nav').getByText('Browser', { exact: true }).click();
-        await page.locator('[data-ce-mount="browser"]').waitFor();
+        await page.locator('[data-om-mount="browser"]').waitFor();
         r.browser = new URL(page.url()).pathname;
       r.errors = s.errors;
       out.view = r;
@@ -2278,11 +2278,11 @@ async function phoneLate526(browser) {
     const held = new Promise(resolve => { release = resolve; });
     const started = new Promise(resolve => { requested = resolve; });
     const finished = new Promise(resolve => { settled = resolve; });
-    await page.route('**/app/ce-phone.js', async route => {
+    await page.route('**/app/om-phone.js', async route => {
       requested();
       await held;
       try {
-        await route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(UI, 'static', 'ce-phone.js')) });
+        await route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(UI, 'static', 'om-phone.js')) });
       } catch (error) {
         if (!/Route is already handled|Target page, context or browser has been closed/.test(error.message)) throw error;
       } finally {
@@ -2457,7 +2457,7 @@ async function viewerDesign526(browser) {
       await page.goBack();
       await page.locator('#screen-wrap').waitFor();
     }
-    const phoneClosed = await page.evaluate(() => !document.querySelector('[data-ce-mount="phone"]') && !document.querySelector('#screen-wrap').inert);
+    const phoneClosed = await page.evaluate(() => !document.querySelector('[data-om-mount="phone"]') && !document.querySelector('#screen-wrap').inert);
     const stayed = page.url() === beforePhoneUrl;
     {
       // A first open with an empty list, on a fresh mount of the module.
@@ -2472,7 +2472,7 @@ async function viewerDesign526(browser) {
         page.waitForURL(url => url.pathname === '/browser', { timeout: 5000 }),
         page.locator('.utb-nav').getByText('Browser', { exact: true }).click(),
       ]);
-      await page.locator('[data-ce-mount="browser"]').waitFor();
+      await page.locator('[data-om-mount="browser"]').waitFor();
       await page.goto(ORIGIN);
       await page.waitForFunction(() => document.querySelector('#screen canvas')?.width > 50);
     }
@@ -3701,7 +3701,7 @@ const parts = {
     }
     report['after-conflict'] = recovery;
     await recoveryContext.close();
-    // The pending sign-in card on renovation Passwords (ce-passwords.js: #waits-list article.wait-card) uses the
+    // The pending sign-in card on renovation Passwords (om-passwords.js: #waits-list article.wait-card) uses the
     // carried kit tokens (--surface, --heading, --muted) at 1440 and 412, with no legacy .pm-wait-card markup.
     overrideAnswer = null;
     for (const width of [1440, 412]) {
@@ -3792,7 +3792,7 @@ const server = http.createServer(async (request, response) => {
     for await (const chunk of request) chunks.push(chunk);
     const body = Buffer.concat(chunks);
     doc = JSON.parse(body);
-    const authorized = request.headers['x-ce-csrf'] === 'CSRF-TOKEN-1'
+    const authorized = request.headers['x-om-csrf'] === 'CSRF-TOKEN-1'
       && request.headers.origin === origin && request.headers.cookie === 'fixture-phone=owner';
     const answer = (value, status = 200) => fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
     if (!authorized) return answer({ ok: false }, 403);
@@ -3855,7 +3855,7 @@ const server = http.createServer(async (request, response) => {
 @unittest.skipUnless(chromium_reason()[0] is not None, chromium_reason()[1] or '')
 class PhoneBackChromiumTests(unittest.TestCase):
     def test_back_delivers_the_authenticated_close_for_the_selected_still(self):
-        with tempfile.TemporaryDirectory(prefix='ce-phone-back-') as directory:
+        with tempfile.TemporaryDirectory(prefix='om-phone-back-') as directory:
             pages = pathlib.Path(directory) / 'pages'
             stage_chromium_pages(pages, instances.MAIN)
             driver = pathlib.Path(directory) / 'driver.js'
@@ -3934,13 +3934,13 @@ class ChromiumLayoutTests(unittest.TestCase):
     touch, light preference) and 1366 by 900 (a desktop, dark preference), with long labels, a pending proposal, the
     account view, the import and removed sections and a selection open: no element runs past the screen's width, no
     script fails, and the page is the theme's canvas whatever the device prefers. Real devices still decide fit, touch,
-    the on-screen keyboard and the clipboard (docs/site/BROWSER-UI.md)."""
+    the on-screen keyboard and the clipboard (docs/browser/BROWSER-UI.md)."""
     #: One browser process per row, LAYOUT_BROWSERS at a time.
     parts = LAYOUT_PARTS
 
     @classmethod
     def setUpClass(cls):
-        with tempfile.TemporaryDirectory(prefix='ce-ui-layout-') as d:
+        with tempfile.TemporaryDirectory(prefix='om-ui-layout-') as d:
             instance = instances.get(getattr(cls, 'instance', 'main'))
             cls.framebuffer = (1920, 1080)
             pages = pathlib.Path(d) / 'pages'
@@ -3952,8 +3952,8 @@ class ChromiumLayoutTests(unittest.TestCase):
                    'PAGES_DIR': str(pages), 'INSTANCE_TITLE': instance.title,
                    'UI_ORIGIN': 'https://' + instance.private_name,
                    'FRAME_WIDTH': str(cls.framebuffer[0]), 'FRAME_HEIGHT': str(cls.framebuffer[1]),
-                   **({'CE_BROWSER_UI_SCREENSHOTS': os.environ['CE_BROWSER_UI_SCREENSHOTS']}
-                      if os.environ.get('CE_BROWSER_UI_SCREENSHOTS') else {})}
+                   **({'OM_BROWSER_UI_SCREENSHOTS': os.environ['OM_BROWSER_UI_SCREENSHOTS']}
+                      if os.environ.get('OM_BROWSER_UI_SCREENSHOTS') else {})}
             with ThreadPoolExecutor(LAYOUT_BROWSERS) as pool:
                 reports = list(pool.map(lambda names: run_layout_parts(driver, names, env), cls.parts))
         cls.report = {}
@@ -3961,8 +3961,8 @@ class ChromiumLayoutTests(unittest.TestCase):
             if repeated := cls.report.keys() & report.keys():
                 raise AssertionError(f'two layout parts reported the same check: {sorted(repeated)}')
             cls.report.update(report)
-        if os.environ.get('CE_BROWSER_UI_SCREENSHOTS'):
-            (pathlib.Path(os.environ['CE_BROWSER_UI_SCREENSHOTS']) / 'layout-report.json').write_text(
+        if os.environ.get('OM_BROWSER_UI_SCREENSHOTS'):
+            (pathlib.Path(os.environ['OM_BROWSER_UI_SCREENSHOTS']) / 'layout-report.json').write_text(
                 json.dumps(cls.report, indent=2) + '\n')
 
     def test_pending_sign_in_wait_card_uses_kit_surface_and_heading_tokens(self):
@@ -4348,7 +4348,7 @@ class ChromiumLayoutTests(unittest.TestCase):
         self.assertTrue(deferred['countedLocally'])
         self.assertTrue(deferred['quietCountdown'])
         self.assertIn('Agents resume shortly for Coordinator', deferred['stateAnnouncement'])
-        browser_js = (UI / 'static/ce-browser.js').read_text()
+        browser_js = (UI / 'static/om-browser.js').read_text()
         self.assertIn('<span id="control-announcement" class="vh" role="status"></span>', browser_js)
         self.assertIn('<div id="idle-notice" class="toast" hidden>', browser_js)
         self.assertIn('<div id="release-notice" class="toast" hidden>', browser_js)
@@ -4437,7 +4437,7 @@ class TouchZoomChromiumTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        with tempfile.TemporaryDirectory(prefix='ce-ui-zoom-') as d:
+        with tempfile.TemporaryDirectory(prefix='om-ui-zoom-') as d:
             instance = instances.get(getattr(cls, 'instance', 'main'))
             cls.framebuffer = (1920, 1080)
             pages = pathlib.Path(d) / 'pages'
@@ -4553,7 +4553,7 @@ async function leanFrame(page, frame) {
     const desktop = frame >= 19, width = desktop ? 1366 : 412, height = desktop ? 768 : 792;
     const size = await page.evaluate(() => [innerWidth, innerHeight, document.documentElement.scrollWidth]);
     assert.deepEqual(size, [width, height, width], 'viewport and horizontal fit of 18.' + frame);
-    const directory = process.env.CE_LEAN_FRAMES;
+    const directory = process.env.OM_LEAN_FRAMES;
     if (!directory) return;
     if ([4, 5, 6, 13].includes(frame)) {
         const geometry = await page.evaluate(frame => {
@@ -4978,7 +4978,7 @@ class ChinaTimeStaticTests(unittest.TestCase):
         self.assertEqual(found, [], 'every date or time shown is formatted in ' + CHINA_ZONE)
 
     def test_the_check_reads_the_whole_static_folder(self):
-        for name in ('common.js', 'ce-files.js', 'ce-passwords.js', 'ce-agents.js'):
+        for name in ('common.js', 'om-files.js', 'om-passwords.js', 'om-page-agents.js'):
             self.assertIn(name, self.files)
 
     def test_no_script_formats_a_number_with_the_date_locale_methods(self):
@@ -5076,7 +5076,7 @@ class ChinaTimeStaticTests(unittest.TestCase):
         for source in ("const count = (n) => n.toLocaleString('en-US');",
                        "const n = (v) => (Number.isInteger(v) && v >= 0 ? v : null);\nn(c.count).toLocaleString('en-US');",
                        "sized.textContent = doc.bytes.toLocaleString('en-US') + doc.budget.toLocaleString('en-US');"):
-            for name in ('ce-files.js', 'ce-passwords.js', 't.js'):
+            for name in ('om-files.js', 'om-passwords.js', 't.js'):
                 with self.subTest(file=name, source=source):
                     self.assertGreaterEqual(len(find_zone_leaks(name, source)), 1)
 
@@ -5139,7 +5139,7 @@ class ChinaTimeChromiumTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        with tempfile.TemporaryDirectory(prefix='ce-ui-time-') as d:
+        with tempfile.TemporaryDirectory(prefix='om-ui-time-') as d:
             instance = instances.MAIN
             pages = pathlib.Path(d) / 'pages'
             stage_chromium_pages(pages, instance)

@@ -1,0 +1,29 @@
+/* Previews page layout helpers (issue 792, BUILD-FIDELITY §1.1 & §7 Previews).
+   Uses only carried tokens from om-ui.css; no hex values, no rounded corners, no window media queries. */
+
+.vp:has(.prev-page) { min-height: 100vh; }
+.prev-page { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+
+
+.prev-split.no-drw { grid-template-columns: minmax(0, 1fr); }
+@container vp (max-width: 1279px) { .prev-split > .drw { border: 1px solid var(--control-border); } }
+
+.prev-card > .card-open-btn, .drw-sec > .btn.pri { align-self: flex-start; }
+
+.prev-top { min-width: 0; }
+.prev-meta { align-items: center; min-width: 0; max-width: 100%; }
+.prev-meta > * { min-width: 0; max-width: 100%; }
+.prev-page .drw-hd h3,
+.prev-page .drw-hd .sub,
+.prev-page .drw-hd .sub > span,
+.prev-page .alert > div { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.prev-page .drw-hd > div { flex: 1 1 auto; min-width: 0; }
+.prev-page .repo { white-space: normal; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
+
+.prev-host { text-decoration: none; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.prev-host:hover { text-decoration: underline; }
+.prev-host:focus-visible { outline: 1px dashed var(--active); outline-offset: -2px; }
+
+.prev-state { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.prev-kv { min-width: 0; max-width: 100%; }
+.prev-kv dd { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }

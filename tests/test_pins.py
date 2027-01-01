@@ -10,12 +10,12 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
-import ce_core
-import ce_machine_update as mu
-import ce_pins
-import ce_process_tree
-import ce_toolchain as tc
-from ce_dev import model
+import om_core
+import om_machine_update as mu
+import om_pins
+import om_process_tree
+import om_toolchain as tc
+from omctl import model
 
 TOOLCHAIN = {'schema_version': 1, 'validated_source_date': '2026-09-23', 'node_major': 24,
              'pnpm': '12.6.0', 'claude': '2.1.280', 'junie_build': '3419.7', 'agy': '1.5.14', 'orca': 'v1.4.209',
@@ -38,7 +38,7 @@ class ReviewedToolchainTests(unittest.TestCase):
         observed = {name: str(value) for _, name, value in tc.pin_entries(reviewed)}
         observed.update(node='26', hermes=hermes['tag'] + '+' + hermes['commit'])
         with patch.object(tc, 'observations', return_value={name: {'value': value} for name, value in observed.items()}), \
-                patch('ce_hermes_update.installed_pin', return_value=hermes):
+                patch('om_hermes_update.installed_pin', return_value=hermes):
             _, newer, older, errors = tc.inspect_pins(reviewed)
         self.assertEqual((older, errors), ([], []))
         self.assertEqual(newer, [
@@ -76,11 +76,11 @@ class PinsTests(unittest.TestCase):
                   patch.object(os, 'writev', side_effect=AssertionError('os.writev')),
                   patch.object(os, 'pwrite', side_effect=AssertionError('os.pwrite')),
                   self.assertRaises(model.Refused) as caught):
-                ce_pins.main([])
+                om_pins.main([])
         finally:
             guarding = False
         self.assertEqual(attempted, [])
-        self.assertEqual(str(caught.exception), ce_pins.PINS_UNAVAILABLE)
+        self.assertEqual(str(caught.exception), om_pins.PINS_UNAVAILABLE)
 
 
 class ProcessTreeTests(unittest.TestCase):
@@ -98,10 +98,10 @@ class ProcessTreeTests(unittest.TestCase):
                     raise subprocess.TimeoutExpired(self.args, timeout)
                 return super().wait()
 
-        with patch.object(ce_process_tree.subprocess, 'Popen', AtLimit), self.assertRaises(subprocess.TimeoutExpired):
-            ce_core.run(['bash', '-c', script], timeout=60, whole_tree=True)
+        with patch.object(om_process_tree.subprocess, 'Popen', AtLimit), self.assertRaises(subprocess.TimeoutExpired):
+            om_core.run(['bash', '-c', script], timeout=60, whole_tree=True)
         orphan = int(pid.read_text())
-        state = ce_process_tree.proc_stat(orphan)
+        state = om_process_tree.proc_stat(orphan)
         if state is not None and state.state != b'Z':
             os.kill(orphan, signal.SIGKILL)
             self.fail('the orphan went on after the time limit')

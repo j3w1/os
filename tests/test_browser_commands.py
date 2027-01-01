@@ -13,18 +13,18 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
-import ce_browser as B
-import ce_browser_launch as L
-import ce_browser_preserve
-import ce_browser_viewer
-import ce_install
-from ce_dev import cli, model, registry
+import om_browser as B
+import om_browser_launch as L
+import om_browser_preserve
+import om_browser_viewer
+import om_install
+from omctl import cli, model, registry
 from test_browser_host import Home
 
 UNITS = {n: {'load': 'loaded', 'active': 'active', 'sub': 'running', 'enabled': 'enabled', 'restarts': 0,
              'result': 'success', 'main_pid': 1, 'last_exit': 0} for n in
-         ('ce-browser-display.service', 'ce-browser-session.service', 'ce-browser.service',
-          'ce-browser-cert-window.service', 'ce-browser-controller.service')}
+         ('om-browser-display.service', 'om-browser-session.service', 'om-browser.service',
+          'om-browser-cert-window.service', 'om-browser-controller.service')}
 
 
 class RoutingTests(unittest.TestCase):
@@ -32,7 +32,7 @@ class RoutingTests(unittest.TestCase):
         for argv in (['backup'], ['backup', '/root/browser.age', 'apply'], ['restore'],
                      ['restore', '--payload', '20261014T120000Z.tar.zst.age'], ['restore', '--import-prepare'],
                      ['restore', '--import', '/root/import.age', '--target', 'live', 'apply']):
-            with self.subTest(argv), patch.object(ce_browser_preserve, 'main', return_value=7) as main:
+            with self.subTest(argv), patch.object(om_browser_preserve, 'main', return_value=7) as main:
                 self.assertEqual(B.main(list(argv)), 7)
                 main.assert_called_once_with(argv)
 
@@ -41,7 +41,7 @@ class RoutingTests(unittest.TestCase):
                  ('viewer', 'enable'): ['enable'], ('viewer', 'enable', 'apply'): ['enable', 'apply'],
                  ('viewer', 'disable', 'apply'): ['disable', 'apply'], ('--json', 'viewer', 'status'): ['--json', 'status']}
         for argv, expected in cases.items():
-            with self.subTest(argv), patch.object(ce_browser_viewer, 'main', return_value=0) as main, \
+            with self.subTest(argv), patch.object(om_browser_viewer, 'main', return_value=0) as main, \
                     patch.object(B, 'require_host') as host:
                 self.assertEqual(B.main(list(argv)), 0)
                 main.assert_called_once_with(expected)
@@ -49,8 +49,8 @@ class RoutingTests(unittest.TestCase):
                                  'an applied viewer change needs root, checked before the viewer runs')
 
     def test_the_other_actions_keep_their_own_parser(self):
-        with patch.object(ce_browser_preserve, 'main', side_effect=AssertionError('routed')), \
-                patch.object(ce_browser_viewer, 'main', side_effect=AssertionError('routed')), \
+        with patch.object(om_browser_preserve, 'main', side_effect=AssertionError('routed')), \
+                patch.object(om_browser_viewer, 'main', side_effect=AssertionError('routed')), \
                 self.assertRaises(ValueError):
             B.main(['setup', '--json'])
 
@@ -79,7 +79,7 @@ class RefusalExitTests(unittest.TestCase):
         for argv in (['restore', '--import-prepare'], ['restore', '--import', '/x.age', '--target', 'live', 'apply'],
                      ['backup', 'apply']):
             with self.subTest(argv), patch('os.geteuid', return_value=1000), \
-                    patch.object(ce_browser_preserve, 'restore_import', side_effect=AssertionError('ran')):
+                    patch.object(om_browser_preserve, 'restore_import', side_effect=AssertionError('ran')):
                 code, err = self.run_cli(*argv)
             self.assertEqual(code, 3, err)
             self.assertIn('Run this command with sudo.', err)
@@ -89,17 +89,17 @@ class RefusalExitTests(unittest.TestCase):
             ('restore', '--import', '/x.age', '--target', 'live'),
             ('restore', '--import', '/x.age', '--target', 'live', 'apply'),
         ]
-        for name in ce_browser_preserve.instances.NAMES:
+        for name in om_browser_preserve.instances.NAMES:
             if name != 'main':
                 cases.append(('restore', '--instance', name, '--import', '/x.age', '--target', 'live'))
                 cases.append(('restore', '--instance', name, '--import', '/x.age', '--target', 'live', 'apply'))
         for argv in cases:
             with self.subTest(argv=argv), \
-                    patch.object(ce_browser_preserve, 'require_host'), \
-                    patch.object(ce_browser_preserve, 'restore_import', side_effect=AssertionError('ran restore_import')), \
-                    patch.object(ce_browser_preserve, 'transport', side_effect=AssertionError('touched transport')), \
-                    patch.object(ce_browser_preserve, 'destroy_transport', side_effect=AssertionError('destroyed transport')), \
-                    patch.object(ce_browser_preserve, 'open_import', side_effect=AssertionError('opened import')), \
+                    patch.object(om_browser_preserve, 'require_host'), \
+                    patch.object(om_browser_preserve, 'restore_import', side_effect=AssertionError('ran restore_import')), \
+                    patch.object(om_browser_preserve, 'transport', side_effect=AssertionError('touched transport')), \
+                    patch.object(om_browser_preserve, 'destroy_transport', side_effect=AssertionError('destroyed transport')), \
+                    patch.object(om_browser_preserve, 'open_import', side_effect=AssertionError('opened import')), \
                     patch.object(B, 'run', side_effect=AssertionError('ran service command')):
                 code, err = self.run_cli(*argv)
             self.assertEqual(code, 3, err)
@@ -111,8 +111,8 @@ class RefusalExitTests(unittest.TestCase):
             L.PROFILE.mkdir(parents=True)
             (L.PROFILE / 'Cookies').write_text('')
             with patch.object(B, 'require_host'), patch.object(B, 'visible_memory_gib', return_value=62.8), \
-                    patch('ce_manage.managed_diff', return_value='new'), patch.object(B, 'group_members', return_value=[]), \
-                    patch('ce_manage.managed_write', side_effect=AssertionError('wrote')), \
+                    patch('om_manage.managed_diff', return_value='new'), patch.object(B, 'group_members', return_value=[]), \
+                    patch('om_manage.managed_write', side_effect=AssertionError('wrote')), \
                     patch.object(B, 'run', side_effect=AssertionError('ran')):
                 code, err = self.run_cli('setup', 'apply')
             self.assertEqual(code, 3, err)
@@ -133,16 +133,16 @@ class RefusalExitTests(unittest.TestCase):
         with Home() as h:
             h.programs()
             with patch.object(B, 'require_host'), patch.object(B, 'visible_memory_gib', return_value=62.8), \
-                    patch('ce_manage.managed_diff', return_value='new'), \
+                    patch('om_manage.managed_diff', return_value='new'), \
                     patch.object(B, 'group_members', return_value=['j3w1']), \
-                    patch('ce_manage.managed_write', side_effect=AssertionError('wrote')), \
+                    patch('om_manage.managed_write', side_effect=AssertionError('wrote')), \
                     patch.object(B, 'run', side_effect=AssertionError('ran')):
                 code, err = self.run_cli('setup', 'apply')
             self.assertEqual(code, 3, err)
             self.assertIn('Nothing was changed', err)
 
     def test_an_action_given_apply_it_does_not_take_is_refused(self):
-        with patch.object(ce_browser_viewer, 'main', side_effect=AssertionError('the viewer ran')):
+        with patch.object(om_browser_viewer, 'main', side_effect=AssertionError('the viewer ran')):
             code, err = self.run_cli('viewer', 'status', 'apply')
         self.assertEqual(code, 3, err)
         self.assertIn('takes no apply', err)
@@ -150,12 +150,12 @@ class RefusalExitTests(unittest.TestCase):
         self.assertEqual(self.run_cli('status', 'apply')[0], 2)
 
     def test_an_operation_error_is_not_a_refusal(self):
-        with patch.object(B, 'require_host'), patch.object(B, 'unit_names', return_value=['ce-browser.service']), \
+        with patch.object(B, 'require_host'), patch.object(B, 'unit_names', return_value=['om-browser.service']), \
                 patch.object(B, 'profile_state', return_value='ce'), \
                 patch.object(B, 'run', side_effect=ValueError('systemctl start failed')):
             code, err = self.run_cli('start', 'apply')
         self.assertEqual(code, 2, err)
-        self.assertIsInstance(ce_browser_preserve.Refused('x'), model.Refused)
+        self.assertIsInstance(om_browser_preserve.Refused('x'), model.Refused)
 
 
 class SettingsTests(unittest.TestCase):
@@ -169,9 +169,9 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(json.loads(L.SETTINGS.read_text()), B.SHIPPED_SETTINGS)
             self.assertEqual(L.read_settings(), B.SHIPPED_SETTINGS)
             self.assertEqual((B.SHIPPED_SETTINGS['extension'], B.SHIPPED_SETTINGS['native_host']),
-                             ('/usr/local/lib/ce-dev/browser/extension', 'com.example.ce_browser'))
+                             ('/usr/local/lib/om/browser/extension', 'com.example.om_browser'))
             self.assertEqual(L.NATIVE_HOSTS / (B.SHIPPED_SETTINGS['native_host'] + '.json'),
-                             ce_install.NATIVE_MESSAGING_MANIFEST, 'the launcher checks the manifest the release stages')
+                             om_install.NATIVE_MESSAGING_MANIFEST, 'the launcher checks the manifest the release stages')
             self.assertEqual(B._settings_state(), 'default')
 
     def test_the_earlier_default_without_an_extension_is_upgraded_once(self):
@@ -194,7 +194,7 @@ class SettingsTests(unittest.TestCase):
         with Home() as home:
             phones = [{'id': 'phone', 'address': '100.64.0.52', 'port': 5900, 'password_id': 'p1'}]
             main_doc = {'schema': 1, 'extension': B.LEGACY_EXTENSION,
-                        'native_host': 'com.example.ce_browser', 'phones': phones}
+                        'native_host': 'com.example.om_browser', 'phones': phones}
             self.settings(main_doc)
             self.assertEqual(B.reconcile_settings(), [str(L.SETTINGS)])
             self.assertEqual(B.reconcile_settings(), [], 'reconciliation is idempotent')
@@ -204,7 +204,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_stale_pre_rename_extension_reconcile_preserves_restrictive_permissions_for_main(self):
         with Home() as home:
-            main_doc = {'schema': 1, 'extension': B.LEGACY_EXTENSION, 'native_host': 'com.example.ce_browser'}
+            main_doc = {'schema': 1, 'extension': B.LEGACY_EXTENSION, 'native_host': 'com.example.om_browser'}
             L.SETTINGS.write_text(json.dumps(main_doc))
             os.chmod(L.SETTINGS, 0o600)
             self.assertEqual(B.reconcile_settings(), [str(L.SETTINGS)])
@@ -247,7 +247,7 @@ class PreservationStatusTests(unittest.TestCase):
                 patch.object(B, 'slice_facts', return_value={'MemoryCurrent': '1048576', 'MemoryMax': '7516192768'}):
             if preservation is None:
                 return B.status_model()
-            with patch.object(ce_browser_preserve, 'preservation_status', return_value=preservation):
+            with patch.object(om_browser_preserve, 'preservation_status', return_value=preservation):
                 return B.status_model()
 
     def test_without_root_the_backup_record_is_not_inspectable_and_no_copy_is_reported(self):
@@ -260,8 +260,8 @@ class PreservationStatusTests(unittest.TestCase):
             rows = {r['check']: r['level'] for r in B.doctor_rows(m)}
             self.assertEqual((rows['browser-rollback-copy'], rows['browser-backup']), ('INFO', 'NOT_TESTED'))
 
-    def test_main_status_heading_says_ce_dev_browser(self):
-        """#183: the main status heading is display text; the CE BROWSER context label stays in ce_context."""
+    def test_main_status_heading_says_om_browser(self):
+        """#183: the main status heading is display text; the CE BROWSER context label stays in om_context."""
         with Home():
             self.assertEqual(B.render_status(self.model()).splitlines()[0], 'OM Browser')
 
@@ -284,7 +284,7 @@ class PreservationStatusTests(unittest.TestCase):
 
     def test_a_failing_preservation_reader_never_breaks_status(self):
         with Home():
-            with patch.object(ce_browser_preserve, 'preservation_status', side_effect=OSError('boom')):
+            with patch.object(om_browser_preserve, 'preservation_status', side_effect=OSError('boom')):
                 m = self.model()
             self.assertEqual(m['preservation'], {'error': 'OSError: boom'})
             self.assertIn('OSError: boom', B.render_status(m))
@@ -292,7 +292,7 @@ class PreservationStatusTests(unittest.TestCase):
 
 class InstallTests(unittest.TestCase):
     def test_a_release_changing_the_mcp_adapter_asks_for_a_hermes_restart(self):
-        self.assertIn('bin/ce-browser-mcp', ce_install.HERMES_AFFECTING)
+        self.assertIn('bin/om-browser-mcp', om_install.HERMES_AFFECTING)
 
 
 if __name__ == '__main__':

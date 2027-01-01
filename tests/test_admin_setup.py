@@ -15,17 +15,17 @@ import unittest
 import urllib.request
 from unittest.mock import Mock, patch
 
-import ce_admin as adm
-import ce_admin_capabilities as caps
-import ce_admin_cli as acli
-import ce_admin_credential as cred
-import ce_admin_exec as ex
-import ce_admin_setup as setup
-import ce_admin_store as st
-import ce_core as c
-import ce_secrets as s
-import ce_secrets_setup
-from ce_dev.model import Refused
+import om_admin as adm
+import om_admin_capabilities as caps
+import om_admin_cli as acli
+import om_admin_credential as cred
+import om_admin_exec as ex
+import om_admin_setup as setup
+import om_admin_store as st
+import om_core as c
+import om_secrets as s
+import om_secrets_setup
+from omctl.model import Refused
 from test_admin import FakeResponse
 from test_secrets import catalog
 
@@ -177,14 +177,14 @@ class Home(unittest.TestCase):
         self.printed = Mock()
         # What setup apply's migration step reads and writes besides the store and the policy.
         self.settings = self.root / 'etc/hermes.json'
-        self.relay_state = self.root / 'ce-telegram'
+        self.relay_state = self.root / 'om-telegram'
         self.relay_state.mkdir()
         units = self.root / 'units'
         units.mkdir()
         for name in setup.ADMIN_UNITS_NOW + setup.ADMIN_UNITS_AT_BOOT + (setup.MONITOR_TIMER, setup.HERMES_BROKER_SOCKET):
             (units / name).write_text('[Unit]\n')
-        import ce_hermes_paths as hp
-        import ce_telegram_relay as relay
+        import om_hermes_paths as hp
+        import om_telegram_relay as relay
         for p in (patch.object(setup, 'HOME', self.home), patch.object(setup, 'SSH_CONFIG', self.home / '.ssh/config'),
                   patch.object(setup, 'ADMIN_UNIT_DIR', units),
                   patch.object(setup, 'admin_systemctl', return_value=(0, '')),
@@ -198,7 +198,7 @@ class Home(unittest.TestCase):
                   patch.object(setup, 'store', return_value=self.store),
                   patch.object(setup, 'bring_up', side_effect=self.bring_up),
                   patch.object(s, 'protected_json', side_effect=self.protected),
-                  patch.object(ce_secrets_setup, 'transact', side_effect=self.transact),
+                  patch.object(om_secrets_setup, 'transact', side_effect=self.transact),
                   patch('builtins.print', self.printed)):
             p.start()
             self.addCleanup(p.stop)
@@ -210,7 +210,7 @@ class Home(unittest.TestCase):
         return dict(self.owner)
 
     def bring_up(self, by):
-        """What the phased bring-up leaves when it finishes (ce_admin_activate, tested on its own)."""
+        """What the phased bring-up leaves when it finishes (om_admin_activate, tested on its own)."""
         self.brought_up.append(by)
         self.store.update_state(lambda st_: st_.update(setup={'by': by, 'release': {'version': '4.0.0'}}, mode='normal'))
         return {'set_up': True}
@@ -547,17 +547,17 @@ class CommandTests(Home):
     def test_there_is_no_activation_command_or_typed_phrase(self):
         for retired in ('activate', 'deactivate', 'approve', 'deny', 'grant', 'revoke', 'mode'):
             self.assertNotIn(retired, acli.ACTIONS)
-        import ce_manage
-        self.assertEqual(ce_manage.NEVER_AUTO, {'REPLACE'})
+        import om_manage
+        self.assertEqual(om_manage.NEVER_AUTO, {'REPLACE'})
 
 
 class FreshStoreInitTests(unittest.TestCase):
-    """#686: fresh ce-admin.tmpfiles layout initializes and retries safely; used/foreign stores refuse."""
+    """#686: fresh om-admin.tmpfiles layout initializes and retries safely; used/foreign stores refuse."""
 
     def _populate_tmpfiles_layout(self, base: pathlib.Path):
-        tmpfiles = pathlib.Path(__file__).resolve().parents[1] / 'kit/templates/ce-admin.tmpfiles'
-        admin_root = base / 'var/lib/ce-dev/admin'
-        etc_admin = base / 'etc/ce-dev/admin'
+        tmpfiles = pathlib.Path(__file__).resolve().parents[1] / 'kit/templates/om-admin.tmpfiles'
+        admin_root = base / 'var/lib/om/admin'
+        etc_admin = base / 'etc/om/admin'
         created = []
         for raw in tmpfiles.read_text(encoding='utf-8').splitlines():
             line = raw.strip()
@@ -567,11 +567,11 @@ class FreshStoreInitTests(unittest.TestCase):
             if parts[0] != 'd':
                 continue
             target = parts[1]
-            if target == '/var/lib/ce-dev/admin' or target.startswith('/var/lib/ce-dev/admin/'):
-                rel = target.removeprefix('/var/lib/ce-dev/admin').lstrip('/')
+            if target == '/var/lib/om/admin' or target.startswith('/var/lib/om/admin/'):
+                rel = target.removeprefix('/var/lib/om/admin').lstrip('/')
                 dest = admin_root / rel if rel else admin_root
-            elif target == '/etc/ce-dev/admin' or target.startswith('/etc/ce-dev/admin/'):
-                rel = target.removeprefix('/etc/ce-dev/admin').lstrip('/')
+            elif target == '/etc/om/admin' or target.startswith('/etc/om/admin/'):
+                rel = target.removeprefix('/etc/om/admin').lstrip('/')
                 dest = etc_admin / rel if rel else etc_admin
             else:
                 continue
@@ -580,7 +580,7 @@ class FreshStoreInitTests(unittest.TestCase):
         self.assertTrue(created)
         return admin_root, etc_admin / 'instance'
 
-    def test_actual_ce_admin_tmpfiles_fresh_layout_initializes_and_is_idempotent(self):
+    def test_actual_om_admin_tmpfiles_fresh_layout_initializes_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:
             admin_root, anchor = self._populate_tmpfiles_layout(pathlib.Path(tmp))
             store = st.Store(admin_root, anchor)
@@ -1065,8 +1065,8 @@ class ControlStateRepairTests(Home):
 
     def test_real_activation_writer_then_stop_then_missing_state_repairs_via_setup_apply(self):
         """Real Activation.activate() writer + Admin.stop() + unlink state.json -> setup apply repairs cleanly."""
-        import ce_admin_activate as act
-        import ce_hermes_paths as hp
+        import om_admin_activate as act
+        import om_hermes_paths as hp
         from test_admin_activate import BOT, RELEASE, FakeHermes
 
         keys = self.root / 'keys'
@@ -1170,7 +1170,7 @@ class ControlStateRepairTests(Home):
         self.assertGreater(post_resume['epoch'], in_memory_epoch)
         # An operation bound to the earlier in-memory epoch is refused after resume.
         cap = caps.get('dev.unit.start')
-        stale_op = {'id': 'op-123456789abc', 'capability': 'dev.unit.start', 'args': {'unit': 'ce-project-audit.service'},
+        stale_op = {'id': 'op-123456789abc', 'capability': 'dev.unit.start', 'args': {'unit': 'om-project-audit.service'},
                     'epoch': in_memory_epoch, 'initiator': {'kind': 'hermes'}, 'state': 'planned'}
         with self.assertRaises(adm.Refusal) as e:
             admin.effect_binding(stale_op, cap, locked=True)

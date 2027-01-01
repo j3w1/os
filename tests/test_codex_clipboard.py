@@ -6,8 +6,8 @@ import unittest
 from unittest.mock import patch
 
 import support
-import ce_codex_clipboard as clipboard
-import ce_orca as orca
+import om_codex_clipboard as clipboard
+import om_orca as orca
 
 
 class ClipboardRoutingTests(unittest.TestCase):
@@ -15,7 +15,7 @@ class ClipboardRoutingTests(unittest.TestCase):
         self.environment={'DISPLAY':':99','WAYLAND_DISPLAY':'virtual',
                           'ORCA_TERMINAL_HANDLE':'fixture-terminal','PATH':'fixture-path',
                           'CODEX_HOME':'fixture-profile','MODEL_SETTING':'unchanged'}
-        self.cgroup='0::/ce.slice/ce-workloads.slice/orca-serve.service'
+        self.cgroup='0::/om.slice/om-workloads.slice/orca-serve.service'
 
     def test_interactive_headless_orca_loses_only_display_variables(self):
         for args in ([],['resume','fixture'],['fork','fixture'],['-m','gpt-6-sol'],
@@ -24,7 +24,7 @@ class ClipboardRoutingTests(unittest.TestCase):
                 result=clipboard.launch_environment(self.environment,args,self.cgroup)
                 expected={k:v for k,v in self.environment.items()
                           if k not in ('DISPLAY','WAYLAND_DISPLAY')}
-                expected.update(CE_CODEX_SERVER_DISPLAY=':99',CE_CODEX_SERVER_WAYLAND_DISPLAY='virtual')
+                expected.update(OM_CODEX_SERVER_DISPLAY=':99',OM_CODEX_SERVER_WAYLAND_DISPLAY='virtual')
                 self.assertEqual(result,expected)
                 self.assertIn('DISPLAY',self.environment,'do not mutate the caller snapshot')
 
@@ -58,8 +58,8 @@ class ClipboardRoutingTests(unittest.TestCase):
         daemon=clipboard.launch_environment(self.environment,[],self.cgroup)
         tool=dict(daemon)
         self.assertNotIn('DISPLAY',tool)
-        self.assertEqual(tool['CE_CODEX_SERVER_DISPLAY'],self.environment['DISPLAY'])
-        tool['DISPLAY']=tool['CE_CODEX_SERVER_DISPLAY']
+        self.assertEqual(tool['OM_CODEX_SERVER_DISPLAY'],self.environment['DISPLAY'])
+        tool['DISPLAY']=tool['OM_CODEX_SERVER_DISPLAY']
         self.assertEqual(tool['DISPLAY'],':99')
         self.assertNotIn('DISPLAY',daemon,'explicit tool restoration does not change its parent')
         api=clipboard.launch_environment(self.environment,['app-server'],self.cgroup)
@@ -90,7 +90,7 @@ class InstalledAdapterTests(unittest.TestCase):
         self.adapter.parent.mkdir(parents=True)
         lib=self.home/'kit/lib';lib.mkdir()
         self.adapter.write_bytes((support.ROOT/'kit/orca-terminal/codex').read_bytes());self.adapter.chmod(0o755)
-        (lib/'ce_codex_clipboard.py').write_bytes(pathlib.Path(clipboard.__file__).read_bytes())
+        (lib/'om_codex_clipboard.py').write_bytes(pathlib.Path(clipboard.__file__).read_bytes())
         self.owner=self.home/'owner-bin';self.owner.mkdir()
         self.tool=self.owner/'codex'
         self.tool.write_text('#!/usr/bin/python3\nimport json,os,sys\n'
@@ -127,18 +127,18 @@ class InstalledAdapterTests(unittest.TestCase):
         (stale/'codex').write_bytes(pathlib.Path(clipboard.__file__).read_bytes());(stale/'codex').chmod(0o755)
         environment={'PATH':os.pathsep.join(map(str,(self.adapter.parent,stale,self.owner)))}
         self.assertEqual(clipboard.delegate(self.adapter,environment),self.tool)
-        self.assertFalse((self.adapter.parent/'.ce-codex-original').exists())
+        self.assertFalse((self.adapter.parent/'.om-codex-original').exists())
 
     def test_orca_scope_is_independent_of_native_command_shape(self):
         env=dict(self.environment,ORCA_TERMINAL_HANDLE='fixture')
-        with patch.object(clipboard.pathlib.Path,'read_text',return_value='0::/ce.slice/ce-workloads.slice/orca-serve.service'), \
+        with patch.object(clipboard.pathlib.Path,'read_text',return_value='0::/om.slice/om-workloads.slice/orca-serve.service'), \
              patch.object(clipboard.os,'execve') as execute, patch.dict(os.environ,env,clear=True), \
              patch.object(clipboard.sys,'argv',[str(self.adapter),'--no-daemon','resume','fixture']):
             clipboard.main()
         called=execute.call_args.args
         self.assertEqual(called[0],self.tool)
         self.assertNotIn('DISPLAY',called[2])
-        self.assertEqual(called[2]['CE_CODEX_SERVER_DISPLAY'],':99')
+        self.assertEqual(called[2]['OM_CODEX_SERVER_DISPLAY'],':99')
         self.assertEqual(called[1][1:],['--no-daemon','resume','fixture'])
 
 

@@ -11,11 +11,11 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_admin_fam_dev as dev
-import ce_neighbour as own
-import ce_orca_maintenance as window
-import ce_orca_update as update
-import ce_secrets_broker as broker
+import om_admin_fam_dev as dev
+import om_neighbour as own
+import om_orca_maintenance as window
+import om_orca_update as update
+import om_secrets_broker as broker
 
 
 UNIT = 'example-controller.service'
@@ -31,11 +31,11 @@ class Restart(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(own, 'LIST', self.root / 'neighbour.json'))
         own.LIST.touch()
-        self.enterContext(patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[]))      # The reboot saves no coordinator here.
+        self.enterContext(patch('om_admin_fam_pod.Native.pod_objectives', return_value=[]))      # The reboot saves no coordinator here.
         self.entry = dict(ENTRY, restart_socket=str(self.root / 'controller.sock'))
         # Only substitute the root-owned file read and synthetic /proc facts. Keep
         # schema validation, kernel socket credentials and process pinning real.
-        self.read = self.enterContext(patch('ce_secrets.protected_json', return_value=self.entry))
+        self.read = self.enterContext(patch('om_secrets.protected_json', return_value=self.entry))
         self.peer = self.enterContext(patch.object(broker, 'facts', return_value={
             'mode': broker.api.MODE_NEIGHBOUR, 'cgroup': '0::' + GROUP,
             'euid': 1024, 'no_new_privileges': 1}))
@@ -69,7 +69,7 @@ class Restart(unittest.TestCase):
     def preflight(self):
         with (patch.object(window, '_pod_holds', return_value=({}, {})),
               patch.object(window, '_read_pod_implement_hold', return_value=None),
-              patch('ce_seat_report.check_seats_startable', return_value={'ok': True})):
+              patch('om_seat_report.check_seats_startable', return_value={'ok': True})):
             return window.preflight_drain_window(self.store)
 
     def refused(self, reason):
@@ -108,22 +108,22 @@ class Restart(unittest.TestCase):
         self.refused('no answer')
 
     def test_newline_ends_reply_without_eof(self):
-        import ce_neighbour_restart as restart
-        import ce_peer
+        import om_neighbour_restart as restart
+        import om_peer
 
         reader, controller = socket.socketpair()
         with reader, controller:
             reader.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
-            with contextlib.closing(ce_peer.Peer(reader, broker.facts)) as peer:
+            with contextlib.closing(om_peer.Peer(reader, broker.facts)) as peer:
                 exchange = restart._Exchange(reader, restart.time.monotonic() + 2)
                 controller.sendall(IDLE)
-                self.assertEqual(ce_peer.receive(exchange, peer, restart.MAX_REPLY), IDLE)
+                self.assertEqual(om_peer.receive(exchange, peer, restart.MAX_REPLY), IDLE)
                 controller.sendall(IDLE + b'{')
-                with self.assertRaises(ce_peer.Refusal):
-                    ce_peer.receive(exchange, peer, restart.MAX_REPLY)
+                with self.assertRaises(om_peer.Refusal):
+                    om_peer.receive(exchange, peer, restart.MAX_REPLY)
 
     def test_idle_reply_at_deadline_is_too_late(self):
-        with patch('ce_neighbour_restart.time') as clock:
+        with patch('om_neighbour_restart.time') as clock:
             clock.monotonic.return_value = 50
 
             def late_reply():
@@ -161,11 +161,11 @@ class Restart(unittest.TestCase):
         accepted = dict(attempt='attempt', operation=step['op'], phase='accepted', scope='system')
         with (patch.object(dev, 'installed_identity', return_value=installed),
               patch.object(dev, '_protected', return_value={'path': str(self.root)}),
-              patch('ce_maintenance_inputs.load_plan', return_value={'plan': {'selected': selected}}),
-              patch('ce_maintenance_inputs.verify'), patch('secrets.token_hex', return_value='attempt'),
+              patch('om_maintenance_inputs.load_plan', return_value={'plan': {'selected': selected}}),
+              patch('om_maintenance_inputs.verify'), patch('secrets.token_hex', return_value='attempt'),
               patch.object(dev, '_apply_from', return_value=(0, 'ok'), side_effect=apply),
               patch.object(dev, '_json', side_effect=[accepted, {}]),
-              patch('ce_core.reboot_pending', return_value=True), patch('ce_core.boot_id', return_value='boot'),
+              patch('om_core.reboot_pending', return_value=True), patch('om_core.boot_id', return_value='boot'),
               patch.object(dev, '_reboot_store', return_value=self.store),
               patch.object(window, 'owner_reader', return_value=Mock(return_value={
                   'ok': True, 'result': {'wait': {'satisfied': True}}})),
@@ -176,7 +176,7 @@ class Restart(unittest.TestCase):
               patch.object(window, '_check_never_cut', return_value=None) as self.never_cut,
               patch.object(window, 'drain_census', return_value=self.binding) as self.census,
               patch.object(window, 'release_holds', return_value=[]) as self.release,
-              patch('ce_admin_exec.dispatch') as self.dispatch,
+              patch('om_admin_exec.dispatch') as self.dispatch,
               patch.object(dev, '_run', return_value=Mock(returncode=0)) as self.run_command):
             return dev.system_maintain(step)
 
@@ -257,9 +257,9 @@ class Restart(unittest.TestCase):
             edits.append((request['op'], request['message_id'], self.census.called, self.dispatch.called))
             return {'ok': True}
 
-        with (patch('ce_admin._relay_control', side_effect=relay),
-              patch('ce_core.config', return_value={'repos': []}),
-              patch('ce_admin.POLICY', self.root / 'policy.json')):
+        with (patch('om_admin._relay_control', side_effect=relay),
+              patch('om_core.config', return_value={'repos': []}),
+              patch('om_admin.POLICY', self.root / 'policy.json')):
             self.assert_late_refusal(lambda: BUSY if edits else IDLE, 'sending an order')
         self.assertEqual(edits, [('notice.edit', 42, False, False)])
         self.assertNotIn('restart_progress', self.state)
@@ -283,7 +283,7 @@ class Restart(unittest.TestCase):
         with (patch.object(update, '_transaction', return_value={'action': 'current'}) as transaction,
               patch.object(update, 'update_progress', return_value=contextlib.nullcontext({})),
               patch.object(update, 'governed_vendor_source', return_value=contextlib.nullcontext()),
-              patch('ce_orca_resume.batch', return_value=contextlib.nullcontext())):
+              patch('om_orca_resume.batch', return_value=contextlib.nullcontext())):
             update._transact(None, None, allow_pending=True)
         transaction.assert_called_once()
         self.read.assert_not_called()

@@ -10,8 +10,8 @@ import types
 import unittest
 
 import support  # noqa: F401
-from ce_browser_ctl import Config, auth, mcp, policy, server, tools
-from ce_browser_ctl.control import (ACTIVE_INPUT_S, DEFER_S, FAIR_TURN, GRANT_TTL, REQUEST_TTL, WAIT_TTL,
+from om_browser_ctl import Config, auth, mcp, policy, server, tools
+from om_browser_ctl.control import (ACTIVE_INPUT_S, DEFER_S, FAIR_TURN, GRANT_TTL, REQUEST_TTL, WAIT_TTL,
                                     Refused, Session, sanitize_identity, who)
 from test_browser_controller import Clock, FakeDesktop, FakeRelay, P, payload
 
@@ -691,10 +691,10 @@ class SharingTests(unittest.IsolatedAsyncioTestCase):
         self.c.release(self.a)
         await self.run_input(self.a, 'browser_navigate')
         self.assertEqual(self.c.lease.purpose, 'inspect orders')
-        self.assertIn('browser_request_control', policy.CE_TOOL_NAMES)
+        self.assertIn('browser_request_control', policy.OM_TOOL_NAMES)
 
     async def test_unsendable_control_purposes_are_refused_before_any_request_or_card(self):
-        import ce_telegram_relay as relay
+        import om_telegram_relay as relay
         self.owner(visible=False)
         for purpose in ('log in 👩\u200d💻 for T7', 'log\u200bin', 'log\u2028in', '\ufefflog in',
                         'log\u200cin', 'log\u2029in'):
@@ -712,7 +712,7 @@ class SharingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cards(), [])
 
     async def test_identity_and_fallback_who_are_sendable_by_the_strict_relay_rule(self):
-        import ce_telegram_relay as relay
+        import om_telegram_relay as relay
         for ch in ('\u200b', '\u200c', '\u200d', '\u2028', '\u2029', '\ufeff'):
             with self.subTest(ch=ch):
                 identity = sanitize_identity({'role': 'Analyst' + ch, 'task': 'Orders' + ch,
@@ -829,8 +829,8 @@ class SharingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.c.activity())
 
     async def test_stalled_paging_task_and_blocked_engine_drain_settle_for_restart(self):
-        import ce_release
-        from ce_browser_ctl.engine import EngineProcess
+        import om_release
+        from om_browser_ctl.engine import EngineProcess
 
         # 1. Blocked EngineProcess stdin.drain() is bounded by timeout and cleans up pending.
         drain_stuck = asyncio.Event()
@@ -899,7 +899,7 @@ class SharingTests(unittest.IsolatedAsyncioTestCase):
             }
 
         self.advance(89)
-        self.assertIsNotNone(ce_release._controller_status_deferral(status_snapshot()))
+        self.assertIsNotNone(om_release._controller_status_deferral(status_snapshot()))
         self.advance(1)
         self.c.tick()
         await asyncio.wait_for(cleanup_entered.wait(), 1)
@@ -909,7 +909,7 @@ class SharingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(mid['control']['activity']['session'], 'fixture-paging')
             self.assertIsNotNone(mid['control']['lease'])
             self.assertTrue(self.c.lock.locked())
-            self.assertIsNotNone(ce_release._controller_status_deferral(mid))
+            self.assertIsNotNone(om_release._controller_status_deferral(mid))
         cleanup_done.set()
         with self.assertRaises(asyncio.CancelledError):
             await tracked['task']
@@ -918,7 +918,7 @@ class SharingTests(unittest.IsolatedAsyncioTestCase):
         snap = status_snapshot()
         self.assertIsNone(snap['control']['lease'])
         self.assertIsNone(snap['control']['activity'])
-        self.assertIsNone(ce_release._controller_status_deferral(snap))
+        self.assertIsNone(om_release._controller_status_deferral(snap))
 
     async def test_auth_control_shape_and_no_tab_check_preserve_code_and_human_validation(self):
         self.ctl.auth.observe = lambda target: self.fail('control consulted a tab')
@@ -1088,11 +1088,11 @@ class IdentityTests(unittest.TestCase):
                                     control=types.SimpleNamespace(clock=clock))
         conn = mcp.McpConnection(ctl, session, None, None, None)
         for i in range(21):
-            conn._notification({'method': 'notifications/ce_browser/identity',
+            conn._notification({'method': 'notifications/om_browser/identity',
                                 'params': {'identity': {'task': 'Task ' + str(i) + '\u202e'}}})
         self.assertEqual(session.identity, {'task': 'Task 19'})
         clock.now += 60
-        conn._notification({'method': 'notifications/ce_browser/identity', 'params': {'identity': {'role': 'Analyst'}}})
+        conn._notification({'method': 'notifications/om_browser/identity', 'params': {'identity': {'role': 'Analyst'}}})
         self.assertEqual(session.identity, {'role': 'Analyst'})
         conn._notification({'method': 'notifications/unknown', 'params': {'identity': {'role': 'forged'}}})
         self.assertEqual(session.identity, {'role': 'Analyst'})

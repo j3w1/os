@@ -17,8 +17,8 @@ print(json.dumps(result))
 
 export function projectNow(board, now) {
   return projectBoardFixture({ board, now }, `
-from ce_work import projection
-from ce_work.board import REPLY_BYTES
+from om_work import projection
+from om_work.board import REPLY_BYTES
 
 result = projection._build_fitted_now(fixture['board'], fixture['now'], budget=REPLY_BYTES)
 `);

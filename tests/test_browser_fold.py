@@ -16,14 +16,14 @@ from unittest.mock import ANY, AsyncMock, Mock, call, patch
 
 import support  # noqa: F401
 
-from ce_browser_ctl import Config, tools
-from ce_browser_ctl.auth import RelayUnavailable
-from ce_browser_ctl.control import Refused, Session
-from ce_browser_ctl.fold import DISPLAY_QUERY, FOLD, FoldSpec, compact_nodes
-from ce_browser_ctl.fold_adb import FoldAdb
-from ce_browser_ctl.mcp import FoldReadResult, McpConnection, McpError
-from ce_browser_ctl.phone import Adb, ShellExit
-from ce_browser_ctl.server import Controller
+from om_browser_ctl import Config, tools
+from om_browser_ctl.auth import RelayUnavailable
+from om_browser_ctl.control import Refused, Session
+from om_browser_ctl.fold import DISPLAY_QUERY, FOLD, FoldSpec, compact_nodes
+from om_browser_ctl.fold_adb import FoldAdb
+from om_browser_ctl.mcp import FoldReadResult, McpConnection, McpError
+from om_browser_ctl.phone import Adb, ShellExit
+from om_browser_ctl.server import Controller
 from test_browser_phone import PNG
 
 
@@ -575,7 +575,7 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
                      HIERARCHY + b'\x00', HIERARCHY + b'\xff',
                      HIERARCHY.replace(b'UTF-8', b'ISO-8859-1')):
             with self.subTest(prefix=data[:30]):
-                with patch('ce_browser_ctl.fold.ElementTree.fromstring') as parse:
+                with patch('om_browser_ctl.fold.ElementTree.fromstring') as parse:
                     with self.assertRaises(Refused):
                         compact_nodes(data, 12, 10)
                     parse.assert_not_called()
@@ -585,11 +585,11 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
             return await self.adb_shell(command, before_dispatch=before_dispatch, **kwargs)
         before_dispatch()
         command = command.replace('/data/local/tmp/', str(self.ctl.config.state) + '/')
-        fixture = ('uiautomator() { for dest do :; done; printf "%s" "$CE_TEST_FOLD_XML" > "$dest"; }; ')
+        fixture = ('uiautomator() { for dest do :; done; printf "%s" "$OM_TEST_FOLD_XML" > "$dest"; }; ')
         hierarchy = (b'<displays>' + display_window(HIERARCHY) + b'</displays>'
                      if '--windows' in command else HIERARCHY)
         self.dump_process = subprocess.run(['/bin/sh', '-c', fixture + script + command], capture_output=True,
-                                           env={**os.environ, 'CE_TEST_FOLD_XML': hierarchy.decode()}, timeout=5)
+                                           env={**os.environ, 'OM_TEST_FOLD_XML': hierarchy.decode()}, timeout=5)
         reader = asyncio.StreamReader()
         code = self.dump_process.returncode
         for kind, data in ((1, self.dump_process.stdout), (2, self.dump_process.stderr),
@@ -631,7 +631,7 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(journal.get('detail'), expected_detail)
                 self.assertNotIn(private, repr(result) + repr(journal))
                 self.assertLess(len(self.dump_process.stderr), 1024)
-                self.assertEqual(list(self.ctl.config.state.glob('ce-fold-ui.*')), [])
+                self.assertEqual(list(self.ctl.config.state.glob('om-fold-ui.*')), [])
 
     async def test_compact_ui_text_explains_idle_dump_failure_and_keeps_other_failures_distinct(self):
         await self.tool('connect', phone=FOLD, route='adb')
@@ -674,7 +674,7 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
                 if expected_reason is not None:
                     parts.append(f'reason={expected_reason}')
                 self.assertEqual(journal.get('detail'), ' '.join(parts))
-                self.assertEqual(list(self.ctl.config.state.glob('ce-fold-ui.*')), [])
+                self.assertEqual(list(self.ctl.config.state.glob('om-fold-ui.*')), [])
 
     async def test_ui_text_marks_failures_before_the_dump_and_when_validating_xml(self):
         await self.tool('connect', phone=FOLD, route='adb')
@@ -703,7 +703,7 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
         self.ctl.fold.adb.shell.side_effect = shell
         result = (await self.tool('ui_text', phone=FOLD))['content'][0]['text']
         self.assertEqual(json.loads(result).get('refused'), 'phone_adb')
-        self.assertEqual(list(self.ctl.config.state.glob('ce-fold-ui.*')), [])
+        self.assertEqual(list(self.ctl.config.state.glob('om-fold-ui.*')), [])
 
     async def test_default_raw_dump_refuses_cleanup_failure_and_keeps_raw_xml_shape(self):
         await self.tool('connect', phone=FOLD, route='adb')
@@ -724,7 +724,7 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
         self.ctl.fold.adb.shell.side_effect = clean
         result = json.loads((await self.tool('ui_text', phone=FOLD))['content'][0]['text'])
         self.assertEqual(result, {'done': 'ui_text', 'output': HIERARCHY.decode(), 'epoch': self.ctl.fold.control.epoch})
-        self.assertEqual(len(list(self.ctl.config.state.glob('ce-fold-ui.*/ui.xml'))), 1)
+        self.assertEqual(len(list(self.ctl.config.state.glob('om-fold-ui.*/ui.xml'))), 1)
 
     async def test_compact_discards_viewport_after_a_later_dump_failure_timeout_or_truncation(self):
         await self.tool('connect', phone=FOLD, route='adb')
@@ -754,7 +754,7 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.get('refused'), 'phone_adb')
         self.assertNotEqual(self.dump_process.returncode, 0)
         self.assertFalse(self.dump_process.stdout)
-        self.assertEqual(list(self.ctl.config.state.glob('ce-fold-ui.*')), [])
+        self.assertEqual(list(self.ctl.config.state.glob('om-fold-ui.*')), [])
 
     async def test_compact_dump_reports_cleanup_failure_and_preserves_the_exact_path(self):
         await self.tool('connect', phone=FOLD, route='adb')
@@ -768,7 +768,7 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.get('refused'), 'phone_adb')
         self.assertIn('clean up', result['message'])
         self.assertNotIn('Explore', repr(result))
-        self.assertEqual(len(list(self.ctl.config.state.glob('ce-fold-ui.*/ui.xml'))), 1)
+        self.assertEqual(len(list(self.ctl.config.state.glob('om-fold-ui.*/ui.xml'))), 1)
 
     async def test_compact_reply_is_fenced_after_reconnect_or_replacement(self):
         for reconnect in (True, False):
@@ -959,7 +959,7 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
         ctl.request_clear = Mock()
         ctl.stop()
         self.assertFalse(ctl.fold.adb.home.exists())
-        with patch('ce_browser_ctl.server.notify'):
+        with patch('om_browser_ctl.server.notify'):
             await ctl.run([], signals=False)
         for directory in (ctl.fold.adb.home, ctl.fold.adb.home / '.android'):
             info = directory.stat()
@@ -1255,7 +1255,7 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(desktop.type.await_args.args, ('x',))
 
     async def test_all_routes_unavailable_make_one_fold_owner_advice(self):
-        from ce_phone_cards import FOLD_ADB_PAIR_PROMPT, FOLD_START_REFERENCE
+        from om_phone_cards import FOLD_ADB_PAIR_PROMPT, FOLD_START_REFERENCE
         self.ctl.fold.adb.connect.return_value = False
         self.ctl.fold.vnc = SimpleNamespace(reset=AsyncMock(), connect=AsyncMock(return_value=False),
                                             stop=Mock(), generation=Mock(return_value=None))
@@ -1842,8 +1842,8 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((payload['phase'], payload['reason']), ('adb_server', 'local_connection_refused'))
 
     async def test_plain_fold_port_hint_is_relay_only_on_main(self):
-        from ce_browser_ctl.control import Session
-        from ce_browser_ctl.server import PLAIN_OPS
+        from om_browser_ctl.control import Session
+        from om_browser_ctl.server import PLAIN_OPS
         self.assertIn('fold.port_hint', PLAIN_OPS['relay'])
         peer = SimpleNamespace(check=Mock())
         req = {'v': 1, 'op': 'fold.port_hint', 'port': 41993, 'update_id': 99}

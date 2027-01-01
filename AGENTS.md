@@ -8,7 +8,7 @@ change, and run `omctl help COMMAND --json` for any command you will run.
 
 ## What must always hold
 
-- **The source lives in `kit/lib`.** Everything under `/usr/local/lib/ce-dev` and the one
+- **The source lives in `kit/lib`.** Everything under `/usr/local/lib/om` and the one
   `/usr/local/bin/omctl` link are installed copies. Change the repository, never the machine.
 - **No secrets, ever.** Never add credentials, pairing links, private keys, raw audit archives or
   live database contents to this repository.
@@ -38,7 +38,7 @@ Commits name only the agents that wrote part of them, and the squash text on `ma
 
 ## Documentation is part of the product
 
-Agents read `/etc/ce-dev/AGENTS.md` (generated from `kit/templates/AGENTS.md`) and the guides
+Agents read `/etc/om/AGENTS.md` (generated from `kit/templates/AGENTS.md`) and the guides
 before they act, so a stale instruction is a broken machine. When a command changes, update the
 guides with the real command syntax in the same change. The command table inside
 `docs/reference/COMMANDS.md` is generated from the command registry;

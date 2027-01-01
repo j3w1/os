@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
-const CHROMIUM = process.env.CE_LIVE_CHROMIUM || '/usr/lib/chromium/chromium';
+const CHROMIUM = process.env.OM_LIVE_CHROMIUM || '/usr/lib/chromium/chromium';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // The Orca sandbox presets DISPLAY=:99 for its own Xvfb; never use it, nor any taken display.

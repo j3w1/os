@@ -5,10 +5,10 @@ import unittest
 from unittest.mock import patch
 
 import support
-import ce_admin_callers as callers
-import ce_admin_capabilities as caps
-import ce_admin_fam_github as github
-from ce_admin_exec import StepError
+import om_admin_callers as callers
+import om_admin_capabilities as caps
+import om_admin_fam_github as github
+from om_admin_exec import StepError
 
 CTX = {'projects': {'fixture', 'os'}, 'policy': {}}
 
@@ -37,21 +37,21 @@ class RoleSwitchBudgetTests(unittest.TestCase):
         self.assertEqual(cap.validate(args, CTX), args)
 
     def test_maximum_valid_batch_fits_the_front_and_larger_batches_are_split(self):
-        import ce_admin
-        import ce_roles_thin as ce_roles
-        from ce_hermes_broker import OWNER_UNIT_COLLECTION_SECONDS
+        import om_admin
+        import om_roles_thin as om_roles
+        from om_hermes_broker import OWNER_UNIT_COLLECTION_SECONDS
 
         cap = caps.get('dev.roles.switch')
         limit = cap.inputs['targets'].max
-        runtime = next(int(arg.split('=')[-1]) for arg in ce_admin.front_argv('op-' + 'a' * 12, cap)
+        runtime = next(int(arg.split('=')[-1]) for arg in om_admin.front_argv('op-' + 'a' * 12, cap)
                        if arg.startswith('--property=RuntimeMaxSec='))
-        target = (ce_roles.SWITCH_TARGET_SECONDS + ce_roles.ROLE_NATIVE_TIMEOUT_SECONDS
+        target = (om_roles.SWITCH_TARGET_SECONDS + om_roles.ROLE_NATIVE_TIMEOUT_SECONDS
                   + OWNER_UNIT_COLLECTION_SECONDS)
         available = runtime - caps.SWITCH_FRONT_MARGIN_SECONDS
         self.assertEqual(limit, 8)
         self.assertLessEqual(limit * target, available)
         self.assertGreater((limit + 1) * target, available)
-        self.assertIn('--property=RuntimeMaxSec=1800', ce_admin.front_argv('op-' + 'a' * 12, caps.get('work.handover')))
+        self.assertIn('--property=RuntimeMaxSec=1800', om_admin.front_argv('op-' + 'a' * 12, caps.get('work.handover')))
         projects = ['fixture-' + str(n) for n in range(2 * limit + 1)]
         targets = [{'role': 'lead', 'project': project} for project in projects]
         ctx = {'projects': projects}
@@ -139,17 +139,17 @@ class AdminGitHubUserSettingsTests(unittest.TestCase):
     """os#2: admin capability repo validation and git family follow GITHUB_USER; OS release REPO stays fixed."""
 
     def test_repo_validation_and_git_family_follow_configured_github_user(self):
-        import ce_admin_fam_dev as fam_dev
-        import ce_admin_fam_git as fam_git
-        import ce_core
-        import ce_kit
-        from ce_admin_families import PlanError
+        import om_admin_fam_dev as fam_dev
+        import om_admin_fam_git as fam_git
+        import om_core
+        import om_kit
+        from om_admin_families import PlanError
 
         # Defaults stay identical for the first machine.
         self.assertEqual(fam_git.OWNER_REPO, 'j3w1/')
         self.assertEqual(fam_git.repo_of('os'), 'j3w1/os')
         self.assertEqual(fam_git.remote_url('os'), 'https://github.com/j3w1/os.git')
-        self.assertEqual(fam_dev.REPO, ce_kit.RELEASE_REPO)
+        self.assertEqual(fam_dev.REPO, om_kit.RELEASE_REPO)
         self.assertEqual(fam_dev.REPO, 'j3w1/os')
         self.assertEqual(
             caps.get('github.main').validate({'repo': 'j3w1/os'}, CTX)['repo'],
@@ -157,7 +157,7 @@ class AdminGitHubUserSettingsTests(unittest.TestCase):
         )
 
         # Non-default GITHUB_USER switches owner repo validation, work reference URLs, and git repo/remote URLs.
-        with patch.object(ce_core, 'GITHUB_USER', 'alex'), \
+        with patch.object(om_core, 'GITHUB_USER', 'alex'), \
                 patch.object(caps, 'GITHUB_USER', 'alex'), \
                 patch.object(fam_git, 'GITHUB_USER', 'alex'):
             self.assertEqual(
@@ -181,7 +181,7 @@ class AdminGitHubUserSettingsTests(unittest.TestCase):
             self.assertEqual(fam_git.repo_of('os'), 'alex/os')
             self.assertEqual(fam_git.remote_url('os'), 'https://github.com/alex/os.git')
 
-            # OS upstream release REPO stays fixed to ce_kit.RELEASE_REPO ('j3w1/os'); alex/os bindings are refused.
+            # OS upstream release REPO stays fixed to om_kit.RELEASE_REPO ('j3w1/os'); alex/os bindings are refused.
             self.assertEqual(fam_dev.REPO, 'j3w1/os')
             sha_a, sha_b, sha_c = 'a' * 40, 'b' * 40, 'c' * 40
             bad_merge_binding = {

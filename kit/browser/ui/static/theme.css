@@ -127,8 +127,8 @@
   --color-chart-label: #d4868b;
   --color-icon-default: #e99499;
   --color-icon-decorative: #986f72;
-  --color-ce-input-hover-bg: #141111;
-  --color-ce-pending-edge: #c9973f;
+  --color-om-input-hover-bg: #141111;
+  --color-om-pending-edge: #c9973f;
   --space-0: 0px;
   --space-1: 1px;
   --space-2: 2px;
@@ -708,7 +708,7 @@ html,
 }
 @media (hover: hover) {
   .text-field:hover:not(:has(.text-field-input:disabled)):not(:has(.text-field-input[readonly])) {
-    background-color: var(--color-ce-input-hover-bg);
+    background-color: var(--color-om-input-hover-bg);
   }
   .text-field-action:hover:not(:disabled):not([aria-disabled="true"]) {
     background-color: var(--color-action-tertiary-hover-bg);
@@ -783,7 +783,7 @@ html,
 }
 @media (hover: hover) {
   .textarea:hover:not(:disabled):not([readonly]) {
-    background-color: var(--color-ce-input-hover-bg);
+    background-color: var(--color-om-input-hover-bg);
   }
 }
 .textarea:focus-visible {
@@ -915,7 +915,7 @@ html,
 }
 @media (hover: hover) {
   .search-field:hover:not(:has(.search-field-input:disabled)) {
-    background-color: var(--color-ce-input-hover-bg);
+    background-color: var(--color-om-input-hover-bg);
   }
   .search-field-clear:hover:not(:disabled):not([aria-disabled="true"]) {
     background-color: var(--color-action-tertiary-hover-bg);
@@ -1006,7 +1006,7 @@ html,
 }
 @media (hover: hover) {
   .select:hover:not(:has(.select-input:disabled)) {
-    background-color: var(--color-ce-input-hover-bg);
+    background-color: var(--color-om-input-hover-bg);
   }
 }
 .select:has(.select-input:focus-visible) {
@@ -2178,11 +2178,11 @@ a.card {
 
 /* ---- pending sign-in card (passwords.js: article.alert.warning.pm-wait-card): the 5.0.148 border, and on its Code or Approval badge the 5.0.148 border and fill; the lock records why (deviation "pending sign-in card and badge chrome"). Every other alert and badge, and every label and error colour, follows the warning role */
 .alert.warning.pm-wait-card {
-  border-color: var(--color-ce-pending-edge);
+  border-color: var(--color-om-pending-edge);
 }
 .pm-wait-card .badge.warning {
-  background-color: var(--color-ce-pending-edge);
-  border-color: var(--color-ce-pending-edge);
+  background-color: var(--color-om-pending-edge);
+  border-color: var(--color-om-pending-edge);
 }
 
 /* ---- empty state (empty-state.json): div.empty-state with .empty-state-glyph, .empty-state-heading and .empty-state-text; its action is a .button.secondary */

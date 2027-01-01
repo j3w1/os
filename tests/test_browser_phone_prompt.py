@@ -10,7 +10,7 @@ from contextlib import suppress
 from unittest.mock import MagicMock, Mock, patch
 
 import support  # noqa: F401
-import ce_owner_requests as owner_requests
+import om_owner_requests as owner_requests
 import test_owner_requests as owner_fixtures
 from test_browser_mcp_adapter import FakeController, Pipes, mcp
 

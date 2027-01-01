@@ -1,0 +1,205 @@
+#!/usr/bin/python3 -I
+"""Verify the host authorization requests supported by OS."""
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
+from om_pod_reads import FOLDER_NAMESPACE, NAME, RUN, SLUG, successful_status  # noqa: E402
+
+SCHEMA = 'pod-authorization/v1'
+FIELDS = {'schema', 'action', 'repository', 'objective', 'kind'}
+# Pod supplies a typed action, so a wording variant cannot admit a decision to stop work.
+CAP_KINDS = ('one-more-round', 'split')
+# json.dumps can encode one non-BMP scope character as twelve ASCII bytes.
+REQUEST_MAX_BYTES = 32 * 1024
+REPOSITORIES = (SLUG, re.compile(r'local-[0-9a-f]{16}\Z'), FOLDER_NAMESPACE)
+
+
+def decision_binding(raw):
+    """Identify a delegated progress request by Pod's exact protocol fields."""
+    if len(raw) > REQUEST_MAX_BYTES:
+        return None
+    request = successful_status(0, raw)
+    if (request is None
+            or not all(isinstance(request.get(key), str) for key in FIELDS)
+            or request['schema'] != SCHEMA or request['action'] != 'delegated'
+            or not any(pattern.fullmatch(request['repository']) for pattern in REPOSITORIES)
+            or not NAME.fullmatch(request['objective'])):
+        return None
+
+    kind = request['kind']
+    if kind in CAP_KINDS and request.keys() == FIELDS:
+        return request  # Pod versions before card-bound delegated decisions.
+
+    card = request.get('card')
+    if (not isinstance(card, str) or not 1 <= len(card) <= 200 or not card.isprintable()
+            or any(char.isspace() for char in card)):
+        return None
+
+    if kind in CAP_KINDS and request.keys() == FIELDS | {'card', 'failed_reviews'}:
+        failures = request['failed_reviews']
+        if isinstance(failures, list) and failures and all(
+                isinstance(ref, str) and ref.strip() for ref in failures):
+            return request
+    if kind == 'scope' and request.keys() == FIELDS | {'card', 'scope'}:
+        scope = request['scope']
+        if isinstance(scope, str) and 1 <= len(scope) <= 2000 and scope == scope.strip():
+            return request
+    return None
+
+
+def run_binding(raw, action):
+    """Identify a request that names one objective and its Run by Pod's exact protocol fields."""
+    if len(raw) > REQUEST_MAX_BYTES:
+        return None
+    request = successful_status(0, raw)
+    if (request is not None and request.keys() == {'schema', 'action', 'repository', 'objective', 'run'}
+            and all(isinstance(value, str) for value in request.values())
+            and request['schema'] == SCHEMA and request['action'] == action
+            and SLUG.fullmatch(request['repository']) and NAME.fullmatch(request['objective'])
+            and RUN.fullmatch(request['run'])):
+        return request
+    return None
+
+
+def dispatching_lead(binding):
+    """The lead Run on the closing coordinator pane's own launch receipt, bound by Pod's log to objective and Run."""
+    from om_coordinator_launch import Refused, recorded_lead_run
+    from om_pod_reads import Problem, key, pod_objectives_home, read_objective_log
+
+    repository, objective, run = (binding[field] for field in ('repository', 'objective', 'run'))
+    try:
+        row = read_objective_log(pod_objectives_home(), key(repository), objective)
+        if row['repository'] != repository or row['run'] != run or row['worktree'] is None:
+            return None
+        lead = recorded_lead_run(row['worktree'], os.environ.get('ORCA_TERMINAL_HANDLE'),
+                                 objective_id=objective, run_id=run)
+        return lead if lead != run else None
+    except (OSError, ValueError, KeyError, TypeError, Problem, Refused):
+        return None
+
+
+def live_repository_lead(repository):
+    from om_admin_fam_pod import _reply_runtime
+    from om_coordinator_launch import (HANDLE, Refused, analyst_pane_matches, analyst_terminal_binding,
+                                       direct_worktree, identity)
+    from om_hermes_broker import canonical_origin_repository
+    from om_release_jobs import LocalOrca
+    from om_roles_thin import _usable_role_run_generation, descendant, run_view, settled_standing_role
+
+    handle = os.environ.get('ORCA_TERMINAL_HANDLE', '')
+    pane = os.environ.get('ORCA_PANE_KEY')
+    if not HANDLE.fullmatch(handle) or not pane:
+        return False
+    try:
+        native = LocalOrca(timeout=5)
+        shown = native.orca('terminal', 'show', '--terminal', handle)
+        if shown.get('ok') is not True or not (runtime := _reply_runtime(shown)):
+            return False
+        terminal = shown['result']['terminal']
+        binding = analyst_terminal_binding(terminal)
+        layout = binding['tabId'] + ':' + binding['leafId']
+        pid = os.getpid()
+        if (binding['handle'] != handle or pane != layout
+                or not analyst_pane_matches(pathlib.Path('/proc') / str(pid), binding, unique=True)):
+            return False
+        project, _ = direct_worktree(binding['worktreePath'])
+        origin = canonical_origin_repository(project)
+        if origin is None or origin.lower() != repository.lower():
+            return False
+
+        # This installed read checks the root-owned role record and the standing provider.
+        result = subprocess.run(
+            ['/usr/bin/sudo', '-n', '/usr/local/bin/omctl', 'tasks', 'roles', 'lead', project, 'status', '--json'],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+        )
+        status = successful_status(result.returncode, result.stdout)
+        if (status is None or status.get('ok') is not True
+                or status.get('code') != 'status_ok' or status.get('native_state') != 'live'):
+            return False
+        record = status['record']
+        if (not settled_standing_role(record) or record['role'] != 'lead'
+                or record['project'] != project or record['state'] != 'running'
+                or record['terminal'] != handle or record['pane_key'] != pane
+                or record['worktree'] != binding['worktreePath'] or record['orca_runtime'] != runtime
+                or record['incarnation'] != binding['incarnationId']
+                or record['effective_route']['agent'] != terminal['agentIdentity']
+                or record.get('exit_proof')):
+            return False
+        provider = record['provider_process']
+        if (type(provider['pid']) is not int or not descendant(pid, provider['pid'])
+                or identity(provider['pid']) != provider):
+            return False
+
+        # The request names the orphan Run. Look up the lead's own Run independently.
+        current = native.orca('orchestration', 'run-current', '--from', handle, '--full')
+        if current.get('ok') is not True or _reply_runtime(current) != runtime:
+            return False
+        run_id = record['run']
+        view = run_view(current['result']['run'], run_id) if RUN.fullmatch(run_id) else None
+        return (view is not None and view.holder == handle and view.pane_key in (None, pane)
+                and _usable_role_run_generation(record, view.generation))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError, Refused):
+        return False
+
+
+def live_afk_window(binding):
+    handle = os.environ.get('ORCA_TERMINAL_HANDLE')
+    pane = os.environ.get('ORCA_PANE_KEY')
+    if 'card' not in binding or not handle or not pane:
+        return None
+
+    from om_owner_requests import SOCKET
+    from om_telegram_relay import exchange
+
+    request = {'v': 1, 'op': 'owner.afk.delegate', 'id': binding['card'],
+               'sender': {'handle': handle, 'pane': pane},
+               **{key: binding[key] for key in ('repository', 'objective', 'kind')}}
+    if binding['kind'] == 'scope':
+        request['scope'] = binding['scope']
+    elif 'failed_reviews' in binding:
+        request['failed_reviews'] = binding['failed_reviews']
+    try:
+        reply = exchange(SOCKET, request, timeout=20)
+    except (OSError, ValueError):
+        return None
+    if isinstance(reply, dict) and reply.get('ok') is True:
+        window = reply.get('window')
+        if (isinstance(window, dict) and window.keys() == {'id', 'started_at', 'start_words'}
+                and all(isinstance(value, str) and value.strip() for value in window.values())):
+            return window
+    return None
+
+
+def main():
+    try:
+        raw = sys.stdin.buffer.read(REQUEST_MAX_BYTES + 1)
+    except OSError:
+        raw = b''
+    if (binding := decision_binding(raw)) is not None:
+        window = live_afk_window(binding)
+        verdict = ({**binding, 'verified': True, 'window': window} if window is not None else
+                   {**binding, 'verified': False, 'reason': 'delegation_inactive'})
+    elif (binding := run_binding(raw, 'drop-orphan')) is not None:
+        if live_repository_lead(binding['repository']):
+            verdict = {**binding, 'verified': True}
+        else:
+            verdict = {**binding, 'verified': False, 'reason': 'lead_authority_required'}
+    elif (binding := run_binding(raw, 'dispatching-lead')) is not None:
+        lead = dispatching_lead(binding)
+        verdict = ({**binding, 'verified': True, 'lead_run': lead} if lead is not None else
+                   {**binding, 'verified': False, 'reason': 'dispatching_lead_unrecorded'})
+    else:
+        verdict = {'schema': SCHEMA, 'verified': False, 'reason': 'unsupported_request'}
+    print(json.dumps(verdict))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)

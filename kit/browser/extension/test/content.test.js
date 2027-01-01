@@ -1,6 +1,6 @@
 'use strict';
 // content.js itself, loaded into a small fake page (no browser): what it reports to the service worker
-// after a login's submission. The live browser test is tests/test_browser_native.py (CE_LIVE_TESTS=1).
+// after a login's submission. The live browser test is tests/test_browser_native.py (OM_LIVE_TESTS=1).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

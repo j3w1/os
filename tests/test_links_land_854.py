@@ -22,10 +22,10 @@ from unittest.mock import patch
 from urllib import parse as urllib_parse
 
 import support  # noqa: F401
-import ce_evidence as evidence
-from ce_browser_ui import server, web
-from ce_owner_requests import workboard_card_id, workboard_card_slug
-from ce_telegram_relay import Relay, WORKBOARD, telegram_link, telegram_parts
+import om_evidence as evidence
+from om_browser_ui import server, web
+from om_owner_requests import workboard_card_id, workboard_card_slug
+from om_telegram_relay import Relay, WORKBOARD, telegram_link, telegram_parts
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,7 +51,7 @@ class EvidencePathContainmentTests(unittest.TestCase):
         self.home = Path(tmp.name)
         self.ev_root = self.home / 'evidence'
         self.ev_root.mkdir()
-        self.reports_root = self.home / '.local/state/ce-dev/reports'
+        self.reports_root = self.home / '.local/state/om/reports'
         self.reports_root.mkdir(parents=True)
         stub = patch.object(evidence, 'HOME', self.home)
         stub.start()
@@ -96,7 +96,7 @@ class EvidencePathContainmentTests(unittest.TestCase):
                     evidence.resolve_evidence_path(bad)
                 self.assertEqual(ctx.exception.code, 'not_allowed')
 
-        # reports/ under /files/evidence/ points to ~/evidence/reports/..., NOT ~/.local/state/ce-dev/reports/...
+        # reports/ under /files/evidence/ points to ~/evidence/reports/..., NOT ~/.local/state/om/reports/...
         report_candidate = evidence.resolve_evidence_path(('reports', 'report.md'))
         self.assertEqual(report_candidate, self.ev_root / 'reports' / 'report.md')
         with self.assertRaises(FileNotFoundError):
@@ -255,7 +255,7 @@ class TelegramOwnerCardLinkTests(unittest.TestCase):
             relay.edited.append((method, payload))
             return {'ok': True, 'result': {'message_id': payload['message_id']}}
 
-        def fake_send_ce_parts(parts, *, silent=False, reply_to=None, receipt=None, owner_card=False,
+        def fake_send_om_parts(parts, *, silent=False, reply_to=None, receipt=None, owner_card=False,
                                work_result=False, result_id=None):
             relay.sent_parts.append((parts, receipt))
             if receipt is not None:
@@ -265,7 +265,7 @@ class TelegramOwnerCardLinkTests(unittest.TestCase):
             return [800 + i for i in range(len(parts))]
 
         relay._api = fake_api
-        relay._send_ce_parts = fake_send_ce_parts
+        relay._send_om_parts = fake_send_om_parts
         relay._admission = lambda req, **kw: (relay.admissions.append(req) or {'ok': True})
         return relay
 
@@ -322,7 +322,7 @@ class MockedServerDeepLinkTests(unittest.IsolatedAsyncioTestCase):
         self.home = Path(tmp.name)
         self.ev_root = self.home / 'evidence'
         self.ev_root.mkdir()
-        self.reports_root = self.home / '.local/state/ce-dev/reports'
+        self.reports_root = self.home / '.local/state/om/reports'
         self.reports_root.mkdir(parents=True)
         stub = patch.object(evidence, 'HOME', self.home)
         stub.start()
@@ -359,7 +359,7 @@ class MockedServerDeepLinkTests(unittest.IsolatedAsyncioTestCase):
         if cookie:
             hdrs['cookie'] = cookie
         if csrf:
-            hdrs['x-ce-csrf'] = csrf
+            hdrs['x-om-csrf'] = csrf
         if headers:
             hdrs.update(headers)
         reader = asyncio.StreamReader()
@@ -391,7 +391,7 @@ class MockedServerDeepLinkTests(unittest.IsolatedAsyncioTestCase):
         for line in head.split('\r\n'):
             if line.lower().startswith('set-cookie:'):
                 cookie = line.split(':', 1)[1].strip().split(';', 1)[0]
-        marker = b'<meta name="ce-csrf" content="'
+        marker = b'<meta name="om-csrf" content="'
         pos = body.index(marker) + len(marker)
         csrf = body[pos:body.index(b'"', pos)].decode('ascii')
         return cookie, csrf
@@ -1010,7 +1010,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
-const root = process.env.CE_ROOT;
+const root = process.env.OM_ROOT;
 const staticDir = path.join(root, 'kit/browser/ui/static');
 
 // Provide minimal browser globals for importing page modules
@@ -1022,15 +1022,15 @@ globalThis.localStorage = {
 };
 globalThis.window = globalThis;
 globalThis.document = { querySelector: () => null, addEventListener: () => {} };
-vm.runInThisContext(fs.readFileSync(path.join(staticDir, 'ce-ui.js'), 'utf8'));
+vm.runInThisContext(fs.readFileSync(path.join(staticDir, 'om-ui.js'), 'utf8'));
 globalThis.CEUI = globalThis.window.CEUI;
 
-const filesMod = await import(path.join(staticDir, 'ce-files.js'));
-const readMod = await import(path.join(staticDir, 'ce-work-read.js'));
-const stepsMod = await import(path.join(staticDir, 'ce-steps.js'));
-const releasesMod = await import(path.join(staticDir, 'ce-releases.js'));
+const filesMod = await import(path.join(staticDir, 'om-files.js'));
+const readMod = await import(path.join(staticDir, 'om-work-read.js'));
+const stepsMod = await import(path.join(staticDir, 'om-page-steps.js'));
+const releasesMod = await import(path.join(staticDir, 'om-page-releases.js'));
 
-// 1. ce-files.js parseEvidenceDeepLink strict & Unicode-aware validation
+// 1. om-files.js parseEvidenceDeepLink strict & Unicode-aware validation
 assert.deepEqual(
   filesMod.parseEvidenceDeepLink('/files/evidence/os/analysts/PLAN-SO-FAR-v15.md'),
   { relPath: 'os/analysts/PLAN-SO-FAR-v15.md' },
@@ -1068,14 +1068,14 @@ assert.equal(validatedPosts.length, 2);
 assert.equal(validatedPosts[0].href, postA.href);
 assert.equal(validatedPosts[1].href, postEmoji.href);
 
-// 3. ce-steps.js /steps/<card-slug> vs /steps/<step-id>
+// 3. om-page-steps.js /steps/<card-slug> vs /steps/<step-id>
 const cardSlug = 'card-' + 'b'.repeat(64);
 assert.equal(stepsMod.stepIdFromLocation({ pathname: `/steps/${cardSlug}` }), '');
 assert.equal(stepsMod.landedSlugFromLocation({ pathname: `/steps/${cardSlug}`, hash: '' }), cardSlug);
 assert.equal(stepsMod.stepIdFromLocation({ pathname: '/steps/750-orca-update' }), '750-orca-update');
 assert.equal(stepsMod.landedSlugFromLocation({ pathname: '/steps', hash: `#step-${cardSlug}` }), cardSlug);
 
-// 4. ce-releases.js + build metadata round-trip, single row hit area, history fallback, omitted vs missing (a2.5, a2.6)
+// 4. om-page-releases.js + build metadata round-trip, single row hit area, history fallback, omitted vs missing (a2.5, a2.6)
 const plusVer = '5.0.229+build.1';
 const plusHref = readMod.releaseDetailHref(plusVer);
 assert.equal(plusHref, '/releases/5.0.229%2Bbuild.1');
@@ -1171,14 +1171,14 @@ assert.match(missingHtml, /data-release-missing="1"/);
 assert.match(missingHtml, /Release not found/);
 console.log('OK');
 """
-        env = dict(os.environ, CE_ROOT=str(ROOT))
+        env = dict(os.environ, OM_ROOT=str(ROOT))
         proc = subprocess.run([node, '--input-type=module', '-'], input=script, capture_output=True, text=True, env=env, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         self.assertIn('OK', proc.stdout)
 
     def test_a4_2_files_js_tree_open_marks_read_proof(self):
         """Regression a4.2 (frontend): openEvidenceFile uses the same eligible read_proof helper on successful render."""
-        files_src = (ROOT / 'kit/browser/ui/static/ce-files.js').read_text(encoding='utf-8')
+        files_src = (ROOT / 'kit/browser/ui/static/om-files.js').read_text(encoding='utf-8')
         # openEvidenceFile must mark eligible read_proof after successful render, using the same proof field as deep-link
         open_fn_start = files_src.index('async function openEvidenceFile(')
         open_fn_end = files_src.index('function renderEvidenceFile(', open_fn_start)
@@ -1197,7 +1197,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
-const root = process.env.CE_ROOT;
+const root = process.env.OM_ROOT;
 const staticDir = path.join(root, 'kit/browser/ui/static');
 
 const store = new Map();
@@ -1208,12 +1208,12 @@ globalThis.localStorage = {
 };
 globalThis.window = globalThis;
 globalThis.document = { querySelector: () => null, addEventListener: () => {} };
-vm.runInThisContext(fs.readFileSync(path.join(staticDir, 'ce-ui.js'), 'utf8'));
+vm.runInThisContext(fs.readFileSync(path.join(staticDir, 'om-ui.js'), 'utf8'));
 globalThis.CEUI = globalThis.window.CEUI;
 
-const readMod = await import(path.join(staticDir, 'ce-work-read.js'));
-const dashMod = await import(path.join(staticDir, 'ce-dashboard.js'));
-const releasesMod = await import(path.join(staticDir, 'ce-releases.js'));
+const readMod = await import(path.join(staticDir, 'om-work-read.js'));
+const dashMod = await import(path.join(staticDir, 'om-dashboard.js'));
+const releasesMod = await import(path.join(staticDir, 'om-page-releases.js'));
 
 const longVer = '5.0.229-pre+' + 'a1b2c3d4'.repeat(4);
 const longHistVer = '5.0.200-pre+' + 'deadbeef'.repeat(4);
@@ -1288,7 +1288,7 @@ assert.ok(fallbackHtml.includes(`data-release-detail="${longHistVer}"`), 'Fallba
 assert.ok(fallbackHtml.includes('Retained 44-char note'));
 console.log('OK');
 """
-        env = dict(os.environ, CE_ROOT=str(ROOT))
+        env = dict(os.environ, OM_ROOT=str(ROOT))
         proc = subprocess.run([node, '--input-type=module', '-'], input=script, capture_output=True, text=True, env=env, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         self.assertIn('OK', proc.stdout)
@@ -1303,7 +1303,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
-const root = process.env.CE_ROOT;
+const root = process.env.OM_ROOT;
 const staticDir = path.join(root, 'kit/browser/ui/static');
 
 let fakeNow = 1765000000000;
@@ -1416,7 +1416,7 @@ globalThis.window.CESite = {
 };
 globalThis.CESite = globalThis.window.CESite;
 
-vm.runInThisContext(fs.readFileSync(path.join(staticDir, 'ce-ui.js'), 'utf8'));
+vm.runInThisContext(fs.readFileSync(path.join(staticDir, 'om-ui.js'), 'utf8'));
 globalThis.CEUI = globalThis.window.CEUI;
 
 let resolveAnswers;
@@ -1431,7 +1431,7 @@ const boardBody = {
       needs_you: {
         coverage: 'complete',
         omitted_cards: 0,
-        telegram_url: 'https://t.me/ce_dev_bot',
+        telegram_url: 'https://t.me/om_bot',
         cards: [
           { card_id: '1'.repeat(64), kind: 'question', title: 'First card', opened_at: Math.floor(fakeNow / 1000) - 60, expires_at: Math.floor(fakeNow / 1000) + 3600 },
           { card_id: '2'.repeat(64), kind: 'question', title: 'Second card', opened_at: Math.floor(fakeNow / 1000) - 30, expires_at: Math.floor(fakeNow / 1000) + 3600 },
@@ -1473,7 +1473,7 @@ globalThis.fetch = async url => {
   };
 };
 
-const stepsMod = await import(path.join(staticDir, 'ce-steps.js'));
+const stepsMod = await import(path.join(staticDir, 'om-page-steps.js'));
 const refreshPromise = stepsMod.mountSteps(element);
 
 // Wait a tick for Board to resolve while Answers is still pending
@@ -1512,7 +1512,7 @@ Date.now = realDateNow;
 console.log('OK');
 process.exit(0);
 """
-        env = dict(os.environ, CE_ROOT=str(ROOT))
+        env = dict(os.environ, OM_ROOT=str(ROOT))
         proc = subprocess.run([node, '--input-type=module', '-'], input=script, capture_output=True, text=True, env=env, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         self.assertIn('OK', proc.stdout)

@@ -142,7 +142,7 @@
     }`;
 
   function makeHost() {
-    const host = document.createElement('ce-password-manager');
+    const host = document.createElement('om-password-manager');
     const root = host.attachShadow({ mode: 'closed' });
     const style = document.createElement('style');
     style.textContent = STYLE;
@@ -347,8 +347,8 @@
     const { host, root } = makeHost();
     const box = el('div', 'box');
     box.setAttribute('role', 'dialog');
-    box.setAttribute('aria-label', 'Login waiting to be saved in the OS Password Manager');
-    box.appendChild(el('div', 'head', 'OS Password Manager'));
+    box.setAttribute('aria-label', 'Login waiting to be saved in the Password Manager');
+    box.appendChild(el('div', 'head', 'Password Manager'));
     let site = offer.frame_origin;
     try {
       site = new URL(offer.frame_origin).host;

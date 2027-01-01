@@ -5,7 +5,7 @@ import unittest
 import json
 
 import support  # noqa: F401
-import ce_orca_names as names
+import om_orca_names as names
 
 
 class OrcaNamesTests(unittest.TestCase):
@@ -378,7 +378,7 @@ class OrcaNamesTests(unittest.TestCase):
         # Mixed visible descriptions scrub absolute/relative path tokens and stock profile keywords while preserving plain topics.
         self.assertEqual(
             names.tab_title('analyst', model='gemini-4-neon', effort='high',
-                            topic='Audit /home/j3w1/dev/foo ~/evidence/demo/PLAN.md ./rel ../up kit/lib/ce_orca_names.py scout'),
+                            topic='Audit /home/j3w1/dev/foo ~/evidence/demo/PLAN.md ./rel ../up kit/lib/om_orca_names.py scout'),
             'Analyst │ neon/high │ Audit',
         )
         self.assertEqual(
@@ -465,7 +465,7 @@ class SidebarRuleNamesTests(unittest.TestCase):
             names.title_problems('Builder │ neon/med', 'worker_shared')
 
     def test_review_a4_a_trailing_version_is_dropped_and_keeps_issue_tags(self):
-        max_len_slug = 'a-654-v' + '1' * 33   # 40 chars, within ce_core.SLUG
+        max_len_slug = 'a-654-v' + '1' * 33   # 40 chars, within om_core.SLUG
         for task, name in (('phone-stream-562-v5', 'Phone stream #562'),
                            ('rename-internal-548-v5', 'Rename internal #548'),
                            ('demo-messages-539-v5', 'Demo messages #539'),
@@ -622,8 +622,8 @@ class IssueDisplayNameTests(unittest.TestCase):
 
     def test_operator_and_coordinator_tab_titles_are_accepted_equally_and_js_stays_in_sync(self):
         import pathlib, re, sqlite3
-        import ce_release_waits as rw
-        from ce_pod_reads import Row
+        import om_release_waits as rw
+        from om_pod_reads import Row
 
         self.assertEqual(names.COORDINATOR_TAB_PREFIXES, ('Coordinator', 'Operator'))
         self.assertEqual(names.tab_title('coordinator', model='gemini-4-neon', effort='medium'), 'Coordinator │ neon/med')
@@ -639,9 +639,9 @@ class IssueDisplayNameTests(unittest.TestCase):
         self.assertTrue(names.is_standard_tab_title('Coordinator │ neon/med │ Operator rename'))
 
         repo_root = pathlib.Path(__file__).resolve().parents[1]
-        agents_js = (repo_root / 'kit/browser/ui/static/ce-agents.js').read_text(encoding='utf-8')
-        work_js = (repo_root / 'kit/browser/ui/static/ce-work-pages.js').read_text(encoding='utf-8')
-        mcp_py = (repo_root / 'kit/bin/ce-browser-mcp').read_text(encoding='utf-8')
+        agents_js = (repo_root / 'kit/browser/ui/static/om-page-agents.js').read_text(encoding='utf-8')
+        work_js = (repo_root / 'kit/browser/ui/static/om-work-pages.js').read_text(encoding='utf-8')
+        mcp_py = (repo_root / 'kit/bin/om-browser-mcp').read_text(encoding='utf-8')
         leading = re.search(r'const LEADING_ROLE_RE = /\^\(\?:([^)]+)\)', agents_js)
         self.assertIsNotNone(leading)
         leading_words = set(leading.group(1).split('|'))

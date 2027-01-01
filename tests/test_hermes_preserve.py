@@ -21,11 +21,11 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
-import ce_hermes_paths as hp
-import ce_hermes_preserve as pr
-import ce_hermes_state as st
+import om_hermes_paths as hp
+import om_hermes_preserve as pr
+import om_hermes_state as st
 
-SENTINELS = ('CE-SENTINEL-ENV', 'CE-SENTINEL-AUTH', 'CE-SENTINEL-PAIR', 'CE-SENTINEL-TRANSCRIPT', 'CE-SENTINEL-TITLE')
+SENTINELS = ('OM-SENTINEL-ENV', 'OM-SENTINEL-AUTH', 'OM-SENTINEL-PAIR', 'OM-SENTINEL-TRANSCRIPT', 'OM-SENTINEL-TITLE')
 RECIPIENT = 'age1' + 'q' * 58
 
 
@@ -92,7 +92,7 @@ class PreserveRepoCase(unittest.TestCase):
             subprocess.run(['git', '--git-dir', str(cls._bare_template), 'config', key, 'false'], check=True, env=env)
         seed = base / 'seed'
         subprocess.run(['git', 'init', '-q', '-b', 'main', str(seed)], check=True, env=env)
-        (seed / 'README.md').write_text('# ce-assist-state\n')
+        (seed / 'README.md').write_text('# om-assist-state\n')
         for args in (['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-qm', 'init'],
                      ['push', '-q', str(cls._bare_template), 'main']):
             subprocess.run(['git', '-C', str(seed), *[w for k in quiet for w in ('-c', k + '=false')], *args],
@@ -141,18 +141,18 @@ class PreserveRepoCase(unittest.TestCase):
         (h / 'memories').mkdir(parents=True)
         (h / 'SOUL.md').write_text('You are OM Hermes.\n')
         (h / 'memories/MEMORY.md').write_text('Casey prefers short answers.\n')
-        (h / 'skills/ce-example').mkdir(parents=True)
-        (h / 'skills/ce-example/SKILL.md').write_text('---\nname: ce-example\n---\n')
-        (h / '.env').write_text('OPENAI_API_KEY=CE-SENTINEL-ENV-1\n')
-        (h / 'auth.json').write_text('{"t": "CE-SENTINEL-AUTH-2"}')
+        (h / 'skills/om-example').mkdir(parents=True)
+        (h / 'skills/om-example/SKILL.md').write_text('---\nname: om-example\n---\n')
+        (h / '.env').write_text('OPENAI_API_KEY=OM-SENTINEL-ENV-1\n')
+        (h / 'auth.json').write_text('{"t": "OM-SENTINEL-AUTH-2"}')
         (h / 'platforms/pairing').mkdir(parents=True)
-        (h / 'platforms/pairing/p.json').write_text('CE-SENTINEL-PAIR-3')
+        (h / 'platforms/pairing/p.json').write_text('OM-SENTINEL-PAIR-3')
         (h / 'sessions/saved').mkdir(parents=True)
-        (h / 'sessions/saved/a.json').write_text('{"title": "CE-SENTINEL-TITLE-5"}')
-        say(h, 'CE-SENTINEL-TRANSCRIPT-4')
+        (h / 'sessions/saved/a.json').write_text('{"title": "OM-SENTINEL-TITLE-5"}')
+        say(h, 'OM-SENTINEL-TRANSCRIPT-4')
 
     def preserve(self):
-        """One preserve apply, with the ce-hermes unit replaced by the same code in-process."""
+        """One preserve apply, with the om-hermes unit replaced by the same code in-process."""
         head = pr.remote_head('j3w1/private-state', 'main')
         pr.checkout('j3w1/private-state', 'main')
         pr.git('r', pr.REPO_DIR, 'checkout', '-q', '-B', 'main', head)
@@ -202,7 +202,7 @@ class PublishTests(PreserveRepoCase):
             self.assertNotIn(sentinel, history, sentinel)
         for p in (self.bare / 'lfs/objects').rglob('*'):
             if p.is_file():
-                self.assertNotIn(b'CE-SENTINEL', p.read_bytes())
+                self.assertNotIn(b'OM-SENTINEL', p.read_bytes())
         manifest = json.loads(self.remote('show', 'main:manifest.json'))
         self.assertNotIn('created_at', json.dumps(manifest))
 
@@ -273,7 +273,7 @@ class PublishTests(PreserveRepoCase):
     def test_an_incomplete_capture_never_reaches_publication(self):
         with patch.object(st, 'inventory', return_value={'rows': [], 'errors': ['kanban/x: unreadable']}):
             self.assertFalse(st.capture(self.base / 'st-x', RECIPIENT, {})['complete'])
-        import ce_hermes_update as upd
+        import om_hermes_update as upd
         with patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())), \
              patch.object(upd, 'running', return_value={'state': 'inactive'}), \
              patch.object(upd, 'as_hermes', return_value=(0, json.dumps({'complete': False, 'errors': ['x']}), '')):
@@ -422,8 +422,8 @@ class ProvenanceWiringTests(unittest.TestCase):
         self.assertEqual(set(st.SKILL_SOURCES), set(pr.SKILL_SOURCE_NAMES))
 
     def test_the_state_program_runs_isolated_from_the_hermes_account_s_python_paths(self):
-        # F6: a .pth in ce-hermes's user site must not run inside capture or restore.
-        import ce_hermes_update as upd
+        # F6: a .pth in om-hermes's user site must not run inside capture or restore.
+        import om_hermes_update as upd
         seen = []
         with patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())), \
              patch.object(upd, 'running', return_value={'state': 'inactive'}), \
@@ -431,9 +431,9 @@ class ProvenanceWiringTests(unittest.TestCase):
              tempfile.TemporaryDirectory() as t, self.assertRaises(pr.Refused):
             pr.capture(pathlib.Path(t) / 's', RECIPIENT, {})
         self.assertEqual(seen[0][:2], ['/usr/bin/python3', '-I'])
-        for path in ('kit/lib/ce_hermes.py', 'kit/lib/ce_hermes_update.py', 'kit/lib/ce_hermes_preserve.py'):
+        for path in ('kit/lib/om_hermes.py', 'kit/lib/om_hermes_update.py', 'kit/lib/om_hermes_preserve.py'):
             text = (pathlib.Path(__file__).resolve().parents[1] / path).read_text()
-            self.assertNotRegex(text, r"python3?'\)?, str\((?:hp\.)?INSTALLED / 'bin/ce-assist-state'")
+            self.assertNotRegex(text, r"python3?'\)?, str\((?:hp\.)?INSTALLED / 'bin/om-assist-state'")
             self.assertNotRegex(text, r"'/usr/bin/python3', str\(")
 
 
@@ -472,9 +472,9 @@ class NoAdmin:
 
 class AdminEpochTests(unittest.TestCase):
     def test_a_restore_moves_a_set_up_administrators_epoch_and_leaves_one_not_set_up_alone(self):
-        import ce_admin_store
+        import om_admin_store
         with tempfile.TemporaryDirectory() as d:
-            store = ce_admin_store.Store(pathlib.Path(d) / 'admin', pathlib.Path(d) / 'anchor/instance')
+            store = om_admin_store.Store(pathlib.Path(d) / 'admin', pathlib.Path(d) / 'anchor/instance')
             store.init()
             with patch.object(pr, 'admin_store', return_value=store):
                 self.assertIsNone(pr.bump_admin_epoch('a' * 40))
@@ -487,7 +487,7 @@ class AdminEpochTests(unittest.TestCase):
 
 class RestoreFailureTests(unittest.TestCase):
     def lifecycle(self, chats=()):
-        import ce_hermes_update as upd
+        import om_hermes_update as upd
         return contextlib.ExitStack(), [patch.object(upd, 'management', return_value=contextlib.nullcontext()),
                                         patch.object(upd, 'chats', return_value=list(chats)),
                                         patch.object(upd, 'running', return_value={'state': 'active'}),
@@ -507,7 +507,7 @@ class RestoreFailureTests(unittest.TestCase):
                     recorded = stack.enter_context(patch.object(pr, 'record'))
                     with self.assertRaises(type(error)):
                         pr.restore_apply(pathlib.Path('/x'), 'AGE-SECRET-KEY-1X', [], 'c' * 40)
-                self.assertIn(['systemctl', 'disable', 'ce-hermes.service'], calls)
+                self.assertIn(['systemctl', 'disable', 'om-hermes.service'], calls)
                 # The hold outlives the process, so status names it instead of an outage.
                 row = recorded.call_args[0][0]
                 self.assertEqual((row['kind'], row['result'], row['commit']), ('restore', 'held', 'c' * 40))
@@ -526,7 +526,7 @@ class RestoreFailureTests(unittest.TestCase):
     def test_a_refusal_before_anything_is_touched_leaves_hermes_enabled(self):
         # Review R3 NEW-1: a chat-open refusal disabled a running Hermes for the next boot.
         calls = []
-        stack, patches = self.lifecycle(chats=['ce-hermes-chat-0123456789ab.service'])
+        stack, patches = self.lifecycle(chats=['om-hermes-chat-0123456789ab.service'])
         with stack:
             for p in patches:
                 stack.enter_context(p)
@@ -542,11 +542,11 @@ def disk_full(path='x'):
 
 
 class ApplyCase(PreserveRepoCase):
-    """pr.apply itself, with the ce-hermes unit replaced by the same state program in-process."""
+    """pr.apply itself, with the om-hermes unit replaced by the same state program in-process."""
 
     def setUp(self):
         super().setUp()
-        import ce_hermes_update as upd
+        import om_hermes_update as upd
         e = self.stack.enter_context
         e(patch.object(upd, 'management', return_value=contextlib.nullcontext()))
         e(patch.object(upd, 'chats', return_value=[]))
@@ -675,7 +675,7 @@ class CopyCase(ApplyCase):
         self.assertEqual((home / 'auth.json').read_text(), 'the login of this machine', 'a login is never replaced')
         con = sqlite3.connect(home / 'state.db')
         try:
-            self.assertEqual(con.execute('select content from messages').fetchall(), [('CE-SENTINEL-TRANSCRIPT-4',)])
+            self.assertEqual(con.execute('select content from messages').fetchall(), [('OM-SENTINEL-TRANSCRIPT-4',)])
         finally:
             con.close()
 
@@ -859,13 +859,13 @@ class SmallBackupTests(CopyCase):
         rc, result = self.restore(self.fetched(), home)
         self.assertEqual(rc, 0, result)
         for rel in ('SOUL.md', 'memories/MEMORY.md', 'memories/flagged.md', 'skills/a/SKILL.md', 'config.yaml',
-                    'skills/ce-example/SKILL.md', 'sessions/saved/a.json'):
+                    'skills/om-example/SKILL.md', 'sessions/saved/a.json'):
             with self.subTest(rel):
                 self.assertEqual((home / rel).read_bytes(), (self.home / rel).read_bytes())
         self.assertFalse((home / 'auth.json').exists(), 'a login is never in a backup')
 
     def test_no_login_cache_or_log_is_in_any_part_and_nothing_plain_stays_on_the_server(self):
-        secret = 'CE-SENTINEL-LEFT-OUT'
+        secret = 'OM-SENTINEL-LEFT-OUT'
         for rule in st.EXCLUDED:
             self.file(self.home, rule + 'x' if rule.endswith('/') else rule, secret)
         self.assertEqual(self.apply(), 0)
@@ -879,7 +879,7 @@ class SmallBackupTests(CopyCase):
         for root in (hp.PRESERVE, hp.STATE, self.base / 'capture-tmp'):
             for path in root.rglob('*'):
                 if path.is_file():
-                    self.assertNotIn(b'CE-SENTINEL', path.read_bytes(), str(path))
+                    self.assertNotIn(b'OM-SENTINEL', path.read_bytes(), str(path))
 
     def test_a_backup_on_top_of_a_broken_manifest_trusts_nothing(self):
         self.assertEqual(self.apply(), 0)
@@ -1188,7 +1188,7 @@ class SmallBackupTests(CopyCase):
         for rel in ('memories/ZZMARK.md', 'skills/ZZMARK/SKILL.md', 'sessions/ZZMARK.json', 'kanban/ZZMARK', 'logs/ZZMARK.log'):
             self.file(self.home, rel, 'x\n')
         self.database('ZZMARK/ZZMARK.db', 'x')
-        (self.home / 'skills/ce-example/ZZMARK').symlink_to('/ZZMARK/elsewhere')
+        (self.home / 'skills/om-example/ZZMARK').symlink_to('/ZZMARK/elsewhere')
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(self.apply(), 0)
@@ -1198,7 +1198,7 @@ class SmallBackupTests(CopyCase):
         rc, result = self.restore(self.fetched(), self.base / 'back')
         self.assertEqual(rc, 0, result)
         self.assertNotIn(self.MARK, json.dumps(result))
-        self.assertEqual(os.readlink(self.base / 'back/skills/ce-example/ZZMARK'), '/ZZMARK/elsewhere')
+        self.assertEqual(os.readlink(self.base / 'back/skills/om-example/ZZMARK'), '/ZZMARK/elsewhere')
 
     def named(self):
         """The files of the state folder that name the marked file."""
@@ -1417,9 +1417,9 @@ class DestinationTests(ApplyCase):
                 patch.object(pr, 'DEV_HOST', 'lab-host'), patch.object(pr, 'echo') as echo, \
                 patch.object(pr, 'run', side_effect=lambda *a, **kw: key.touch()) as keygen:
             pr.create_deploy_key(self.settings)
-            self.assertIn('ce-hermes-preserve@lab-host', keygen.call_args.args[0])
-            self.assertIn('ce-hermes@lab-host-', echo.call_args.args[0])
-            self.assertIn('user.email=ce-hermes@lab-host.invalid', pr.lfs_config(self.settings['state_repo']))
+            self.assertIn('om-hermes-preserve@lab-host', keygen.call_args.args[0])
+            self.assertIn('om-hermes@lab-host-', echo.call_args.args[0])
+            self.assertIn('user.email=om-hermes@lab-host.invalid', pr.lfs_config(self.settings['state_repo']))
 
     def test_an_unknown_pending_destination_is_kept_for_inspection(self):
         for marker in ({'commit': 'a' * 40}, {'repo': self.settings['state_repo'], 'branch': 'other', 'commit': 'b' * 40}):
@@ -1670,12 +1670,12 @@ import contextlib, io, json, os, pathlib, sqlite3, subprocess, sys
 from unittest.mock import patch
 sys.path.insert(0, sys.argv[1])
 base, small, scenario = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv[4]
-import ce_hermes_paths as hp, ce_hermes_preserve as pr, ce_hermes_state as st, ce_hermes_update as upd
+import om_hermes_paths as hp, om_hermes_preserve as pr, om_hermes_state as st, om_hermes_update as upd
 env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
 bare, seed, home = base / 'remote.git', base / 'seed', base / 'hermes'
 subprocess.run(['git', 'init', '-q', '--bare', '-b', 'main', str(bare)], check=True, env=env)
 subprocess.run(['git', 'init', '-q', '-b', 'main', str(seed)], check=True, env=env)
-(seed / 'README.md').write_text('# ce-assist-state\n')
+(seed / 'README.md').write_text('# om-assist-state\n')
 for args in (['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-qm', 'init'], ['push', '-q', str(bare), 'main']):
     subprocess.run(['git', '-C', str(seed), *args], check=True, env=env, capture_output=True)
 (home / 'memories').mkdir(parents=True)
@@ -1811,7 +1811,7 @@ class RecoverTests(unittest.TestCase):
     FOUND = ('a' * 40, '2026-09-29T00:00:00+00:00', [])
 
     def recover(self, key, apply, found=FOUND, account=(965, 965)):
-        import ce_hermes_update as upd
+        import om_hermes_update as upd
         made, restored = [], []
         with tempfile.TemporaryDirectory() as d:
             deploy = pathlib.Path(d) / 'deploy'
@@ -1860,7 +1860,7 @@ class RecoverTests(unittest.TestCase):
         self.assertIn('Skipping the newer commit cccccccccccc', out)
 
     def test_a_missing_account_is_refused(self):
-        with self.assertRaisesRegex(pr.Refused, 'ce-hermes account does not exist'):
+        with self.assertRaisesRegex(pr.Refused, 'om-hermes account does not exist'):
             self.recover(key=True, apply=True, account=None)
 
 
@@ -2059,7 +2059,7 @@ class LatestPreservationTests(unittest.TestCase):
 
     def test_an_empty_repository_and_a_readme_only_one_have_no_preservation(self):
         self.assertIsNone(self.latest())
-        self.commit({'README.md': '# ce-assist-state\n'}, 'Initialize the OM Hermes state repository')
+        self.commit({'README.md': '# om-assist-state\n'}, 'Initialize the OM Hermes state repository')
         self.assertIsNone(self.latest())
 
     def test_the_newest_valid_preservation_is_found_and_owner_notes_on_top_keep_it_valid(self):
@@ -2091,7 +2091,7 @@ class LatestPreservationTests(unittest.TestCase):
         with patch.object(pr, 'git', side_effect=flaky), self.assertRaisesRegex(pr.Refused, 'nothing was skipped'):
             self.latest()
 
-    def test_recover_stops_at_a_preservation_a_newer_ce_wrote(self):
+    def test_recover_stops_at_a_preservation_a_newer_om_wrote(self):
         # Review F5: skipping it would have restored older state in its place.
         self.preservation()
         self.commit({'manifest.json': json.dumps(dict(self.MANIFEST, schema_version=4))}, 'a newer CE')
@@ -2154,9 +2154,9 @@ class GuideMountTests(unittest.TestCase):
     never moves it, and helper units never get the mount (review B1: a restore failed half-way on EROFS)."""
 
     def test_the_guide_is_excluded_and_helper_units_run_without_its_mount(self):
-        import ce_hermes_state as state
-        import ce_hermes_paths as hp
-        import ce_hermes_update as upd
+        import om_hermes_state as state
+        import om_hermes_paths as hp
+        import om_hermes_update as upd
         self.assertEqual(state.classify('skills/ce-operator/SKILL.md')[0], 'excluded')
         self.assertEqual(state.classify('skills/ce-operator-notes/SKILL.md')[0], 'personal')
         seen = {}
@@ -2179,7 +2179,7 @@ class PersonaSeedTests(unittest.TestCase):
               'interfaces, scoped editing for direct changes, and Pod for coordinated software objectives.')
 
     def setUp(self):
-        import ce_hermes_state as state
+        import om_hermes_state as state
         self.state = state
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

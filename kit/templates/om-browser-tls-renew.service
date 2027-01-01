@@ -1,0 +1,18 @@
+[Unit]
+Description=Renew @I_TEMPLATE_TITLE@'s private viewer certificates (managed by omctl)
+# A missed persistent renewal at boot needs the network and tailscaled first.
+Wants=network-online.target
+After=network-online.target tailscaled.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+Slice=@I_SLICE@
+WorkingDirectory=/
+Environment=LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin
+ExecStart=/usr/local/lib/om/bin/omctl host browser viewer renew apply
+# DNS-01 propagation can take an hour per order; leave room for the tailnet certificate and readbacks.
+TimeoutStartSec=2h10min
+UMask=0077
+LimitCORE=0

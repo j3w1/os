@@ -5,9 +5,9 @@ import unittest
 from unittest.mock import patch
 
 import support
-import ce_admin_store as st
-import ce_decisions as d
-import ce_owner_requests as q
+import om_admin_store as st
+import om_decisions as d
+import om_owner_requests as q
 import test_owner_requests as fixtures
 
 TARGET = {'repository': 'j3w1/fixture', 'remote': 'origin', 'base': 'main'}
@@ -146,7 +146,7 @@ class RetiredDecisionTests(DecisionFixture):
         self.assertEqual(self.requests.rows(), [])
 
     def test_the_removed_socket_operations_and_the_removed_yolo_action_are_refused(self):
-        import ce_admin_capabilities as caps
+        import om_admin_capabilities as caps
         for op in ('owner.decision.ask', 'owner.decision.verify', 'owner.notify', 'owner.yolo.apply'):
             for who in (fixtures.WHO, {'kind': 'owner-question-view'}, {'kind': 'relay'}):
                 with self.subTest(op=op, who=who['kind']), self.assertRaises(ValueError):   # refused, never served
@@ -159,7 +159,7 @@ class RetiredDecisionTests(DecisionFixture):
         self.assertEqual(self.native.calls, [])
 
     def test_stored_rows_load_and_show_in_needs_you_and_on_their_cards(self):
-        import ce_telegram_relay as relay
+        import om_telegram_relay as relay
         stored = self.stored()
         rows = self.requests.rows()
         self.assertEqual({r['id'] for r in rows}, {r['id'] for r in stored.values()})
@@ -175,7 +175,7 @@ class RetiredDecisionTests(DecisionFixture):
                 self.assertEqual(self.requests.get(row['id']), row)
 
     def test_the_next_relay_read_closes_waiting_stored_rows_and_nothing_is_sent_for_them(self):
-        import ce_telegram_relay as relay
+        import om_telegram_relay as relay
         stored = self.stored()
         self.admin._admit = lambda *args: self.fail('nothing is relayed to Pod')
         cards = self.service.internal({'v': 1, 'op': 'owner.cards'}, {'kind': 'relay'})['requests']
@@ -203,7 +203,7 @@ class RetiredDecisionTests(DecisionFixture):
                 row = stored_row(self, value)
                 tap = {'v': 1, 'op': 'owner.answer', 'nonce': row['card']['nonce'], 'message_id': 10,
                        'owner': fixtures.OWNER, 'chat': fixtures.OWNER, 'source': dict(SOURCE), 'option': 0}
-                with patch('ce_admin.owner_telegram_id', return_value=str(fixtures.OWNER)), \
+                with patch('om_admin.owner_telegram_id', return_value=str(fixtures.OWNER)), \
                         self.assertRaisesRegex(q.Refused, 'is already superseded; its answer was not changed'):
                     self.service.internal(tap, {'kind': 'relay'})
                 after = self.requests.get(row['id'])
@@ -264,7 +264,7 @@ SHIP_BINDING = {'repo': 'j3w1/os', 'candidate': SHIP_CANDIDATE, 'base': SHIP_BAS
 DRAIN_BINDING = {'down': False, 'runtime': 'rt-1', 'count': 1, 'names': ['Claude in forge (Director)'],
                  'digest': 'sha256:' + 'd' * 64}
 REPLACE_BINDING = {'diff_sha256': 'sha256:' + 'f' * 64,
-                   'entries': [{'path': '/etc/profile.d/ce-dev.sh', 'kind': 'replace',
+                   'entries': [{'path': '/etc/profile.d/om.sh', 'kind': 'replace',
                                 'current_sha256': '1' * 64, 'target_sha256': '2' * 64,
                                 'diff_lines': 6, 'added': 2, 'removed': 1}],
                    'live_effects': [],
@@ -287,7 +287,7 @@ def confirm_value(capability='dev.reboot', args=None, **changes):
 
 
 class ConfirmListTests(unittest.TestCase):
-    """ce_decisions.CONFIRM is the one table: what needs j3w1 each time, how long its card waits, its effect text."""
+    """om_decisions.CONFIRM is the one table: what needs j3w1 each time, how long its card waits, its effect text."""
     HOUR, DAY = 3600, 86400
     LISTED = (('dev.reboot', {}, HOUR), ('dev.reboot', {'consequence': 'The running CI job restarts later.'}, HOUR),
               ('dev.orca.maintain', {'action': 'restart'}, HOUR),
@@ -327,7 +327,7 @@ class ConfirmListTests(unittest.TestCase):
                          (3, 900, ('director', 'lead')))
 
     def test_each_listed_operation_has_its_expiry_and_a_plain_effect_line(self):
-        import ce_admin_capabilities as caps
+        import om_admin_capabilities as caps
         for capability, args, expires in self.LISTED:
             with self.subTest(capability=capability, args=args):
                 self.assertEqual(caps.get(capability).validate(copy.deepcopy(args), {'projects': ['os', 'pod']}), args)
@@ -371,7 +371,7 @@ class ConfirmListTests(unittest.TestCase):
     def test_the_effect_lines_tell_j3w1_what_comes_back_and_what_does_not(self):
         reboot = d.confirm_row('dev.reboot', {})[1]
         self.assertIn('Orca, Hermes and the relay start at boot', reboot)
-        self.assertIn("See Orca restart and reboot recovery in /usr/local/lib/ce-dev/docs/agents/ROLES.md.", reboot)
+        self.assertIn("See Orca restart and reboot recovery in /usr/local/lib/om/docs/agents/ROLES.md.", reboot)
         restart = d.confirm_row('dev.orca.maintain', {'action': 'restart'})[1]
         self.assertIn('waits up to 30 minutes', restart)
         self.assertIn('complete, idle inventory', restart)
@@ -411,7 +411,7 @@ class ConfirmListTests(unittest.TestCase):
                 ('clone', {'argv': ['omctl', 'projects', 'clone', 'a', 'apply'], 'as': 'root'}),
                 ('another family', {'argv': ['omctl', 'host', 'add', 'a', 'apply'], 'as': 'root'}),
                 ('a path prefix', {'argv': ['/usr/local/bin/omctl', *argv[1:]], 'as': 'root'}),
-                ('a relative path', {'argv': ['./ce-dev', *argv[1:]], 'as': 'root'}),
+                ('a relative path', {'argv': ['./om', *argv[1:]], 'as': 'root'}),
                 ('sudo in front', {'argv': ['sudo', *argv], 'as': 'root'}),
                 ('an extra element', {'argv': [*argv, '--allow-similar'], 'as': 'root'}),
                 ('an option before apply', {'argv': [*argv[:4], '--allow-similar', 'apply'], 'as': 'root'}),
@@ -434,7 +434,7 @@ class ConfirmListTests(unittest.TestCase):
                 ('a consequence', {'argv': argv, 'as': 'root', 'consequence': 'x'}),
                 ('a script', {'script': 'omctl projects add new-repo apply', 'as': 'root'}),
                 ('a tuple', {'argv': tuple(argv), 'as': 'root'}),
-                ('uppercase', {'argv': ['CE-DEV', *argv[1:]], 'as': 'root'})):
+                ('uppercase', {'argv': ['OM-DEV', *argv[1:]], 'as': 'root'})):
             with self.subTest(name):
                 self.assertIsNone(d.confirm_row('owner.exec', args))
                 with self.assertRaisesRegex(q.Refused, 'card_not_listed'):
@@ -496,7 +496,7 @@ class ConfirmListTests(unittest.TestCase):
 
 
 class RecoverConfirmTests(unittest.TestCase):
-    """Relay-proposed /ce_recover confirmation cards reuse CONFIRM, plan_digest, and 15-minute expiry (#684)."""
+    """Relay-proposed /os_recover confirmation cards reuse CONFIRM, plan_digest, and 15-minute expiry (#684)."""
 
     def _proposer(self, **over):
         return {
@@ -509,7 +509,7 @@ class RecoverConfirmTests(unittest.TestCase):
         return {
             'type': 'confirm', 'capability': capability, 'args': args,
             'effect': d.confirm_row(capability, args)[1],
-            'reason': 'Owner requested recovery via /ce_recover.',
+            'reason': 'Owner requested recovery via /os_recover.',
             'proposer': proposer or self._proposer(),
             'binding': binding,
             'plan_digest': plan_digest,
@@ -535,9 +535,9 @@ class RecoverConfirmTests(unittest.TestCase):
                 val = self._value(cap, args, binding=binding)
                 self.assertEqual(d.validate(val), val)
                 rendered = d.confirm_text(val)
-                self.assertIn('Telegram /ce_recover asks:', rendered)
+                self.assertIn('Telegram /os_recover asks:', rendered)
                 self.assertIn('Plan digest: sha256:' + 'b' * 64, rendered)
-                self.assertIn('\nWhy: "Owner requested recovery via /ce_recover."', rendered)
+                self.assertIn('\nWhy: "Owner requested recovery via /os_recover."', rendered)
                 self.assertNotIn("the agent's words", rendered)
 
     def test_relay_proposer_refuses_out_of_scope_ops_missing_digest_and_bad_proposer(self):

@@ -54,7 +54,7 @@ print('FAKE_GIT_OK')
 
 class SendGuardWrapperTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='ce-send-guard-'))
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='om-send-guard-'))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.home = self.tmp / 'home'
         self.home.mkdir()
@@ -134,7 +134,7 @@ class SendGuardWrapperTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_a3_5_structured_agent_session_without_terminal_handle_is_guarded(self):
-        import ce_install
+        import om_install
         for env_key in ('ORCA_AGENT_SESSION_ID', 'ORCA_STRUCTURED_SESSION'):
             with self.subTest(env_key=env_key):
                 structured_env = {
@@ -149,20 +149,61 @@ class SendGuardWrapperTests(unittest.TestCase):
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn('orca/', res.stderr)
         self.assertEqual(self._logged(self.git_log), [])
-        profile = ce_install.profile_text({'HOME': str(self.home), 'HISTFILE': str(self.home / '.bash_history'), 'PATH': '/usr/bin'})
+        profile = om_install.profile_text({'HOME': str(self.home), 'HISTFILE': str(self.home / '.bash_history'), 'PATH': '/usr/bin'})
         self.assertIn('ORCA_AGENT_SESSION_ID', profile)
         self.assertIn('ORCA_STRUCTURED_SESSION', profile)
 
+    def test_legacy_agent_markers_guarded_and_legacy_owner_session_gives_no_bypass(self):
+        import om_install
+        import om_send_guard as guard
+
+        for env in (
+            {'CE_CONTEXT': 'coding'},
+            {'CE_AGENT_UNIT': 'legacy-agent-1'},
+            {'CE_CONTEXT': 'coding', 'CE_DEV_OWNER_SESSION': '1'},
+            {'OM_CONTEXT': 'coding', 'CE_DEV_OWNER_SESSION': '1'},
+            {'ORCA_TERMINAL_HANDLE': 'term_legacy_1', 'CE_DEV_OWNER_SESSION': '1'},
+        ):
+            with self.subTest(managed_env=env):
+                self.assertTrue(guard.managed(env))
+        self.assertFalse(guard.managed({'OM_CONTEXT': 'coding', 'OM_OWNER_SESSION': '1'}))
+
+        bash_env_src = ROOT / 'kit/templates/orca-bash-env.sh'
+        for marker in ({'CE_CONTEXT': 'coding'}, {'CE_AGENT_UNIT': 'legacy-agent-1189'}):
+            with self.subTest(bash_env_marker=marker):
+                res = subprocess.run(
+                    ['bash', '-c', 'printf "%s\\n" "$PATH"'],
+                    env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'BASH_ENV': str(bash_env_src), **marker},
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertTrue(res.stdout.strip().startswith('/usr/local/lib/om/orca-terminal:'), res.stdout)
+
+        profile = om_install.profile_text({'HOME': str(self.home), 'HISTFILE': str(self.home / '.bash_history'), 'PATH': '/usr/bin'})
+        prof_file = self.home / 'legacy-agent-profile.sh'
+        prof_file.write_text(profile)
+        for marker in ({'CE_CONTEXT': 'coding'}, {'CE_AGENT_UNIT': 'legacy-agent-1189'}):
+            with self.subTest(profile_marker=marker):
+                res = subprocess.run(
+                    ['bash', '--noprofile', '--norc', '-c', f'. "{prof_file}"; printf "%s\\n%s\\n" "$PATH" "${{BASH_ENV:-}}"'],
+                    env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin', **marker},
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out_lines = res.stdout.splitlines()
+                self.assertTrue(out_lines[0].startswith('/usr/local/lib/om/orca-terminal:'), out_lines)
+                self.assertEqual(out_lines[1], '/usr/local/lib/om/templates/orca-bash-env.sh')
+
     def test_1334_orca_passthrough_preserves_args_empty_arg_output_and_exit_code(self):
         """Compatibility pass-through in kit/orca-terminal/orca forwards argv (including ''), output, and exit code unchanged."""
-        import ce_send_guard as guard
+        import om_send_guard as guard
 
         self.assertFalse((self.wrappers / 'orca-ide').exists())
         legacy_env = {
             'HOME': str(self.home),
             'PATH': f'{self.wrappers}:{self.real_bin}:/usr/bin:/bin',
             'ORCA_TERMINAL_HANDLE': 'term_legacy_seat',
-            'CE_SEND_GUARD_REAL_ORCA': str(self.real_bin / 'orca'),
+            'OM_SEND_GUARD_REAL_ORCA': str(self.real_bin / 'orca'),
             'ORCA_CLI_COMMAND': str(self.wrappers / 'orca'),
             'FAKE_ORCA_STDOUT': 'out line 1\nout line 2\n',
             'FAKE_ORCA_STDERR': 'err detail\n',
@@ -202,30 +243,30 @@ class SendGuardWrapperTests(unittest.TestCase):
         self.assertTrue(bash_env_src.is_file(), f'missing {bash_env_src}')
 
         # 1. Exact unmodified script against an Orca PTY PATH where ~/.config/orca/cli/bin
-        #    sits ahead of /usr/local/lib/ce-dev/orca-terminal and ORCA_CLI_COMMAND is raw orca.
+        #    sits ahead of /usr/local/lib/om/orca-terminal and ORCA_CLI_COMMAND is raw orca.
         for marker in (
             {'ORCA_TERMINAL_HANDLE': 'term_seat_1189'},
             {'ORCA_AGENT_SESSION_ID': 'sess_1189'},
             {'ORCA_STRUCTURED_SESSION': 'struct_1189'},
-            {'CE_CONTEXT': 'coding'},
-            {'CE_AGENT_UNIT': 'ce-agent-1189'},
+            {'OM_CONTEXT': 'coding'},
+            {'OM_AGENT_UNIT': 'om-agent-1189'},
         ):
             with self.subTest(marker=marker):
                 seat_env = {
                     'HOME': str(self.home),
-                    'PATH': f'/home/j3w1/.gemini/antigravity-cli/bin:{self.real_bin}:/usr/local/lib/ce-dev/orca-terminal:/usr/bin:/bin',
+                    'PATH': f'/home/j3w1/.gemini/antigravity-cli/bin:{self.real_bin}:/usr/local/lib/om/orca-terminal:/usr/bin:/bin',
                     'ORCA_CLI_COMMAND': str(self.real_bin / 'orca'),
                     'BASH_ENV': str(bash_env_src),
                     **marker,
                 }
                 res = subprocess.run(
-                    ['bash', '-c', 'printf "%s\\n%s\\n%s\\n" "$PATH" "$ORCA_CLI_COMMAND" "${CE_SEND_GUARD_REAL_ORCA:-}"'],
+                    ['bash', '-c', 'printf "%s\\n%s\\n%s\\n" "$PATH" "$ORCA_CLI_COMMAND" "${OM_SEND_GUARD_REAL_ORCA:-}"'],
                     env=seat_env, capture_output=True, text=True, check=False,
                 )
                 self.assertEqual(res.returncode, 0, res.stderr)
                 lines = res.stdout.splitlines()
                 self.assertEqual(len(lines), 3, lines)
-                self.assertTrue(lines[0].startswith('/usr/local/lib/ce-dev/orca-terminal:'), lines[0])
+                self.assertTrue(lines[0].startswith('/usr/local/lib/om/orca-terminal:'), lines[0])
                 self.assertEqual(lines[1], str(self.real_bin / 'orca'))
                 self.assertEqual(lines[2], '')
 
@@ -242,7 +283,7 @@ class SendGuardWrapperTests(unittest.TestCase):
             env=nested_env, capture_output=True, text=True, check=False,
         )
         self.assertEqual(nested.returncode, 0, nested.stderr)
-        self.assertEqual(nested.stdout.split(':').count('/usr/local/lib/ce-dev/orca-terminal'), 1, nested.stdout)
+        self.assertEqual(nested.stdout.split(':').count('/usr/local/lib/om/orca-terminal'), 1, nested.stdout)
 
         # 3. Outside a managed seat, BASH_ENV leaves PATH and ORCA_CLI_COMMAND untouched.
         plain_env = {
@@ -260,8 +301,8 @@ class SendGuardWrapperTests(unittest.TestCase):
 
         # 4. Real `command -v git` in non-login `bash -c` resolves to the git wrapper and blocks bad pushes,
         #    even when self.real_bin was ahead of the wrapper dir on PATH.
-        import ce_send_guard as guard
-        mock_wrappers = self.tmp / 'usr/local/lib/ce-dev/orca-terminal'
+        import om_send_guard as guard
+        mock_wrappers = self.tmp / 'usr/local/lib/om/orca-terminal'
         mock_wrappers.mkdir(parents=True)
         mock_git = mock_wrappers / 'git'
         mock_git.write_text(
@@ -269,15 +310,15 @@ class SendGuardWrapperTests(unittest.TestCase):
             '# CE send guard v1\n'
             'import sys\n'
             f'sys.path.insert(0, {str(ROOT / "kit/lib")!r})\n'
-            'from ce_send_guard import main\n'
+            'from om_send_guard import main\n'
             'raise SystemExit(main("git"))\n'
         )
         mock_git.chmod(0o755)
         rendered_bash_env = self.tmp / 'orca-bash-env-local.sh'
         rendered_bash_env.write_text(
             bash_env_src.read_text()
-            .replace('/usr/local/lib/ce-dev/orca-terminal', str(mock_wrappers))
-            .replace('/usr/local/lib/ce-dev/templates/orca-bash-env.sh', str(rendered_bash_env))
+            .replace('/usr/local/lib/om/orca-terminal', str(mock_wrappers))
+            .replace('/usr/local/lib/om/templates/orca-bash-env.sh', str(rendered_bash_env))
         )
 
         # 4a. Pure seat_env() PATH order without BASH_ENV.
@@ -298,7 +339,7 @@ class SendGuardWrapperTests(unittest.TestCase):
         )
         self.assertEqual(resolved_seat.returncode, 0, resolved_seat.stderr)
         self.assertEqual(resolved_seat.stdout.strip(), str(mock_git))
-        self.assertTrue(resolved_seat.stdout.strip().endswith('/usr/local/lib/ce-dev/orca-terminal/git'))
+        self.assertTrue(resolved_seat.stdout.strip().endswith('/usr/local/lib/om/orca-terminal/git'))
 
         # 4b. BASH_ENV restores wrapper-first order even if another folder is prepended ahead of it.
         local_env = {
@@ -314,7 +355,7 @@ class SendGuardWrapperTests(unittest.TestCase):
         )
         self.assertEqual(resolved.returncode, 0, resolved.stderr)
         self.assertEqual(resolved.stdout.strip(), str(mock_git))
-        self.assertTrue(resolved.stdout.strip().endswith('/usr/local/lib/ce-dev/orca-terminal/git'))
+        self.assertTrue(resolved.stdout.strip().endswith('/usr/local/lib/om/orca-terminal/git'))
         refused = subprocess.run(
             ['bash', '-c', 'git push origin HEAD:orca/'],
             env=local_env, capture_output=True, text=True, check=False,
@@ -325,9 +366,9 @@ class SendGuardWrapperTests(unittest.TestCase):
 
     def test_1189_a1_2_existing_bash_env_is_preserved_and_chained(self):
         """Regression test for a1.2: pre-existing BASH_ENV runs for both non-managed and managed shells."""
-        import ce_install
-        import ce_roles_thin as rt
-        import ce_send_guard as guard
+        import om_install
+        import om_roles_thin as rt
+        import om_send_guard as guard
 
         orig_bash_env = self.tmp / 'existing-bash-env.sh'
         orig_bash_env.write_text(
@@ -341,7 +382,7 @@ class SendGuardWrapperTests(unittest.TestCase):
         self.assertEqual(seat[guard.ORIG_BASH_ENV], str(orig_bash_env))
         self.assertEqual(seat['BASH_ENV'], str(guard.BASH_ENV_SCRIPT))
 
-        profile = ce_install.profile_text({'HOME': str(self.home), 'HISTFILE': str(self.home / '.bash_history'), 'PATH': '/usr/bin'})
+        profile = om_install.profile_text({'HOME': str(self.home), 'HISTFILE': str(self.home / '.bash_history'), 'PATH': '/usr/bin'})
         self.assertIn(guard.ORIG_BASH_ENV, profile)
         serve_start = (ROOT / 'kit/bin/orca-serve-start').read_text()
         self.assertIn(guard.ORIG_BASH_ENV, serve_start)
@@ -355,7 +396,7 @@ class SendGuardWrapperTests(unittest.TestCase):
             'session_reuse': {'mode': 'started'},
         }
         with patch.object(rt, 'agent_executable', return_value='/usr/bin/codex'), \
-                patch('ce_coordinator_launch.codex_runtime_paths', return_value=('/usr/bin/codex', '/usr/bin/codex')):
+                patch('om_coordinator_launch.codex_runtime_paths', return_value=('/usr/bin/codex', '/usr/bin/codex')):
             role_cmd = rt._role_launch_command(role_row)
         self.assertNotIn('BASH_ENV=', role_cmd)
 
@@ -374,7 +415,7 @@ class SendGuardWrapperTests(unittest.TestCase):
         plain_lines = plain.stdout.splitlines()
         self.assertEqual(plain_lines[0], 'yes')
         self.assertTrue(plain_lines[1].startswith(f'{self.real_bin}:'), plain_lines[1])
-        self.assertNotIn('/usr/local/lib/ce-dev/orca-terminal', plain_lines[1])
+        self.assertNotIn('/usr/local/lib/om/orca-terminal', plain_lines[1])
 
         # 3. Managed bash -c runs the pre-existing BASH_ENV AND still puts orca-terminal first on PATH.
         managed_env = {
@@ -392,10 +433,10 @@ class SendGuardWrapperTests(unittest.TestCase):
         self.assertEqual(managed_res.returncode, 0, managed_res.stderr)
         managed_lines = managed_res.stdout.splitlines()
         self.assertEqual(managed_lines[0], 'yes')
-        self.assertTrue(managed_lines[1].startswith('/usr/local/lib/ce-dev/orca-terminal:'), managed_lines[1])
+        self.assertTrue(managed_lines[1].startswith('/usr/local/lib/om/orca-terminal:'), managed_lines[1])
         self.assertEqual(managed_lines[2], str(self.real_bin / 'orca'))
 
-        # 4. Parameter and tilde expansions in CE_SEND_GUARD_ORIG_BASH_ENV (e.g. $HOME/my dir/startup)
+        # 4. Parameter and tilde expansions in OM_SEND_GUARD_ORIG_BASH_ENV (e.g. $HOME/my dir/startup)
         #    are expanded just like native Bash BASH_ENV (regression test for a2.2).
         spaced_dir = self.home / 'my startup dir'
         spaced_dir.mkdir(parents=True, exist_ok=True)
@@ -416,10 +457,10 @@ class SendGuardWrapperTests(unittest.TestCase):
                 self.assertEqual(exp_res.returncode, 0, exp_res.stderr)
                 exp_lines = exp_res.stdout.splitlines()
                 self.assertEqual(exp_lines[0], 'yes')
-                self.assertTrue(exp_lines[1].startswith('/usr/local/lib/ce-dev/orca-terminal:'), exp_lines[1])
+                self.assertTrue(exp_lines[1].startswith('/usr/local/lib/om/orca-terminal:'), exp_lines[1])
 
         # 5. Self-referential, symlink, recursive-subshell, directory, unreadable, and unset-var
-        #    CE_SEND_GUARD_ORIG_BASH_ENV values never fail, hang, or emit output under bash -eu -c.
+        #    OM_SEND_GUARD_ORIG_BASH_ENV values never fail, hang, or emit output under bash -eu -c.
         symlink_self = self.tmp / 'symlink-to-self.sh'
         symlink_self.symlink_to(bash_env_src)
         unreadable = self.tmp / 'unreadable-startup.sh'
@@ -428,13 +469,13 @@ class SendGuardWrapperTests(unittest.TestCase):
         recursive_orig = self.tmp / 'recursive-orig.sh'
         recursive_orig.write_text('export RECURSIVE_ORIG_RAN=yes\nbash -c "true"\n')
         for label, orig_val in (
-            ('literal_installed', '/usr/local/lib/ce-dev/templates/orca-bash-env.sh'),
-            ('expanded_installed', '$CE_SELF_DIR/orca-bash-env.sh'),
+            ('literal_installed', '/usr/local/lib/om/templates/orca-bash-env.sh'),
+            ('expanded_installed', '$OM_SELF_DIR/orca-bash-env.sh'),
             ('symlink_self', str(symlink_self)),
             ('directory', str(self.tmp)),
             ('missing_file', str(self.tmp / 'does-not-exist.sh')),
             ('unreadable_file', str(unreadable)),
-            ('unset_var_expr', '$CE_UNSET_VAR_1189/startup.sh'),
+            ('unset_var_expr', '$OM_UNSET_VAR_1189/startup.sh'),
             ('recursive_subshell', str(recursive_orig)),
         ):
             with self.subTest(safety_case=label):
@@ -442,7 +483,7 @@ class SendGuardWrapperTests(unittest.TestCase):
                     ['bash', '-eu', '-c', 'printf ok'],
                     env={
                         'HOME': str(self.home), 'PATH': '/usr/bin:/bin',
-                        'CE_SELF_DIR': '/usr/local/lib/ce-dev/templates',
+                        'OM_SELF_DIR': '/usr/local/lib/om/templates',
                         'ORCA_TERMINAL_HANDLE': 'term_safe_1189',
                         'BASH_ENV': str(bash_env_src),
                         guard.ORIG_BASH_ENV: orig_val,
@@ -454,11 +495,11 @@ class SendGuardWrapperTests(unittest.TestCase):
                 self.assertEqual(safe_res.stderr, '')
 
     def test_1189_seat_launchers_and_orca_serve_set_wrapper_path_and_bash_env(self):
-        import ce_agent
-        import ce_coordinator_launch as cl
-        import ce_install
-        import ce_roles_thin as rt
-        import ce_send_guard as guard
+        import om_agent
+        import om_coordinator_launch as cl
+        import om_install
+        import om_roles_thin as rt
+        import om_send_guard as guard
 
         # seat_env helper deduplicates and puts orca-terminal first on PATH + sets BASH_ENV without wrapping ORCA_CLI_COMMAND.
         seat = guard.seat_env({
@@ -470,20 +511,20 @@ class SendGuardWrapperTests(unittest.TestCase):
             f'{guard.WRAPPER_DIR}:/home/j3w1/.config/orca/cli/bin:/usr/local/bin:/usr/bin',
         )
         self.assertEqual(seat['ORCA_CLI_COMMAND'], '/home/j3w1/.config/orca/cli/bin/orca')
-        self.assertNotIn('CE_SEND_GUARD_REAL_ORCA', seat)
+        self.assertNotIn('OM_SEND_GUARD_REAL_ORCA', seat)
         self.assertEqual(seat['BASH_ENV'], str(guard.BASH_ENV_SCRIPT))
 
         # profile_text and orca-serve-start both export BASH_ENV.
-        profile = ce_install.profile_text({'HOME': str(self.home), 'HISTFILE': str(self.home / '.bash_history'), 'PATH': '/usr/bin'})
+        profile = om_install.profile_text({'HOME': str(self.home), 'HISTFILE': str(self.home / '.bash_history'), 'PATH': '/usr/bin'})
         self.assertIn(f'export BASH_ENV="{guard.BASH_ENV_SCRIPT}"', profile)
         serve_start = (ROOT / 'kit/bin/orca-serve-start').read_text()
         self.assertIn(f'export BASH_ENV="{guard.BASH_ENV_SCRIPT}"', serve_start)
 
-        # ce_agent.unit_argv uses seat_env for coding units.
-        with patch.object(ce_agent, 'sandbox_props', return_value=[]), \
-                patch('ce_owner_pts.resolve_properties', side_effect=lambda p, u: p):
-            args = ce_agent.unit_argv(
-                'ce-test', 'codex', None, str(self.home), admin=False, options=[],
+        # om_agent.unit_argv uses seat_env for coding units.
+        with patch.object(om_agent, 'sandbox_props', return_value=[]), \
+                patch('om_owner_pts.resolve_properties', side_effect=lambda p, u: p):
+            args = om_agent.unit_argv(
+                'om-test', 'codex', None, str(self.home), admin=False, options=[],
                 cfg={'repos': {}},
                 env={
                     'PATH': f'/home/j3w1/.config/orca/cli/bin:{guard.WRAPPER_DIR}:/usr/bin',
@@ -494,7 +535,7 @@ class SendGuardWrapperTests(unittest.TestCase):
         self.assertIn(f'--setenv=PATH={guard.WRAPPER_DIR}:/home/j3w1/.config/orca/cli/bin:/usr/bin', args)
 
         # Standing role launch command leaves PTY-inherited BASH_ENV and ORCA_CLI_COMMAND untouched
-        # (orca-serve-start supplies BASH_ENV while preserving CE_SEND_GUARD_ORIG_BASH_ENV).
+        # (orca-serve-start supplies BASH_ENV while preserving OM_SEND_GUARD_ORIG_BASH_ENV).
         role_row = {
             'role': 'lead',
             'project': 'os',
@@ -508,12 +549,12 @@ class SendGuardWrapperTests(unittest.TestCase):
             'session_reuse': {'mode': 'started'},
         }
         with patch.object(rt, 'agent_executable', return_value='/usr/bin/codex'), \
-                patch('ce_coordinator_launch.codex_runtime_paths', return_value=('/usr/bin/codex', '/usr/bin/codex')):
+                patch('om_coordinator_launch.codex_runtime_paths', return_value=('/usr/bin/codex', '/usr/bin/codex')):
             role_cmd = rt._role_launch_command(role_row)
         self.assertNotIn('BASH_ENV=', role_cmd)
         self.assertNotIn('ORCA_CLI_COMMAND=', role_cmd)
 
-        # Coordinator seat launch (ce_coordinator_launch.start) applies seat_env before execve.
+        # Coordinator seat launch (om_coordinator_launch.start) applies seat_env before execve.
         from test_coordinator_launch import OWN_TICKET, opened_coordinator_tab
         captured = {}
         wt = self.tmp / 'worktrees/os/issue-1189'
@@ -524,7 +565,7 @@ class SendGuardWrapperTests(unittest.TestCase):
                 'ORCA_TERMINAL_HANDLE': 'term_coord_1189',
             }, clear=False), \
                 patch.object(cl, 'reserved_role_worktree_reason', return_value=None), \
-                patch('ce_roles_thin.agent_executable', return_value='/usr/bin/codex'), \
+                patch('om_roles_thin.agent_executable', return_value='/usr/bin/codex'), \
                 patch.object(cl, 'codex_start_arguments', return_value=['/usr/bin/codex', '--model', 'gpt-6.2-sol']), \
                 patch.object(cl, 'role_mcp_flags', return_value=[]), \
                 patch('pathlib.Path.cwd', return_value=wt), \
@@ -533,13 +574,13 @@ class SendGuardWrapperTests(unittest.TestCase):
                 cl.start([*OWN_TICKET, 'codex', 'gpt-6.2-sol', 'high'])
         self.assertTrue(captured['env']['PATH'].startswith(f'{guard.WRAPPER_DIR}:'), captured['env']['PATH'])
         self.assertEqual(captured['env']['ORCA_CLI_COMMAND'], '/home/j3w1/.config/orca/cli/bin/orca')
-        self.assertNotIn('CE_SEND_GUARD_REAL_ORCA', captured['env'])
+        self.assertNotIn('OM_SEND_GUARD_REAL_ORCA', captured['env'])
         self.assertEqual(captured['env']['BASH_ENV'], str(guard.BASH_ENV_SCRIPT))
 
     def test_1294_orca_shell_startup_keeps_the_wrapper_first(self):
         """After Orca prepends $ORCA_CLI_BIN_DIR (orca/orca-ide only), git, codex, and adb still resolve to orca-terminal."""
-        import ce_install
-        import ce_send_guard as guard
+        import om_install
+        import om_send_guard as guard
 
         cli_bin = self.tmp / 'orca-cli-bin'
         cli_bin.mkdir()
@@ -556,7 +597,7 @@ class SendGuardWrapperTests(unittest.TestCase):
 
         profile = self.tmp / 'omctl.sh'
         profile.write_text(
-            ce_install.profile_text(
+            om_install.profile_text(
                 {'HOME': str(self.home), 'HISTFILE': str(self.home / '.bash_history'), 'PATH': f'{sys_bin}:/usr/bin:/bin'}
             ).replace(str(guard.WRAPPER_DIR), str(self.wrappers))
         )
@@ -593,7 +634,7 @@ class SendGuardWrapperTests(unittest.TestCase):
 
     def test_1294_guard_holds_with_a_socket_as_input(self):
         """Bash skips BASH_ENV when its input is a socket and SHLVL is unset or 0 (it assumes rshd)."""
-        import ce_send_guard as guard
+        import om_send_guard as guard
 
         for shlvl in (None, '0', '', 'x', '1', '3'):
             with self.subTest(shlvl=shlvl):
@@ -612,7 +653,7 @@ class SendGuardWrapperTests(unittest.TestCase):
 
     def test_1198_a3_2_quote_safe_bash_env_expansion_without_eval(self):
         """Regression test for #1198 (a3.2): expand ~/$VAR/${VAR} without eval so literal quotes work and shell syntax is never executed."""
-        import ce_send_guard as guard
+        import om_send_guard as guard
 
         bash_env_src = ROOT / 'kit/templates/orca-bash-env.sh'
         self.assertNotIn('eval ', bash_env_src.read_text())
@@ -649,7 +690,7 @@ class SendGuardWrapperTests(unittest.TestCase):
                 self.assertEqual(res.stderr, '')
                 lines = res.stdout.splitlines()
                 self.assertEqual(lines[0], expected)
-                self.assertTrue(lines[1].startswith('/usr/local/lib/ce-dev/orca-terminal:'), lines[1])
+                self.assertTrue(lines[1].startswith('/usr/local/lib/om/orca-terminal:'), lines[1])
 
         # 2. A literal $ inside HOME is not re-expanded when expanding ~/ or $HOME/.
         dollar_home = self.tmp / 'home$literal'
@@ -693,7 +734,7 @@ class SendGuardWrapperTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertEqual(res.stderr, '')
                 self.assertFalse(marker.exists(), f'injection executed for {label}')
-                self.assertTrue(res.stdout.startswith('/usr/local/lib/ce-dev/orca-terminal:'), res.stdout)
+                self.assertTrue(res.stdout.startswith('/usr/local/lib/om/orca-terminal:'), res.stdout)
 
         # 4. Under bash -eu, an unset variable aborts expansion cleanly (never sources suffix path).
         suffix_target = self.tmp / 'suffix-target.sh'
@@ -704,7 +745,7 @@ class SendGuardWrapperTests(unittest.TestCase):
                 'HOME': str(self.home), 'PATH': '/usr/bin:/bin',
                 'ORCA_TERMINAL_HANDLE': 'term_1198_unset',
                 'BASH_ENV': str(bash_env_src),
-                guard.ORIG_BASH_ENV: f'$CE_UNSET_VAR_1198{suffix_target}',
+                guard.ORIG_BASH_ENV: f'$OM_UNSET_VAR_1198{suffix_target}',
             },
             capture_output=True, text=True, check=False,
         )
@@ -714,7 +755,7 @@ class SendGuardWrapperTests(unittest.TestCase):
 
     def test_1198_a3_1_chained_bash_env_keeps_native_output_and_exit_semantics(self):
         """Regression test for #1198 (a3.1): chained BASH_ENV keeps native Bash stdout/stderr/exit semantics."""
-        import ce_send_guard as guard
+        import om_send_guard as guard
 
         bash_env_src = ROOT / 'kit/templates/orca-bash-env.sh'
 
@@ -735,7 +776,7 @@ class SendGuardWrapperTests(unittest.TestCase):
         self.assertEqual(res_io.stderr, 'orig_err\n')
         out_lines = res_io.stdout.splitlines()
         self.assertEqual(out_lines[0], 'orig_out')
-        self.assertTrue(out_lines[1].startswith('1|/usr/local/lib/ce-dev/orca-terminal:'), out_lines[1])
+        self.assertTrue(out_lines[1].startswith('1|/usr/local/lib/om/orca-terminal:'), out_lines[1])
 
         # 2. Failing commands and non-zero `return` in chained BASH_ENV do not abort `bash -e -c`,
         #    and managed seats still put orca-terminal first on PATH and wrap ORCA_CLI_COMMAND.
@@ -759,7 +800,7 @@ class SendGuardWrapperTests(unittest.TestCase):
                 )
                 self.assertEqual(res_nf.returncode, 0, res_nf.stderr)
                 nf_lines = res_nf.stdout.splitlines()
-                self.assertTrue(nf_lines[0].startswith('/usr/local/lib/ce-dev/orca-terminal:'), nf_lines[0])
+                self.assertTrue(nf_lines[0].startswith('/usr/local/lib/om/orca-terminal:'), nf_lines[0])
                 self.assertEqual(nf_lines[1], str(self.real_bin / 'orca'))
 
         # 3. Explicit `exit N` in chained BASH_ENV exits the shell immediately with code N (native Bash).
@@ -781,18 +822,18 @@ class SendGuardWrapperTests(unittest.TestCase):
 
         # 4. ORCA.md documents the chained BASH_ENV expansion and native loading semantics.
         orca_doc = (ROOT / 'docs/agents/ORCA.md').read_text()
-        self.assertIn('CE_SEND_GUARD_ORIG_BASH_ENV', orca_doc)
+        self.assertIn('OM_SEND_GUARD_ORIG_BASH_ENV', orca_doc)
         self.assertIn('native Bash', orca_doc)
 
     def test_1198_a1_1_expansion_does_not_collide_with_caller_env_vars(self):
         """Regression test for a1.1: internal expansion state never shadows or clobbers caller env vars."""
-        import ce_send_guard as guard
+        import om_send_guard as guard
 
         bash_env_src = ROOT / 'kit/templates/orca-bash-env.sh'
         startup = self.tmp / 'collision-startup.sh'
         startup.write_text('export COLLISION_RAN=yes\ndeclare COLLISION_DECLARED=global_ok\n')
 
-        for var_name in ('_ce_prefix', '_ce_rest', '_ce_expanded', '_ce_var', '_ce_expand_ok', 'BASH_REMATCH'):
+        for var_name in ('_om_prefix', '_om_rest', '_om_expanded', '_om_var', '_om_expand_ok', 'BASH_REMATCH'):
             with self.subTest(caller_var=var_name):
                 res = subprocess.run(
                     [
@@ -816,18 +857,18 @@ class SendGuardWrapperTests(unittest.TestCase):
                     ['yes', 'global_ok', str(startup), 'outer_arg1'],
                 )
 
-        # Regression test for a2.2: inherited exported functions (including _ce_orca_bash_env_expand)
-        # are never overwritten or unset, whether CE_SEND_GUARD_ORIG_BASH_ENV is valid or missing.
+        # Regression test for a2.2: inherited exported functions (including _om_orca_bash_env_expand)
+        # are never overwritten or unset, whether OM_SEND_GUARD_ORIG_BASH_ENV is valid or missing.
         for label, orig_val in (('valid', str(startup)), ('missing', str(self.tmp / 'no-such-file.sh'))):
             with self.subTest(exported_fn_case=label):
                 res_fn = subprocess.run(
                     [
                         'bash', '-c',
-                        '_ce_orca_bash_env_expand() { printf "caller_fn_ok"; }; '
-                        'export -f _ce_orca_bash_env_expand; '
-                        f'BASH_ENV="{bash_env_src}" CE_SEND_GUARD_ORIG_BASH_ENV="{orig_val}" '
+                        '_om_orca_bash_env_expand() { printf "caller_fn_ok"; }; '
+                        'export -f _om_orca_bash_env_expand; '
+                        f'BASH_ENV="{bash_env_src}" OM_SEND_GUARD_ORIG_BASH_ENV="{orig_val}" '
                         'ORCA_TERMINAL_HANDLE=term_1198_a2_2 '
-                        'bash -c \'printf "%s|%s\\n" "$(type -t _ce_orca_bash_env_expand || true)" "$(_ce_orca_bash_env_expand)"\'',
+                        'bash -c \'printf "%s|%s\\n" "$(type -t _om_orca_bash_env_expand || true)" "$(_om_orca_bash_env_expand)"\'',
                     ],
                     env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'},
                     capture_output=True, text=True, check=False,
@@ -843,7 +884,7 @@ class LiveSendGuardTests(unittest.TestCase):
         bash_env_src = ROOT / 'kit/templates/orca-bash-env.sh'
         host_env = {
             'HOME': os.environ.get('HOME', '/home/j3w1'),
-            'PATH': '/home/j3w1/.gemini/antigravity-cli/bin:/home/j3w1/.config/orca/cli/bin:/usr/local/lib/ce-dev/orca-terminal:/usr/bin:/bin',
+            'PATH': '/home/j3w1/.gemini/antigravity-cli/bin:/home/j3w1/.config/orca/cli/bin:/usr/local/lib/om/orca-terminal:/usr/bin:/bin',
             'ORCA_TERMINAL_HANDLE': 'term_live_1189',
             'ORCA_CLI_COMMAND': '/home/j3w1/.config/orca/cli/bin/orca',
             'BASH_ENV': str(bash_env_src),
@@ -853,7 +894,7 @@ class LiveSendGuardTests(unittest.TestCase):
             env=host_env, capture_output=True, text=True, check=False,
         )
         self.assertEqual(host_res.returncode, 0, host_res.stderr)
-        self.assertEqual(host_res.stdout.strip(), '/usr/local/lib/ce-dev/orca-terminal/git')
+        self.assertEqual(host_res.stdout.strip(), '/usr/local/lib/om/orca-terminal/git')
 
 
 class OrcaDocsGuidanceTests(unittest.TestCase):
@@ -877,7 +918,7 @@ class PublicGuardTests(unittest.TestCase):
         self.fake_gh('#!/bin/sh\ncase "$*" in *--cache*) echo "$VISIBILITY";; *) echo SENT;; esac\n')
         self.gh.chmod(0o755)
         self.env = dict(HOME=str(self.root), GH_REPO='demo/trial', VISIBILITY='public',
-                        PATH=f"{ROOT / 'kit/orca-terminal'}:{self.root}:/usr/bin", CE_CONTEXT='coding')
+                        PATH=f"{ROOT / 'kit/orca-terminal'}:{self.root}:/usr/bin", OM_CONTEXT='coding')
 
     def fake_gh(self, reply):
         # Only the flag declarations from each actual gh 2.108.0 --help, without descriptions.
@@ -888,10 +929,10 @@ class PublicGuardTests(unittest.TestCase):
         self.gh.write_text('#!/bin/sh\ncase "$*" in\n' + '\n'.join(cases) + '\nesac\n' + reply)
 
     def configure(self):
-        import ce_privacy as privacy
+        import om_privacy as privacy
         self.enterContext(patch.object(privacy, 'CONFIG', self.root))
         self.enterContext(patch.object(privacy, 'ROOT_UID', os.getuid()))
-        self.enterContext(patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())))
+        self.enterContext(patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())))
         return privacy
 
     def check(self, *args):
@@ -989,7 +1030,7 @@ class PublicGuardTests(unittest.TestCase):
         self.assertIn('note.txt:1 rule 1', self.check()[1])
 
     def test_clean_self_missing_unsafe_and_slow_rules(self):
-        for path in ('tools/check-public.py', 'kit/lib/ce_privacy.py', 'kit/lib/ce_privacy_gh.py'):
+        for path in ('tools/check-public.py', 'kit/lib/om_privacy.py', 'kit/lib/om_privacy_gh.py'):
             shutil.copy(ROOT / path, self.repo)
         self.assertEqual(self.check()[0], 0)
         self.assertEqual(self.check('--refs')[0], 0)
@@ -1026,7 +1067,7 @@ class PublicGuardTests(unittest.TestCase):
         self.assertIn('Unreadable', self.check()[1])
 
     def test_review_repo_description_and_visibility(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.configure()
         with patch.dict(os.environ, self.env):
             for command in (['edit', 'demo/trial'], ['create', 'demo/trial', '--public']):
@@ -1036,7 +1077,7 @@ class PublicGuardTests(unittest.TestCase):
                 gh_args(self.gh, ['repo', 'edit', 'demo/trial', '--visibility=public'])
 
     def test_repo_edit_explicit_target_overrides_private_default(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.configure()
         self.fake_gh('#!/bin/sh\ncase "$*" in\n'
                            ' *repos/demo/private*) echo private;;\n'
@@ -1060,7 +1101,7 @@ class PublicGuardTests(unittest.TestCase):
                 gh_args(self.gh, ['repo', 'edit', '--default-branch', 'demo/private', '--description', 'MauveMoon'])
 
     def test_every_possible_gh_target_must_be_private_for_exemption(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.configure()
         self.fake_gh('#!/bin/sh\ncase "$*" in\n'
                            ' *repos/demo/private*) echo private;;\n'
@@ -1105,7 +1146,7 @@ class PublicGuardTests(unittest.TestCase):
                 self.assertEqual(gh_args(self.gh, args), args)
 
     def test_host_qualified_edit_does_not_inherit_private_default(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.configure()
         self.fake_gh('case "$*" in *repos/demo/public*) echo public;; *repos/demo/private*) echo private;; esac')
         with patch.dict(os.environ, dict(self.env, GH_REPO='demo/private')):
@@ -1117,7 +1158,7 @@ class PublicGuardTests(unittest.TestCase):
                                   '--accept-visibility-change-consequences'])
 
     def test_pr_shorthand_cannot_swallow_the_public_target(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.configure()
         self.fake_gh('case "$*" in *repos/demo/public*) echo public;; *repos/demo/private*) echo private;; esac')
         with patch.dict(os.environ, dict(self.env, GH_REPO='demo/private')):
@@ -1130,7 +1171,7 @@ class PublicGuardTests(unittest.TestCase):
             self.assertEqual(gh_args(self.gh, private), private)
 
     def test_delegated_help_short_attached_and_bundled_forms(self):
-        from ce_privacy_gh import flag_table, gh_args, options, Refused, all_private
+        from om_privacy_gh import flag_table, gh_args, options, Refused, all_private
         self.configure()
         self.fake_gh('case "$*" in *repos/demo/public*) echo public;; *repos/demo/private*) echo private;; esac')
         with patch.dict(os.environ, dict(self.env, GH_REPO='demo/private')):
@@ -1163,7 +1204,7 @@ class PublicGuardTests(unittest.TestCase):
                         self.assertFalse(all_private(self.gh, pairs, words))
 
     def test_bad_or_incomplete_flag_list_and_extra_words_stop(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         with patch.dict(os.environ, dict(self.env, VISIBILITY='private')):
             for command in ('repo edit demo/private extra', 'pr merge 1 extra', 'issue create extra',
                             'issue edit 2 leftover --body Note', 'api one two'):
@@ -1175,7 +1216,7 @@ class PublicGuardTests(unittest.TestCase):
                     gh_args(self.gh, ['pr', 'merge', '1', '-m'])
 
     def test_flag_diagnostics_never_print_a_match_or_attached_value(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.configure()
         for arg in ('--MauveMoon', '--invented=MauveMoon'):
             with self.assertRaises(Refused) as caught:
@@ -1183,13 +1224,13 @@ class PublicGuardTests(unittest.TestCase):
             self.assertNotIn('MauveMoon', str(caught.exception))
 
     def test_unreadable_help_blocks_even_private(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.gh.write_text('#!/bin/sh\necho private\n')
         with patch.dict(os.environ, self.env), self.assertRaisesRegex(Refused, 'help'):
             gh_args(self.gh, ['issue', 'comment', '1', '-b', 'Note'])
 
     def test_private_looking_tag_or_label_cannot_replace_checkout(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.configure()
         support.git(self.repo, 'remote', 'add', 'origin', 'https://github.com/demo/public.git')
         self.fake_gh('case "$*" in *repos/demo/private*) echo private;; *) echo public;; esac')
@@ -1202,7 +1243,7 @@ class PublicGuardTests(unittest.TestCase):
                     gh_args(self.gh, command.split())
 
     def test_only_the_exact_attestation_verify_command_is_a_read(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         for command in ('attestation verify archive.tar.gz --repo demo/trial', 'release download v0.6.630'):
             self.assertEqual(gh_args(self.gh, command.split()), command.split())
         for command in ('attestation', 'attestation download', 'attestation trusted-root',
@@ -1211,7 +1252,7 @@ class PublicGuardTests(unittest.TestCase):
                 gh_args(self.gh, command.split())
 
     def test_public_routing_across_gh_reference(self):
-        from ce_privacy_gh import classification, gh_args, Refused
+        from om_privacy_gh import classification, gh_args, Refused
         rows = json.loads((ROOT / 'tests/fixtures/gh-2.108.0-reference.json').read_text())
         self.assertEqual(len(set().union(*rows.values())), 243)
         for mode, commands in rows.items():
@@ -1226,7 +1267,7 @@ class PublicGuardTests(unittest.TestCase):
                     gh_args(self.gh, name.split() + ['demo/trial'])
 
     def test_public_pr_ready_allows_only_a_number_and_supported_options(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.configure()
         with patch.dict(os.environ, self.env):
             for command in ('pr ready 42', 'pr ready 42 --undo',
@@ -1245,7 +1286,7 @@ class PublicGuardTests(unittest.TestCase):
                     gh_args(self.gh, command.split())
 
     def test_public_copy_and_workflow_actions_are_not_reads(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.fake_gh('case "$*" in *repos/demo/private*) echo private;; *) echo public;; esac')
         with patch.dict(os.environ, dict(self.env, GH_REPO='demo/private')):
             for command in ('label clone demo/private', 'workflow run publish.yml -f title=MauveMoon', 'cache delete 3'):
@@ -1259,13 +1300,13 @@ class PublicGuardTests(unittest.TestCase):
                             self.assertEqual(gh_args(self.gh, args), args)
 
     def test_private_template_cannot_create_an_unchecked_repository(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         with patch.dict(os.environ, dict(self.env, VISIBILITY='private')), self.assertRaises(Refused):
             gh_args(self.gh, ['api', 'repos/demo/trial/generate', '-f', 'owner=demo',
                               '-f', 'name=sample', '-F', 'private=false'])
 
     def test_repo_delete_checks_operand(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.fake_gh('case "$*" in *repos/demo/private*) echo private;; *) echo public;; esac')
         with patch.dict(os.environ, dict(self.env, GH_REPO='demo/private')):
             with self.assertRaises(Refused):
@@ -1274,13 +1315,13 @@ class PublicGuardTests(unittest.TestCase):
             self.assertEqual(gh_args(self.gh, args), args)
 
     def test_review_gh_alias_cannot_use_private_default(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         with patch.dict(os.environ, dict(self.env, VISIBILITY='private')), self.assertRaises(Refused):
             gh_args(self.gh, ['shortcut', 'MauveMoon'])
 
     def test_review_opaque_rest_writes(self):
         import base64
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.configure()
         with patch.dict(os.environ, self.env):
             for method, route, field in (('PUT', 'contents/file', 'content=' + base64.b64encode(b'MauveMoon').decode()),
@@ -1297,7 +1338,7 @@ class PublicGuardTests(unittest.TestCase):
             self.assertEqual(gh_args(self.gh, clean), clean)
 
     def test_review_draft_cannot_publish_unseen_assets(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.configure()
         with patch.dict(os.environ, self.env), self.assertRaises(Refused):
             gh_args(self.gh, ['release', 'edit', 'v1', '--draft=false'])
@@ -1384,7 +1425,7 @@ class PublicGuardTests(unittest.TestCase):
 
     def test_lfs_pointers_stop_before_the_upload_hook(self):
         import contextlib
-        from ce_privacy_gh import push, Refused
+        from om_privacy_gh import push, Refused
         self.configure()
         pointer = 'version https://git-lfs.github.com/spec/v1\noid sha256:' + 'a' * 64 + '\nsize 52\n'
         (self.repo / 'notes.txt').write_text(pointer)
@@ -1400,7 +1441,7 @@ class PublicGuardTests(unittest.TestCase):
 
     def test_real_hook_stops_pointer_before_local_lfs_hook(self):
         import shlex
-        from ce_send_guard import check_git_args
+        from om_send_guard import check_git_args
         from support import git
         git(self.root, 'init', '-q', '--bare', 'target.git')
         (self.repo / 'notes').write_text('version https://git-lfs.github.com/spec/v1\noid sha256:' + 'a'*64 + '\nsize 8\n')
@@ -1418,8 +1459,8 @@ class PublicGuardTests(unittest.TestCase):
         shim = self.root / 'fixture.py'
         shim.write_text('import os, sys, runpy, pathlib\n'
                         f'sys.path.insert(0, {str(ROOT / "kit/lib")!r})\n'
-                        'import ce_core, ce_privacy as p\n'
-                        'ce_core.uidgid = lambda: (os.getuid(), os.getgid())\n'
+                        'import om_core, om_privacy as p\n'
+                        'om_core.uidgid = lambda: (os.getuid(), os.getgid())\n'
                         'p.CONFIG = pathlib.Path.home()\np.ROOT_UID = os.getuid()\n'
                         'sys.argv.pop(0)\nrunpy.run_path(sys.argv[0], run_name="__main__")\n')
         for visibility in ('public', 'private'):
@@ -1450,7 +1491,7 @@ class PublicGuardTests(unittest.TestCase):
                     self.assertIn('not proved private', p.stderr)
 
     def test_private_lfs_checks_worktree_index_head_and_bare_mirror(self):
-        from ce_send_guard import private_lfs, check_git_args
+        from om_send_guard import private_lfs, check_git_args
         from support import git
         url = 'git@github.com:demo/trial.git'
         git(self.repo, 'remote', 'add', 'origin', url)
@@ -1499,7 +1540,7 @@ class PublicGuardTests(unittest.TestCase):
                 self.assertFalse(allowed(child))
 
     def test_private_lfs_all_and_unknown_options(self):
-        from ce_send_guard import check_git_args
+        from om_send_guard import check_git_args
         support.git(self.repo, 'remote', 'add', 'origin', 'git@github.com:demo/trial.git')
         with patch.dict(os.environ, dict(self.env, VISIBILITY='private')):
             command = ['-C', str(self.repo), 'lfs', 'push']
@@ -1517,7 +1558,7 @@ class PublicGuardTests(unittest.TestCase):
 
     def test_review_other_group_cannot_provide_policy(self):
         privacy = self.configure()
-        with patch('ce_core.uidgid', return_value=(os.getuid(), self.words.stat().st_gid + 1)):
+        with patch('om_core.uidgid', return_value=(os.getuid(), self.words.stat().st_gid + 1)):
             self.assertFalse(privacy.policy_file(privacy.WORDS))
 
     def test_managed_command_inventory(self):
@@ -1525,8 +1566,8 @@ class PublicGuardTests(unittest.TestCase):
         import contextlib
         import io
         import shlex
-        from ce_privacy_gh import gh_args, push, Refused
-        from ce_send_guard import check_git_args
+        from om_privacy_gh import gh_args, push, Refused
+        from om_send_guard import check_git_args
         self.configure()
         oid = support.git(self.repo, 'rev-parse', 'HEAD').stdout.strip()
         update = f'refs/heads/main {oid} refs/heads/main ' + '0' * 40
@@ -1591,7 +1632,7 @@ class PublicGuardTests(unittest.TestCase):
                 self.assertIn('hook', check_git_args(['push', '--no-verify', 'origin', 'main'], dict(self.env)))
 
     def test_public_repo_and_alias_limits(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.configure()
         with patch.dict(os.environ, self.env):
             for args in (['repo', 'create', 'demo/trial'], ['repo', 'create', 'demo/trial', '--public', '--push'],
@@ -1605,7 +1646,7 @@ class PublicGuardTests(unittest.TestCase):
             self.assertEqual(gh_args(self.gh, ['co', '1']), ['pr', 'checkout', '1'])
 
     def test_public_gh_forms_and_unknown_visibility(self):
-        from ce_privacy_gh import gh_args
+        from om_privacy_gh import gh_args
         import io
         privacy = self.configure()
         body = self.root / 'body'
@@ -1642,7 +1683,7 @@ class PublicGuardTests(unittest.TestCase):
                 self.assertIn('visibility', p.stderr)
 
     def test_gh_completion_passes_directly_while_writes_stay_checked(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.configure()
         with patch.dict(os.environ, dict(self.env, VISIBILITY='')):
             self.assertEqual(gh_args(self.gh, ['completion', '--shell', 'zsh']), ['completion', '--shell', 'zsh'])
@@ -1658,7 +1699,7 @@ class PublicGuardTests(unittest.TestCase):
                 gh_args(self.gh, ['api', 'repos/demo/trial/issues', '-f', 'body=MauveMoon'])
 
     def test_inspected_public_writes_disable_cli_prompts(self):
-        import ce_send_guard as guard
+        import om_send_guard as guard
         self.configure()
         for command in ('pr merge 1', 'pr merge 1 --squash', 'issue comment 1 --body Note',
                         'pr review 1 --approve --body Note', 'release create v1 --notes Note',
@@ -1674,7 +1715,7 @@ class PublicGuardTests(unittest.TestCase):
                 self.assertEqual(passed['GH_PROMPT_DISABLED'], '0' if private or command == 'pr view 1' else '1')
 
     def test_public_writes_refuse_editors_and_generated_text(self):
-        from ce_privacy_gh import gh_args, Refused, TEXT
+        from om_privacy_gh import gh_args, Refused, TEXT
         self.configure()
         with patch.dict(os.environ, self.env):
             for command, fixture in self.help.items():
@@ -1698,8 +1739,8 @@ class PublicGuardTests(unittest.TestCase):
                         gh_args(self.gh, args + [flag, 'fixture'] if flag in ('--recover', '--template') else args + [flag])
 
     def test_cli_reads_do_not_need_policy_or_visibility(self):
-        from ce_privacy_gh import gh_args, Refused
-        with patch('ce_privacy_gh.private', side_effect=AssertionError('unexpected visibility read')):
+        from om_privacy_gh import gh_args, Refused
+        with patch('om_privacy_gh.private', side_effect=AssertionError('unexpected visibility read')):
             for args in (['api', '-X', 'GET', 'search/issues', '-f', 'q=state:open'],
                          ['api', 'graphql', '-f', 'query=query { viewer { login } }'],
                          ['api', 'graphql', '--raw-field', 'query={viewer{login}}']):
@@ -1720,7 +1761,7 @@ class PublicGuardTests(unittest.TestCase):
 
     def test_public_hook_checks_actual_source_and_destination(self):
         import contextlib
-        from ce_privacy_gh import push
+        from om_privacy_gh import push
         privacy = self.configure()
         oid = support.git(self.repo, 'rev-parse', 'HEAD').stdout.strip()
         update = f'refs/heads/main {oid} refs/heads/main ' + '0' * 40
@@ -1752,7 +1793,7 @@ class PublicGuardTests(unittest.TestCase):
 
     def test_public_protection_rest_writes(self):
         import io
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.configure()
 
         def close_fds(argv):
@@ -1896,7 +1937,7 @@ class PublicGuardTests(unittest.TestCase):
             patch_repo = ['api', '-X', 'PATCH', 'repos/demo/trial']
             one = ['-f', 'pull_request_creation_policy=collaborators_only']
             for hidden in (False, True):
-                with patch('ce_privacy_gh.private', return_value=hidden):
+                with patch('om_privacy_gh.private', return_value=hidden):
                     for args in (one, ['-f', 'pull_request_creation_policy=all'], ['-F', *one[1:]],
                                  [*one, '--jq', '.pull_request_creation_policy']):
                         with self.subTest(private=hidden, setting=args):
@@ -1958,7 +1999,7 @@ class PublicGuardTests(unittest.TestCase):
 import os, pathlib, sys
 from unittest.mock import patch
 sys.path.insert(0, {str(ROOT / 'kit/lib')!r})
-import ce_privacy as p
+import om_privacy as p
 p.CONFIG = pathlib.Path({str(cfg)!r})
 p.ROOT_UID = 0
 overflow = int(pathlib.Path('/proc/sys/kernel/overflowuid').read_text())
@@ -2032,7 +2073,7 @@ elif mode == 'mapped-root':
         self.assertEqual(res_root.returncode, 0, res_root.stderr)
 
     def test_public_workflow_rerun_draft_and_unsupported_messages(self):
-        from ce_privacy_gh import gh_args, Refused
+        from om_privacy_gh import gh_args, Refused
         self.configure()
 
         def close_fds(argv):
@@ -2208,7 +2249,7 @@ elif mode == 'mapped-root':
 
     def test_public_tag_push_on_already_public_commit_and_tag_scanning(self):
         import contextlib
-        from ce_privacy_gh import push, Refused
+        from om_privacy_gh import push, Refused
         from test_tools import SecretScanTests
         self.configure()
 
@@ -2236,7 +2277,7 @@ elif mode == 'mapped-root':
 
         with contextlib.chdir(self.repo), patch.dict(os.environ, self.env):
             # Clean lightweight and annotated tags on the already-public commit pass with zero ls-tree calls (a2.7).
-            import ce_privacy as privacy
+            import om_privacy as privacy
             real_git = privacy.git
             seen_cmds = []
             def track_git(repo, *git_args):
@@ -2295,7 +2336,7 @@ elif mode == 'mapped-root':
 
     def test_private_release_files_and_public_refusals(self):
         import contextlib
-        from ce_privacy_gh import OPAQUE, UNKNOWN, gh_args, Refused
+        from om_privacy_gh import OPAQUE, UNKNOWN, gh_args, Refused
         self.configure()
         self.fake_gh(
             'case "$*" in '

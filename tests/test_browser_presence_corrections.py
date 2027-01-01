@@ -10,8 +10,8 @@ import unittest
 
 import support  # noqa: F401
 from support import ROOT
-from ce_browser_ctl import tools
-from ce_browser_ctl.control import Control, Refused, VIEWER_SILENT
+from om_browser_ctl import tools
+from om_browser_ctl.control import Control, Refused, VIEWER_SILENT
 from test_browser_controller import Clock, payload
 from test_browser_facade import Base
 import test_browser_presence as BP
@@ -163,7 +163,7 @@ class CountdownCorrections(unittest.IsolatedAsyncioTestCase):
             clock.now += 1000
             self.assertIsNone(c.release_due())
             self.assertEqual(c.mode, 'stopped')
-        doc = (ROOT / 'docs/site/BROWSER.md').read_text()
+        doc = (ROOT / 'docs/browser/BROWSER.md').read_text()
         owner_row = next(line for line in doc.splitlines() if line.startswith('| owner |'))
         self.assertIn('without a viewer', owner_row)
         self.assertIn('sticky pause', owner_row)
@@ -504,7 +504,7 @@ await turn();
 class TouchCorrections(unittest.TestCase):
     def run_case(self, script, *args):
         # Also runs unchanged against retained/copied source to prove the regression's red side.
-        source = pathlib.Path(os.environ.get('CE_BROWSER_TOUCH_SOURCE', ROOT / 'kit/browser/ui'))
+        source = pathlib.Path(os.environ.get('OM_BROWSER_TOUCH_SOURCE', ROOT / 'kit/browser/ui'))
         return ViewerCorrections.run_viewer(self, TOUCH_SETUP + script, *args, source=source, real_gestures=True)
 
     def test_active_agent_overlay_drops_click_tap_key_enter_and_escape_at_the_desktop(self):

@@ -8,26 +8,26 @@ if [[ -z $expected_host ]]; then
 import os, stat, tomllib
 
 try:
-    fd = os.open('/etc/ce-dev/settings.toml', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    fd = os.open('/etc/om/settings.toml', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as source:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-            raise SystemExit('Unsafe /etc/ce-dev/settings.toml ownership, mode or file type.')
+            raise SystemExit('Unsafe /etc/om/settings.toml ownership, mode or file type.')
         name = tomllib.load(source).get('machine_name')
 except FileNotFoundError:
     name = None
 except (OSError, tomllib.TOMLDecodeError):
-    raise SystemExit('Cannot read /etc/ce-dev/settings.toml as TOML.')
+    raise SystemExit('Cannot read /etc/om/settings.toml as TOML.')
 if isinstance(name, str):
     print(name)
 PYTHON
 )
 fi
-[[ -n $expected_host ]] || { echo 'Set machine_name in /etc/ce-dev/settings.toml or pass EXPECTED_HOST after the disk.' >&2; exit 1; }
+[[ -n $expected_host ]] || { echo 'Set machine_name in /etc/om/settings.toml or pass EXPECTED_HOST after the disk.' >&2; exit 1; }
 [[ $(cat /proc/sys/kernel/hostname) == "$expected_host" ]] || { echo 'Current hostname does not match the expected host.' >&2; exit 1; }
 D=${1:-}
 [[ $# -le 2 && -b $D && $D =~ ^/dev/sd[a-z]+$ ]] || { echo 'Usage: sudo bash 00-prepare-home.sh /dev/sdb [EXPECTED_HOST]' >&2; exit 1; }
-exec 9>/run/ce-home-prepare.lock
+exec 9>/run/om-home-prepare.lock
 flock -n 9 || { echo 'Another /home operation is running.'; exit 1; }
 if mountpoint -q /home; then
   [[ $(findmnt -n -o FSTYPE --mountpoint /home) == ext4 && $(df --output=size -B1 /home | tail -1) -gt 600000000000 ]] || { echo '/home is mounted, but not on the intended large ext4 volume. Stop and inspect.'; exit 1; }
@@ -51,15 +51,15 @@ parted -s "$D" mklabel gpt mkpart ce-home ext4 1MiB 100%
 udevadm settle
 P=${D}1
 mkfs.ext4 -m 1 -L ce-home "$P"
-install -d -m 0755 /mnt/ce-home-new
-mount "$P" /mnt/ce-home-new
-rsync -aHAX --numeric-ids /home/ /mnt/ce-home-new/
+install -d -m 0755 /mnt/om-home-new
+mount "$P" /mnt/om-home-new
+rsync -aHAX --numeric-ids /home/ /mnt/om-home-new/
 UUID=$(blkid -s UUID -o value "$P")
 cp -a /etc/fstab /root/fstab-before-home
 # Fail closed if /home cannot mount; deliberately no nofail option.
 printf '\nUUID=%s /home ext4 defaults,noatime 0 2\n' "$UUID" >> /etc/fstab
 cd /
-umount /mnt/ce-home-new
+umount /mnt/om-home-new
 mv /home /root/home-before-data-disk
 install -d -m 0755 /home
 if ! mount /home; then
@@ -73,8 +73,8 @@ systemctl daemon-reload
 findmnt --verify
 findmnt /home
 ls -ld /home/j3w1 /home/j3w1/.ssh
-install -d -m 0700 /var/lib/ce-dev
-install -d -m 0755 /var/lib/ce-dev-stage-d
-printf '%s\n' "$(cat /proc/sys/kernel/random/boot_id)" >/var/lib/ce-dev/home-migration-boot
+install -d -m 0700 /var/lib/om
+install -d -m 0755 /var/lib/om-hold
+printf '%s\n' "$(cat /proc/sys/kernel/random/boot_id)" >/var/lib/om/home-migration-boot
 printf '\nOpen a NEW SSH session before closing the old session. Reboot before agents run.\n'
 printf 'After a verified reboot, run sudo omctl host disk finalize apply to retire the exact rollback copy.\n'

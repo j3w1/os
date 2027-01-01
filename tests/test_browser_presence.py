@@ -16,14 +16,14 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT
-import ce_ws
-from ce_browser_ctl.control import Control, Refused, OWNER_IDLE, PASSWORD_AWAY, VIEWER_SILENT
+import om_ws
+from om_browser_ctl.control import Control, Refused, OWNER_IDLE, PASSWORD_AWAY, VIEWER_SILENT
 from test_browser_controller import Clock, P, Session, payload, refusal
-from ce_browser_ctl.auth import AuthRefused
-from ce_browser_ctl.facade import UiFacade
-from ce_browser_ctl.fold import FoldPhone
-from ce_browser_ctl.phone import Phone
-from ce_browser_ctl.server import Controller
+from om_browser_ctl.auth import AuthRefused
+from om_browser_ctl.facade import UiFacade
+from om_browser_ctl.fold import FoldPhone
+from om_browser_ctl.phone import Phone
+from om_browser_ctl.server import Controller
 from test_browser_facade import Base
 import test_browser_ui as U
 
@@ -481,7 +481,7 @@ class PhonePresenceTests(Base):
     def browser_and_dev_phone(self):
         config = replace(self.ctl.config, state=self.h.d / 'scope', phone=True)
         adb = SimpleNamespace(interrupt=lambda: None, stop=lambda: None)
-        with patch('ce_browser_ctl.server.Phone', side_effect=lambda config: Phone(config, adb=adb)):
+        with patch('om_browser_ctl.server.Phone', side_effect=lambda config: Phone(config, adb=adb)):
             ctl = Controller(config, desktop=self.ctl.desktop, relay=self.ctl.auth.relay, broker=self.broker)
         ctl.control.clock = ctl.phone.control.clock = self.clock
         return ctl, UiFacade(ctl)
@@ -627,14 +627,14 @@ class PresenceSocketTests(PresenceSocketCase):
         self.assertEqual(json.loads(await ws.recv())['mode'], 'agents')
         self.assertEqual(len(phone.control.viewers), 1)
 
-        send = ce_ws.AsyncConnection.send
+        send = om_ws.AsyncConnection.send
 
         async def fail_owner_status(socket, message, **kwargs):
             if json.loads(message).get('mode') == 'owner':
                 raise ConnectionError('mock status write failed')
             return await send(socket, message, **kwargs)
 
-        with patch.object(ce_ws.AsyncConnection, 'send', fail_owner_status):
+        with patch.object(om_ws.AsyncConnection, 'send', fail_owner_status):
             phone.owner_change('takeover')
             self.assertIsNone(await asyncio.wait_for(ws.recv(), 1))
             self.assertEqual(phone.control.viewers, {})
@@ -647,7 +647,7 @@ class PresenceSocketTests(PresenceSocketCase):
     async def test_silent_socket_expires_without_a_close_frame(self):
         cookie, _ = await self.session()
         # Only the socket timeout is shortened. Controller time/expiry has its own deterministic fixtures above.
-        with patch('ce_browser_ctl.control.VIEWER_SILENT', 0.05):
+        with patch('om_browser_ctl.control.VIEWER_SILENT', 0.05):
             _, ws = await self.websocket('/ws/presence', cookie=cookie)
             await asyncio.sleep(0.1)
             self.assertIsNone(await ws.recv())

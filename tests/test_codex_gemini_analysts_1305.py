@@ -14,12 +14,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
-import ce_agents  # noqa: E402
-import ce_coordinator_launch as coord  # noqa: E402
-import ce_quota_handoff as qh  # noqa: E402
-import ce_roles_thin as roles  # noqa: E402
-import ce_seat_report  # noqa: E402
-import ce_toolchain  # noqa: E402
+import om_agents  # noqa: E402
+import om_coordinator_launch as coord  # noqa: E402
+import om_quota_handoff as qh  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
+import om_seat_report  # noqa: E402
+import om_toolchain  # noqa: E402
 import test_analysts_return_1304 as analysts  # noqa: E402
 from test_restart_replays_1304 import sleep_as_orca_said  # noqa: E402
 from test_seat_report import ANALYST_ROOT, RT1  # noqa: E402
@@ -99,7 +99,7 @@ class FreshAnalystDesk(analysts.AnalystDesk):
         self.agy_launcher.touch()
         self.codex_bin = self.base.root / 'codex'
         self.codex_bin.touch()
-        self.enterContext(patch.object(ce_toolchain, 'HOME', self.base.root))
+        self.enterContext(patch.object(om_toolchain, 'HOME', self.base.root))
         self.enterContext(patch.object(roles, 'agent_executable', side_effect=self._agent_exe))
         self.enterContext(patch.object(coord, 'codex_runtime_paths', return_value=(self.codex_bin, self.codex_bin)))
         self.enterContext(patch.object(roles, 'orca_service_group_before', return_value=(4000, ORCA_CGROUP)))
@@ -150,9 +150,9 @@ class FreshAnalystDesk(analysts.AnalystDesk):
         env = [
             f"ORCA_TERMINAL_HANDLE={pane['handle']}",
             f"ORCA_PANE_KEY={pane['tabId']}:{pane['leafId']}",
-            'CE_BROWSER_SCOPE=none',
-            *(('CE_BROWSER_ROLE=Analyst',) if include_role_env else ()),
-            ce_toolchain.AGY_NO_UPDATE,
+            'OM_BROWSER_SCOPE=none',
+            *(('OM_BROWSER_ROLE=Analyst',) if include_role_env else ()),
+            om_toolchain.AGY_NO_UPDATE,
             *extra_env,
         ]
         p = self._write_proc(
@@ -184,7 +184,7 @@ class FreshAnalystDesk(analysts.AnalystDesk):
         self.rec = rec
         self.base.rec = rec
         self.base.path.write_text(json.dumps(rec))
-        self.desk.panes['term_lab']['agentIdentity'] = ce_agents.normalize(route['agent'])
+        self.desk.panes['term_lab']['agentIdentity'] = om_agents.normalize(route['agent'])
 
     def create(self, words):
         pane = self.desk.pane('term_new', ANALYST_ROOT, worktreeId=self.rec['workspace_id'], tabId='tab-new',
@@ -195,7 +195,7 @@ class FreshAnalystDesk(analysts.AnalystDesk):
                 fd, coord._read_analyst_attempt(fd), command[command.index('--launch-ticket') + 1], self.base.fp,
                 coord.analyst_terminal_binding(pane), self.process, self.rec['route'], self.rec['dispatcher_role'],
                 self.rec.get('analyst_scope', coord.DEFAULT_ANALYST_SCOPE), self.base.root)
-        agent = ce_agents.normalize(self.rec['route']['agent'])
+        agent = om_agents.normalize(self.rec['route']['agent'])
         if agent == 'claude':
             self.argv[:] = coord._claude_seat_argv('claude', 'analyst', self.rec['route'], 'pod', projection, session,
                                                    topic=topic, resume=True)
@@ -234,7 +234,7 @@ class CodexAndGeminiRecoveryTests(FreshAnalystDesk):
                 self.assertEqual(len(self.prompts), 1)
                 prompt_handle, prompt_text = self.prompts[0]
                 self.assertEqual(prompt_handle, 'term_new')
-                self.assertIn('/usr/local/lib/ce-dev/templates/roles/analyst.md', prompt_text)
+                self.assertIn('/usr/local/lib/om/templates/roles/analyst.md', prompt_text)
                 self.assertIn('PLAN.md', prompt_text)
                 self.assertIn(self.rec['objective'], prompt_text)
                 self.assertIn('gone', prompt_text.lower())
@@ -261,7 +261,7 @@ class CodexAndGeminiRecoveryTests(FreshAnalystDesk):
         self.assertEqual(len(self.words('terminal', 'create')), 1)
         self.assertEqual(len(self.prompts), 1)
         _, prompt_text = self.prompts[0]
-        self.assertIn('/usr/local/lib/ce-dev/templates/roles/analyst.md', prompt_text)
+        self.assertIn('/usr/local/lib/om/templates/roles/analyst.md', prompt_text)
         self.assertIn('PLAN.md', prompt_text)
         self.assertIn(self.rec['objective'], prompt_text)
         self.assertIn('gone', prompt_text.lower())
@@ -466,10 +466,10 @@ class CodexAndGeminiRecoveryTests(FreshAnalystDesk):
                 argv=[str(self.agy_bin), '--model', 'gemini-4-neon-low'])),
             ('owner session env', lambda: self._write_live_agy_proc(
                 self.process['pid'], self.process['start_ticks'], pane, GEMINI_ROUTE,
-                extra_env=['CE_DEV_OWNER_SESSION=1'])),
+                extra_env=['OM_OWNER_SESSION=1'])),
             ('wrong role env', lambda: self._write_live_agy_proc(
                 self.process['pid'], self.process['start_ticks'], pane, GEMINI_ROUTE,
-                extra_env=['CE_BROWSER_ROLE=Director'])),
+                extra_env=['OM_BROWSER_ROLE=Director'])),
             ('missing role env', lambda: self._write_live_agy_proc(
                 self.process['pid'], self.process['start_ticks'], pane, GEMINI_ROUTE,
                 include_role_env=False)),
@@ -520,7 +520,7 @@ class CodexAndGeminiRecoveryTests(FreshAnalystDesk):
         new_pane = self.desk.panes['term_new']
         self.assertEqual(coord.stopped_analyst_twins(saved, new_pane, proc=self.base.proc), [])
         seat = {'kind': 'analyst', 'status': 'BACK', 'project': 'pod', 'route': dict(CODEX_ROUTE), 'handle': 'term_new'}
-        checked = ce_seat_report._check_analyst_launch(seat, saved, lambda: {}, self.desk, RT1, {'term_new': new_pane})
+        checked = om_seat_report._check_analyst_launch(seat, saved, lambda: {}, self.desk, RT1, {'term_new': new_pane})
         self.assertEqual((checked['status'], checked.get('launch_settings')), ('BACK', 'verified'), checked)
         # A stopped codex binary in the exact same pane/cwd is caught as a twin and turns the seat DRIFTED.
         self._write_proc(
@@ -531,7 +531,7 @@ class CodexAndGeminiRecoveryTests(FreshAnalystDesk):
         )
         self.assertEqual(coord.stopped_analyst_twins(saved, new_pane, proc=self.base.proc),
                          [{'pid': 912, 'start_ticks': '77'}])
-        drifted = ce_seat_report._check_analyst_launch(seat, saved, lambda: {}, self.desk, RT1, {'term_new': new_pane})
+        drifted = om_seat_report._check_analyst_launch(seat, saved, lambda: {}, self.desk, RT1, {'term_new': new_pane})
         self.assertEqual((drifted['status'], drifted.get('reason')), ('DRIFTED', 'codex_launch_settings_drifted'),
                          drifted)
         # Sessionless Claude still refuses stopped_analyst_twins.
@@ -620,8 +620,8 @@ class OrphanedClosedTabTests(FreshAnalystDesk):
                 patch.object(coord, '_coordinator_kernel_state', return_value=kernel), \
                 patch.object(coord, 'identity', side_effect=fake_identity), \
                 patch.object(coord, 'analyst_pane_matches', return_value=True), \
-                patch('ce_orca_proc.in_orca_service_group', return_value=True), \
-                patch('ce_orca_proc._service', return_value={
+                patch('om_orca_proc.in_orca_service_group', return_value=True), \
+                patch('om_orca_proc._service', return_value={
                     'ActiveState': 'active', 'MainPID': '55', 'ControlGroup': ORCA_CGROUP,
                 }):
             self.assertEqual(

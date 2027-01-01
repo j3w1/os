@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 <# Export one preserved OM Hermes revision for `restore --import` on the server (#62 §0.7).
    Your recovery identity stays here: each encrypted component is decrypted with it in memory and
    re-encrypted at once to the transport recipient dev printed (restore --import-prepare). Nothing
@@ -195,7 +195,7 @@ if ($ReadBack) {
     $Server=Remove-AnswerQuotes $Server
     $KeepAlive=@('-o','ServerAliveInterval=15','-o','ServerAliveCountMax=4')
     $Step='';$Why='';$Folder='';$Below='';$Copied=@();$Files=[long]0;$Ssh='';$Ended=$false
-    $Local=Join-Path ([IO.Path]::GetTempPath()) ('ce-hermes-read-back-'+[guid]::NewGuid().ToString('N'))
+    $Local=Join-Path ([IO.Path]::GetTempPath()) ('om-hermes-read-back-'+[guid]::NewGuid().ToString('N'))
     try {Invoke-ReadBack;$Ended=$true}
     catch {
         $Files=0;$Ended=$true
@@ -279,7 +279,7 @@ function Invoke-Reencrypt([string]$Source,[string]$Target) {
     if ($E.ExitCode -ne 0) {throw "age could not encrypt to the transport recipient: $($EErr.Result.Trim())"}
 }
 
-$Work=Join-Path ([IO.Path]::GetTempPath()) ('ce-hermes-export-'+[guid]::NewGuid().ToString('N'))
+$Work=Join-Path ([IO.Path]::GetTempPath()) ('om-hermes-export-'+[guid]::NewGuid().ToString('N'))
 $Clone=Join-Path $Work 'c'
 $CreatedOut=-not (Test-Path -LiteralPath $OutFull)
 $Done=$false

@@ -1,8 +1,8 @@
 # OS settings schema sample (invented names: alex, forge, example.com).
-# Generated from kit/lib/ce_settings.py. Edit that table, not this file.
+# Generated from kit/lib/om_settings.py. Edit that table, not this file.
 # Only owner_name, linux_user, home and github_user must match the built-in core values until step 2b.
-# Validate a staged file with `python3 kit/lib/ce_settings.py check PATH --machine --strict-perms`
-# before installing it at /etc/ce-dev/settings.toml (owned by root, mode 0644).
+# Validate a staged file with `python3 kit/lib/om_settings.py check PATH --machine --strict-perms`
+# before installing it at /etc/om/settings.toml (owned by root, mode 0644).
 # No password, token or private key ever goes in this file.
 
 # What agents call you. [name: 1-32 letters, digits, ., _, -]
@@ -39,7 +39,7 @@ esxi_lan = "192.0.2.65"
 public_ipv4 = "198.51.100.53"
 
 [tailscale]
-# Tailscale login for the web UI. Step 2a reads owner_login from /etc/ce-dev/browser-ui.json. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [text: email, name@provider or empty]
+# Tailscale login for the web UI. Step 2a reads owner_login from /etc/om/browser-ui.json. No effect yet. Existing /etc/om/*.json files remain authoritative in this version. [text: email, name@provider or empty]
 login = "alex@example.com"
 
 [preview]
@@ -59,9 +59,9 @@ ssh_user = ""
 ssh_host_key = ""
 
 [telegram]
-# Enable Telegram cards and notifications. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [bool: true or false]
+# Enable Telegram cards and notifications. No effect yet. Existing /etc/om/*.json files remain authoritative in this version. [bool: true or false]
 enabled = false
-# Numeric Telegram user ID allowed to interact with the bot. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [text: positive integer string or empty]
+# Numeric Telegram user ID allowed to interact with the bot. No effect yet. Existing /etc/om/*.json files remain authoritative in this version. [text: positive integer string or empty]
 owner_id = ""
 # Active Hermes digest job ID (12 hex characters; empty disables digest handling). [text: 12 lowercase hex characters or empty]
 digest_job = ""
@@ -77,19 +77,19 @@ enabled = false
 enabled = true
 
 [backups]
-# Enable encrypted state backups. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [bool: true or false]
+# Enable encrypted state backups. No effect yet. Existing /etc/om/*.json files remain authoritative in this version. [bool: true or false]
 enabled = false
-# Private GitHub repository (owner/repo) for encrypted backups. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [text: owner/repo or empty]
+# Private GitHub repository (owner/repo) for encrypted backups. No effect yet. Existing /etc/om/*.json files remain authoritative in this version. [text: owner/repo or empty]
 repo = ""
-# Git branch used for encrypted backups. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [name: git branch name]
+# Git branch used for encrypted backups. No effect yet. Existing /etc/om/*.json files remain authoritative in this version. [name: git branch name]
 branch = "main"
-# Public age recipient (age1...) for encrypting backups. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [text: age1 public key or empty]
+# Public age recipient (age1...) for encrypting backups. No effect yet. Existing /etc/om/*.json files remain authoritative in this version. [text: age1 public key or empty]
 age_recipient = ""
 
 [passwords]
-# Enable the password manager broker. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [bool: true or false]
+# Enable the password manager broker. No effect yet. Existing /etc/om/*.json files remain authoritative in this version. [bool: true or false]
 enabled = false
-# Password manager environment. No effect yet. Existing /etc/ce-dev/*.json files remain authoritative in this version. [choice: prod, staging or dev]
+# Password manager environment. No effect yet. Existing /etc/om/*.json files remain authoritative in this version. [choice: prod, staging or dev]
 environment = "prod"
 
 [secrets]

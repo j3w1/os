@@ -19,7 +19,7 @@ from urllib.error import HTTPError
 
 import support  # noqa: F401
 from support import ROOT, tool
-import ce_settings
+import om_settings
 import yaml
 
 build_release = tool('build-release')
@@ -339,8 +339,8 @@ class BuildArchiveTests(unittest.TestCase):
             (repo / 'site/pages').mkdir(parents=True)
             (repo / 'site/pages/start.html').write_text('<h1>Start</h1>\n')
             (repo / 'site/package.json').write_text('{}\n')
-            (repo / 'docs/site').mkdir(parents=True)
-            (repo / 'docs/site/BROWSER.md').write_text('# Browser\n')
+            (repo / 'docs/browser').mkdir(parents=True)
+            (repo / 'docs/browser/BROWSER.md').write_text('# Browser\n')
             _git(repo, 'add', '-A')
             _git(repo, 'commit', '-q', '-m', 'Track both site sources and browser guides')
             commit = _git(repo, 'rev-parse', 'HEAD')
@@ -356,7 +356,7 @@ class BuildArchiveTests(unittest.TestCase):
                 sums = tar.extractfile('os-0.6.630/SHA256SUMS').read().decode('utf-8')
             listed = {line.split('  ', 1)[1] for line in sums.splitlines()}
             for paths in (members, listed):
-                self.assertIn('docs/site/BROWSER.md', paths)
+                self.assertIn('docs/browser/BROWSER.md', paths)
                 self.assertFalse([p for p in paths if p == 'site' or p.startswith('site/')])
 
     def test_builds_deterministic_archive_ignoring_dirty_and_untracked_files(self):
@@ -1126,7 +1126,7 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertFalse(build_release.pr_recovery_required({'README.md'}))
         self.assertTrue(build_release.pr_recovery_required(None))
         self.assertTrue(build_release.pr_recovery_required(set()))
-        for path in ('install.sh', 'settings.example.toml', 'kit/lib/ce_settings.py',
+        for path in ('install.sh', 'settings.example.toml', 'kit/lib/om_settings.py',
                      'tools/build-release.py', '.github/workflows/pr.yml', '.github/workflows/cut-release.yml'):
             with self.subTest(path=path):
                 self.assertTrue(build_release.pr_recovery_required({'README.md', path}))
@@ -1140,8 +1140,8 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertLess(jobs['orca_stop']['timeout-minutes'], 5)
         self.assertNotIn('permissions', jobs['orca_stop'])
         self.assertIn('orca_stop', jobs['verify']['needs'])
-        self.assertFalse(trial['needed']({'README.md', 'kit/lib/ce_core.py'}))
-        for paths in (None, set(), {'README.md', 'kit/lib/ce_orca_update.py'}, {'kit/templates/orca-serve.service'}):
+        self.assertFalse(trial['needed']({'README.md', 'kit/lib/om_core.py'}))
+        for paths in (None, set(), {'README.md', 'kit/lib/om_orca_update.py'}, {'kit/templates/orca-serve.service'}):
             self.assertTrue(trial['needed'](paths), paths)
         for path in trial['PATHS']:
             self.assertTrue((ROOT / path).is_file(), path)
@@ -1696,13 +1696,13 @@ class PublishAndPromoteTests(unittest.TestCase):
 
 class InstallerFilesAndPublishGateTests(unittest.TestCase):
     def test_installer_file_list_covers_inventory_install_sensitive(self):
-        import ce_inventory
+        import om_inventory
 
-        for pattern in ce_inventory.INSTALL_SENSITIVE:
+        for pattern in om_inventory.INSTALL_SENSITIVE:
             sample = pattern[:-3] + '/example.py' if pattern.endswith('/**') else pattern
             self.assertTrue(
                 build_release.is_installer_file(sample),
-                f'INSTALLER_FILE_PATTERNS must cover ce_inventory.INSTALL_SENSITIVE entry {pattern!r}',
+                f'INSTALLER_FILE_PATTERNS must cover om_inventory.INSTALL_SENSITIVE entry {pattern!r}',
             )
         for extra in ('tools/verify-release.py', 'tools/build-release.py', 'settings.example.toml', 'machines/windows/a.ps1'):
             self.assertTrue(build_release.is_installer_file(extra), f'Expected installer file: {extra}')
@@ -1714,12 +1714,12 @@ class InstallerFilesAndPublishGateTests(unittest.TestCase):
         changed = build_release.detect_installer_changes(
             prev_tag='v0.6.630',
             selected_sha=SHA_B,
-            changed_files_fn=lambda _p, _s: ['README.md', 'kit/lib/ce_install.py'],
+            changed_files_fn=lambda _p, _s: ['README.md', 'kit/lib/om_install.py'],
         )
         self.assertTrue(changed['installer_files_changed'])
         self.assertTrue(changed['recovery_install_required'])
         self.assertEqual(changed['recovery_install_reason'], 'installer-files-changed')
-        self.assertEqual(changed['matched_files'], ['kit/lib/ce_install.py'])
+        self.assertEqual(changed['matched_files'], ['kit/lib/om_install.py'])
 
         # 2. Installer files not changed -> recovery install may skip.
         unchanged = build_release.detect_installer_changes(
@@ -1858,19 +1858,19 @@ class InstallerFilesAndPublishGateTests(unittest.TestCase):
 
 class RunTrialOrchestrationTests(unittest.TestCase):
     govx_output = json.dumps({'op_id': 'op-0123456789ab', 'state': 'succeeded',
-                              'unit': 'ce-govx-0123456789ab-1.service', 'ok': True})
+                              'unit': 'om-govx-0123456789ab-1.service', 'ok': True})
 
     def setUp(self):
         self.trial_keyboards = {}
-        self.fixed = ce_settings.fallback_values()
+        self.fixed = om_settings.fallback_values()
         self.accounts = {self.fixed['linux_user']: (1000, self.fixed['home'])}
-        migrated = hasattr(ce_settings, 'check_not_invented')
+        migrated = hasattr(om_settings, 'check_not_invented')
         self.host = 'os-trial' if migrated else self.fixed['machine_name']
         self.domain = 'trial.invalid' if migrated else self.fixed['domain']
 
     def test_trial_seed_passes_the_real_settings_loader_for_both_archives(self):
         example = (ROOT / 'settings.example.toml').read_bytes()
-        self.assertEqual(example.decode(), ce_settings.render_example())
+        self.assertEqual(example.decode(), om_settings.render_example())
         with tempfile.TemporaryDirectory() as tmp:
             for version in ('0.6.630', '0.6.631'):
                 archive = pathlib.Path(tmp) / f'os-{version}.tar.gz'
@@ -1879,31 +1879,64 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                 seed = pathlib.Path(tmp) / 'settings.toml'
                 seed.write_text(raw, encoding='utf-8')
                 seed.chmod(0o644)
-                data = ce_settings.load(seed, owner_uid=os.getuid(), check_account=True,
+                data = om_settings.load(seed, owner_uid=os.getuid(), check_account=True,
                                         machine={'user_info': self.accounts.get})
                 self.assertEqual(expected['owner'], data['linux_user'])
                 self.assertEqual(expected['home'], data['home'])
                 self.assertEqual(expected['dev_host'], data['machine_name'])
                 self.assertEqual(expected['domain'], data['domain'])
-                self.assertEqual(ce_settings.validate(tomllib.loads(raw)), data)
-                if hasattr(ce_settings, 'check_not_invented'):
-                    ce_settings.check_not_invented(data)
+                self.assertEqual(om_settings.validate(tomllib.loads(raw)), data)
+                if hasattr(om_settings, 'check_not_invented'):
+                    om_settings.check_not_invented(data)
                     self.assertTrue(data['gateway']['enabled'])
                 self.assertEqual(data['machine_name'], self.host)
                 self.assertEqual(data['domain'], self.domain)
-                with self.assertRaises(ce_settings.SettingsError):
-                    ce_settings.load(seed, owner_uid=os.getuid(), check_account=True,
+                with self.assertRaises(om_settings.SettingsError):
+                    om_settings.load(seed, owner_uid=os.getuid(), check_account=True,
                                      machine={'user_info': lambda _: (1000, '/wrong-home')})
                 with tarfile.open(archive) as tar:
                     self.assertEqual(tar.extractfile(f'os-{version}/settings.example.toml').read(), example)
 
-    def _make_tiny_archive(self, path: pathlib.Path, version: str, *, with_settings: bool = False) -> None:
+    def _make_tiny_archive(
+        self,
+        path: pathlib.Path,
+        version: str,
+        *,
+        with_settings: bool = False,
+        layout: str | None = 'om',
+    ) -> None:
         with tarfile.open(path, 'w:gz') as tar:
             if with_settings:
                 raw = (ROOT / 'settings.example.toml').read_bytes()
                 if version in self.trial_keyboards:
                     raw = raw.replace(b'keyboard = "us"', f'keyboard = "{self.trial_keyboards[version]}"'.encode())
                 info = tarfile.TarInfo(f'os-{version}/settings.example.toml')
+                info.size = len(raw)
+                tar.addfile(info, io.BytesIO(raw))
+            if layout == 'om':
+                for rel in ('kit/lib/om_release.py', 'kit/lib/ce_release.py'):
+                    raw = b"INSTALL_LAYOUT = 'om'\n"
+                    info = tarfile.TarInfo(f'os-{version}/{rel}')
+                    info.size = len(raw)
+                    tar.addfile(info, io.BytesIO(raw))
+            elif layout == 'om-only':
+                raw = b"INSTALL_LAYOUT = 'om'\n"
+                info = tarfile.TarInfo(f'os-{version}/kit/lib/om_release.py')
+                info.size = len(raw)
+                tar.addfile(info, io.BytesIO(raw))
+            elif layout == 'ce-dev':
+                raw = b"INSTALL_LAYOUT = 'ce-dev'\n"
+                info = tarfile.TarInfo(f'os-{version}/kit/lib/ce_release.py')
+                info.size = len(raw)
+                tar.addfile(info, io.BytesIO(raw))
+            elif layout == 'legacy-unmarked':
+                raw = b'# legacy release without marker\n'
+                info = tarfile.TarInfo(f'os-{version}/kit/lib/ce_release.py')
+                info.size = len(raw)
+                tar.addfile(info, io.BytesIO(raw))
+            elif layout is not None:
+                raw = f"INSTALL_LAYOUT = {layout!r}\n".encode('utf-8')
+                info = tarfile.TarInfo(f'os-{version}/kit/lib/om_release.py')
                 info.size = len(raw)
                 tar.addfile(info, io.BytesIO(raw))
 
@@ -1941,7 +1974,7 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                         return subprocess.CompletedProcess(
                             argv, 1, 'FAIL release manifest: these files do not match SHA256SUMS: VERSION\n', ''
                         )
-                    if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                    if inner == ['cat', '/usr/local/lib/om/VERSION']:
                         return subprocess.CompletedProcess(argv, 0, '0.6.630\n', '')
                     if inner[:3] == ['/usr/bin/python3', '-I', '-c']:
                         return subprocess.CompletedProcess(argv, 0, self.govx_output, '')
@@ -1994,7 +2027,7 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                             return subprocess.CompletedProcess(argv, 0, 'PASS\n', '')
                         if inner == ['bash', '/opt/release-trial/tampered/os-0.6.630/install.sh', 'dev', 'recovery', '--yes']:
                             return subprocess.CompletedProcess(argv, neg_rc, neg_out, '')
-                        if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                        if inner == ['cat', '/usr/local/lib/om/VERSION']:
                             return subprocess.CompletedProcess(argv, 0, '0.6.630\n', '')
                     return subprocess.CompletedProcess(argv, 0, '', '')
 
@@ -2027,10 +2060,10 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                 tampered_checked = []
 
                 def fake_run(argv, **kwargs):
-                    if argv[:2] == ['docker', 'cp'] and argv[3].endswith(':/etc/ce-dev/settings.toml'):
+                    if argv[:2] == ['docker', 'cp'] and argv[3].endswith(':/etc/om/settings.toml'):
                         # docker cp reads a private temporary file. The container sets mode 0644.
                         data = tomllib.loads(pathlib.Path(argv[2]).read_text(encoding='utf-8'))
-                        config = ce_settings.validate(data, check_account=True,
+                        config = om_settings.validate(data, check_account=True,
                                                       machine={'user_info': self.accounts.get})
                         seeded.append(config['machine_name'])
                         keyboards.append(config['keyboard'])
@@ -2045,13 +2078,13 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                             return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
                         if inner == [
                             '/usr/bin/python3', '-I', '-B',
-                            f'/var/lib/ce-dev/release-src/{SHA_B[:12]}-1/tree/kit/bin/omctl',
+                            f'/var/lib/om/release-src/{SHA_B[:12]}-1/tree/kit/bin/omctl',
                             'host', 'update', 'apply', '--no-pull', '--yes',
                         ]:
                             updater_calls.append(inner)
                             installed_ver['v'] = '0.6.631'
                             return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
-                        if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                        if inner == ['cat', '/usr/local/lib/om/VERSION']:
                             return subprocess.CompletedProcess(argv, 0, installed_ver['v'] + '\n', '')
                         if inner[:3] == ['/usr/bin/python3', '-I', '-c']:
                             return subprocess.CompletedProcess(argv, 0, self.govx_output, '')
@@ -2092,6 +2125,7 @@ class RunTrialOrchestrationTests(unittest.TestCase):
 
             ok = run_upgrade(rollback_versions=['0.6.630'])
             self.assertEqual(ok['mode'], 'upgrade:0.6.630->0.6.631')
+            self.assertIs(ok['layout_transition'], False)
             # Empty kit-* dir (no rollback VERSION matching prev_version) must be refused.
             with self.assertRaisesRegex(build_release.ReleaseError, 'rollback snapshot with VERSION'):
                 run_upgrade(rollback_versions=[])
@@ -2171,12 +2205,12 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                             return subprocess.CompletedProcess(
                                 argv, 1, 'FAIL release manifest: these files do not match SHA256SUMS: VERSION\n', ''
                             )
-                        if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                        if inner == ['cat', '/usr/local/lib/om/VERSION']:
                             return subprocess.CompletedProcess(argv, 0, '0.6.630\n', '')
                         if inner[:3] == ['/usr/bin/python3', '-I', '-c']:
                             if govx_rc != 0:
                                 return subprocess.CompletedProcess(
-                                    argv, govx_rc, '', 'ce-govx trial did not settle to succeeded\n'
+                                    argv, govx_rc, '', 'om-govx trial did not settle to succeeded\n'
                                 )
                             return subprocess.CompletedProcess(argv, 0, output, '')
                     return subprocess.CompletedProcess(argv, 0, '', '')
@@ -2187,12 +2221,12 @@ class RunTrialOrchestrationTests(unittest.TestCase):
 
             ok_result, ok_calls = run_case(govx_rc=0)
             self.assertEqual(ok_result['govx_trial']['state'], 'succeeded')
-            self.assertTrue(ok_result['govx_trial']['unit'].startswith('ce-govx-'))
+            self.assertTrue(ok_result['govx_trial']['unit'].startswith('om-govx-'))
             govx_cmds = [c for c in ok_calls if c[:2] == ['docker', 'exec'] and c[3:6] == ['/usr/bin/python3', '-I', '-c']]
             self.assertEqual(len(govx_cmds), 1)
             self.assertIn("'dev.journal'", govx_cmds[0][6])
 
-            with self.assertRaisesRegex(build_release.ReleaseError, 'ce-govx trial did not settle'):
+            with self.assertRaisesRegex(build_release.ReleaseError, 'om-govx trial did not settle'):
                 run_case(govx_rc=2)
             for output in ('', '{}', self.govx_output.replace('succeeded', 'starting')):
                 with self.subTest(output=output), self.assertRaises(build_release.ReleaseError):
@@ -2222,12 +2256,12 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                         return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
                     if inner == [
                         '/usr/bin/python3', '-I', '-B',
-                        f'/var/lib/ce-dev/release-src/{SHA_B[:12]}-1/tree/kit/bin/omctl',
+                        f'/var/lib/om/release-src/{SHA_B[:12]}-1/tree/kit/bin/omctl',
                         'host', 'update', 'apply', '--no-pull', '--yes',
                     ]:
                         installed_ver['v'] = '0.6.631'
                         return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
-                    if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                    if inner == ['cat', '/usr/local/lib/om/VERSION']:
                         return subprocess.CompletedProcess(argv, 0, installed_ver['v'] + '\n', '')
                     if inner[:3] == ['/usr/bin/python3', '-I', '-c']:
                         return subprocess.CompletedProcess(argv, 0, self.govx_output, '')
@@ -2725,8 +2759,10 @@ class PlannedCutTests(unittest.TestCase):
             repo = pathlib.Path(tmp) / 'repo'
             repo.mkdir()
             _git(repo, 'init', '-b', 'main')
+            (repo / 'kit/lib').mkdir(parents=True)
+            (repo / 'kit/lib/om_release.py').write_text("INSTALL_LAYOUT = 'om'\n", encoding='utf-8')
             (repo / 'a.txt').write_text('1\n', encoding='utf-8')
-            _git(repo, 'add', 'a.txt')
+            _git(repo, 'add', 'a.txt', 'kit/lib/om_release.py')
             _git(repo, 'commit', '-m', 'first')
             first = _git(repo, 'rev-parse', 'HEAD')
             _git(repo, 'tag', 'v0.6.630')
@@ -2772,11 +2808,11 @@ class PlannedCutTests(unittest.TestCase):
         data['preview']['address'] = 'dev.trial.invalid'
         data['tailscale']['login'] = 'operator@trial.invalid'
         data['gateway'].update(enabled=True, lan='198.18.0.12')
-        ce_settings.validate(data)
-        extra_spec = ce_settings.Setting('', 'new_required_setting', 'name', 'New required setting.', 'x', 'name')
-        with patch.dict(ce_settings._BY_SECTION[''], {'new_required_setting': extra_spec}):
-            with self.assertRaisesRegex(ce_settings.SettingsError, 'Missing setting: new_required_setting'):
-                ce_settings.validate(data)
+        om_settings.validate(data)
+        extra_spec = om_settings.Setting('', 'new_required_setting', 'name', 'New required setting.', 'x', 'name')
+        with patch.dict(om_settings._BY_SECTION[''], {'new_required_setting': extra_spec}):
+            with self.assertRaisesRegex(om_settings.SettingsError, 'Missing setting: new_required_setting'):
+                om_settings.validate(data)
 
     def test_resolve_cut_commit_reports_half_finished_version_with_safe_repair_step(self):
         # Tag reserved without a release object -> fault, not nothing_new.
@@ -3036,8 +3072,10 @@ class PlannedCutTests(unittest.TestCase):
             repo = pathlib.Path(tmp) / 'repo'
             repo.mkdir()
             _git(repo, 'init', '-b', 'main')
+            (repo / 'kit/lib').mkdir(parents=True)
+            (repo / 'kit/lib/om_release.py').write_text("INSTALL_LAYOUT = 'om'\n", encoding='utf-8')
             (repo / 'a.txt').write_text('0\n', encoding='utf-8')
-            _git(repo, 'add', 'a.txt')
+            _git(repo, 'add', 'a.txt', 'kit/lib/om_release.py')
             _git(repo, 'commit', '-m', 'Shipped base')
             c0 = _git(repo, 'rev-parse', 'HEAD')
             _git(repo, 'tag', 'v0.6.633')
@@ -3149,6 +3187,615 @@ class PlannedCutTests(unittest.TestCase):
             self.assertIn('- Commit list unavailable without the GitHub release baseline.', out)
             self.assertNotIn('v0.6.633', out)
             self.assertNotIn('Nothing new merged since the last release.', out)
+
+
+class LayoutTransitionTrialTests(unittest.TestCase):
+    def _write_archive(self, path: pathlib.Path, version: str, files: dict[str, bytes], *,
+                       symlinks: dict[str, str] | None = None, with_settings: bool = True) -> None:
+        with tarfile.open(path, 'w:gz') as tar:
+            if with_settings:
+                raw = (ROOT / 'settings.example.toml').read_bytes()
+                info = tarfile.TarInfo(f'os-{version}/settings.example.toml')
+                info.size = len(raw)
+                tar.addfile(info, io.BytesIO(raw))
+            for rel, content in files.items():
+                info = tarfile.TarInfo(f'os-{version}/{rel}')
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
+            for rel, target in (symlinks or {}).items():
+                info = tarfile.TarInfo(f'os-{version}/{rel}')
+                info.type = tarfile.SYMTYPE
+                info.linkname = target
+                tar.addfile(info)
+
+    def test_one_way_layout_detection_accepts_only_legacy_to_om_and_om_to_om(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            unmarked = root / 'os-0.6.631.tar.gz'
+            legacy_marked = root / 'os-0.6.634.tar.gz'
+            om_with_shim = root / 'os-0.6.635.tar.gz'
+            om_only = root / 'os-0.6.636.tar.gz'
+            bad_om_unmarked = root / 'os-0.6.637.tar.gz'
+            bad_om_unknown = root / 'os-0.6.638.tar.gz'
+            bad_shim_conflict = root / 'os-0.6.639.tar.gz'
+            bad_legacy_unknown = root / 'os-0.6.640.tar.gz'
+            bad_empty = root / 'os-0.6.641.tar.gz'
+            bad_symlink = root / 'os-0.6.642.tar.gz'
+            bad_corrupt = root / 'os-0.6.643.tar.gz'
+
+            self._write_archive(unmarked, '0.6.631', {'kit/lib/ce_release.py': b'# no marker\n'})
+            self._write_archive(legacy_marked, '0.6.634', {'kit/lib/ce_release.py': b"INSTALL_LAYOUT = 'ce-dev'\n"})
+            self._write_archive(om_with_shim, '0.6.635', {
+                'kit/lib/om_release.py': b"INSTALL_LAYOUT = 'om'\n",
+                'kit/lib/ce_release.py': b"INSTALL_LAYOUT = 'om'\n",
+            })
+            self._write_archive(om_only, '0.6.636', {'kit/lib/om_release.py': b"INSTALL_LAYOUT = 'om'\n"})
+            self._write_archive(bad_om_unmarked, '0.6.637', {'kit/lib/om_release.py': b'# missing marker\n'})
+            self._write_archive(bad_om_unknown, '0.6.638', {'kit/lib/om_release.py': b"INSTALL_LAYOUT = 'other'\n"})
+            self._write_archive(bad_shim_conflict, '0.6.639', {
+                'kit/lib/om_release.py': b"INSTALL_LAYOUT = 'om'\n",
+                'kit/lib/ce_release.py': b"INSTALL_LAYOUT = 'ce-dev'\n",
+            })
+            self._write_archive(bad_legacy_unknown, '0.6.640', {'kit/lib/ce_release.py': b"INSTALL_LAYOUT = 'mystery'\n"})
+            self._write_archive(bad_empty, '0.6.641', {})
+            self._write_archive(bad_symlink, '0.6.642', {}, symlinks={'kit/lib/om_release.py': 'other.py'})
+            bad_corrupt.write_bytes(b'not a valid gzip archive')
+
+            # Allowed one-way transitions: legacy (unmarked or ce-dev) -> om.
+            self.assertTrue(build_release._is_layout_transition(unmarked, om_with_shim))
+            self.assertTrue(build_release._is_layout_transition(legacy_marked, om_with_shim))
+            self.assertTrue(build_release._is_layout_transition(legacy_marked, om_only))
+
+            # After the first om release, om -> om runs the normal upgrade path (not transition).
+            self.assertFalse(build_release._is_layout_transition(om_with_shim, om_only))
+            self.assertFalse(build_release._is_layout_transition(om_only, om_with_shim))
+
+            # Every other combination fails closed.
+            refused = [
+                (om_with_shim, legacy_marked),
+                (om_with_shim, unmarked),
+                (legacy_marked, legacy_marked),
+                (unmarked, legacy_marked),
+                (legacy_marked, bad_om_unmarked),
+                (legacy_marked, bad_om_unknown),
+                (legacy_marked, bad_shim_conflict),
+                (bad_legacy_unknown, om_with_shim),
+                (bad_empty, om_with_shim),
+                (legacy_marked, bad_empty),
+                (legacy_marked, bad_symlink),
+                (bad_corrupt, om_with_shim),
+                (legacy_marked, bad_corrupt),
+            ]
+            for prev_arc, new_arc in refused:
+                with self.subTest(prev=prev_arc.name, new=new_arc.name):
+                    with self.assertRaises(build_release.ReleaseError):
+                        build_release._is_layout_transition(prev_arc, new_arc)
+
+    def _transition_snapshot(self, **overrides) -> dict:
+        base = {
+            'version': '0.6.634',
+            'lib_digest': '1' * 64,
+            'etc_digest': '2' * 64,
+            'settings_sha256': '3' * 64,
+            'om_paths_absent': True,
+            'unit_files': ['orca-serve.service enabled'],
+            'units': ['orca-serve.service loaded inactive dead'],
+            'release_src_present': False,
+            'release_src_digest': None,
+            'release_src_entries': [],
+        }
+        base.update(overrides)
+        return base
+
+    def test_run_trial_layout_transition_proves_refusal_digests_services_and_writes_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            prev_arc = root / 'os-0.6.634.tar.gz'
+            new_arc = root / 'os-0.6.635.tar.gz'
+            gh_out = root / 'github-output'
+            summary = root / 'step-summary.md'
+            self._write_archive(prev_arc, '0.6.634', {'kit/lib/ce_release.py': b"INSTALL_LAYOUT = 'ce-dev'\n"})
+            self._write_archive(new_arc, '0.6.635', {
+                'kit/lib/om_release.py': b"INSTALL_LAYOUT = 'om'\n",
+                'kit/lib/ce_release.py': b"INSTALL_LAYOUT = 'om'\n",
+            })
+
+            calls: list[list[str]] = []
+            snap_payload = json.dumps(self._transition_snapshot())
+
+            def fake_run(argv, **kwargs):
+                calls.append(list(argv))
+                if argv[:2] == ['docker', 'exec']:
+                    inner = argv[3:]
+                    if inner == ['cat', '/proc/1/comm']:
+                        return subprocess.CompletedProcess(argv, 0, 'systemd\n', '')
+                    if inner == ['systemctl', 'is-system-running']:
+                        return subprocess.CompletedProcess(argv, 0, 'running\n', '')
+                    if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                        return subprocess.CompletedProcess(argv, 0, '0.6.634\n', '')
+                    if inner == ['/usr/local/bin/omctl', 'host', 'update', 'integrity']:
+                        return subprocess.CompletedProcess(argv, 0, 'PASS installed source checked.\n', '')
+                    if inner[:3] == ['/usr/bin/python3', '-IB', '-c']:
+                        if inner[3] == build_release._TRANSITION_SNAPSHOT_SCRIPT:
+                            return subprocess.CompletedProcess(argv, 0, snap_payload, '')
+                        if inner[3] == build_release._TRANSITION_REFUSAL_SCRIPT:
+                            return subprocess.CompletedProcess(
+                                argv, 2, '', build_release.TRANSITION_REFUSAL_SENTENCE + '\n',
+                            )
+                return subprocess.CompletedProcess(argv, 0, '', '')
+
+            stdout = io.StringIO()
+            with patch.object(build_release.shutil, 'which', return_value='/usr/bin/docker'), \
+                 patch.object(build_release, '_run', side_effect=fake_run), \
+                 redirect_stdout(stdout):
+                rc = build_release.main([
+                    'run-trial',
+                    '--archive', str(new_arc),
+                    '--version', '0.6.635',
+                    '--commit', SHA_B,
+                    '--prev-archive', str(prev_arc),
+                    '--prev-version', '0.6.634',
+                    '--github-output', str(gh_out),
+                    '--summary-out', str(summary),
+                ])
+
+            self.assertEqual(rc, 0)
+            result = json.loads(stdout.getvalue())
+            self.assertIs(result['layout_transition'], True)
+            self.assertEqual(result['mode'], 'layout-transition-refusal:0.6.634->0.6.635')
+            self.assertEqual(result['refusal']['exit_code'], 2)
+            self.assertEqual(result['refusal']['sentence'], build_release.TRANSITION_REFUSAL_SENTENCE)
+            self.assertIs(result['before_after_identical'], True)
+            self.assertIs(result['services_unchanged'], True)
+            self.assertEqual(result['digests']['lib_digest'], '1' * 64)
+            self.assertEqual(result['digests']['etc_digest'], '2' * 64)
+            self.assertEqual(result['digests']['settings_sha256'], '3' * 64)
+            self.assertIn('REHEARSAL.md', ' '.join(result['does_not_prove']))
+
+            # Seeded settings into /etc/ce-dev, never /etc/om; new installer never ran; integrity ran twice.
+            self.assertTrue(any(c[:2] == ['docker', 'cp'] and c[3].endswith(':/etc/ce-dev/settings.toml') for c in calls))
+            self.assertFalse(any(c[:2] == ['docker', 'cp'] and '/etc/om/' in c[3] for c in calls))
+            self.assertFalse(any('/opt/release-trial/new/' in ' '.join(c) and 'install.sh' in ' '.join(c) for c in calls))
+            integrity_calls = [
+                c for c in calls
+                if c[:2] == ['docker', 'exec'] and c[3:] == ['/usr/local/bin/omctl', 'host', 'update', 'integrity']
+            ]
+            self.assertEqual(len(integrity_calls), 2)
+            self.assertEqual(calls[-1][:3], ['docker', 'rm', '-f'])
+
+            self.assertEqual(gh_out.read_text(encoding='utf-8').strip(), 'layout_transition=true')
+            summary_text = summary.read_text(encoding='utf-8')
+            self.assertIn(build_release.LAYOUT_TRANSITION_NOTICE, summary_text)
+            self.assertIn('REHEARSAL.md', summary_text)
+
+    def test_run_trial_layout_transition_fails_closed_on_accept_wrong_sentence_or_state_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            prev_arc = root / 'os-0.6.634.tar.gz'
+            new_arc = root / 'os-0.6.635.tar.gz'
+            self._write_archive(prev_arc, '0.6.634', {'kit/lib/ce_release.py': b'# unmarked\n'})
+            self._write_archive(new_arc, '0.6.635', {
+                'kit/lib/om_release.py': b"INSTALL_LAYOUT = 'om'\n",
+                'kit/lib/ce_release.py': b"INSTALL_LAYOUT = 'om'\n",
+            })
+
+            def attempt(*, refusal_rc=2, refusal_err=build_release.TRANSITION_REFUSAL_SENTENCE + '\n',
+                        after_overrides=None, integrity_after='PASS\n'):
+                calls: list[list[str]] = []
+                snaps = [
+                    json.dumps(self._transition_snapshot()),
+                    json.dumps(self._transition_snapshot(**(after_overrides or {}))),
+                ]
+                integrities = ['PASS\n', integrity_after]
+
+                def fake_run(argv, **kwargs):
+                    calls.append(list(argv))
+                    if argv[:2] == ['docker', 'exec']:
+                        inner = argv[3:]
+                        if inner == ['cat', '/proc/1/comm']:
+                            return subprocess.CompletedProcess(argv, 0, 'systemd\n', '')
+                        if inner == ['systemctl', 'is-system-running']:
+                            return subprocess.CompletedProcess(argv, 0, 'running\n', '')
+                        if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                            return subprocess.CompletedProcess(argv, 0, '0.6.634\n', '')
+                        if inner == ['/usr/local/bin/omctl', 'host', 'update', 'integrity']:
+                            return subprocess.CompletedProcess(argv, 0, integrities.pop(0), '')
+                        if inner[:3] == ['/usr/bin/python3', '-IB', '-c']:
+                            if inner[3] == build_release._TRANSITION_SNAPSHOT_SCRIPT:
+                                return subprocess.CompletedProcess(argv, 0, snaps.pop(0), '')
+                            if inner[3] == build_release._TRANSITION_REFUSAL_SCRIPT:
+                                return subprocess.CompletedProcess(argv, refusal_rc, '', refusal_err)
+                    return subprocess.CompletedProcess(argv, 0, '', '')
+
+                with patch.object(build_release.shutil, 'which', return_value='/usr/bin/docker'), \
+                     patch.object(build_release, '_run', side_effect=fake_run):
+                    try:
+                        build_release.run_trial(
+                            new_arc, version='0.6.635', commit=SHA_B,
+                            prev_archive=prev_arc, prev_version='0.6.634',
+                        )
+                    finally:
+                        self.assertEqual(calls[-1][:3], ['docker', 'rm', '-f'])
+
+            with self.assertRaisesRegex(build_release.ReleaseError, 'refusal FAILED'):
+                attempt(refusal_rc=0, refusal_err='UNEXPECTED_ACCEPT\n')
+            with self.assertRaisesRegex(build_release.ReleaseError, 'exact expected sentence'):
+                attempt(refusal_rc=2, refusal_err='some other error\n')
+            with self.assertRaisesRegex(build_release.ReleaseError, 'Post-refusal'):
+                attempt(integrity_after='FAIL drift\n')
+            for field, bad_overrides in (
+                ('lib_digest', {'lib_digest': '9' * 64}),
+                ('etc_digest', {'etc_digest': '8' * 64}),
+                ('settings_sha256', {'settings_sha256': '7' * 64}),
+                ('units', {'units': ['orca-serve.service loaded active running']}),
+                ('unit_files', {'unit_files': ['orca-serve.service disabled']}),
+                ('release_src_entries', {'release_src_present': True, 'release_src_digest': '4' * 64,
+                                         'release_src_entries': ['leaked-copy']}),
+                ('release_src_present', {'release_src_present': True, 'release_src_digest': '5' * 64}),
+            ):
+                with self.subTest(changed=field):
+                    with self.assertRaisesRegex(build_release.ReleaseError, field):
+                        attempt(after_overrides=bad_overrides)
+            with self.assertRaisesRegex(build_release.ReleaseError, '/usr/local/lib/om'):
+                attempt(after_overrides={'om_paths_absent': False})
+
+    def test_render_notes_uses_trial_baseline_for_layout_notice_and_refuses_missing_markers(self):
+        # R9 mixed case: shipped v0.6.634 (ce-dev), open pre-release v0.6.635 (om), next Cut v0.6.636 (om).
+        # Change list stays v0.6.635..v0.6.636 while layout notice is decided against trial baseline v0.6.634..v0.6.636.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / 'repo'
+            repo.mkdir()
+            _git(repo, 'init', '-b', 'main')
+            (repo / 'kit/lib').mkdir(parents=True)
+            (repo / 'kit/lib/ce_release.py').write_text("INSTALL_LAYOUT = 'ce-dev'\n", encoding='utf-8')
+            _git(repo, 'add', '.')
+            _git(repo, 'commit', '-m', 'Shipped legacy')
+            c0 = _git(repo, 'rev-parse', 'HEAD')
+            _git(repo, 'tag', 'v0.6.634')
+
+            (repo / 'kit/lib/om_release.py').write_text("INSTALL_LAYOUT = 'om'\n", encoding='utf-8')
+            (repo / 'kit/lib/ce_release.py').write_text("INSTALL_LAYOUT = 'om'\n", encoding='utf-8')
+            _git(repo, 'add', '.')
+            _git(repo, 'commit', '-m', 'Open om pre-release')
+            c1 = _git(repo, 'rev-parse', 'HEAD')
+            _git(repo, 'tag', 'v0.6.635')
+
+            (repo / 'README.md').write_text('next fix\n', encoding='utf-8')
+            _git(repo, 'add', '.')
+            _git(repo, 'commit', '-m', 'Next om Cut')
+            c2 = _git(repo, 'rev-parse', 'HEAD')
+
+            notes_out = pathlib.Path(tmp) / 'mixed-notes.md'
+            seen_commits: list[str] = []
+
+            def fake_pulls(endpoint):
+                seen_commits.append(endpoint)
+                return [{
+                    'number': 999,
+                    'title': 'Follow-up fix on om',
+                    'body': '## Release note\nFollow-up fix.\n',
+                    'labels': [{'name': 'bug'}],
+                    'user': {'login': 'j3w1'},
+                    'merged_at': '2026-12-28T00:00:00Z',
+                }]
+
+            with patch.object(build_release, '_gh_api_json', side_effect=fake_pulls), \
+                 patch.object(build_release, 'site_pages_reminder', return_value='site: nothing to check'):
+                rc = build_release.main([
+                    'render-notes', '--repo', 'j3w1/os', '--tag', 'v0.6.636',
+                    '--prev-tag', 'v0.6.635', '--prev-sha', c1,
+                    '--trial-prev-tag', 'v0.6.634', '--trial-prev-sha', c0,
+                    '--commit', c2, '--git-dir', str(repo), '--out', str(notes_out),
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen_commits, [f'repos/j3w1/os/commits/{c2}/pulls'])
+            notes_text = notes_out.read_text(encoding='utf-8')
+            self.assertIn(build_release.LAYOUT_TRANSITION_NOTICE, notes_text)
+            self.assertIn('v0.6.635', notes_text)
+            self.assertIn('#999', notes_text)
+
+            # publish-prerelease accepts the rendered notes with --layout-transition true.
+            tarball = pathlib.Path(tmp) / 'os-0.6.636.tar.gz'
+            tarball.write_bytes(b'arc')
+            notes_sha = hashlib.sha256(notes_out.read_bytes()).hexdigest()
+            with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main'}), \
+                 patch.object(build_release, 'publish_prerelease', return_value={'ok': True}) as pub:
+                rc_pub = build_release.main([
+                    'publish-prerelease', '--repo', 'j3w1/os', '--tag', 'v0.6.636', '--version', '0.6.636',
+                    '--sha', c2, '--archive', str(tarball),
+                    '--expected-sha256', hashlib.sha256(b'arc').hexdigest(),
+                    '--notes-file', str(notes_out), '--expected-notes-sha256', notes_sha,
+                    '--layout-transition', 'true', '--require-main-ref',
+                ])
+            self.assertEqual(rc_pub, 0)
+            pub.assert_called_once()
+
+            # cut-release.yml wires trial prev_tag/prev_sha separately from notes_prev_tag/notes_prev_sha.
+            wf = yaml.safe_load((ROOT / '.github/workflows/cut-release.yml').read_text(encoding='utf-8'))
+            notes_step = next(s for s in wf['jobs']['build']['steps'] if s.get('id') == 'notes')
+            self.assertEqual(notes_step['env']['PREV_TAG'], '${{ needs.resolve.outputs.notes_prev_tag }}')
+            self.assertEqual(notes_step['env']['PREV_SHA'], '${{ needs.resolve.outputs.notes_prev_sha }}')
+            self.assertEqual(notes_step['env']['TRIAL_PREV_TAG'], '${{ needs.resolve.outputs.prev_tag }}')
+            self.assertEqual(notes_step['env']['TRIAL_PREV_SHA'], '${{ needs.resolve.outputs.prev_sha }}')
+            self.assertIn('--trial-prev-tag "$TRIAL_PREV_TAG"', notes_step['run'])
+            self.assertIn('--trial-prev-sha "$TRIAL_PREV_SHA"', notes_step['run'])
+
+            # A2: no silent ordinary notes when both sides lack release marker files.
+            empty_repo = pathlib.Path(tmp) / 'empty-repo'
+            empty_repo.mkdir()
+            _git(empty_repo, 'init', '-b', 'main')
+            (empty_repo / 'a.txt').write_text('1\n', encoding='utf-8')
+            _git(empty_repo, 'add', 'a.txt')
+            _git(empty_repo, 'commit', '-m', 'no markers 1')
+            m0 = _git(empty_repo, 'rev-parse', 'HEAD')
+            (empty_repo / 'a.txt').write_text('2\n', encoding='utf-8')
+            _git(empty_repo, 'add', 'a.txt')
+            _git(empty_repo, 'commit', '-m', 'no markers 2')
+            m1 = _git(empty_repo, 'rev-parse', 'HEAD')
+            empty_out = pathlib.Path(tmp) / 'empty-notes.md'
+            err = io.StringIO()
+            with patch.object(build_release, '_gh_api_json', return_value=[]), redirect_stderr(err):
+                rc_empty = build_release.main([
+                    'render-notes', '--repo', 'j3w1/os', '--tag', 'v0.6.636',
+                    '--prev-tag', 'v0.6.635', '--prev-sha', m0,
+                    '--commit', m1, '--git-dir', str(empty_repo), '--out', str(empty_out),
+                ])
+            self.assertEqual(rc_empty, 1)
+            self.assertFalse(empty_out.exists())
+
+    def test_transition_snapshot_script_fails_on_read_errors_tracks_release_src_and_download_mount(self):
+        # R10: exercise the real _TRANSITION_SNAPSHOT_SCRIPT with read failures, nested drift, and Downloads mount.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / 'fs'
+            (root / 'usr/local/lib/ce-dev').mkdir(parents=True)
+            (root / 'usr/local/lib/ce-dev/VERSION').write_text('0.6.634\n', encoding='utf-8')
+            (root / 'usr/local/lib/ce-dev/file.txt').write_text('ok\n', encoding='utf-8')
+            (root / 'etc/ce-dev').mkdir(parents=True)
+            (root / 'etc/ce-dev/settings.toml').write_text('owner_name = "demo"\n', encoding='utf-8')
+            fake_bin = pathlib.Path(tmp) / 'bin'
+            fake_bin.mkdir()
+            sc = fake_bin / 'systemctl'
+            sc.write_text(
+                f'#!{sys.executable}\n'
+                'import os, sys\n'
+                'fail_cmd = os.environ.get("FAKE_SYSTEMCTL_FAIL", "")\n'
+                'if fail_cmd and len(sys.argv) > 1 and sys.argv[1] == fail_cmd:\n'
+                '    sys.stderr.write("systemctl failed\\n")\n'
+                '    sys.exit(1)\n'
+                'if len(sys.argv) > 1 and sys.argv[1] == "list-unit-files":\n'
+                '    print("ce-dev.service enabled enabled")\n'
+                '    print("home-demo-Downloads-ce\\\\x2dbrowser.mount enabled enabled")\n'
+                '    print("sshd.service enabled enabled")\n'
+                'elif len(sys.argv) > 1 and sys.argv[1] == "list-units":\n'
+                '    print("ce-dev.service loaded active running")\n'
+                '    print("home-demo-Downloads-ce\\\\x2dbrowser.mount loaded active mounted")\n'
+                '    print("sshd.service loaded active running")\n',
+                encoding='utf-8',
+            )
+            sc.chmod(0o755)
+
+            def run_snap(fail_cmd=''):
+                env = {'PATH': f'{fake_bin}:/usr/bin:/bin'}
+                if fail_cmd:
+                    env['FAKE_SYSTEMCTL_FAIL'] = fail_cmd
+                return subprocess.run(
+                    [sys.executable, '-IB', '-c', build_release._TRANSITION_SNAPSHOT_SCRIPT, '1', str(root)],
+                    capture_output=True, text=True, check=False, env=env,
+                )
+
+            # 1) Baseline with release-src absent; Downloads mount included, unrelated sshd excluded.
+            p0 = run_snap()
+            self.assertEqual(p0.returncode, 0, p0.stderr)
+            s0 = build_release._parse_transition_snapshot(
+                p0.stdout, label='before', expected_version='0.6.634', expect_settings=True,
+            )
+            self.assertIs(s0['release_src_present'], False)
+            self.assertIsNone(s0['release_src_digest'])
+            self.assertEqual(s0['release_src_entries'], [])
+            self.assertIn('home-demo-Downloads-ce\\x2dbrowser.mount enabled enabled', s0['unit_files'])
+            self.assertIn('home-demo-Downloads-ce\\x2dbrowser.mount loaded active mounted', s0['units'])
+            self.assertFalse(any('sshd.service' in line for line in s0['unit_files'] + s0['units']))
+
+            # 2) Absent vs newly created empty release-src must differ.
+            rel_src = root / 'var/lib/ce-dev/release-src'
+            rel_src.mkdir(parents=True)
+            p1 = run_snap()
+            self.assertEqual(p1.returncode, 0, p1.stderr)
+            s1 = build_release._parse_transition_snapshot(
+                p1.stdout, label='after-empty', expected_version='0.6.634', expect_settings=True,
+            )
+            self.assertIs(s1['release_src_present'], True)
+            self.assertTrue(build_release.SHA256_HEX_RE.fullmatch(s1['release_src_digest']))
+            self.assertNotEqual(s1, s0)
+
+            # 3) Nested byte modification under an existing release-src entry must change release_src_digest.
+            nested = rel_src / 'sub/payload.txt'
+            nested.parent.mkdir()
+            nested.write_bytes(b'v1')
+            s2 = build_release._parse_transition_snapshot(
+                run_snap().stdout, label='before-nested', expected_version='0.6.634', expect_settings=True,
+            )
+            nested.write_bytes(b'v2')
+            s3 = build_release._parse_transition_snapshot(
+                run_snap().stdout, label='after-nested', expected_version='0.6.634', expect_settings=True,
+            )
+            self.assertEqual(s2['release_src_entries'], ['sub'])
+            self.assertEqual(s3['release_src_entries'], ['sub'])
+            self.assertNotEqual(s2['release_src_digest'], s3['release_src_digest'])
+
+            # 4) Failed systemctl reads must fail closed (never produce comparable empty lists).
+            self.assertNotEqual(run_snap('list-unit-files').returncode, 0)
+            self.assertNotEqual(run_snap('list-units').returncode, 0)
+
+            # 5) Unreadable subdirectory (walk error) must fail closed.
+            locked = root / 'etc/ce-dev/locked'
+            locked.mkdir()
+            locked.chmod(0o000)
+            try:
+                if os.geteuid() != 0:
+                    self.assertNotEqual(run_snap().returncode, 0)
+            finally:
+                locked.chmod(0o700)
+
+    def test_publish_gate_requires_recovery_install_on_layout_transition(self):
+        # Transition Cut with both update (refusal) and recovery install passing -> allowed.
+        ok = build_release.check_publish_gate(
+            resolve_result='success',
+            build_result='success',
+            update_result='success',
+            recovery_result='success',
+            prev_tag='v0.6.634',
+            installer_files_changed='true',
+            recovery_install_required='true',
+            layout_transition='true',
+        )
+        self.assertTrue(ok['ok'])
+        self.assertTrue(ok['layout_transition'])
+
+        # First release with skipped update and blank layout_transition output -> allowed.
+        first = build_release.check_publish_gate(
+            resolve_result='success',
+            build_result='success',
+            update_result='skipped',
+            recovery_result='success',
+            prev_tag='',
+            installer_files_changed='true',
+            recovery_install_required='true',
+            layout_transition='',
+        )
+        self.assertTrue(first['ok'])
+        self.assertFalse(first['layout_transition'])
+
+        # Transition Cut where recovery install was skipped, failed, or cancelled -> publishes nothing.
+        refused = [
+            dict(resolve_result='success', build_result='success', update_result='success',
+                 recovery_result='skipped', prev_tag='v0.6.634',
+                 installer_files_changed='false', recovery_install_required='false',
+                 layout_transition='true'),
+            dict(resolve_result='success', build_result='success', update_result='success',
+                 recovery_result='failure', prev_tag='v0.6.634',
+                 installer_files_changed='true', recovery_install_required='true',
+                 layout_transition='true'),
+            dict(resolve_result='success', build_result='success', update_result='success',
+                 recovery_result='cancelled', prev_tag='v0.6.634',
+                 installer_files_changed='true', recovery_install_required='true',
+                 layout_transition='true'),
+            # Non-first release with missing or unreadable layout_transition output -> fail closed.
+            dict(resolve_result='success', build_result='success', update_result='success',
+                 recovery_result='success', prev_tag='v0.6.634',
+                 installer_files_changed='true', recovery_install_required='true',
+                 layout_transition=''),
+            dict(resolve_result='success', build_result='success', update_result='success',
+                 recovery_result='success', prev_tag='v0.6.634',
+                 installer_files_changed='true', recovery_install_required='true',
+                 layout_transition='maybe'),
+            # First release cannot be a layout transition.
+            dict(resolve_result='success', build_result='success', update_result='skipped',
+                 recovery_result='success', prev_tag='',
+                 installer_files_changed='true', recovery_install_required='true',
+                 layout_transition='true'),
+        ]
+        for idx, kwargs in enumerate(refused):
+            with self.subTest(case=idx, **kwargs):
+                with self.assertRaises(build_release.ReleaseError):
+                    build_release.check_publish_gate(**kwargs)
+
+    def test_release_pages_git_detection_and_cut_workflow_policy_for_layout_transition(self):
+        # 1. Ship release notes include plain-words notice only when layout_transition=True.
+        prs = [{'number': 137, 'title': 'Give OS its own inner names', 'author': 'alex'}]
+        trans_notes = build_release.render_notes(
+            repo='j3w1/os', tag='v0.6.635', prev_tag='v0.6.634', commit=SHA_B, prs=prs,
+            layout_transition=True,
+        )
+        normal_notes = build_release.render_notes(
+            repo='j3w1/os', tag='v0.6.636', prev_tag='v0.6.635', commit=SHA_C, prs=prs,
+            layout_transition=False,
+        )
+        self.assertIn(build_release.LAYOUT_TRANSITION_NOTICE, trans_notes)
+        self.assertIn('REHEARSAL.md', trans_notes)
+        self.assertNotIn(build_release.LAYOUT_TRANSITION_NOTICE, normal_notes)
+
+        # 2. Git-based layout transition detection used by Ship render-notes.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / 'repo'
+            repo.mkdir()
+            _git(repo, 'init', '-b', 'main')
+            (repo / 'kit/lib').mkdir(parents=True)
+            (repo / 'kit/lib/ce_release.py').write_text("INSTALL_LAYOUT = 'ce-dev'\n", encoding='utf-8')
+            _git(repo, 'add', '.')
+            _git(repo, 'commit', '-m', 'ce-dev')
+            _git(repo, 'tag', 'v0.6.634')
+
+            (repo / 'kit/lib/om_release.py').write_text("INSTALL_LAYOUT = 'om'\n", encoding='utf-8')
+            (repo / 'kit/lib/ce_release.py').write_text("INSTALL_LAYOUT = 'om'\n", encoding='utf-8')
+            _git(repo, 'add', '.')
+            _git(repo, 'commit', '-m', 'om first')
+            _git(repo, 'tag', 'v0.6.635')
+
+            (repo / 'README.md').write_text('next\n', encoding='utf-8')
+            _git(repo, 'add', '.')
+            _git(repo, 'commit', '-m', 'om second')
+            _git(repo, 'tag', 'v0.6.636')
+
+            self.assertTrue(build_release._is_git_layout_transition(repo, 'refs/tags/v0.6.634', 'refs/tags/v0.6.635'))
+            self.assertFalse(build_release._is_git_layout_transition(repo, 'refs/tags/v0.6.635', 'refs/tags/v0.6.636'))
+
+        # 3. Cut pre-release notes include notice when layout_transition=True.
+        with tempfile.TemporaryDirectory() as tmp:
+            tarball = pathlib.Path(tmp) / 'os-0.6.635.tar.gz'
+            tarball.write_bytes(b'archive-bytes')
+            digest = hashlib.sha256(b'archive-bytes').hexdigest()
+            captured_body = {}
+            state = {'published': False, 'tag_reads': 0}
+
+            def fake_api(endpoint, *, method='GET', body=None, **kwargs):
+                if (method, endpoint) == ('GET', 'repos/j3w1/os/git/ref/tags/v0.6.635'):
+                    state['tag_reads'] += 1
+                    return (404, {}) if state['tag_reads'] == 1 else (200, {'object': {'type': 'commit', 'sha': SHA_B}})
+                if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/tags/v0.6.635'):
+                    return 404, {}
+                if (method, endpoint) == ('POST', 'repos/j3w1/os/git/refs'):
+                    return 201, {'object': {'type': 'commit', 'sha': SHA_B}}
+                if (method, endpoint) == ('POST', 'repos/j3w1/os/releases'):
+                    captured_body['text'] = body['body']
+                    return 201, {'id': 501}
+                if method == 'POST' and endpoint.endswith('/releases/501/assets?name=os-0.6.635.tar.gz'):
+                    return 201, {'id': 601, 'name': 'os-0.6.635.tar.gz'}
+                if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/501'):
+                    return 200, {
+                        'id': 501, 'draft': not state['published'], 'prerelease': True, 'tag_name': 'v0.6.635',
+                        'assets': [{'id': 601, 'name': 'os-0.6.635.tar.gz', 'digest': f'sha256:{digest}'}],
+                    }
+                if (method, endpoint) == ('PATCH', 'repos/j3w1/os/releases/501'):
+                    state['published'] = True
+                    return 200, {'id': 501}
+                raise AssertionError(f'Unexpected API call: {method} {endpoint}')
+
+            build_release.publish_prerelease(
+                repo='j3w1/os', tag='v0.6.635', version='0.6.635', sha=SHA_B,
+                tarball_path=tarball, expected_sha256=digest, notes='Pre-release notes',
+                layout_transition=True, api_request=fake_api,
+            )
+            self.assertIn(build_release.LAYOUT_TRANSITION_NOTICE, captured_body['text'])
+            self.assertIn('Pre-release notes', captured_body['text'])
+
+        # 4. cut-release.yml wires layout_transition output, summary, gate, publish condition, and pre-release notes.
+        wf = yaml.safe_load((ROOT / '.github/workflows/cut-release.yml').read_text(encoding='utf-8'))
+        jobs = wf['jobs']
+        self.assertEqual(
+            jobs['trial_update'].get('outputs', {}).get('layout_transition'),
+            '${{ steps.trial.outputs.layout_transition }}',
+        )
+        trial_step = next(s for s in jobs['trial_update']['steps'] if s.get('id') == 'trial')
+        self.assertIn('--github-output "$GITHUB_OUTPUT"', trial_step['run'])
+        self.assertIn('--summary-out "$GITHUB_STEP_SUMMARY"', trial_step['run'])
+        gate_step = next(s for s in jobs['gate']['steps'] if 'check-publish-gate' in s.get('run', ''))
+        self.assertEqual(gate_step['env']['LAYOUT_TRANSITION'], '${{ needs.trial_update.outputs.layout_transition }}')
+        self.assertIn('--layout-transition "$LAYOUT_TRANSITION"', gate_step['run'])
+        self.assertIn("needs.trial_update.outputs.layout_transition == 'false'", jobs['publish']['if'])
+        pub_step = next(s for s in jobs['publish']['steps'] if 'publish-prerelease' in s.get('run', ''))
+        self.assertEqual(pub_step['env']['LAYOUT_TRANSITION'], '${{ needs.trial_update.outputs.layout_transition }}')
+        self.assertIn('--layout-transition "$LAYOUT_TRANSITION"', pub_step['run'])
 
 
 class ShipUrgentPreservationTests(unittest.TestCase):

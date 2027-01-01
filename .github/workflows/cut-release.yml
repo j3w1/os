@@ -193,6 +193,8 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
           PREV_TAG: ${{ needs.resolve.outputs.notes_prev_tag }}
           PREV_SHA: ${{ needs.resolve.outputs.notes_prev_sha }}
+          TRIAL_PREV_TAG: ${{ needs.resolve.outputs.prev_tag }}
+          TRIAL_PREV_SHA: ${{ needs.resolve.outputs.prev_sha }}
           SHA: ${{ needs.resolve.outputs.sha }}
         run: |
           set -euo pipefail
@@ -202,6 +204,8 @@ jobs:
             --tag "$TAG" \
             --prev-tag "$PREV_TAG" \
             --prev-sha "$PREV_SHA" \
+            --trial-prev-tag "$TRIAL_PREV_TAG" \
+            --trial-prev-sha "$TRIAL_PREV_SHA" \
             --commit "$SHA" \
             --out "$RUNNER_TEMP/notes/release-notes.md" \
             --github-output "$GITHUB_OUTPUT"
@@ -227,6 +231,8 @@ jobs:
     permissions:
       contents: read
       attestations: read
+    outputs:
+      layout_transition: ${{ steps.trial.outputs.layout_transition }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -284,6 +290,7 @@ jobs:
             exit 1
           fi
       - name: Run Update in a container (previous release to new release + negative control)
+        id: trial
         env:
           SHA: ${{ needs.resolve.outputs.sha }}
           VERSION: ${{ needs.resolve.outputs.version }}
@@ -295,7 +302,9 @@ jobs:
             --version "$VERSION" \
             --commit "$SHA" \
             --prev-archive "$RUNNER_TEMP/prev/os-${PREV_VERSION}.tar.gz" \
-            --prev-version "$PREV_VERSION"
+            --prev-version "$PREV_VERSION" \
+            --github-output "$GITHUB_OUTPUT" \
+            --summary-out "$GITHUB_STEP_SUMMARY"
 
   trial_recovery:
     name: Recovery install in a container
@@ -366,6 +375,7 @@ jobs:
           PREV_TAG: ${{ needs.resolve.outputs.prev_tag }}
           INSTALLER_FILES_CHANGED: ${{ needs.resolve.outputs.installer_files_changed }}
           RECOVERY_INSTALL_REQUIRED: ${{ needs.resolve.outputs.recovery_install_required }}
+          LAYOUT_TRANSITION: ${{ needs.trial_update.outputs.layout_transition }}
         run: |
           set -euo pipefail
           python3 tools/build-release.py check-publish-gate \
@@ -375,7 +385,8 @@ jobs:
             --recovery-result "$RECOVERY_RESULT" \
             --prev-tag "$PREV_TAG" \
             --installer-files-changed "$INSTALLER_FILES_CHANGED" \
-            --recovery-install-required "$RECOVERY_INSTALL_REQUIRED"
+            --recovery-install-required "$RECOVERY_INSTALL_REQUIRED" \
+            --layout-transition "$LAYOUT_TRANSITION"
 
   publish:
     name: Attest and publish pre-release v0.6.N
@@ -392,7 +403,8 @@ jobs:
            (needs.trial_recovery.result == 'skipped' &&
             needs.resolve.outputs.prev_tag != '' &&
             needs.resolve.outputs.installer_files_changed == 'false' &&
-            needs.resolve.outputs.recovery_install_required == 'false')) }}
+            needs.resolve.outputs.recovery_install_required == 'false' &&
+            needs.trial_update.outputs.layout_transition == 'false')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -450,6 +462,7 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
           EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
           EXPECTED_NOTES_SHA256: ${{ needs.build.outputs.notes_sha256 }}
+          LAYOUT_TRANSITION: ${{ needs.trial_update.outputs.layout_transition }}
         run: |
           set -euo pipefail
           tarball="$RUNNER_TEMP/release/os-${VERSION}.tar.gz"
@@ -462,4 +475,5 @@ jobs:
             --expected-sha256 "$EXPECTED_SHA256" \
             --notes-file "$RUNNER_TEMP/notes/release-notes.md" \
             --expected-notes-sha256 "$EXPECTED_NOTES_SHA256" \
+            --layout-transition "$LAYOUT_TRANSITION" \
             --require-main-ref

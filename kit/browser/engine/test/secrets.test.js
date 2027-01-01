@@ -14,7 +14,7 @@ const { loadModules } = require('../lib/modules');
 
 const PAGE = 'PAGE0000000000000000000000000001';
 // Quote and backslash: the value must not leak in its JSON-escaped form either.
-const SECRET = 'CE-synthetic"secret\\Zq7-0041';
+const SECRET = 'OM-synthetic"secret\\Zq7-0041';
 
 const world = [{
   targetId: PAGE, url: 'http://127.0.0.1:9/login', title: 'login',
@@ -68,7 +68,7 @@ describe('no secret in output', () => {
   });
 
   test('success, every refusal, an error that quotes it, and a page that echoes it', async () => {
-    const debugFile = path.join(require('node:os').tmpdir(), `ce-engine-debug-${process.pid}.log`);
+    const debugFile = path.join(require('node:os').tmpdir(), `om-engine-debug-${process.pid}.log`);
     const w = await startWorld({ pages: world, env: { DEBUG: 'pw:*,pw:protocol', DEBUG_FILE: debugFile, PWDEBUG: '1' } });
     try {
       assert.deepEqual((await w.engine.call('page.fill_secret', fill())).filled, true);

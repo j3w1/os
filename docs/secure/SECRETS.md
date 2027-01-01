@@ -54,8 +54,8 @@ depends on its kernel context alone:
 |---|---|---|---|
 | Owner contexts: the owner's login shell, and a CE ADMIN AGENT unit (OM Hermes's owner executor, `owner.exec`) | `get`, `run` | `get` | Not through these commands; the files are the owner's own |
 | Coding contexts: Orca terminals and agents, and coding workers (CE CODING SANDBOX) | Ordinary `get`, reviewed `run` | Refused | Refused |
-| The `ce-hermes` account and ambiguous contexts | Refused | Refused | Refused |
-| A typed executor step (`ce-govx`) | Refused | Refused | Per step, from the credential service ([below](#what-each-family-needs)) |
+| The `om-hermes` account and ambiguous contexts | Refused | Refused | Refused |
+| A typed executor step (`om-govx`) | Refused | Refused | Per step, from the credential service ([below](#what-each-family-needs)) |
 | The OM Browser controller (CE BROWSER CONTROLLER) | Refused | Refused | Refused |
 | The browser and its children (CE BROWSER) | Refused | Refused | Refused |
 
@@ -104,26 +104,26 @@ When the sign-in to Infisical itself failed, `sign_in` says so with the bare HTT
 
 Pick exactly one target form; none defaults to root, to `prod` or to another project:
 
-- `example:dev:/ce-fixtures/pes-148/EXAMPLE` is `DOMAIN:ENVIRONMENT:/PATH/KEY`.
+- `example:dev:/om-fixtures/pes-148/EXAMPLE` is `DOMAIN:ENVIRONMENT:/PATH/KEY`.
 - `--target REF` takes the opaque reference returned by tree or info.
 - `ALIAS NAME` resolves an existing static alias's exact binding. `info ALIAS NAME` also shows its
   canonical target and reference without authenticating. A legacy unaddressable binding has a null
   reference; no path is renamed or guessed.
 
 Caller-supplied project ids, ambiguous forms, unknown targets, `owner-recovery` and reserved
-`INFISICAL_*`, `CE_SECRETS_*`, `VAULT_*`, `clientId` and `clientSecret` keys are refused before
+`INFISICAL_*`, `OM_SECRETS_*`, `VAULT_*`, `clientId` and `clientSecret` keys are refused before
 authentication. Folder segments use letters, digits, dash and underscore, at most 64 characters,
 starting with a letter or digit, at most 20 levels. Keys use letters, digits, underscore, dot and
 dash, at most 255 characters, starting with a letter, digit or underscore. Existing keys outside
 that grammar are shown as unaddressable.
 
 ```bash
-omctl secrets create example:dev:/ce-fixtures/pes-148/EXAMPLE --create-folders
-omctl secrets create example:dev:/ce-fixtures/pes-148/EXAMPLE --create-folders apply
-omctl secrets set example:dev:/ce-fixtures/pes-148/EXAMPLE --expect-version 1
-omctl secrets set example:dev:/ce-fixtures/pes-148/EXAMPLE --expect-version 1 --stdin apply
-omctl secrets delete example:dev:/ce-fixtures/pes-148/EXAMPLE --expect-version 2
-omctl secrets delete example:dev:/ce-fixtures/pes-148/EXAMPLE --expect-version 2 apply
+omctl secrets create example:dev:/om-fixtures/pes-148/EXAMPLE --create-folders
+omctl secrets create example:dev:/om-fixtures/pes-148/EXAMPLE --create-folders apply
+omctl secrets set example:dev:/om-fixtures/pes-148/EXAMPLE --expect-version 1
+omctl secrets set example:dev:/om-fixtures/pes-148/EXAMPLE --expect-version 1 --stdin apply
+omctl secrets delete example:dev:/om-fixtures/pes-148/EXAMPLE --expect-version 2
+omctl secrets delete example:dev:/om-fixtures/pes-148/EXAMPLE --expect-version 2 apply
 ```
 
 Without `apply`, writes show a live plan and read no input value. `create` refuses an existing key
@@ -168,7 +168,7 @@ revoke the provider credential or remove other copies. Owner-recovery and bootst
 | CE ADMIN AGENT (`owner.exec`, admin agents) | Yes | Yes | Yes | No | Ordinary exact targets and existing catalog aliases |
 | Hermes typed rows | Yes | Yes | Yes | No | Broker admits reads, but no typed read row exists; use `owner.exec`. `secrets.reveal` sends to the owner |
 | Orca terminals/agents and coding workers | Yes | Yes | Yes | No | Eligible ordinary exact targets and coding aliases |
-| Controller/owner UI, relay, bare ce-hermes account, browser/children, typed executor steps, ambiguous contexts | No | No | No | No | No |
+| Controller/owner UI, relay, bare om-hermes account, browser/children, typed executor steps, ambiguous contexts | No | No | No | No | No |
 
 The broker decides from the pinned peer, uid, cgroup and NoNewPrivileges. A request's label never
 grants authority. Write receipts remain value-free: the broker compares privately and reports equality.
@@ -183,7 +183,7 @@ privately and detects version jumps afterwards. Infisical has no compare-and-swa
 edit in the narrow read/write window can still be overwritten. Set also compares metadata privately.
 
 Before overwrite or delete, OS durably saves the exact stored form and private metadata in the
-root-only `vault-recovery.json` under `/var/lib/ce-secrets-broker`. It is not encrypted at rest:
+root-only `vault-recovery.json` under `/var/lib/om-secrets-broker`. It is not encrypted at rest:
 root can read it, with the bootstrap's protection. Recovery retains each item for 30 days; expired
 items are purged on the next ordinary write. At 32 MiB or 5000 items, a write needing more recovery
 room refuses before changing the vault. This local mechanism does not depend on paid Infisical
@@ -291,11 +291,11 @@ as the caller `hermes`.
   `refused`, `confirmation_required`, `store_corrupt`, `clock_unsynchronized`: the clock is not
   synchronized, so OS gives no TOTP code and nothing was read), which the CLI turns into a fixed
   message. Request and answer bounds are in [exact values and limits](#exact-values-and-limits).
-- Its unit has one private state folder, `/var/lib/ce-secrets-broker` (root, 0700), for the
+- Its unit has one private state folder, `/var/lib/om-secrets-broker` (root, 0700), for the
   Password Manager's store, audit and shared write lock, its journal and record cache, and the
   ordinary domains' separate vault-journal.json and vault-recovery.json, and the separate bounded
   `window-fence.json` certificate permit record (root 0600) and its `window.lock`. It also
-  holds the groups `ce-admin` and `ce-browser-auth`, to reach the Telegram relay
+  holds the groups `om-admin` and `om-browser-auth`, to reach the Telegram relay
   ([sockets and groups](#the-brokers-sockets-and-groups)); every other confinement setting is
   unchanged.
 
@@ -360,7 +360,7 @@ are not installation tasks of the read-only commands.
     `admin-executor`, and optional source metadata, with no capability list;
   - a plain absolute path with no `.`, `..`, empty or unusual components. Any component containing
     workstation identity directories, age identities and age folders, OS's own credentials (the vault bootstrap, the Hermes
-    deploy key and bot token, `/etc/ce-dev/telegram/`) and `~/.orca` are refused.
+    deploy key and bot token, `/etc/om/telegram/`) and `~/.orca` are refused.
 - The alias name `native` is reserved: `omctl secrets list native` and
   `omctl secrets info native ID` print placement metadata. `list` and `info` on an admin alias
   add its audience, and `status` lists admin aliases and counts placements. None of them
@@ -368,7 +368,7 @@ are not installation tasks of the read-only commands.
 - The 4.0.0 release removes the retired `admitted_capabilities` from placements and `capabilities`
   from admin aliases in place, keeping the bootstrap.
 
-`ce_secrets.admit(catalog, capability_id, credential_id)` is how the administrator's credential
+`om_secrets.admit(catalog, capability_id, credential_id)` is how the administrator's credential
 service uses either. It is a pure function with no IO, which the root credential service calls
 before it opens anything. `credential_id` is a placement id or the `ALIAS/NAME` of an admin binding.
 It returns a copy of that placement or binding when it is the owner's, of an admissible class and
@@ -615,9 +615,9 @@ platforms require a single regular file and reject hard links. Native Windows su
 yet been accepted on an actual migration identity or service-generated host key.
 
 Verification layers stay separate: `tests/test_workstation_key_recovery.py` runs mocked boundary
-checks; setting `CE_RECOVERY_CRYPTO_FIXTURES=1` runs disposable local age/Ed25519 fixtures as well.
+checks; setting `OM_RECOVERY_CRYPTO_FIXTURES=1` runs disposable local age/Ed25519 fixtures as well.
 The latter simulates the Windows platform check on Linux and proves no native Windows behavior.
-With `CE_PWSH` naming an available PowerShell executable, the same test module also checks actual
+With `OM_PWSH` naming an available PowerShell executable, the same test module also checks actual
 Application selection with one, multiple and missing dummy applications, and the fixture descriptor
 builder with native types replaced by test doubles. It executes no wrapper body or native ACL API.
 `tests/windows-recovery/Test-RecoverySyntax.ps1` is a native Windows parsing/startup check.
@@ -656,8 +656,8 @@ The owner's accounts live in one local store of record owned by the root secrets
 code, private-UI action, CLI command, agent call and Hermes row is a request to the broker; no other process opens
 the store. The Infisical `password-manager` project, bound in [schema 4](#catalog-schema-4), holds only what sync
 writes for the accounts someone marked ([sync](#sync-to-infisical)). The OM Browser controller fills logins with
-`pm.fill` and `pm.totp` ([BROWSER.md](../site/BROWSER.md#saved-password-logins)), the owner's private UI reads and writes
-through the controller ([BROWSER-UI.md](../site/BROWSER-UI.md)), and OM Hermes uses typed rows
+`pm.fill` and `pm.totp` ([BROWSER.md](../browser/BROWSER.md#saved-password-logins)), the owner's private UI reads and writes
+through the controller ([BROWSER-UI.md](../browser/BROWSER-UI.md)), and OM Hermes uses typed rows
 ([ADMIN.md](../run/ADMIN.md#typed-operations-and-admin_run)). The viewer panel's live TOTP codes (`POST /api/pm/code`) are
 the controller's: it reads the seed as a value read (`pm.get` of `TOTP_SEED` as `owner_ui`, in the reads audit with
 the label `totp_code`), computes the code and drops the seed, so only the six-digit code and its seconds left (1 to
@@ -668,7 +668,7 @@ they do.
 
 ### The local store
 
-- **Where.** `/var/lib/ce-secrets-broker/pm/` (root, 0700): `store.json` (root 0600), the [audit](#the-audit)'s three
+- **Where.** `/var/lib/om-secrets-broker/pm/` (root, 0700): `store.json` (root 0600), the [audit](#the-audit)'s three
   streams, the `initialized` marker written once the first store exists, and `backup.json`, the generation last
   [backed up](#backups).
 - **Protection.** The vault bootstrap's protection: root-only files on dev, and nothing more. The store is not
@@ -692,7 +692,7 @@ they do.
   private UI use the local store only, so they keep working while Infisical is unreachable. Only sync reports
   `unavailable`.
 
-**Adoption** moves the accounts Infisical already holds into the store, once. `ce-pm-adopt.service`, a root
+**Adoption** moves the accounts Infisical already holds into the store, once. `om-pm-adopt.service`, a root
 oneshot with the broker's sandbox, reads every account of each bound environment: exact values, the `ACCOUNT`
 records, notes and TOTP seeds, with their ids kept. Accounts holding a `PASSWORD` are marked synced, with the Infisical
 versions it read as their recorded identity. It changes nothing in Infisical, and it reports, without values, the
@@ -767,7 +767,7 @@ path, user, query, default port or zone index, and its host is in lowercase cano
   `fe80::/10`, or a name ending in `.local`, `.lan` or `.home.arpa`. Everything else is public, including other
   single-label names and the tailnet's `100.64.0.0/10`.
 - A name is checked when a page is filled: the controller fills a plain-http page only when the address Chromium
-  reports for that frame's document is private ([BROWSER.md](../site/BROWSER.md#saved-password-logins)).
+  reports for that frame's document is private ([BROWSER.md](../browser/BROWSER.md#saved-password-logins)).
 - A public `http://` URL is never a fill origin: saving or editing an account with one is refused, an import keeps
   it as site text only, and a browser save offer from it is refused.
 
@@ -775,7 +775,7 @@ path, user, query, default port or zone index, and its host is in lowercase cano
 
 PES #149 R12 c. A device on the owner's network with a self-signed certificate is used through an exception of the
 account it belongs to; OM Browser lets nobody click through a certificate warning otherwise
-([BROWSER.md](../site/BROWSER.md#private-host-certificate-exceptions)).
+([BROWSER.md](../browser/BROWSER.md#private-host-certificate-exceptions)).
 - A record is `{host, sha256, error, accepted_by, accepted_at}`: `host` a [private host](#private-hosts-and-origins)
   of one of the account's origins, lowercase and canonical, without a port (Chromium's decision covers every port
   and scheme of a host, so an exception does too); `sha256` the SHA-256 of the leaf certificate's DER, 64 lowercase
@@ -802,11 +802,11 @@ account it belongs to; OM Browser lets nobody click through a certificate warnin
   reset needs no vault catalog or initialized account document; prepare/open still require the current ledger,
   private resolution and caller checks. A duplicate, consumed or replaced permit cannot reopen or affect a newer
   flow, regardless of broker queue delay. The bounded root-only permit record is atomically replaced and fsynced
-  under the window lock in `/var/lib/ce-secrets-broker/window-fence.json`; it is outside the Chromium policy folder.
-  OPEN writes `/etc/ce-dev/browser-policies/ce-cert-window.json` as exactly
+  under the window lock in `/var/lib/om-secrets-broker/window-fence.json`; it is outside the Chromium policy folder.
+  OPEN writes `/etc/om/browser-policies/ce-cert-window.json` as exactly
   `{"SSLErrorOverrideAllowedForOrigins": [host]}` (an IPv6 literal in brackets); CLOSED writes `[]`. One host at a
   time. A window older than 60 s is closed by the next broker request of any kind (one `stat` while none is open)
-  and, with no request at all, by `ce-browser-cert-window.service` within a second of its deadline (a root guard
+  and, with no request at all, by `om-browser-cert-window.service` within a second of its deadline (a root guard
   OM Browser's setup enables, looking once a second while a window is open, every 5 s while none is). It takes the
   window's own lock, never the store's lock, so a long store write such as a sync never delays it; it looks at the
   file again under that lock before writing, so a window opened since stays open and a write in progress is tried
@@ -825,7 +825,7 @@ account it belongs to; OM Browser lets nobody click through a certificate warnin
   same folder, fsync, rename), root 0644; it is the only file the broker writes there and holds no other key.
   Every release writes it closed. First activation of this protocol also requires the administrator to drain and
   verify absence of already-running legacy broker writers before activating the new controller
-  ([the transition](../site/BROWSER.md#private-host-certificate-exceptions)); a new fence cannot constrain an old loaded writer.
+  ([the transition](../browser/BROWSER.md#private-host-certificate-exceptions)); a new fence cannot constrain an old loaded writer.
 - The CLI: `secrets cert list ALIAS [ACCOUNT]`; `secrets cert accept ALIAS ACCOUNT HOST[:PORT]` plans by reading the
   certificate HOST:PORT (443 by default) presents now, from your own context, private hosts only (every address a
   name resolves to must be private, else nothing is contacted), with a 10 s timeout and no verification, and prints
@@ -862,7 +862,7 @@ grants authority.
 | Orca terminals and agents (`orca_agent`) | Yes | Yes | Yes | Only with the owner's confirmation |
 | Coding workers, CE CODING SANDBOX (`coding_worker`) | Yes | Yes | Yes | Only with the owner's confirmation |
 | The Telegram relay, on its own socket only (`relay`) | No | No | No | Records the owner's Telegram answer (`pm.confirm`), nothing else |
-| The `ce-hermes` account and its units; OM Browser and its children, the native-messaging host included; typed executor steps (`ce-govx`); any other root; ambiguous contexts | No | No | No | No |
+| The `om-hermes` account and its units; OM Browser and its children, the native-messaging host included; typed executor steps (`om-govx`); any other root; ambiguous contexts | No | No | No | No |
 
 - **Agents have full control (OD4, OD5).** The four agent callers read every value of every account, synced or
   not, and run every operation the owner can: create, edit, move, remove and restore accounts; add, read and
@@ -872,13 +872,13 @@ grants authority.
 - **Only the owner confirms a Default change.** A confirmation is recorded only by the relay, from the owner's
   reply-bound Telegram answer, or by the controller for the owner's private UI (channel `ui`), from the proposal's
   card on the Passwords page. Whichever answer comes first decides, once. No agent context can make one.
-- **The controller** is OS's root-installed code in its own unit (`ce-browser-controller.service` in
-  `ce.slice/ce-browser.slice`, as j3w1 with NoNewPrivileges set). It is trusted to say whether it acts for the
+- **The controller** is OS's root-installed code in its own unit (`om-browser-controller.service` in
+  `om.slice/om-browser.slice`, as j3w1 with NoNewPrivileges set). It is trusted to say whether it acts for the
   owner's UI (`on_behalf: owner_ui`) or for a login's requester, so a compromise of that unit equals owner-level
   Password Manager access, and nothing else of the broker's. Any other `on_behalf` or `label` is a label in the
   audit, never authority.
 - The browser and its native-messaging host get nothing: the native host asks the controller, which decides.
-- Each operation has an exact field set (`kit/lib/ce_pm_api.py`). Nothing is executed, and no caller names a
+- Each operation has an exact field set (`kit/lib/om_pm_api.py`). Nothing is executed, and no caller names a
   project, environment or key.
 
 ### Default changes
@@ -890,7 +890,7 @@ grants authority.
   `secrets password remove ALIAS ACCOUNT ENTRY --successor ENTRY apply` (the successor is needed while other
   entries remain). `secrets default` naming the provisional Default confirms it.
 - In the private UI: setting a password on the Passwords page makes it the Default
-  ([BROWSER-UI.md](../site/BROWSER-UI.md#password-manager-page)).
+  ([BROWSER-UI.md](../browser/BROWSER-UI.md#password-manager-page)).
 
 **Agents propose, and the owner confirms (OD14).** Through the broker, Hermes, admin agents, Orca agents and coding
 workers never change a Default themselves, even when the owner asked in advance or as a condition ("if it logs in,
@@ -913,7 +913,7 @@ agent context submit a proposal instead:
    store changes or the relay is contacted. Existing larger queues stay readable and decidable; nothing is deleted
    to meet this admission limit. When Telegram cannot be reached
    (`relay_unavailable`) or the two values do not fit in one message (`too_long`), the answer says so and the proposal
-   waits on the Passwords page's card only ([BROWSER-UI.md](../site/BROWSER-UI.md#password-manager-page)), within that same
+   waits on the Passwords page's card only ([BROWSER-UI.md](../browser/BROWSER-UI.md#password-manager-page)), within that same
    cap. A relay `rate_limited` answer is a refusal, with no UI fallback: that never-delivered proposal and its held
    new password are removed, the nonsecret audit keeps the refusal's diagnosis, and the Default and history stay
    unchanged. Legacy `undelivered` records remain readable. The retained map holds at most 2,000 records across both
@@ -961,7 +961,7 @@ directs you to the Passwords page and does not claim a Telegram message was sent
 
 **The Telegram confirmation.** The relay sends the owner's DM one plain-text message, copyable (without content
 protection) and without buttons:
-- a fixed first line, `OS Password Manager: a Default password change needs your answer`, then who asks and
+- a fixed first line, `Password Manager: a Default password change needs your answer`, then who asks and
   what ("An Orca agent asks to make another saved password the Default."). A copy of a confirmation sent before
   the OS rename, whose first line still begins `Password Manager:`, is recognised by that line the same way;
 - the account's label, site and username, each on its own line after a fixed caption, at most 100 characters, with
@@ -1016,7 +1016,7 @@ partitions and Telegram and UI-only proposals together; the relay also admits at
   in two shares: at most 8,000 left by agents (beyond that an agent's edit that would leave another is
   `too_large`) and 2,000 left by you and OS (beyond that your edit drops your own oldest). A login that names no
   account also counts the accounts that held its origin in those 30 days, so one standing in there is never picked
-  by origin alone ([OM Browser](../site/BROWSER.md#saved-password-logins)).
+  by origin alone ([OM Browser](../browser/BROWSER.md#saved-password-logins)).
 
 ### CSV import
 
@@ -1099,7 +1099,7 @@ apply`, or Hermes's `secrets.pm.sync`. An account that is not marked is never wr
   of the account syncs; the result is `conflict` with `seed_left` and says what to do: set the right seed here, or
   delete `TOTP_SEED` there. Turning the switch or sync off still works and leaves that seed in Infisical.
 - **Accounts synced before notes were:** the release writes the waiting note of each marked account once, in its
-  migration on dev (`ce-secrets-broker sync-notes`), and reports counts only. Accounts that are not synced, and every
+  migration on dev (`om-secrets-broker sync-notes`), and reports counts only. Accounts that are not synced, and every
   seed, are left alone. A note that did not get through is tried again by the next release or `secrets sync now`.
   From then on a release older than this one refuses the store as `store_corrupt`: install a current one again.
   Until a sent note or seed is confirmed, the store also keeps its sha256 (`sync.sent`), so a lost answer is never
@@ -1243,21 +1243,21 @@ unresolved in Infisical (`unresolved_writes`).
 
 ### The broker's sockets and groups
 
-- `/run/ce-secrets/broker.sock` (root:j3w1 0660) serves every caller in the [matrix](#who-may-call-what) except
-  the relay. Each connection runs the broker in its own short-lived root unit (`ce-secrets-broker@.service`: 90
+- `/run/om-secrets/broker.sock` (root:j3w1 0660) serves every caller in the [matrix](#who-may-call-what) except
+  the relay. Each connection runs the broker in its own short-lived root unit (`om-secrets-broker@.service`: 90
   seconds, `MemoryMax=128M`, no capabilities).
-- **The relay socket**, `/run/ce-secrets/relay.sock` (root:ce-telegram 0660, `ce-secrets-relay@.service`), runs the
-  same program for one caller: the relay's own unit (uid `ce-telegram`, NoNewPrivileges set). It serves only
+- **The relay socket**, `/run/om-secrets/relay.sock` (root:om-telegram 0660, `om-secrets-relay@.service`), runs the
+  same program for one caller: the relay's own unit (uid `om-telegram`, NoNewPrivileges set). It serves only
   `pm.confirm` with channel `telegram`; the broker socket never serves the relay.
 - **Groups, not capabilities.** To show a proposal, the broker connects to the relay's control socket
-  (`/run/ce-telegram/control.sock`, `ce-telegram:ce-admin` 0660, inside the 0710 folder of group `ce-browser-auth`).
-  The broker's unit has no capabilities, so it is given those two groups (`SupplementaryGroups=ce-admin
-  ce-browser-auth`). The alternative, `CAP_DAC_READ_SEARCH`, would let it read every file. The relay admits uid 0
+  (`/run/om-telegram/control.sock`, `om-telegram:om-admin` 0660, inside the 0710 folder of group `om-browser-auth`).
+  The broker's unit has no capabilities, so it is given those two groups (`SupplementaryGroups=om-admin
+  om-browser-auth`). The alternative, `CAP_DAC_READ_SEARCH`, would let it read every file. The relay admits uid 0
   only there, and every other socket open to those groups classifies its peer from the kernel and serves the broker
   nothing.
-- `ce-pm-adopt.service` runs adoption as root with the broker's sandbox and no `[Install]`: only the release, a
+- `om-pm-adopt.service` runs adoption as root with the broker's sandbox and no `[Install]`: only the release, a
   binding and `secrets adopt apply` start it.
-- **One writable folder outside its state.** The request unit may write `/etc/ce-dev/browser-policies`
+- **One writable folder outside its state.** The request unit may write `/etc/om/browser-policies`
   (`ReadWritePaths=-`, the rest of `/etc` stays read-only) for the one [certificate window](#certificate-exceptions)
   file; the relay and adoption units may not.
 
@@ -1274,7 +1274,7 @@ sudo omctl secrets backup                       # the plan: store, last backup, 
 sudo omctl secrets backup apply                 # encrypt, publish, read back
 ```
 
-- **Before the first one.** `age_recipient` in `/etc/ce-dev/hermes.json` must hold the public `age1…` line of the
+- **Before the first one.** `age_recipient` in `/etc/om/hermes.json` must hold the public `age1…` line of the
   age recovery identity. OM Hermes, OM Browser and Password Manager backups all use this one recipient. The
   existing identity is [kept in Infisical](#age-recovery-identity).
   Make a new one only if none exists
@@ -1304,7 +1304,7 @@ sudo omctl secrets backup apply                 # encrypt, publish, read back
   until a backup is verified at this destination. A receipt without a repository or branch gives
   a warning and no count. Reading status leaves it untouched. The next successful backup replaces it.
 
-**Restore** works like OM Browser's ([BROWSER.md](../site/BROWSER.md#restore-re-encrypt-on-laptop-1-import-here)): the recovery
+**Restore** works like OM Browser's ([BROWSER.md](../browser/BROWSER.md#restore-re-encrypt-on-laptop-1-import-here)): the recovery
 identity never comes to dev.
 
 1. `sudo omctl secrets backup restore` lists the published backups, newest last, and the steps.
@@ -1322,7 +1322,7 @@ identity never comes to dev.
 5. To replace the live store, prepare and re-encrypt again, then `... --target live apply`. It asks the owner to
    type `RESTORE-PASSWORD-MANAGER` at the terminal (an agent never types it), and says so in capitals when the live
    store is ahead. Then, under the broker's write lock, it copies the live store to
-   `/var/lib/ce-dev/password-manager/restore-rollback/<UTC>/store.json` (never deleted: a whole store, root-only,
+   `/var/lib/om/password-manager/restore-rollback/<UTC>/store.json` (never deleted: a whole store, root-only,
    that keeps what the 30-day purge removes from the live one), replaces it atomically
    and reads it back, putting the previous one back if the read-back differs. A live store from a newer release is
    refused before the question; an identical one is left as it is.
@@ -1339,7 +1339,7 @@ and a second copy on a separate device. Only the owner opens that project. Verif
 against the configured recipient before relying on either copy. Agents never handle either identity.
 
 **To compare again,** j3w1 saves the identity from Infisical as a file on a registered workstation, runs `age-keygen -y <recovery.txt>`
-there, and compares the printed `age1…` line with `age_recipient` in `/etc/ce-dev/hermes.json` on dev (reading it
+there, and compares the printed `age1…` line with `age_recipient` in `/etc/om/hermes.json` on dev (reading it
 needs `sudo`). If the lines ever differ, never change `age_recipient`: stop and report it, because existing backups open only with the identity
 they were encrypted to.
 

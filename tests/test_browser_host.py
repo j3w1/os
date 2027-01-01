@@ -1,4 +1,4 @@
-"""OM Browser on the host (ce_browser and the kit/templates/ce-browser* files), mocked.
+"""OM Browser on the host (om_browser and the kit/templates/om-browser* files), mocked.
 
 The units and their properties are read from the templates this release ships; setup, status and
 the lifecycle run against a temporary folder with systemctl, systemd-creds and the package database
@@ -22,12 +22,12 @@ from unittest.mock import patch
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
 from support import ROOT
-import ce_browser as B
-import ce_browser_download_cap as CAP
-import ce_browser_instances as I
-import ce_browser_launch as L
-import ce_machine_update
-from ce_dev import model
+import om_browser as B
+import om_browser_download_cap as CAP
+import om_browser_instances as I
+import om_browser_launch as L
+import om_machine_update
+from omctl import model
 
 TEMPLATES = ROOT / 'kit/templates'
 OWN = (os.getuid(), os.getgid())
@@ -53,50 +53,50 @@ def one(props, key):
 
 
 class TemplateTests(unittest.TestCase):
-    SERVICES = {'ce-browser-display.service': 'display', 'ce-browser-session.service': 'session',
-                'ce-browser.service': 'browser'}
+    SERVICES = {'om-browser-display.service': 'display', 'om-browser-session.service': 'session',
+                'om-browser.service': 'browser'}
 
-    def test_the_release_stages_every_ce_browser_template_and_nothing_else(self):
+    def test_the_release_stages_every_om_browser_template_and_nothing_else(self):
         docs = B.documents(TEMPLATES, 62.8)
-        self.assertEqual(set(docs), {'/etc/systemd/system/ce-browser.slice', '/etc/systemd/system/ce-browser.service',
-                                     '/etc/systemd/system/ce-browser-display.service',
-                                     '/etc/systemd/system/ce-browser-session.service',
-                                     '/etc/systemd/system/ce-browser-controller.service',
-                                     '/etc/systemd/system/ce-browser-controller.socket',
-                                     '/etc/systemd/system/ce-browser-ui.socket',
-                                     '/etc/systemd/system/ce-browser-ui-tls.socket',
-                                     '/etc/systemd/system/ce-browser-tls.socket',
-                                     '/etc/systemd/system/ce-browser-tls.service',
-                                     '/etc/systemd/system/ce-browser-tls-renew.service',
-                                     '/etc/systemd/system/ce-browser-tls-renew.timer',
-                                     '/etc/systemd/system/ce-browser-cert-window.service',
+        self.assertEqual(set(docs), {'/etc/systemd/system/om-browser.slice', '/etc/systemd/system/om-browser.service',
+                                     '/etc/systemd/system/om-browser-display.service',
+                                     '/etc/systemd/system/om-browser-session.service',
+                                     '/etc/systemd/system/om-browser-controller.service',
+                                     '/etc/systemd/system/om-browser-controller.socket',
+                                     '/etc/systemd/system/om-browser-ui.socket',
+                                     '/etc/systemd/system/om-browser-ui-tls.socket',
+                                     '/etc/systemd/system/om-browser-tls.socket',
+                                     '/etc/systemd/system/om-browser-tls.service',
+                                     '/etc/systemd/system/om-browser-tls-renew.service',
+                                     '/etc/systemd/system/om-browser-tls-renew.timer',
+                                     '/etc/systemd/system/om-browser-cert-window.service',
                                      '/etc/systemd/system/' + CAP.MOUNT_UNIT,
                                      str(CAP.UDEV_RULE_PATH),
-                                     '/etc/sysusers.d/ce-browser.conf', '/etc/tmpfiles.d/ce-browser.conf',
-                                     '/etc/systemd/system/ce-browser-controller.service.d/ce-dev-phone.conf'})
-        self.assertNotIn('@MEMORY_', docs['/etc/systemd/system/ce-browser.slice'])
+                                     '/etc/sysusers.d/om-browser.conf', '/etc/tmpfiles.d/om-browser.conf',
+                                     '/etc/systemd/system/om-browser-controller.service.d/om-phone.conf'})
+        self.assertNotIn('@MEMORY_', docs['/etc/systemd/system/om-browser.slice'])
 
     def test_a_template_another_part_adds_is_staged_and_enabled_with_no_change_here(self):
         with tempfile.TemporaryDirectory() as d:
             folder = pathlib.Path(d)
-            for path in TEMPLATES.glob('ce-browser*'):
+            for path in TEMPLATES.glob('om-browser*'):
                 (folder / path.name).write_text(path.read_text())
-            (folder / 'ce-browser-controller.service').write_text('[Service]\nExecStart=/bin/true\n[Install]\n'
+            (folder / 'om-browser-controller.service').write_text('[Service]\nExecStart=/bin/true\n[Install]\n'
                                                                   'WantedBy=multi-user.target\n')
-            (folder / 'ce-browser-api.tmpfiles').write_text('d /run/ce-browser-api 0755 root root -\n')
-            (folder / 'ce-browser-helper.service').write_text('[Service]\nExecStart=/bin/true\n')
+            (folder / 'om-browser-api.tmpfiles').write_text('d /run/om-browser-api 0755 root root -\n')
+            (folder / 'om-browser-helper.service').write_text('[Service]\nExecStart=/bin/true\n')
             # C3's socket is owned by the UI transport worker. This fixture proves setup's generic policy
             # independently of that worker's implementation; the integrated template is checked below.
-            (folder / 'ce-browser-ui-tls.socket').write_text('[Socket]\nListenStream=/run/ce-browser-api/ui-tls.sock\n'
+            (folder / 'om-browser-ui-tls.socket').write_text('[Socket]\nListenStream=/run/om-browser-api/ui-tls.sock\n'
                                                            '[Install]\nWantedBy=sockets.target\n')
             docs = B.documents(folder, 62.8)
-            self.assertIn('/etc/systemd/system/ce-browser-controller.service', docs)
-            self.assertIn('/etc/tmpfiles.d/ce-browser-api.conf', docs)
-            self.assertEqual(B.unit_names(folder)[:3], ['ce-browser-display.service', 'ce-browser-session.service',
-                                                        'ce-browser.service'])
-            self.assertIn('ce-browser-controller.service', B.installable(folder))
-            self.assertNotIn('ce-browser-helper.service', B.installable(folder), 'no [Install], nothing to enable')
-            self.assertIn('ce-browser-ui-tls.socket', B.installable(folder))
+            self.assertIn('/etc/systemd/system/om-browser-controller.service', docs)
+            self.assertIn('/etc/tmpfiles.d/om-browser-api.conf', docs)
+            self.assertEqual(B.unit_names(folder)[:3], ['om-browser-display.service', 'om-browser-session.service',
+                                                        'om-browser.service'])
+            self.assertIn('om-browser-controller.service', B.installable(folder))
+            self.assertNotIn('om-browser-helper.service', B.installable(folder), 'no [Install], nothing to enable')
+            self.assertIn('om-browser-ui-tls.socket', B.installable(folder))
             for name in B.VIEWER_UNITS:
                 self.assertIn('/etc/systemd/system/' + name, docs, 'staged even though not enabled')
                 self.assertNotIn(name, B.installable(folder))
@@ -104,45 +104,45 @@ class TemplateTests(unittest.TestCase):
                 self.assertNotIn(name, B.unit_names(folder, B.UNIT_SUFFIXES))
 
     def test_the_private_ui_socket_is_roots_and_reaches_the_controller_by_name(self):
-        ui = unit('ce-browser-ui.socket')
-        for key, value in (('ListenStream', '/run/ce-browser-api/ui.sock'), ('SocketUser', 'root'),
+        ui = unit('om-browser-ui.socket')
+        for key, value in (('ListenStream', '/run/om-browser-api/ui.sock'), ('SocketUser', 'root'),
                            ('SocketGroup', 'root'), ('SocketMode', '0600'), ('DirectoryMode', '0755'), ('Accept', 'no'),
-                           ('Service', 'ce-browser-controller.service'), ('FileDescriptorName', 'ui'),
+                           ('Service', 'om-browser-controller.service'), ('FileDescriptorName', 'ui'),
                            ('WantedBy', 'sockets.target')):
             self.assertEqual(ui.get(key), [value], key)
-        api = unit('ce-browser-controller.socket')
+        api = unit('om-browser-controller.socket')
         self.assertEqual(api['FileDescriptorName'], ['control'])
-        self.assertEqual(api['ListenStream'], ['/run/ce-browser-api/control.sock'])
-        service = unit('ce-browser-controller.service')
+        self.assertEqual(api['ListenStream'], ['/run/om-browser-api/control.sock'])
+        service = unit('om-browser-controller.service')
         # Sockets= passes all three descriptors and wants the sockets (systemd.service(5)); the UI socket is never
         # required: the controller serves control.sock without it.
-        self.assertEqual(service['Sockets'], ['ce-browser-controller.socket ce-browser-ui.socket ce-browser-ui-tls.socket'])
-        self.assertIn('ce-browser-ui.socket', service['After'][0].split())
-        self.assertIn('ce-browser-ui-tls.socket', service['After'][0].split())
-        self.assertEqual(service['Requires'], ['ce-browser-controller.socket'])
+        self.assertEqual(service['Sockets'], ['om-browser-controller.socket om-browser-ui.socket om-browser-ui-tls.socket'])
+        self.assertIn('om-browser-ui.socket', service['After'][0].split())
+        self.assertIn('om-browser-ui-tls.socket', service['After'][0].split())
+        self.assertEqual(service['Requires'], ['om-browser-controller.socket'])
         self.assertNotIn(CAP.MOUNT_UNIT, service['After'][0].split(),
                          'mount dependency is enforced via committed drop-ins, not unconditionally in the base unit')
         self.assertEqual(one(service, 'RequiresMountsFor'), '/home')
-        self.assertIn('+/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-launch download-mount-check',
+        self.assertIn('+/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-launch download-mount-check',
                       service.get('ExecStartPre', []))
         self.assertNotIn('BindsTo', service)
-        self.assertEqual(one(service, 'ProtectSystem'), 'strict', '/etc/ce-dev/browser-ui.json stays readable')
-        self.assertIn('/home/j3w1/Downloads/ce-browser', ' '.join(service['BindPaths']).split(),
+        self.assertEqual(one(service, 'ProtectSystem'), 'strict', '/etc/om/browser-ui.json stays readable')
+        self.assertIn('/home/j3w1/Downloads/om-browser', ' '.join(service['BindPaths']).split(),
                       'uploads are written into the mandatory capped downloads mount')
-        self.assertNotIn('-/home/j3w1/Downloads/ce-browser', ' '.join(service['BindPaths']).split())
-        self.assertIn('ce-browser-ui.socket', B.installable(TEMPLATES))
-        self.assertIn('ce-browser-ui-tls.socket', B.installable(TEMPLATES))
+        self.assertNotIn('-/home/j3w1/Downloads/om-browser', ' '.join(service['BindPaths']).split())
+        self.assertIn('om-browser-ui.socket', B.installable(TEMPLATES))
+        self.assertIn('om-browser-ui-tls.socket', B.installable(TEMPLATES))
         for name in B.VIEWER_UNITS:
             self.assertNotIn(name, B.installable(TEMPLATES))
-        self.assertIn('d /run/ce-browser-api 0755 root root -', main_template('ce-browser.tmpfiles'))
+        self.assertIn('d /run/om-browser-api 0755 root root -', main_template('om-browser.tmpfiles'))
 
     def test_the_tls_listener_is_socket_activated_privileged_loopback_and_hardened(self):
-        import ce_core, ce_browser_tls
-        props = unit('ce-browser-tls.socket')
-        self.assertEqual(one(props, 'ListenStream'), '%s:%s' % ce_core.VIEWER_TLS_ADDRESS)
+        import om_core, om_browser_tls
+        props = unit('om-browser-tls.socket')
+        self.assertEqual(one(props, 'ListenStream'), '%s:%s' % om_core.VIEWER_TLS_ADDRESS)
         for key, value in (('Accept', 'no'), ('NoDelay', 'yes'), ('WantedBy', 'sockets.target')):
             self.assertEqual(one(props, key), value)
-        props = unit('ce-browser-tls.service')
+        props = unit('om-browser-tls.service')
         for key, value in (('Type', 'notify'), ('NotifyAccess', 'main'), ('User', 'root'), ('Group', 'root'),
                            ('CapabilityBoundingSet', ''), ('AmbientCapabilities', ''), ('NoNewPrivileges', 'yes'),
                            ('ProtectSystem', 'strict'), ('ProtectHome', 'yes'), ('PrivateTmp', 'yes'),
@@ -150,11 +150,11 @@ class TemplateTests(unittest.TestCase):
                            ('RestrictAddressFamilies', 'AF_UNIX AF_NETLINK'),
                            ('SystemCallFilter', '@system-service'), ('ProtectProc', 'invisible'), ('ProcSubset', 'pid'),
                            ('SystemCallArchitectures', 'native'), ('LockPersonality', 'yes'), ('UMask', '0077'),
-                           ('Restart', 'on-failure'), ('Sockets', 'ce-browser-tls.socket'),
-                           ('ExecStart', '/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-tls')):
+                           ('Restart', 'on-failure'), ('Sockets', 'om-browser-tls.socket'),
+                           ('ExecStart', '/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-tls')):
             self.assertEqual(one(props, key), value, key)
         self.assertEqual(one(props, 'RestartPreventExitStatus'),
-                         str(ce_browser_tls.NOT_ROOT) + ' ' + str(ce_browser_tls.NO_SOCKET))
+                         str(om_browser_tls.NOT_ROOT) + ' ' + str(om_browser_tls.NO_SOCKET))
         for key in ('PrivateNetwork', 'ReadWritePaths'):
             self.assertNotIn(key, props, 'sock_diag needs the host network namespace; the service writes no files')
         hidden = one(props, 'InaccessiblePaths').split()
@@ -164,8 +164,8 @@ class TemplateTests(unittest.TestCase):
         self.assertNotIn('WantedBy', props, 'only the name-mode socket activates it')
 
     def test_viewer_file_limits_cover_the_production_cap_and_controller_work(self):
-        import ce_browser_tls
-        for name, per_connection in (('ce-browser-tls.service', 2), ('ce-browser-controller.service', 2)):
+        import om_browser_tls
+        for name, per_connection in (('om-browser-tls.service', 2), ('om-browser-controller.service', 2)):
             with self.subTest(unit=name):
                 value = one(unit(name), 'LimitNOFILE')
                 self.assertIsInstance(value, str, 'set an explicit soft and hard descriptor budget')
@@ -173,17 +173,17 @@ class TemplateTests(unittest.TestCase):
                 soft, hard = (limits * 2)[:2] if len(limits) == 1 else limits
                 # TLS: device + UI. Controller: UI + optional VNC, plus control peers/pidfds,
                 # engine, listeners, event loop and transient files, with at least 512 spare.
-                self.assertGreaterEqual(soft, ce_browser_tls.CONNECTION_LIMIT * per_connection + 512)
+                self.assertGreaterEqual(soft, om_browser_tls.CONNECTION_LIMIT * per_connection + 512)
                 self.assertGreaterEqual(hard, soft)
 
     def test_renewal_is_daily_persistent_and_has_time_for_dns01(self):
-        props = unit('ce-browser-tls-renew.service')
+        props = unit('om-browser-tls-renew.service')
         self.assertEqual(one(props, 'Type'), 'oneshot')
         self.assertEqual(one(props, 'User'), 'root')
         self.assertEqual(one(props, 'ExecStart'),
-                         '/usr/local/lib/ce-dev/bin/omctl host browser viewer renew apply')
+                         '/usr/local/lib/om/bin/omctl host browser viewer renew apply')
         self.assertEqual(one(props, 'TimeoutStartSec'), '2h10min')
-        props = unit('ce-browser-tls-renew.timer')
+        props = unit('om-browser-tls-renew.timer')
         for key, value in (('OnCalendar', '*-*-* 13:00:00'), ('RandomizedDelaySec', '1h'),
                            ('Persistent', 'true'), ('WantedBy', 'timers.target')):
             self.assertEqual(one(props, key), value)
@@ -193,27 +193,27 @@ class TemplateTests(unittest.TestCase):
         the UI, host status). Nothing the controller or a socket pulls in may be the browser, its display or its key
         store, or a stopped browser comes back without the owner. Ordering after the browser stays."""
         starts = ('Wants', 'Requires', 'Requisite', 'BindsTo', 'Upholds', 'PropagatesStopTo')
-        held = {'ce-browser.service', 'ce-browser-display.service', 'ce-browser-session.service'}
-        for name in ('ce-browser-controller.service', 'ce-browser-controller.socket', 'ce-browser-ui.socket'):
+        held = {'om-browser.service', 'om-browser-display.service', 'om-browser-session.service'}
+        for name in ('om-browser-controller.service', 'om-browser-controller.socket', 'om-browser-ui.socket'):
             with self.subTest(name):
                 u = unit(name)
                 pulled = {w for key in starts for value in u.get(key, []) for w in value.split()}
                 self.assertFalse(pulled & held, name + ' starts ' + ', '.join(sorted(pulled & held)))
-                self.assertIn(one(u, 'Service') if 'Service' in u else 'ce-browser-controller.service',
-                              ('ce-browser-controller.service',))
-        self.assertIn('ce-browser.service', unit('ce-browser-controller.service')['After'][0].split())
+                self.assertIn(one(u, 'Service') if 'Service' in u else 'om-browser-controller.service',
+                              ('om-browser-controller.service',))
+        self.assertIn('om-browser.service', unit('om-browser-controller.service')['After'][0].split())
         # Only the browser's own [Install] (boot) and `host browser start` start it; no other unit wants it.
-        for path in TEMPLATES.glob('ce-browser*'):
-            if path.name.endswith(('.service', '.socket', '.slice')) and path.name != 'ce-browser.service':
+        for path in TEMPLATES.glob('om-browser*'):
+            if path.name.endswith(('.service', '.socket', '.slice')) and path.name != 'om-browser.service':
                 u = unit(path.name)
-                self.assertNotIn('ce-browser.service', {w for key in starts for v in u.get(key, []) for w in v.split()},
+                self.assertNotIn('om-browser.service', {w for key in starts for v in u.get(key, []) for w in v.split()},
                                  path.name)
 
     def test_the_slice_is_left_out_when_the_hosts_memory_is_unknown(self):
-        self.assertNotIn('/etc/systemd/system/ce-browser.slice', B.documents(TEMPLATES))
+        self.assertNotIn('/etc/systemd/system/om-browser.slice', B.documents(TEMPLATES))
 
     def test_main_and_second_browser_get_different_limits_at_62_8_gib(self):
-        second = dataclasses.replace(I.MAIN, name='second', unit_prefix='ce-browser-second')
+        second = dataclasses.replace(I.MAIN, name='second', unit_prefix='om-browser-second')
         with patch.dict(I.INSTANCES, {second.name: second}):
             for instance, high, hard in ((I.MAIN, 8, 9), (second, 6, 7)):
                 with self.subTest(instance=instance.name):
@@ -234,7 +234,7 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(B.memory_budget(78.0), (10, 11))
         self.assertEqual(B.memory_budget(8.0), (3, 4))
         self.assertEqual(B.memory_budget(500.0), (15, 16))
-        text = B.documents(TEMPLATES, 62.8)['/etc/systemd/system/ce-browser.slice']
+        text = B.documents(TEMPLATES, 62.8)['/etc/systemd/system/om-browser.slice']
         for line in ('MemoryAccounting=yes', 'TasksAccounting=yes', 'MemoryHigh=8G', 'MemoryMax=9G'):
             self.assertIn(line, text)
         self.assertIn('15% of visible memory for the main browser and one eighth for other instances',
@@ -245,13 +245,13 @@ class TemplateTests(unittest.TestCase):
         for name, role in self.SERVICES.items():
             with self.subTest(name):
                 u = unit(name)
-                for key, value in (('User', 'j3w1'), ('Group', 'j3w1'), ('SupplementaryGroups', 'ce-browser'),
-                                   ('Slice', 'ce-browser.slice'), ('NoNewPrivileges', 'yes'), ('Type', 'notify'),
+                for key, value in (('User', 'j3w1'), ('Group', 'j3w1'), ('SupplementaryGroups', 'om-browser'),
+                                   ('Slice', 'om-browser.slice'), ('NoNewPrivileges', 'yes'), ('Type', 'notify'),
                                    ('NotifyAccess', 'main'), ('ProtectSystem', 'strict'), ('ProtectHome', 'tmpfs'),
                                    ('PrivateTmp', 'yes'), ('Restart', 'on-failure'), ('UMask', '0077'),
-                                   ('LimitCORE', '0'), ('CapabilityBoundingSet', ''), ('ReadWritePaths', '/run/ce-browser'),
+                                   ('LimitCORE', '0'), ('CapabilityBoundingSet', ''), ('ReadWritePaths', '/run/om-browser'),
                                    ('RestartPreventExitStatus', refusals), ('WantedBy', 'multi-user.target'),
-                                   ('ExecStart', '/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-launch ' + role)):
+                                   ('ExecStart', '/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-launch ' + role)):
                     self.assertEqual(one(u, key), value, key)
                 binds = ' '.join(u.get('BindPaths', []) + u.get('BindReadOnlyPaths', []))
                 self.assertNotIn('.ssh', binds)
@@ -259,66 +259,66 @@ class TemplateTests(unittest.TestCase):
                 self.assertIn('-/run/dbus', u['InaccessiblePaths'][0], 'no system bus')
 
     def test_the_x_socket_folder_is_shared_through_the_private_runtime_folder(self):
-        for name in ('ce-browser-display.service', 'ce-browser.service'):
-            self.assertIn('/run/ce-browser/X11:/tmp/.X11-unix', unit(name)['BindPaths'])
+        for name in ('om-browser-display.service', 'om-browser.service'):
+            self.assertIn('/run/om-browser/X11:/tmp/.X11-unix', unit(name)['BindPaths'])
 
     def test_the_browser_unit_keeps_chromiums_sandbox_working(self):
-        u = unit('ce-browser.service')
+        u = unit('om-browser.service')
         for key in ('RestrictNamespaces', 'SystemCallFilter', 'MemoryDenyWriteExecute', 'PrivateDevices',
                     'PrivateUsers', 'PrivateIPC', 'PrivateNetwork'):
             self.assertNotIn(key, u, key + ' would break or weaken Chromium\'s own sandbox')
-        self.assertNotIn('no-sandbox', main_template('ce-browser.service'))
+        self.assertNotIn('no-sandbox', main_template('om-browser.service'))
         self.assertEqual(one(u, 'KillMode'), 'mixed', 'SIGTERM reaches the launcher, which closes Chromium')
         self.assertEqual(one(u, 'OOMPolicy'), 'continue')
-        self.assertEqual(one(u, 'Requires'), 'ce-browser-display.service ce-browser-session.service')
-        self.assertIn('ce-browser-display.service ce-browser-session.service', one(u, 'After'))
+        self.assertEqual(one(u, 'Requires'), 'om-browser-display.service om-browser-session.service')
+        self.assertIn('om-browser-display.service om-browser-session.service', one(u, 'After'))
         self.assertNotIn(CAP.MOUNT_UNIT, one(u, 'After'))
         self.assertEqual(one(u, 'RequiresMountsFor'), '/home')
-        self.assertIn('+/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-launch download-mount-check',
+        self.assertIn('+/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-launch download-mount-check',
                       u.get('ExecStartPre', []))
         self.assertIn('-/home/j3w1/dev -/home/j3w1/worktrees', u['BindReadOnlyPaths'])
-        self.assertIn('-/home/j3w1/.local/share/ce-browser /home/j3w1/Downloads/ce-browser', u['BindPaths'])
+        self.assertIn('-/home/j3w1/.local/share/om-browser /home/j3w1/Downloads/om-browser', u['BindPaths'])
 
     def test_the_display_and_session_have_no_network_and_the_session_gets_the_credential(self):
-        for name in ('ce-browser-display.service', 'ce-browser-session.service'):
+        for name in ('om-browser-display.service', 'om-browser-session.service'):
             u = unit(name)
             self.assertEqual(one(u, 'PrivateNetwork'), 'yes')
             self.assertEqual(one(u, 'RestrictNamespaces'), 'yes')
-        u = unit('ce-browser-session.service')
-        self.assertEqual(one(u, 'LoadCredentialEncrypted'), 'keyring:/etc/ce-dev/browser/keyring.cred')
+        u = unit('om-browser-session.service')
+        self.assertEqual(one(u, 'LoadCredentialEncrypted'), 'keyring:/etc/om/browser/keyring.cred')
         self.assertEqual(one(u, 'RestrictAddressFamilies'), 'AF_UNIX')
         self.assertNotIn('EnvironmentFile', u)
         self.assertEqual(u['Environment'], ['LANG=C.UTF-8'], 'no secret in the environment')
 
     def test_the_group_has_no_members_and_the_folders_are_closed_to_others(self):
-        sysusers = main_template('ce-browser.sysusers')
-        self.assertIn('\ng ce-browser -\n', sysusers)
+        sysusers = main_template('om-browser.sysusers')
+        self.assertIn('\ng om-browser -\n', sysusers)
         self.assertFalse([ln for ln in sysusers.splitlines() if ln.startswith(('m ', 'u '))])
-        lines = {ln.split()[1]: ln.split()[2:5] for ln in main_template('ce-browser.tmpfiles').splitlines()
+        lines = {ln.split()[1]: ln.split()[2:5] for ln in main_template('om-browser.tmpfiles').splitlines()
                  if ln.startswith('d ')}
-        self.assertEqual(lines['/run/ce-browser'], ['2770', 'root', 'ce-browser'])
-        self.assertEqual(lines['/run/ce-browser/X11'], ['1770', 'root', 'ce-browser'])
-        self.assertEqual(lines['/run/ce-browser-api'], ['0755', 'root', 'root'])
-        self.assertEqual(lines['/etc/ce-dev/browser'], ['0700', 'root', 'root'])
+        self.assertEqual(lines['/run/om-browser'], ['2770', 'root', 'om-browser'])
+        self.assertEqual(lines['/run/om-browser/X11'], ['1770', 'root', 'om-browser'])
+        self.assertEqual(lines['/run/om-browser-api'], ['0755', 'root', 'root'])
+        self.assertEqual(lines['/etc/om/browser'], ['0700', 'root', 'root'])
 
     def test_the_session_bus_activates_nothing(self):
-        text = main_template('ce-browser-bus.conf')
+        text = main_template('om-browser-bus.conf')
         doc = minidom.parseString(text)
-        self.assertEqual([n.firstChild.data for n in doc.getElementsByTagName('listen')], ['unix:path=/run/ce-browser/bus'])
+        self.assertEqual([n.firstChild.data for n in doc.getElementsByTagName('listen')], ['unix:path=/run/om-browser/bus'])
         self.assertEqual([n.firstChild.data for n in doc.getElementsByTagName('auth')], ['EXTERNAL'])
         for tag in ('servicedir', 'standard_session_servicedirs', 'include', 'includedir'):
             self.assertFalse(doc.getElementsByTagName(tag), tag)
-        self.assertEqual(L.BUS_CONFIG, L.KIT / 'templates/ce-browser-bus.conf')
+        self.assertEqual(L.BUS_CONFIG, L.KIT / 'templates/om-browser-bus.conf')
 
     def test_the_window_manager_maximizes_chromium_and_offers_nothing_to_launch(self):
-        doc = minidom.parseString(main_template('ce-browser-openbox.xml'))
+        doc = minidom.parseString(main_template('om-browser-openbox.xml'))
         self.assertFalse(doc.getElementsByTagName('keybind'))
         self.assertNotIn('Root', [c.getAttribute('name') for c in doc.getElementsByTagName('context')])
         rules = {(a.getAttribute('class'), a.getAttribute('type')): a for a in doc.getElementsByTagName('application')}
         chromium = rules[('Chromium', 'normal')]
         self.assertEqual(chromium.getElementsByTagName('maximized')[0].firstChild.data, 'yes')
         self.assertIn(('', 'dialog'), rules)
-        self.assertEqual(L.OPENBOX_CONFIG, L.KIT / 'templates/ce-browser-openbox.xml')
+        self.assertEqual(L.OPENBOX_CONFIG, L.KIT / 'templates/om-browser-openbox.xml')
 
 
 class Home:
@@ -327,10 +327,10 @@ class Home:
     def __enter__(self):
         self.t = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.t.name)
-        names = dict(HOME=self.root / 'home', DATA=self.root / 'home/.local/share/ce-browser',
-                     PROFILE=self.root / 'home/.local/share/ce-browser/profiles/j3w1',
-                     SESSION=self.root / 'home/.local/share/ce-browser/session', STATE=self.root / 'home/.local/state/ce-browser',
-                     DOWNLOADS=self.root / 'home/Downloads/ce-browser', SETTINGS=self.root / 'etc/browser.json',
+        names = dict(HOME=self.root / 'home', DATA=self.root / 'home/.local/share/om-browser',
+                     PROFILE=self.root / 'home/.local/share/om-browser/profiles/j3w1',
+                     SESSION=self.root / 'home/.local/share/om-browser/session', STATE=self.root / 'home/.local/state/om-browser',
+                     DOWNLOADS=self.root / 'home/Downloads/om-browser', SETTINGS=self.root / 'etc/browser.json',
                      CHROMIUM=self.root / 'bin/chromium', XVNC=self.root / 'bin/Xvnc', OPENBOX=self.root / 'bin/openbox',
                      DBUS_DAEMON=self.root / 'bin/dbus-daemon', KEYRING_DAEMON=self.root / 'bin/gnome-keyring-daemon',
                      BUSCTL=self.root / 'bin/busctl', PROC=self.root / 'proc')
@@ -341,16 +341,16 @@ class Home:
         e(patch.object(B, 'PROGRAMS', tuple(names[k] for k in ('CHROMIUM', 'XVNC', 'OPENBOX', 'DBUS_DAEMON',
                                                                 'KEYRING_DAEMON', 'BUSCTL'))))
         e(patch.object(B, 'CREDENTIAL_FILE', self.root / 'etc/browser/keyring.cred'))
-        e(patch.object(B, 'OSCRYPT_OBSERVED', self.root / 'home/.local/state/ce-browser/oscrypt.json'))
+        e(patch.object(B, 'OSCRYPT_OBSERVED', self.root / 'home/.local/state/om-browser/oscrypt.json'))
         # The controller and the agents' own files are this machine's: never read here.
         e(patch.object(B, 'CONTROL_SOCKET', self.root / 'run/control.sock'))
-        e(patch.object(B, 'CONTROLLER_STATUS', self.root / 'home/.local/state/ce-browser/status.json'))
+        e(patch.object(B, 'CONTROLLER_STATUS', self.root / 'home/.local/state/om-browser/status.json'))
         self.agents = {'claude-code': 'registered', 'codex': 'registered', 'agy': 'registered', 'hermes': 'managed'}
         e(patch.object(B, 'agents_status', side_effect=lambda: dict(self.agents)))
         e(patch.object(B, 'register_agents', side_effect=AssertionError('agents registered outside setup apply')))
         e(patch.object(B, 'uidgid', return_value=OWN))
-        e(patch.object(ce_machine_update, 'uidgid', return_value=OWN))
-        # Download cap reads host mountinfo/sysfs and root-owned /home/.ce-browser-downloads: never live host state.
+        e(patch.object(om_machine_update, 'uidgid', return_value=OWN))
+        # Download cap reads host mountinfo/sysfs and root-owned /home/.om-browser-downloads: never live host state.
         e(patch.object(CAP, 'status_summary', return_value={'ok': True, 'state': 'ok', 'detail': 'mocked 2 GB mount',
                                                             'mountpoint': str(names['DOWNLOADS']),
                                                             'image_path': str(CAP.IMAGE_PATH),
@@ -386,9 +386,9 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual((cache['last_used'], cache['profiles_order']), ('Default', ['Default']))
         prefs = docs['Default/Preferences']
         self.assertIs(prefs['extensions']['ui']['developer_mode'], True)
-        self.assertEqual(prefs['download'], {'default_directory': '/home/j3w1/Downloads/ce-browser',
+        self.assertEqual(prefs['download'], {'default_directory': '/home/j3w1/Downloads/om-browser',
                                              'prompt_for_download': False, 'directory_upgrade': True})
-        self.assertEqual(prefs['savefile']['default_directory'], '/home/j3w1/Downloads/ce-browser')
+        self.assertEqual(prefs['savefile']['default_directory'], '/home/j3w1/Downloads/om-browser')
         self.assertEqual(prefs['session']['restore_on_startup'], 1, 'continue where you left off')
         self.assertIs(prefs['credentials_enable_service'], False)
         self.assertIs(prefs['credentials_enable_autosignin'], False)
@@ -558,8 +558,8 @@ class SetupTests(unittest.TestCase):
                  'detail': 'the codex command is not installed'}]
         with patch.object(B, 'run', side_effect=lambda argv, **kw: calls.append(list(argv))), \
              patch.object(B, 'register_agents', side_effect=lambda: self.registered.append(1) or rows), \
-             patch('ce_manage.managed_write', side_effect=lambda path, text, *a, **k: writes.append(path)), \
-             patch('ce_manage.managed_diff', return_value='new'), \
+             patch('om_manage.managed_write', side_effect=lambda path, text, *a, **k: writes.append(path)), \
+             patch('om_manage.managed_diff', return_value='new'), \
              patch.object(B, 'group_members', side_effect=members if callable(members) else lambda: list(members)), \
              patch.object(B, 'visible_memory_gib', return_value=62.8), \
              patch.object(B, 'create_credential', side_effect=lambda: not B.CREDENTIAL_FILE.exists()
@@ -592,14 +592,14 @@ class SetupTests(unittest.TestCase):
             code, calls, writes = self.setup_run(h)
             self.assertEqual(code, 0)
             self.assertEqual(set(writes), set(B.documents(TEMPLATES, 62.8)))
-            self.assertIn(['systemd-sysusers', '/etc/sysusers.d/ce-browser.conf'], calls)
-            self.assertIn(['systemd-tmpfiles', '--create', '/etc/tmpfiles.d/ce-browser.conf'], calls)
+            self.assertIn(['systemd-sysusers', '/etc/sysusers.d/om-browser.conf'], calls)
+            self.assertIn(['systemd-tmpfiles', '--create', '/etc/tmpfiles.d/om-browser.conf'], calls)
             self.assertIn(['udevadm', 'control', '--reload-rules'], calls)
-            self.assertEqual(calls[-1], ['systemctl', 'enable', 'ce-browser-display.service',
-                                         'ce-browser-session.service', 'ce-browser.service',
-                                         'ce-browser-cert-window.service', 'ce-browser-controller.service',
-                                         'ce-browser-controller.socket', 'ce-browser-ui-tls.socket',
-                                         'ce-browser-ui.socket', CAP.MOUNT_UNIT])
+            self.assertEqual(calls[-1], ['systemctl', 'enable', 'om-browser-display.service',
+                                         'om-browser-session.service', 'om-browser.service',
+                                         'om-browser-cert-window.service', 'om-browser-controller.service',
+                                         'om-browser-controller.socket', 'om-browser-ui-tls.socket',
+                                         'om-browser-ui.socket', CAP.MOUNT_UNIT])
             self.assertEqual(self.registered, [1], 'setup registers the MCP server with the agents once')
             for argv in calls:
                 self.assertNotIn('--now', argv)
@@ -653,8 +653,8 @@ class SetupTests(unittest.TestCase):
 
     def test_the_plan_names_the_members_apply_refuses(self):
         """DELTAB-12 review: the plan shows the members that make apply refuse, never "(no members)" over them."""
-        for members, line in ((['j3w1'], 'Group ce-browser   present (members: j3w1; apply refuses until they are '
-                                         'removed)'), ([], 'Group ce-browser   present (no members)')):
+        for members, line in ((['j3w1'], 'Group om-browser   present (members: j3w1; apply refuses until they are '
+                                         'removed)'), ([], 'Group om-browser   present (no members)')):
             with self.subTest(members=members), Home() as h:
                 h.programs()
                 code, calls, writes = self.setup_run(h, members=members, apply=False)
@@ -666,7 +666,7 @@ class SetupTests(unittest.TestCase):
         written by then, and nothing is enabled or seeded."""
         with Home() as h:
             h.programs()
-            after = lambda: ['intruder'] if ['systemd-sysusers', '/etc/sysusers.d/ce-browser.conf'] in self.calls else []
+            after = lambda: ['intruder'] if ['systemd-sysusers', '/etc/sysusers.d/om-browser.conf'] in self.calls else []
             with self.assertRaises(ValueError) as e:
                 self.setup_run(h, members=after)
             self.assertNotIsInstance(e.exception, model.Refused)
@@ -715,7 +715,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_start_starts_every_unit_and_says_why_one_did_not(self):
         facts = {n: {'active': 'active', 'last_exit': None} for n in B.unit_names()}
-        facts['ce-browser.service'] = {'active': 'failed', 'last_exit': L.EXIT_DOWNGRADE}
+        facts['om-browser.service'] = {'active': 'failed', 'last_exit': L.EXIT_DOWNGRADE}
         code, calls, out = self.run_action('start', facts=facts)
         self.assertEqual(calls, [['systemctl', 'start', *B.unit_names()]])
         self.assertEqual(code, 1)
@@ -726,9 +726,9 @@ class LifecycleTests(unittest.TestCase):
             self.run_action('start', state='absent')
 
     def test_stop_and_restart_touch_only_the_browser(self):
-        self.assertEqual(self.run_action('stop')[1], [['systemctl', 'stop', 'ce-browser.service']])
+        self.assertEqual(self.run_action('stop')[1], [['systemctl', 'stop', 'om-browser.service']])
         self.assertEqual(self.run_action('restart')[1],
-                         [L.profile_check_argv(pre_stop=True), ['systemctl', 'restart', 'ce-browser.service']])
+                         [L.profile_check_argv(pre_stop=True), ['systemctl', 'restart', 'om-browser.service']])
 
     def restart_controller(self, apply):
         calls = []
@@ -744,21 +744,21 @@ class LifecycleTests(unittest.TestCase):
         """#335 recovery: the controller is restarted on its own; its sockets, the browser and the display stay."""
         code, calls, out = self.restart_controller(False)
         self.assertEqual((code, calls), (0, []))
-        self.assertIn('Would: restart ce-browser-controller.service', out)
+        self.assertIn('Would: restart om-browser-controller.service', out)
         for words in ('agents\' sessions and the viewer reconnect', 'control returns to agents',
                       'the clipboard is emptied', 'Chromium, its pages and the display keep running'):
             self.assertIn(words, out)
         code, calls, out = self.restart_controller(True)
-        self.assertEqual((code, calls), (0, [['systemctl', 'restart', 'ce-browser-controller.service']]))
-        self.assertIn('✓ ce-browser-controller.service active', out)
+        self.assertEqual((code, calls), (0, [['systemctl', 'restart', 'om-browser-controller.service']]))
+        self.assertIn('✓ om-browser-controller.service active', out)
 
     def test_main_controller_restart_refuses_stopped_mode(self):
-        import ce_release
+        import om_release
 
         status = {'source': 'socket', 'controller': {'pid': 101}, 'control': {'mode': 'stopped'}}
         with patch.object(CAP, 'check_startup_mount', return_value={'ok': True}), \
                 patch.object(B, 'controller_status', return_value=status):
-            self.assertEqual(ce_release._controller_deferral(I.MAIN, {'main_pid': 101}), 'the controller is busy')
+            self.assertEqual(om_release._controller_deferral(I.MAIN, {'main_pid': 101}), 'the controller is busy')
 
     def test_controller_is_an_argument_of_restart_only(self):
         with patch.object(B, 'require_host'), patch.object(B, 'restart', return_value=0) as restart:
@@ -792,11 +792,11 @@ class StatusTests(unittest.TestCase):
 
     def test_controller_restart_status_names_main_and_exposes_the_quiet_check(self):
         """#434: installed inputs newer than the controller stay actionable in ordinary host status."""
-        import ce_release
+        import om_release
         with Home() as h:
             self.ready(h)
             installed = h.root / 'installed'
-            for name in ('bin/ce-browser-controller', 'lib/ce_browser_ctl/server.py', 'browser/engine/engine.js'):
+            for name in ('bin/om-browser-controller', 'lib/om_browser_ctl/server.py', 'browser/engine/engine.js'):
                 path = installed / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('synthetic')
@@ -808,7 +808,7 @@ class StatusTests(unittest.TestCase):
             reply = dict(self.CONTROLLER, control={'epoch': 7, 'mode': 'agents', 'lease': None,
                                                    'credential_flow': None})
             self.serve_status(h, {'v': 1, 'ok': True, 'status': reply})
-            with patch.multiple(ce_release.inst, DEST=installed, BROWSER_POLICY=policy):
+            with patch.multiple(om_release.inst, DEST=installed, BROWSER_POLICY=policy):
                 m = self.model(h, units=units)
             c = m['controller']
             self.assertEqual((c['source'], c['mode'], c['lease'], c['credential_flow'],
@@ -843,8 +843,8 @@ class StatusTests(unittest.TestCase):
 
     UNITS = {n: {'load': 'loaded', 'active': 'active', 'sub': 'running', 'enabled': 'enabled', 'restarts': 0,
                  'result': 'success', 'main_pid': 1, 'last_exit': 0} for n in
-             ('ce-browser-display.service', 'ce-browser-session.service', 'ce-browser.service',
-              'ce-browser-cert-window.service', 'ce-browser-controller.service')}
+             ('om-browser-display.service', 'om-browser-session.service', 'om-browser.service',
+              'om-browser-cert-window.service', 'om-browser-controller.service')}
 
     def model(self, home, units=None, chromium='154.0.8037.97-1', keystore=('unlocked', 'login'), members=()):
         with patch.object(B, 'unit_facts', return_value=units or self.UNITS), \
@@ -884,7 +884,7 @@ class StatusTests(unittest.TestCase):
             self.ready(h)
             (L.PROFILE / 'Last Version').write_text('155.0.0.1')
             units = dict(self.UNITS)
-            units['ce-browser.service'] = dict(units['ce-browser.service'], active='failed', last_exit=L.EXIT_DOWNGRADE)
+            units['om-browser.service'] = dict(units['om-browser.service'], active='failed', last_exit=L.EXIT_DOWNGRADE)
             m = self.model(h, units=units, members=['j3w1'])
             text = '\n'.join(m['attention'])
             self.assertIn('older than the profile', text)
@@ -894,7 +894,7 @@ class StatusTests(unittest.TestCase):
             rows = {r['check']: r['level'] for r in B.doctor_rows(m)}
             self.assertEqual(rows['browser-version'], 'FAIL')
             self.assertEqual(rows['browser-group'], 'FAIL')
-            self.assertEqual(rows['browser-unit-ce-browser'], 'FAIL')
+            self.assertEqual(rows['browser-unit-om-browser'], 'FAIL')
 
     def test_a_machine_without_setup_is_described_not_failed(self):
         with Home() as h:
@@ -998,7 +998,7 @@ class StatusTests(unittest.TestCase):
             text = '\n'.join(m['attention'])
             self.assertIn('a JavaScript dialog blocks the browser engine: close it in the viewer (https://x.test/)', text)
             self.assertIn('Chromium reports the fallback key store', text)
-            self.assertIn('the ce-browser MCP server is absent for codex (sudo omctl host browser setup apply)', text)
+            self.assertIn('the om-browser MCP server is absent for codex (sudo omctl host browser setup apply)', text)
             rows = {r['check']: r['level'] for r in B.doctor_rows(m)}
             self.assertEqual((rows['browser-controller'], rows['browser-oscrypt-observed'], rows['browser-mcp-codex']),
                              ('WARN', 'FAIL', 'INFO'))
@@ -1033,7 +1033,7 @@ class StatusTests(unittest.TestCase):
 
     def test_a_key_store_that_does_not_answer_fails_only_while_its_unit_runs(self):
         """REL-4: before setup, or while OM Browser is stopped on purpose, its bus is absent and busctl cannot reach it;
-        that is not a fault. Locked always is, and so is no answer while ce-browser-session.service runs."""
+        that is not a fault. Locked always is, and so is no answer while om-browser-session.service runs."""
         cases = {('unreachable', 'inactive', 'disabled'): 'INFO', ('absent', 'inactive', 'disabled'): 'INFO',
                  ('unreachable', 'inactive', 'enabled'): 'NOT_TESTED', ('absent', 'failed', 'enabled'): 'NOT_TESTED',
                  ('unreachable', 'active', 'enabled'): 'FAIL', ('absent', 'active', 'enabled'): 'FAIL',
@@ -1050,7 +1050,7 @@ class StatusTests(unittest.TestCase):
                     self.assertEqual(row['level'], level, row['detail'])
 
     def test_host_check_as_root_on_a_machine_without_setup_has_no_fault(self):
-        """REL-4: a release writes the ce-browser group, so root's key store check reaches busctl, which finds no bus.
+        """REL-4: a release writes the om-browser group, so root's key store check reaches busctl, which finds no bus.
         An optional component the owner has not set up must not turn host check red (exit 2)."""
         with Home() as h:
             h.programs()
@@ -1060,7 +1060,7 @@ class StatusTests(unittest.TestCase):
                                      'file or directory)')
             # As root, status also reads root's backup records: never this machine's here.
             with patch.object(B.os, 'geteuid', return_value=0), \
-                    patch('ce_browser_preserve.preservation_status', return_value={'upgrade_rollback': None,
+                    patch('om_browser_preserve.preservation_status', return_value={'upgrade_rollback': None,
                                                                                    'restore_rollbacks': [],
                                                                                    'last_backup': None,
                                                                                    'transport_key': 'none'}):
@@ -1106,13 +1106,13 @@ class StatusTests(unittest.TestCase):
             self.assertEqual(rows['browser-display-link'], 'NOT_TESTED')
             self.assertNotIn('browser-clipboard-clear', rows)
 
-    def x_bind_rows(self, h, root=True, present=('ce-browser.service',)):
+    def x_bind_rows(self, h, root=True, present=('om-browser.service',)):
         units = {n: dict(u, main_pid=100 + i) for i, (n, u) in enumerate(self.UNITS.items())}
         for name in present:
             (L.PROC / str(units[name]['main_pid']) / 'root/tmp/.X11-unix').mkdir(parents=True)
         preserved = {'upgrade_rollback': None, 'restore_rollbacks': [], 'last_backup': None, 'transport_key': 'none'}
         with patch.object(B.os, 'geteuid', return_value=0 if root else 1000), \
-                patch('ce_browser_preserve.preservation_status', return_value=preserved), \
+                patch('om_browser_preserve.preservation_status', return_value=preserved), \
                 patch.object(B, 'controller_status', return_value=self.controller(self.DESKTOP_OK)):
             m = self.model(h, units=units)
         return {r['check']: r for r in B.doctor_rows(m) if r['check'].startswith('browser-x-bind-')}
@@ -1124,13 +1124,13 @@ class StatusTests(unittest.TestCase):
         with Home() as h:
             self.ready(h)
             rows = self.x_bind_rows(h)
-            self.assertEqual(sorted(rows), ['browser-x-bind-ce-browser', 'browser-x-bind-ce-browser-controller',
-                                            'browser-x-bind-ce-browser-display'])
-            self.assertEqual(rows['browser-x-bind-ce-browser']['level'], 'PASS')
-            controller = rows['browser-x-bind-ce-browser-controller']
+            self.assertEqual(sorted(rows), ['browser-x-bind-om-browser', 'browser-x-bind-om-browser-controller',
+                                            'browser-x-bind-om-browser-display'])
+            self.assertEqual(rows['browser-x-bind-om-browser']['level'], 'PASS')
+            controller = rows['browser-x-bind-om-browser-controller']
             self.assertEqual(controller['level'], 'FAIL')
             self.assertIn('sudo omctl host browser restart --controller apply', controller['detail'])
-            display = rows['browser-x-bind-ce-browser-display']
+            display = rows['browser-x-bind-om-browser-display']
             self.assertEqual(display['level'], 'WARN')
             self.assertIn('harmless while running; a restart at a QUIET moment remakes the bind; checkpoint any agent '
                           'browser work first', display['detail'])
@@ -1141,8 +1141,8 @@ class StatusTests(unittest.TestCase):
             self.assertEqual({r['level'] for r in rows.values()}, {'NOT_TESTED'})
         with Home() as h:
             self.ready(h)
-            rows = self.x_bind_rows(h, present=('ce-browser.service', 'ce-browser-display.service',
-                                                'ce-browser-controller.service'))
+            rows = self.x_bind_rows(h, present=('om-browser.service', 'om-browser-display.service',
+                                                'om-browser-controller.service'))
             self.assertEqual({r['level'] for r in rows.values()}, {'PASS'})
 
     def test_main_prints_json_for_status_doctor_and_version(self):
@@ -1151,7 +1151,7 @@ class StatusTests(unittest.TestCase):
             for argv in (['status', '--json'], ['doctor', '--json'], ['version', '--json']):
                 with self.subTest(argv), patch.object(B, 'status_model', return_value=self.model(h)), \
                         patch.object(B, 'package_versions', return_value={'chromium': '154.0.8037.97-1'}), \
-                        patch('ce_kit.installed_release', return_value={'version': '4.3.37'}), \
+                        patch('om_kit.installed_release', return_value={'version': '4.3.37'}), \
                         contextlib.redirect_stdout(io.StringIO()) as out:
                     B.main(argv)
                 json.loads(out.getvalue())
@@ -1333,7 +1333,7 @@ class RestartEveryHolderTests(unittest.TestCase):
                         if path == proc / 'locks':
                             reads.append(path)
                             if len(reads) == 2 and added == 'unit-pid':
-                                group = '/ce.slice/' + instance.slice + '/' + instance.unit()
+                                group = '/om.slice/' + instance.slice + '/' + instance.unit()
                                 (proc / pid).mkdir()
                                 (proc / pid / 'cgroup').write_text('0::' + group + '\n')
                                 unit = cgroup / group.lstrip('/')
@@ -1408,7 +1408,7 @@ class RestartEveryHolderTests(unittest.TestCase):
             profile.mkdir()
             database = profile / 'LOCK'
             database.write_bytes(b'synthetic profile contents')
-            group = '/ce.slice/' + instance.slice + '/' + instance.unit()
+            group = '/om.slice/' + instance.slice + '/' + instance.unit()
             unit = cgroup / group.lstrip('/')
             unit.mkdir(parents=True)
             members = [100, 200] if scenario == 'unit-only' else [100]
@@ -1509,9 +1509,9 @@ class RestartPreStopTests(unittest.TestCase):
 
     def test_main_rendered_execcondition_line_is_byte_identical_to_858846e(self):
         expected = {
-            'main': b'ExecCondition=+/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-launch profile-check\n',
+            'main': b'ExecCondition=+/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-launch profile-check\n',
         }
-        template = (TEMPLATES / 'ce-browser.service').read_text()
+        template = (TEMPLATES / 'om-browser.service').read_text()
         for instance in (I.MAIN,):
             with self.subTest(instance=instance.name):
                 rendered = I.render(template, instance).encode()
@@ -1524,7 +1524,7 @@ class RestartPreStopTests(unittest.TestCase):
             proc = root / 'proc'
             (proc / '431').mkdir(parents=True)
             instance = I.current()
-            group = '/ce.slice/' + instance.slice + '/' + instance.unit()
+            group = '/om.slice/' + instance.slice + '/' + instance.unit()
             (proc / '431/cgroup').write_text('0::' + (membership or group) + '\n')
             cgroup = root / 'cgroup'
             unit = cgroup / group.lstrip('/')
@@ -1605,7 +1605,7 @@ class RestartPreStopTests(unittest.TestCase):
                 self.assertEqual(calls, [L.profile_check_argv(pre_stop=True), ['systemctl', 'restart', instance.unit()]])
 
     def test_live_holder_in_another_cgroup_refuses_before_systemctl(self):
-        code, calls, out = self.run_restart('live', membership='/foreign.slice/ce-browser.service')
+        code, calls, out = self.run_restart('live', membership='/foreign.slice/om-browser.service')
         self.assertEqual((code, len(calls)), (1, 1))
         self.assertIn('profile-in-use', out)
         self.assertIn('the browser was not stopped', out)
@@ -1620,7 +1620,7 @@ class RestartPreStopTests(unittest.TestCase):
 
     def test_controller_and_plans_never_call_the_pre_stop_entry(self):
         code, calls, _ = self.run_restart('unknown', controller=True)
-        self.assertEqual((code, calls), (0, [['systemctl', 'restart', 'ce-browser-controller.service']]))
+        self.assertEqual((code, calls), (0, [['systemctl', 'restart', 'om-browser-controller.service']]))
         code, calls, out = self.run_restart('unknown', apply=False)
         self.assertEqual((code, calls), (0, []))
         self.assertIn('Would:', out)
@@ -1658,7 +1658,7 @@ class RestartPreStopTests(unittest.TestCase):
                 self.assertIn('the browser was not stopped', out.getvalue())
 
     def test_restart_controller_refuses_before_stop_when_download_mount_is_missing_or_wrong(self):
-        import ce_release
+        import om_release
 
         for state, detail in (('missing', 'not mounted'), ('wrong-mount', 'wrong fstype'), ('unsafe-state', 'corrupt state')):
             with self.subTest(state=state), \
@@ -1678,7 +1678,7 @@ class RestartPreStopTests(unittest.TestCase):
             home = root / 'home'
             user_home = home / 'j3w1'
             downloads = user_home / 'Downloads'
-            mp = downloads / 'ce-browser'
+            mp = downloads / 'om-browser'
             for folder in (home, user_home, downloads):
                 folder.mkdir(parents=True, exist_ok=True)
                 folder.chmod(0o755)
@@ -1687,11 +1687,11 @@ class RestartPreStopTests(unittest.TestCase):
             proc = root / 'proc'
             (proc / 'self').mkdir(parents=True)
             (proc / 'self/mountinfo').write_text(f'25 1 8:1 / {home} rw shared:1 - ext4 /dev/sda1 rw\n')
-            img = home / '.ce-browser-downloads/downloads.img'
-            sp = root / 'etc/ce-dev/browser-download-cap.json'
+            img = home / '.om-browser-downloads/downloads.img'
+            sp = root / 'etc/om/browser-download-cap.json'
             dps = (
-                root / 'etc/systemd/system/ce-browser.service.d/ce-download-cap.conf',
-                root / 'etc/systemd/system/ce-browser-controller.service.d/ce-download-cap.conf',
+                root / 'etc/systemd/system/om-browser.service.d/om-download-cap.conf',
+                root / 'etc/systemd/system/om-browser-controller.service.d/om-download-cap.conf',
             )
             fake_paths = type('P', (), {'DOWNLOADS': mp})()
 
@@ -1716,14 +1716,14 @@ class RestartPreStopTests(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(B.restart(True), 0)
                 self.assertEqual(B.restart(True, controller=True), 0)
-            self.assertIn(['systemctl', 'restart', 'ce-browser.service'], calls)
-            self.assertIn(['systemctl', 'restart', 'ce-browser-controller.service'], calls)
+            self.assertIn(['systemctl', 'restart', 'om-browser.service'], calls)
+            self.assertIn(['systemctl', 'restart', 'om-browser-controller.service'], calls)
             self.assertEqual((mp / 'old.pdf').read_bytes(), b'existing-uncapped-download')
 
             # 2. Once committed with valid state + drop-ins, missing mount refuses pre-stop on both units!
             sp.parent.mkdir(parents=True, exist_ok=True)
             sp.write_text(json.dumps({
-                'schema': 1, 'kind': 'ce-browser-download-cap', 'state': 'active',
+                'schema': 1, 'kind': 'om-browser-download-cap', 'state': 'active',
                 'limit_bytes': 64 * 1024, 'mountpoint': str(mp), 'image_path': str(img),
                 'mount_unit': CAP.MOUNT_UNIT, 'activated_at_unix': 1000.0,
             }) + '\n')
@@ -1766,11 +1766,11 @@ class RestartPreStopTests(unittest.TestCase):
             (h.root / 'proc/self').unlink()
             (h.root / 'proc/self').mkdir(parents=True)
             (h.root / 'proc/self/mountinfo').write_text('')
-            img_path = h.root / 'home/.ce-browser-downloads/downloads.img'
-            state_path = h.root / 'etc/ce-dev/browser-download-cap.json'
+            img_path = h.root / 'home/.om-browser-downloads/downloads.img'
+            state_path = h.root / 'etc/om/browser-download-cap.json'
             dropins = (
-                h.root / 'etc/systemd/system/ce-browser.service.d/ce-download-cap.conf',
-                h.root / 'etc/systemd/system/ce-browser-controller.service.d/ce-download-cap.conf',
+                h.root / 'etc/systemd/system/om-browser.service.d/om-download-cap.conf',
+                h.root / 'etc/systemd/system/om-browser-controller.service.d/om-download-cap.conf',
             )
 
             def isolated_plan(*, mountpoint=None, proc=None, **kw):
@@ -1785,7 +1785,7 @@ class RestartPreStopTests(unittest.TestCase):
             with patch.object(CAP, 'plan_migration', side_effect=isolated_plan), \
                     patch.object(B, 'visible_memory_gib', return_value=64.0), \
                     patch.object(B, 'group_members', return_value=[]), \
-                    patch('ce_manage.managed_diff', return_value='new'), \
+                    patch('om_manage.managed_diff', return_value='new'), \
                     contextlib.redirect_stdout(io.StringIO()) as dry_out:
                 self.assertEqual(B.setup(False), 0)
             self.assertIn('Download staging   fresh', dry_out.getvalue())
@@ -1802,8 +1802,8 @@ class RestartPreStopTests(unittest.TestCase):
                     patch.object(CAP, 'ensure_migrated', side_effect=fake_ensure), \
                     patch.object(B, 'visible_memory_gib', return_value=64.0), \
                     patch.object(B, 'group_members', return_value=[]), \
-                    patch('ce_manage.managed_diff', return_value='new'), \
-                    patch('ce_manage.managed_write'), \
+                    patch('om_manage.managed_diff', return_value='new'), \
+                    patch('om_manage.managed_write'), \
                     patch.object(B, 'run'), \
                     patch.object(B, 'write_settings', return_value=True), \
                     patch.object(B, 'create_credential', return_value=True), \
@@ -1823,8 +1823,8 @@ class RestartPreStopTests(unittest.TestCase):
                     patch.object(CAP, 'ensure_migrated', side_effect=fake_ensure), \
                     patch.object(B, 'visible_memory_gib', return_value=64.0), \
                     patch.object(B, 'group_members', return_value=[]), \
-                    patch('ce_manage.managed_diff', return_value='new'), \
-                    patch('ce_manage.managed_write'), \
+                    patch('om_manage.managed_diff', return_value='new'), \
+                    patch('om_manage.managed_write'), \
                     patch.object(B, 'run'), \
                     patch.object(B, 'write_settings', return_value=True), \
                     patch.object(B, 'create_credential', return_value=True), \
@@ -1842,8 +1842,8 @@ class RestartPreStopTests(unittest.TestCase):
             with patch.object(CAP, 'plan_migration', side_effect=isolated_plan), \
                     patch.object(B, 'visible_memory_gib', return_value=64.0), \
                     patch.object(B, 'group_members', return_value=[]), \
-                    patch('ce_manage.managed_diff', return_value='new'), \
-                    patch('ce_manage.managed_write') as write, \
+                    patch('om_manage.managed_diff', return_value='new'), \
+                    patch('om_manage.managed_write') as write, \
                     patch.object(B, 'run') as run:
                 with self.assertRaisesRegex(model.Refused, 'unsafe-path.*Nothing was changed'):
                     B.setup(True)
@@ -1855,7 +1855,7 @@ class RestartPreStopTests(unittest.TestCase):
             h.programs()
             with patch.object(CAP, 'plan_migration', return_value={
                 'state': 'refused', 'reason': 'oversized', 'detail': 'exceeds 2 GB', 'existing_files': 1, 'existing_bytes': 2_100_000_000,
-            }), patch.object(B, 'run') as run, patch('ce_manage.managed_write') as write:
+            }), patch.object(B, 'run') as run, patch('om_manage.managed_write') as write:
                 with self.assertRaisesRegex(model.Refused, 'oversized.*Nothing was changed'):
                     B.setup(True)
                 run.assert_not_called()
@@ -1879,7 +1879,7 @@ class RestartPreStopTests(unittest.TestCase):
                         patch.object(B, 'du_bytes', return_value=0), \
                         patch.object(B, 'package_versions', return_value={'chromium': '154.0.8037.97-1'}), \
                         patch.object(B, 'preservation', return_value={}), \
-                        patch('ce_release.browser_controller_restarts', return_value={}):
+                        patch('om_release.browser_controller_restarts', return_value={}):
                     m = B.status_model()
                     rows = {r['check']: r for r in B.doctor_rows(m)}
                     return m, rows

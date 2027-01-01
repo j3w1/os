@@ -23,7 +23,7 @@ import unittest
 
 import support  # noqa: F401  (kit/lib on the path)
 from support import ROOT
-from ce_browser_ui import rfb
+from om_browser_ui import rfb
 
 UI = ROOT / 'kit' / 'browser' / 'ui'
 
@@ -313,8 +313,8 @@ class SizingChromiumTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from test_browser_ui_layout import LAYOUT_FIXTURES, CHROMIUM, stage_chromium_pages
-        import ce_browser_instances as instances
-        with tempfile.TemporaryDirectory(prefix='ce-ui-sizing-') as d:
+        import om_browser_instances as instances
+        with tempfile.TemporaryDirectory(prefix='om-ui-sizing-') as d:
             instance = instances.get(cls.instance)
             framebuffer = tuple(map(int, instance.geometry.split('x')))
             pages = pathlib.Path(d) / 'pages'

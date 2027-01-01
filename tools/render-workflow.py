@@ -11,9 +11,9 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'kit/lib'))
-import ce_roles_thin as roles
-from ce_hermes_paths import SETTINGS_DEFAULT
-from ce_orca_names import DEFAULT_ROUTES
+import om_roles_thin as roles
+from om_hermes_paths import SETTINGS_DEFAULT
+from om_orca_names import DEFAULT_ROUTES
 
 README = ROOT / 'README.md'
 PROFILES = ROOT / 'kit/templates/pod-profiles.json'
@@ -59,7 +59,7 @@ def rows() -> list[tuple[str, str, str, str]]:
     leads = (standing(roles.ROUTES['lead']) + ' (os, pod); '
              + standing(roles.SMALL_REPO_LEAD_ROUTE) + ' (others)')
     return [
-        ('Concierge (OM Hermes)', 'Takes messages, records, hands them over and explains.',
+        ('OM Hermes (OM Hermes)', 'Takes messages, records, hands them over and explains.',
          format_route(SETTINGS_DEFAULT['model_id'], SETTINGS_DEFAULT['effort']), 'one, permanent'),
         ('Director', 'Routes work and owns host-wide decisions.', standing(roles.ROUTES['director']), 'one, permanent'),
         ('Repository lead', 'Owns one repository: specs, queue, decisions, coordinators and cleanup.',

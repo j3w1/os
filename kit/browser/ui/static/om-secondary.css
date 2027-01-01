@@ -1,0 +1,142 @@
+[data-page-root] { min-height: 100dvh; }
+[data-page-root] [hidden] { display: none; }
+/* These routes also navigate to legacy documents whose sheets do not opt into view transitions. */
+@view-transition { navigation: none; }
+.secondary-skip { position: absolute; top: -100px; left: 8px; z-index: 60; }
+.secondary-skip:focus { top: 8px; }
+@container vp (max-width: 599px) {
+  .utb-nav[data-place-menu] {
+    position: absolute; display: grid; top: 100%; inset-inline-start: 6px; z-index: 45;
+    min-width: 12rem; background: var(--raised); border: 1px solid var(--control-border);
+  }
+  .utb-nav[data-place-menu] .utb-link { min-height: var(--row-h); }
+}
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+[data-copy-failed]:not(:disabled) { color: var(--danger); }
+[data-copied]:not(:disabled) { color: var(--ok); }
+.btn[data-copy-failed]:not(:disabled) { border-color: var(--danger); }
+.btn[data-copied]:not(:disabled) { border-color: var(--ok); }
+.notfound-path { overflow-wrap: anywhere; }
+#detail-title.hd-l { font: inherit; }
+#certificates, .pw-certificate-exceptions { overflow-wrap: anywhere; }
+[data-om-mount="passwords"] .fld > [data-t-select] .t-sel-list { max-height: min(18rem, 50vh); overflow-y: auto; }
+[data-om-mount="passwords"] .fld > [data-t-select] .t-sel-opt { flex: none; white-space: normal; overflow-wrap: anywhere; }
+.pw-waits-note { margin: 0; padding: 0 10px 8px; }
+@container vp (min-width: 720px) and (max-width: 899px) {
+  /* Preserve the D44 inbox position beside More at tablet widths using the mockup's Stop slot. */
+  .page[data-om-place="browser"]:has(> :is([data-om-mount="passwords"], [data-pw-tabs])) > .utb .utb-inbox {
+    margin-inline-end: calc(4ch + 2 * var(--ctl-pad) + 28px);
+  }
+}
+#notices:empty { display: none; }
+.files-view .file-name { display: flex; min-width: 0; white-space: nowrap; }
+.files-view .file-name-copy { height: auto; min-width: 0; max-width: 100%; padding: 0; border: 0; font: inherit; }
+.files-view #files-status:empty, .files-view #uploads:empty { display: none; }
+.files-view #uploads { margin: 0; padding: 0; list-style: none; }
+.utb-menu > .eyebrow { padding: 6px 10px 2px; }
+.utb-menu .files-menu { display: flex; flex-direction: column; }
+.utb-menu .files-menu[hidden] { display: none; }
+.utb-menu .files-menu .files-refresh-btn { border: 0; background: transparent; cursor: pointer; }
+.files-menu #folder { display: block; padding: 4px 10px 6px; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.files-view .file-name-start { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.files-view .file-name-end { flex: none; }
+.files-view [data-drop-target] { background: var(--raised); border-color: var(--active); }
+.files-view #folder, .files-view #uploads { overflow-wrap: anywhere; min-width: 0; }
+.files-root-panel { display: flex; flex-direction: column; gap: inherit; min-width: 0; min-height: 0; }
+.files-view .files-ev-status:empty { display: none; }
+.files-view .panel-evidence-summary { margin: 0; overflow-wrap: anywhere; }
+.files-view .panel-evidence-layout { min-width: 0; min-height: 0; }
+.files-view .panel-evidence-tree-panel, .files-view .panel-evidence-preview { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.files-view .panel-evidence-tree { display: flex; flex-direction: column; min-width: 0; min-height: 0; max-height: 70vh; overflow-y: auto; overscroll-behavior: contain; padding: 4px 0; }
+.files-view .panel-evidence-preview-head { gap: 8px; }
+.files-view .panel-evidence-preview-title { margin: 0; font: inherit; overflow-wrap: anywhere; min-width: 0; }
+.files-view .panel-evidence-preview-meta { flex: none; }
+.files-view .panel-evidence-text { margin: 0; max-height: 70vh; overflow: auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; }
+.files-view #evidence-preview-body > span:not([hidden]) { min-height: 1lh; }
+.files-view .panel-ev-folder, .files-view .panel-ev-sub { margin: 0; }
+.files-view .panel-ev-folder-head { list-style: none; cursor: pointer; }
+.files-view .panel-ev-folder-head::-webkit-details-marker { display: none; }
+.files-view .panel-ev-items { list-style: none; margin: 0; padding: 0; }
+.files-view .panel-ev-branch, .files-view .panel-ev-item { margin: 0; padding: 0; }
+.files-view .panel-ev-file, .files-view .panel-ev-task { width: 100%; border: 0; border-top: 1px solid var(--divider); background: transparent; text-align: start; font: inherit; cursor: pointer; }
+.files-view .panel-ev-file.is-selected { background: var(--select); color: var(--heading); box-shadow: inset 2px 0 0 var(--active); }
+.files-view .panel-ev-file-name, .files-view .panel-ev-folder-name { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+.files-view .panel-ev-file-meta, .files-view .panel-ev-count { flex: none; font-variant-numeric: tabular-nums; }
+.files-view .panel-ev-more { align-self: flex-start; margin: 6px 10px; }
+
+/* Browser Passwords quick-fill drawer: TOTP copy feedback & countdown bar */
+.browser-quick .panel-totp {
+  flex-direction: column; align-items: stretch; justify-content: center; gap: 2px;
+  height: auto; min-height: var(--ctl-h-sm); min-width: calc(7 * (1ch + 0.04em) + 28px);
+  padding: 3px 8px; letter-spacing: 0.04em;
+}
+.browser-quick .panel-totp-head { display: inline-flex; align-items: center; justify-content: space-between; gap: 4px; }
+.browser-quick .panel-code { text-align: center; font-variant-numeric: tabular-nums; }
+.browser-quick .panel-totp[data-problem] .panel-code { font-size: 10px; line-height: 12px; letter-spacing: 0; white-space: normal; }
+.browser-quick .panel-track { position: relative; display: block; align-self: stretch; height: 3px; background: var(--raised); overflow: hidden; }
+.browser-quick .panel-fill { position: absolute; inset: 0 auto 0 0; display: block; background: var(--warn); }
+.browser-quick .panel-fill[data-fill="0"] { width: calc(100% * 0 / 30); }
+.browser-quick .panel-fill[data-fill="1"] { width: calc(100% * 1 / 30); }
+.browser-quick .panel-fill[data-fill="2"] { width: calc(100% * 2 / 30); }
+.browser-quick .panel-fill[data-fill="3"] { width: calc(100% * 3 / 30); }
+.browser-quick .panel-fill[data-fill="4"] { width: calc(100% * 4 / 30); }
+.browser-quick .panel-fill[data-fill="5"] { width: calc(100% * 5 / 30); }
+.browser-quick .panel-fill[data-fill="6"] { width: calc(100% * 6 / 30); }
+.browser-quick .panel-fill[data-fill="7"] { width: calc(100% * 7 / 30); }
+.browser-quick .panel-fill[data-fill="8"] { width: calc(100% * 8 / 30); }
+.browser-quick .panel-fill[data-fill="9"] { width: calc(100% * 9 / 30); }
+.browser-quick .panel-fill[data-fill="10"] { width: calc(100% * 10 / 30); }
+.browser-quick .panel-fill[data-fill="11"] { width: calc(100% * 11 / 30); }
+.browser-quick .panel-fill[data-fill="12"] { width: calc(100% * 12 / 30); }
+.browser-quick .panel-fill[data-fill="13"] { width: calc(100% * 13 / 30); }
+.browser-quick .panel-fill[data-fill="14"] { width: calc(100% * 14 / 30); }
+.browser-quick .panel-fill[data-fill="15"] { width: calc(100% * 15 / 30); }
+.browser-quick .panel-fill[data-fill="16"] { width: calc(100% * 16 / 30); }
+.browser-quick .panel-fill[data-fill="17"] { width: calc(100% * 17 / 30); }
+.browser-quick .panel-fill[data-fill="18"] { width: calc(100% * 18 / 30); }
+.browser-quick .panel-fill[data-fill="19"] { width: calc(100% * 19 / 30); }
+.browser-quick .panel-fill[data-fill="20"] { width: calc(100% * 20 / 30); }
+.browser-quick .panel-fill[data-fill="21"] { width: calc(100% * 21 / 30); }
+.browser-quick .panel-fill[data-fill="22"] { width: calc(100% * 22 / 30); }
+.browser-quick .panel-fill[data-fill="23"] { width: calc(100% * 23 / 30); }
+.browser-quick .panel-fill[data-fill="24"] { width: calc(100% * 24 / 30); }
+.browser-quick .panel-fill[data-fill="25"] { width: calc(100% * 25 / 30); }
+.browser-quick .panel-fill[data-fill="26"] { width: calc(100% * 26 / 30); }
+.browser-quick .panel-fill[data-fill="27"] { width: calc(100% * 27 / 30); }
+.browser-quick .panel-fill[data-fill="28"] { width: calc(100% * 28 / 30); }
+.browser-quick .panel-fill[data-fill="29"] { width: calc(100% * 29 / 30); }
+.browser-quick .panel-fill[data-fill="30"] { width: calc(100% * 30 / 30); }
+
+/* Passwords Vault & To save: responsive stacked rows on narrow viewports */
+@container vp (max-width: 899px) {
+  .pw-accounts-tbl, .pw-accounts-tbl tbody, .pw-offers-tbl, .pw-offers-tbl tbody { display: block; width: 100%; }
+  .pw-accounts-tbl thead, .pw-offers-tbl thead { display: none; }
+  .pw-accounts-tbl tbody tr {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 4px 8px; padding: 8px 10px; border-bottom: 1px solid var(--divider);
+  }
+  .pw-accounts-tbl tbody tr:last-child, .pw-offers-tbl tbody tr:last-child { border-bottom: 0; }
+  .pw-accounts-tbl td, .pw-offers-tbl td { display: block; padding: 0; border-bottom: 0; min-width: 0; }
+  .pw-accounts-tbl .pw-hide-sm { display: none; }
+  .pw-accounts-tbl .pw-col-chk { grid-column: 1; grid-row: 1 / span 2; align-self: center; }
+  .pw-accounts-tbl .pw-col-name { grid-column: 2; grid-row: 1; }
+  .pw-accounts-tbl .pw-col-user { grid-column: 2; grid-row: 2; }
+  .pw-accounts-tbl .pw-col-sync { grid-column: 1 / -1; margin-top: 4px; }
+  .pw-accounts-tbl .pw-col-copy { grid-column: 3; grid-row: 1 / span 2; align-self: center; }
+  .pw-accounts-tbl .pw-col-copy .kit-row { flex-wrap: nowrap; gap: 6px; }
+  .pw-offers-tbl tbody tr {
+    display: grid; grid-template-columns: minmax(0, 1fr);
+    gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--divider);
+  }
+  .pw-offers-tbl .pw-col-act { margin-top: 4px; }
+  .pw-offers-tbl .pw-col-act .btn { white-space: normal; height: auto; min-height: var(--ctl-h); padding-block: 4px; text-align: start; max-width: 100%; }
+}
+
+/* Leave enough scroll range when the phone keyboard shrinks only the visual viewport. */
+.dash[aria-label="Passwords"] { padding-bottom: calc(20px + var(--pw-viewport-inset, 0px)); }
+@container vp (max-width: 899px) {
+  .dash[aria-label="Passwords"] { padding-bottom: calc(16px + var(--pw-viewport-inset, 0px)); }
+}
+@container vp (max-width: 599px) {
+  .dash[aria-label="Passwords"] { padding-bottom: calc(12px + var(--pw-viewport-inset, 0px)); }
+}

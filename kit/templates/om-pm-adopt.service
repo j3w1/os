@@ -1,0 +1,36 @@
+[Unit]
+Description=Password Manager adoption: the bound Infisical environments into the local store (changes nothing in Infisical)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# One run, started by the release on dev (bound, no store yet), by sudo omctl secrets adopt apply and after a
+# new binding. Idempotent: a rerun changes nothing; a rate limit ends the run incomplete and the next run continues.
+# The summary on stdout holds counts only, never a value.
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-secrets-broker adopt
+StandardInput=null
+StandardOutput=journal
+StandardError=null
+TimeoutStartSec=15min
+MemoryMax=128M
+TasksMax=4
+LimitCORE=0
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root
+UMask=0077
+StateDirectory=om-secrets-broker
+StateDirectoryMode=0700

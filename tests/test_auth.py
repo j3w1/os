@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 import support
 from support import ROOT
-import ce_auth as auth
-from ce_dev.model import Refused
+import om_auth as auth
+from omctl.model import Refused
 
 
 class AuthTests(unittest.TestCase):
@@ -63,7 +63,7 @@ class AuthTests(unittest.TestCase):
             for fd in opened:
                 with self.assertRaises(OSError):real_fstat(fd)
     def test_absolute_neon_binary_prevents_recursive_wrapper(self):
-        self.assertIn("cli=HOME/'.npm-global/bin/neon'",(ROOT/'kit/lib/ce_auth.py').read_text())
+        self.assertIn("cli=HOME/'.npm-global/bin/neon'",(ROOT/'kit/lib/om_auth.py').read_text())
     def test_wrappers_no_literal_tokens(self):
         home=pathlib.Path(self.t.name);(home/'.local/bin').mkdir(parents=True)
         with patch.object(auth,'HOME',home):auth.install_wrappers()
@@ -112,7 +112,7 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(env['NEON_API_KEY'],self.value);self.assertNotIn(self.value,repr(argv))
     def test_nnp_refusal_precedes_credential_inspection(self):
         with patch.object(auth, 'require_host'), patch.object(auth, 'require_owner'), \
-             patch('ce_context.inspect', return_value={'no_new_privileges': 1}), \
+             patch('om_context.inspect', return_value={'no_new_privileges': 1}), \
              patch.object(auth, 'HOME', pathlib.Path(self.t.name)), \
              self.assertRaisesRegex(Refused, 'Credential configuration requires the owner shell. Exit the coding sandbox first.'):
             auth.main(['neon-account'])

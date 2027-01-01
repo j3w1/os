@@ -456,7 +456,7 @@ function Invoke-WorkstationSSHServer($Spec,[bool]$Apply) {
     Write-Host "PLAN: $($Spec.WorkstationName)/$($Spec.WindowsUserName), sshd at $($Spec.VerifiedTailnetIp):22 from $($Spec.VerifiedSourceTailnetIp) only; preserve existing keys and dependencies."
     Write-Host "PLAN firewall: exact dev allow and TCP/22 source block $((Get-ServerOtherSources $Spec.VerifiedSourceTailnetIp) -join ', '); preserve $($Firewall.CoveredAllows.Count) ordinary foreign allows."
     if (-not $Apply) {return}
-    $Transaction=Join-Path (Split-Path -Parent $Spec.SshdConfigPath) ('.ce-ssh-transaction-'+[guid]::NewGuid().ToString('N'))
+    $Transaction=Join-Path (Split-Path -Parent $Spec.SshdConfigPath) ('.om-ssh-transaction-'+[guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $Transaction | Out-Null
     Set-ServerKeyAcl $Transaction -Directory
     $Journal=[ordered]@{workstation=$Spec.WorkstationName;user=$Spec.WindowsUserName;verifiedTailnetIp=$Spec.VerifiedTailnetIp;verifiedSourceTailnetIp=$Spec.VerifiedSourceTailnetIp;configPath=$Spec.SshdConfigPath;authorizedKeysPath=$Spec.AuthorizedKeysPath;phase='preflight';rollback='not-needed';failures=@();dependencies=$Dependencies;start=$Registry.Start;delayed=$Registry.DelayedAutoStart;recovery=$Recovery}

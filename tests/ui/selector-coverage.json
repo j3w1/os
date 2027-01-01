@@ -62,7 +62,7 @@
     "selectorInstances": 1932,
     "uniqueSelectors": 1691
   },
-  "cssCountNote": "Static count of exported ce-ui.css, excluding keyframes and Firefox-only selectors. Removed .msg-grp.me .msg-sub and .msg-grp.them.k-trouble .msg once each.",
+  "cssCountNote": "Static count of exported om-ui.css, excluding keyframes and Firefox-only selectors. Removed .msg-grp.me .msg-sub and .msg-grp.them.k-trouble .msg once each.",
   "kept": [
     {
       "selector": ".am-log-row .lk.k-escalation",

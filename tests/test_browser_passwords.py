@@ -19,7 +19,7 @@ const warning = 'Changes counted from restore. No verified backup at this destin
 let backup = { pending_changes: 0, backup_warning: warning };
 globalThis.__answer = async (call) => call.path === '/api/pm/tree'
   ? { ok: true, tree: { ...TREE, backup } } : { ok: true };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 const restored = text($('notices'));
 backup = { pending_changes: 1, backup_warning: warning };
 await click($('refresh'));
@@ -60,7 +60,7 @@ globalThis.__answer = async (call) => {
   }
   return { ok: true };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 const snapshot = () => ({ cards: $('proposal-cards').querySelectorAll('article').length,
   note: text($('proposal-remaining')), reads: calls.filter((c) => c.path === '/api/pm/proposal').length,
   notes: $('proposal-cards').querySelectorAll('#proposal-remaining').length });
@@ -113,7 +113,7 @@ globalThis.__answer = async (call) => {
   if (call.path === '/api/pm/tree') return { ok: true, tree: TREE };
   return { ok: true, result: { changed: true } };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 await click(find('Example 1')); await click(find('Edit details'));
 const form = $('account-form').querySelector('form');
 const selects = form.querySelectorAll('[data-t-select]');

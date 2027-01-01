@@ -10,7 +10,7 @@ import sys
 from types import SimpleNamespace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / 'lib'))
-from ce_browser_ctl.certs import Certs  # noqa: E402
+from om_browser_ctl.certs import Certs  # noqa: E402
 
 
 class Engine:

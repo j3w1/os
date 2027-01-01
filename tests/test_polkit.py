@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import support  # noqa: F401
-import ce_polkit as polkit
+import om_polkit as polkit
 
 
 class PolkitTests(unittest.TestCase):

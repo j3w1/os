@@ -7,9 +7,9 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_admin_store as st
-from ce_work import status
-import ce_pod_reads
+import om_admin_store as st
+from om_work import status
+import om_pod_reads
 
 
 RETAINED_WORK = {'id': 'os#123', 'repo': 'os', 'number': 123,
@@ -18,7 +18,7 @@ RETAINED_WORK = {'id': 'os#123', 'repo': 'os', 'number': 123,
 
 class WeeklyQuotaTests(unittest.TestCase):
     def test_usage_failure_keeps_the_monitor_status_generated(self):
-        from ce_monitor import Monitor
+        from om_monitor import Monitor
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -26,7 +26,7 @@ class WeeklyQuotaTests(unittest.TestCase):
             monitor = Monitor(root=root / 'monitor', admin=lambda: admin)
             result = {'generated_at': 1000, 'board': {'work': [dict(RETAINED_WORK)]}, 'text': 'status'}
             state = {}
-            with patch('ce_work.projection._read_usage_projection', return_value={}), \
+            with patch('om_work.projection._read_usage_projection', return_value={}), \
                     patch.object(status.Sources, 'release_tool_versions', return_value={}), \
                     patch.object(status, 'generate', return_value=result), patch.object(status, '_relay_public_bot', return_value=None), \
                     patch.object(status.c, 'uidgid', return_value=(1000, 1000)), \
@@ -84,8 +84,8 @@ class WeeklyQuotaTests(unittest.TestCase):
             self.assertEqual(expired['providers'], [])
 
     def test_workboard_refresh_reads_codex_quota_from_shared_orca_sessions_root(self):
-        from ce_work import projection
-        import ce_roles_thin as roles
+        from om_work import projection
+        import om_roles_thin as roles
 
         self.assertEqual(
             roles.CODEX_SESSIONS.relative_to(roles.c.HOME),
@@ -139,10 +139,10 @@ class WeeklyQuotaTests(unittest.TestCase):
             self.assertEqual(codex_rows[0]['project'], 'os')
 
 
-class ConciergeTests(unittest.TestCase):
+class OMHermesTests(unittest.TestCase):
     def test_unexpected_concierge_failure_still_generates_the_board(self):
-        from ce_monitor import Monitor
-        from ce_work.board import page
+        from om_monitor import Monitor
+        from om_work.board import page
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -150,7 +150,7 @@ class ConciergeTests(unittest.TestCase):
             monitor = Monitor(root=root / 'monitor', admin=lambda: admin)
             result = {'generated_at': 1000, 'board': {'agents': [], 'work': [dict(RETAINED_WORK)]}, 'text': 'status'}
             state = {}
-            with patch('ce_work.projection._read_usage_projection', return_value={}), \
+            with patch('om_work.projection._read_usage_projection', return_value={}), \
                     patch.object(status.Sources, 'release_tool_versions', return_value={}), \
                     patch.object(status, 'generate', return_value=result), patch.object(status, '_relay_public_bot', return_value=None), \
                     patch.object(status.c, 'uidgid', return_value=(1000, 1000)), patch.object(status.c, 'DEV_ROOT', root / 'dev'), \
@@ -166,7 +166,7 @@ class ConciergeTests(unittest.TestCase):
 
     def test_gateway_timeout_keeps_the_monitor_status_generated(self):
         from subprocess import TimeoutExpired
-        from ce_monitor import Monitor
+        from om_monitor import Monitor
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -174,13 +174,13 @@ class ConciergeTests(unittest.TestCase):
             monitor = Monitor(root=root / 'monitor', admin=lambda: admin)
             result = {'generated_at': 1000, 'board': {'agents': [], 'work': [dict(RETAINED_WORK)]}, 'text': 'status'}
             state = {}
-            with patch('ce_work.projection._read_usage_projection', return_value={}), \
+            with patch('om_work.projection._read_usage_projection', return_value={}), \
                     patch.object(status.Sources, 'release_tool_versions', return_value={}), \
                     patch.object(status, 'generate', return_value=result), patch.object(status, '_relay_public_bot', return_value=None), \
                     patch.object(status.c, 'uidgid', return_value=(1000, 1000)), patch.object(status.c, 'DEV_ROOT', root / 'dev'), \
                     patch.object(status, 'workboard_usage', return_value={}), \
-                    patch('ce_hermes_paths.read_settings', return_value={'model_id': 'gpt-6.2-sol', 'effort': 'low'}), \
-                    patch('ce_admin.hermes_runtime', side_effect=TimeoutExpired('systemctl', 10)):
+                    patch('om_hermes_paths.read_settings', return_value={'model_id': 'gpt-6.2-sol', 'effort': 'low'}), \
+                    patch('om_admin.hermes_runtime', side_effect=TimeoutExpired('systemctl', 10)):
                 monitor.refresh_status(state, 1000)
             self.assertEqual(state['om_status'], {'status': 'generated', 'at': 1000})
             cached = json.loads((root / 'monitor' / 'om-status.json').read_text())['board']
@@ -188,18 +188,18 @@ class ConciergeTests(unittest.TestCase):
             self.assertEqual([(row['id'], row['state']) for row in cached['agents']], [('role:concierge', 'unknown')])
 
     def test_only_configured_route_and_proved_gateway_phase_reach_the_workboard(self):
-        from ce_work.board import page
+        from om_work.board import page
 
-        with patch('ce_hermes_paths.read_settings', return_value={'model_id': 'gpt-6.2-sol', 'effort': 'low',
+        with patch('om_hermes_paths.read_settings', return_value={'model_id': 'gpt-6.2-sol', 'effort': 'low',
                                                                  'telegram_user_id': 'PRIVATE-FIXTURE'}), \
-                patch('ce_admin.hermes_runtime') as runtime:
+                patch('om_admin.hermes_runtime') as runtime:
             for native, expected in (({'busy': False}, 'idle'), ({'busy': True, 'phase': 'provider wait'}, 'waiting'),
                                      ({'busy': None, 'activity_age_s': 90}, 'unknown')):
                 with self.subTest(status=expected):
                     runtime.return_value = dict(native, request_message_id=123456789)
                     agent, = page({'agents': [status.concierge_agent(['os'])]})['agents']
                     self.assertEqual((agent['id'], agent['node'], agent['role'], agent['role_label'], agent['kind']),
-                                     ('role:concierge', 'role:concierge', 'concierge', 'Concierge', 'hermes'))
+                                     ('role:concierge', 'role:concierge', 'concierge', 'OM Hermes', 'hermes'))
                     self.assertEqual((agent['model_short'], agent['status'], agent['parent'], agent['last_output_minutes']),
                                      ('sol 6.2 · low', expected, '', None))
                     self.assertNotRegex(json.dumps(agent), 'PRIVATE-FIXTURE|123456789')
@@ -210,7 +210,7 @@ class ConciergeTests(unittest.TestCase):
 
 class ReleaseHistoryTests(unittest.TestCase):
     def test_expired_board_and_now_drop_current_github_release_claims(self):
-        from ce_work import board, projection
+        from om_work import board, projection
 
         start = 1_800_000_000
         commit = 'a' * 40
@@ -243,7 +243,7 @@ class ReleaseHistoryTests(unittest.TestCase):
                         self.assertNotIn(field, after)
 
     def test_public_release_cache_marks_failed_reads_and_stale_snapshots(self):
-        from ce_work import board, slow_inputs
+        from om_work import board, slow_inputs
 
         commit = 'a' * 40
         rows = [dict(version='0.6.630', commit=commit, label='Latest', date='2026-11-01',
@@ -272,8 +272,8 @@ class ReleaseHistoryTests(unittest.TestCase):
 
     def test_os_merged_and_released_use_the_installed_commit_without_a_release_branch(self):
         import subprocess
-        import ce_kit
-        from ce_work import board, slow_inputs
+        import om_kit
+        from om_work import board, slow_inputs
 
         repo = support.git_repo(pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'os')
         older = support.git(repo, 'rev-parse', 'HEAD').stdout.strip()
@@ -290,10 +290,10 @@ class ReleaseHistoryTests(unittest.TestCase):
         prior = dict(tag_name='v0.6.630', target_commitish=older, prerelease=False, published_at='2026-11-01T00:00:00Z')
         newer = dict(prior, tag_name='v0.6.631', target_commitish=main, prerelease=True)
         installed = dict(state='ok', version='0.6.630', source_commit=older)
-        with patch.object(ce_kit, 'release_catalog', return_value=[newer, prior]), \
-                patch.object(ce_kit, '_release_api', return_value=prior), \
-                patch.object(ce_kit, 'release_ref', return_value=main), \
-                patch.object(ce_kit, 'installed_release', return_value=installed):
+        with patch.object(om_kit, 'release_catalog', return_value=[newer, prior]), \
+                patch.object(om_kit, '_release_api', return_value=prior), \
+                patch.object(om_kit, 'release_ref', return_value=main), \
+                patch.object(om_kit, 'installed_release', return_value=installed):
             for expected in ('merged', 'released'):
                 rows = status._os_catalog(native)
                 self.assertEqual(rows[0]['disposition'], expected)
@@ -316,7 +316,7 @@ class ReleaseHistoryTests(unittest.TestCase):
         self.assertNotIn('main ', stale['release_rows'][0]['title'])
 
     def test_tool_observation_failure_keeps_existing_monitor_snapshot(self):
-        from ce_monitor import Monitor
+        from om_monitor import Monitor
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -325,7 +325,7 @@ class ReleaseHistoryTests(unittest.TestCase):
             result = {'generated_at': 1000, 'board': {'work': [dict(RETAINED_WORK)],
                       'release_history': {'notes': [{'version': '4.6.245'}]}}, 'text': 'status'}
             state = {}
-            with patch('ce_work.projection._read_usage_projection', return_value={}), \
+            with patch('om_work.projection._read_usage_projection', return_value={}), \
                     patch.object(status, 'generate', return_value=result), patch.object(status, '_relay_public_bot', return_value=None), \
                     patch.object(status.c, 'uidgid', return_value=(1000, 1000)), patch.object(status.c, 'DEV_ROOT', root / 'dev'), \
                     patch.object(status, 'workboard_usage', return_value={}), \
@@ -421,13 +421,13 @@ class ReleaseHistoryTests(unittest.TestCase):
                 patch.object(status.c, 'DEV_ROOT', root / 'dev'), \
                 patch.object(status, 'workboard_usage', return_value={}), \
                 patch.object(status, 'concierge_agent', return_value={
-                    'id': 'role:concierge', 'who': 'Concierge', 'project': '', 'agent': 'hermes',
+                    'id': 'role:concierge', 'who': 'OM Hermes', 'project': '', 'agent': 'hermes',
                     'model': '', 'effort': '', 'state': 'idle', 'source': 'fixture'}), \
                 patch.object(status, '_read_dev_receipt', side_effect=FileNotFoundError), \
-                patch('ce_kit.installed_release', return_value=dev_state), \
-                patch('ce_owner_requests.Requests.rows', return_value=[]), \
-                patch('ce_roles_thin.RoleRecords.rows', return_value=[]), \
-                patch('ce_orca_resume._manifests', return_value=[]), \
+                patch('om_kit.installed_release', return_value=dev_state), \
+                patch('om_owner_requests.Requests.rows', return_value=[]), \
+                patch('om_roles_thin.RoleRecords.rows', return_value=[]), \
+                patch('om_orca_resume._manifests', return_value=[]), \
                 patch.object(store, 'list', return_value=[]):
             return status.refresh(admin, now=now, root=root / 'monitor')
 
@@ -480,7 +480,7 @@ class ReleaseHistoryTests(unittest.TestCase):
             self.assertEqual(board3['release_rows'], board1['release_rows'])
 
     def test_refresh_projects_fresh_pod_and_orca_versions_without_inventing_history(self):
-        from ce_work import board as ob
+        from om_work import board as ob
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -545,7 +545,7 @@ class ReleaseHistoryTests(unittest.TestCase):
             self.assertFalse(any(r.get('dev') == 'now' for r in board3['release_rows']))
 
     def test_tool_only_catalog_survives_empty_miss_and_reinserts_fresh_tools(self):
-        from ce_work import board as ob
+        from om_work import board as ob
 
         t0 = status.dt.datetime(2026, 11, 26, 17, 1, tzinfo=status.CHINA).timestamp()
         with tempfile.TemporaryDirectory() as tmp:
@@ -618,7 +618,7 @@ class ReleaseToolVersionTests(unittest.TestCase):
             self.assertEqual(self.sources(late).release_tool_versions(), {'Pod': '0.23.0'})
 
     def test_pod_falls_back_to_verified_bundle_on_healthy_bounded_probe_miss(self):
-        from ce_hermes_broker import ReadCleanupUnknown
+        from om_hermes_broker import ReadCleanupUnknown
 
         ok_orca = {'ok': True, '_meta': {'runtimeId': 'rt1'},
                    'result': {'runtime': {'reachable': True, 'runtimeId': 'rt1', 'appVersion': '1.4.286'}}}
@@ -638,7 +638,7 @@ class ReleaseToolVersionTests(unittest.TestCase):
 
         # 3. ReadCleanupUnknown is never swallowed by the healthy fallback.
         src_cu = self.sources(ok_orca)
-        src_cu.native.call = Mock(side_effect=ReadCleanupUnknown('ce-hermes-observe-1234'))
+        src_cu.native.call = Mock(side_effect=ReadCleanupUnknown('om-hermes-observe-1234'))
         with patch.object(status, '_verified_pod_versions', side_effect=AssertionError('must not swallow cleanup unknown')):
             with self.assertRaises(ReadCleanupUnknown):
                 src_cu.release_tool_versions()
@@ -668,7 +668,7 @@ class ReleaseToolVersionTests(unittest.TestCase):
 
 class StoredOwnerAnswerTests(unittest.TestCase):
     def setUp(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
 
         root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.store = st.Store(root / 'admin', root / 'anchor')
@@ -676,7 +676,7 @@ class StoredOwnerAnswerTests(unittest.TestCase):
         self.now = 1700000000
         self.owner = 123456789
         self.requests = Requests(self.store, clock=lambda: self.now)
-        self.owner_read = self.enterContext(patch('ce_admin.owner_telegram_id', return_value=str(self.owner)))
+        self.owner_read = self.enterContext(patch('om_admin.owner_telegram_id', return_value=str(self.owner)))
         self.sender = {'handle': 'term_asker', 'incarnationId': 'inc-fixture', 'executionHostId': 'local',
                        'worktreePath': '/home/j3w1/worktrees/fixture/sample', 'agentIdentity': 'codex',
                        'tabId': 'tab_fixture', 'leafId': 'leaf_fixture'}
@@ -703,7 +703,7 @@ class StoredOwnerAnswerTests(unittest.TestCase):
         return status.stored_owner_answers(self.store, clock=lambda: self.now)
 
     def test_writer_keeps_first_answer_after_close_and_preserves_full_words(self):
-        from ce_owner_requests import Refused
+        from om_owner_requests import Refused
 
         open_card = self.card(9)
         self.requests.retire(self.card(12)['id'], 'closed')
@@ -728,7 +728,7 @@ class StoredOwnerAnswerTests(unittest.TestCase):
                          (words, 'closed', 'undelivered', True))
 
     def test_current_mail_writer_and_legacy_terminal_readback_settle_delivery(self):
-        from ce_owner_requests import Service
+        from om_owner_requests import Service
 
         first = self.answer(self.card(15, use_html=True))
         legacy = self.answer(self.card(20))
@@ -749,7 +749,7 @@ class StoredOwnerAnswerTests(unittest.TestCase):
         self.now += 900
         by_state = {row['state']: row for row in self.read()['answers']}
         self.assertEqual((by_state['unknown']['delivery_status'], by_state['unknown']['overdue']), ('unknown', True))
-        with patch('ce_admin_fam_pod.send_to_run', return_value={'state': 'verified', 'message': None}) as send:
+        with patch('om_admin_fam_pod.send_to_run', return_value={'state': 'verified', 'message': None}) as send:
             mail = service.deliver(first['id'])
             terminal = service.deliver(legacy['id'])
         send.assert_called_once()
@@ -1000,7 +1000,7 @@ class StatusTests(unittest.TestCase):
             ],
             'events': [],
         }).replace('"__HUGE_AT__"', huge_4301).encode()
-        import ce_admin_fam_pod as pod_native
+        import om_admin_fam_pod as pod_native
         native_adapter = pod_native.Native('os', run=lambda *_a, **_k: (0, raw_4301, b''))
         decoded_4301 = native_adapter.pod_objective(pair.objective, local=True)
         self.assertIsInstance(decoded_4301, dict)
@@ -1062,7 +1062,7 @@ class StatusTests(unittest.TestCase):
         )
 
     def test_live_owner_cards_require_current_complete_owner_receipts_and_safe_text(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
 
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
@@ -1076,7 +1076,7 @@ class StatusTests(unittest.TestCase):
             row = requests.bind_card(row['id'], nonce=row['card']['nonce'], message_id=577, owner=123456789,
                                      destination_verified=True)
             sources = status.Sources(types.SimpleNamespace(store=store))
-            with patch('ce_admin.owner_telegram_id', return_value='123456789'):
+            with patch('om_admin.owner_telegram_id', return_value='123456789'):
                 cards, coverage = sources.live_owner_cards(1100)
                 self.assertEqual(coverage, 'complete')
                 self.assertEqual([display for display, _ in cards],
@@ -1127,7 +1127,7 @@ class StatusTests(unittest.TestCase):
                 self.assertEqual([display['not_delivered'] for display, _ in cards], [True])
 
     def test_undelivered_cards_do_not_crowd_out_actionable_cards(self):
-        from ce_work import board
+        from om_work import board
 
         failed = [({'kind': 'question', 'title': f'Failed {i}', 'not_delivered': True}, {})
                   for i in range(board.OWNER_CARD_LIMIT + 1)]
@@ -1196,7 +1196,7 @@ class StatusTests(unittest.TestCase):
         entry = dict(kind='coordinator', project='fixture', worktree=item['worktree'], handle=pane['handle'],
                      incarnation=pane['incarnationId'], state='held', binding={'run': 'run_old'})
         source.recovery_records = [dict(epoch=2, entries=[entry])]
-        with patch('ce_orca_resume.source_binding') as verify:
+        with patch('om_orca_resume.source_binding') as verify:
             self.assertFalse(source.explained(item, holder, 100))
             verify.assert_not_called()
             entry['binding'] = {'run': item['run'], 'operation': item['start_operation']}
@@ -1204,7 +1204,7 @@ class StatusTests(unittest.TestCase):
             verify.assert_called_once_with(source.admin, source.recovery_records[0], entry)
 
     def test_live_idle_requires_matching_native_activity_before_and_after_pod(self):
-        from ce_admin_fam_pod import Native
+        from om_admin_fam_pod import Native
 
         item = dict(project='os', run='run_fixture', worktree='/worktrees/fixture',
                     objective='issue-490', branch='orca/fixture', start_operation='op-000000000042')
@@ -1390,7 +1390,7 @@ class StatusTests(unittest.TestCase):
             return {'worktrees': [{'repo': 'test', 'displayName': 'Task %d' % i, 'agents': [{'state': 'working'}]}
                                   for i in range(30)], 'truncated': True}
         if name == 'pod':
-            return [ce_pod_reads.Row(objective='job%d' % i, repository='j3w1/test', problem='log_damaged')
+            return [om_pod_reads.Row(objective='job%d' % i, repository='j3w1/test', problem='log_damaged')
                     for i in range(30)]
         if name == 'roles':
             return [{'project': 'test', 'role': 'lead', 'state': 'parked', 'reason': 'quota ' * 80}] * 5
@@ -1415,7 +1415,7 @@ class StatusTests(unittest.TestCase):
         result = status.generate(self.worst_case, now=now)
         digest = result['digest'].splitlines()
         self.assertEqual(len(digest), 8)
-        self.assertEqual(digest[0], 'OS OM — Nov 13 09:00 China time')
+        self.assertEqual(digest[0], 'OS status — Nov 13 09:00 China time')
         self.assertTrue(digest[1].startswith('Needs j3w1 1/3: [request oq-1; Telegram card 41] test/job1: Question 1?'))
         self.assertTrue(digest[2].startswith('Needs j3w1 2/3: [request oq-2; Telegram card 42] test/job2: Question 2?'))
         self.assertNotIn('oq-3', result['digest'])
@@ -1455,7 +1455,7 @@ class StatusTests(unittest.TestCase):
                     'preview': 'PRIVATE-FIXTURE', 'agents': [{'state': 'working', 'prompt': 'PRIVATE-FIXTURE'}]}],
                     'truncated': True}
             if name == 'pod':
-                return [ce_pod_reads.Row(objective='job', repository='j3w1/test', worktree='/task', run='run_123')]
+                return [om_pod_reads.Row(objective='job', repository='j3w1/test', worktree='/task', run='run_123')]
             raise ValueError('PRIVATE-FIXTURE')
         result = status.generate(read, now=1000)
         self.assertIn('GitHub: unknown', result['text'])
@@ -1480,16 +1480,16 @@ class StatusTests(unittest.TestCase):
             self.assertIn('STALE', status.read_text(root, now=999.9))
 
     def test_timer_hook_catches_failure_without_disrupting_watch_or_sweep(self):
-        import ce_monitor
-        mon = ce_monitor.Monitor(root=pathlib.Path('/unused'), admin=lambda: object())
+        import om_monitor
+        mon = om_monitor.Monitor(root=pathlib.Path('/unused'), admin=lambda: object())
         with patch.object(status, 'refresh', side_effect=ValueError('private details')):
             state = {}
             mon.refresh_status(state, 1000)
         self.assertEqual(state['om_status'], {'status': 'unknown', 'reason': 'ValueError'})
 
     def test_telegram_action_reads_cache_before_creating_flow(self):
-        from ce_work import projection as om_proj
-        import ce_telegram_results as family
+        from om_work import projection as om_proj
+        import om_telegram_results as family
         admin = types.SimpleNamespace(store=types.SimpleNamespace(root=pathlib.Path('/private/admin')))
         with patch.object(om_proj, 'read_published', return_value={'board': {'work': [{'project': 'demo', 'title': '<unsafe>'}]}}):
             result = family.relay_work(admin, {'v': 1, 'op': 'relay.work', 'action': 'status'}, {})
@@ -1518,9 +1518,9 @@ class StatusTests(unittest.TestCase):
             self.assertEqual((folder / 'om-status.txt').stat().st_mode & 0o777, 0o600)
 
     def test_refresh_captures_and_replaces_only_current_public_bot_proof(self):
-        import ce_monitor
-        import ce_orca_quota
-        import ce_telegram_relay as relay
+        import om_monitor
+        import om_orca_quota
+        import om_telegram_relay as relay
 
         proof = {'username': 'CeDev_TestBot', 'fresh_until': 1025}
         accepted = {'ok': True, 'token': 'accepted', 'identity': 'ok', 'public_bot': proof,
@@ -1530,11 +1530,11 @@ class StatusTests(unittest.TestCase):
             return {'generated_at': now, 'board': {}, 'text': 'status', 'digest': 'digest'}
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(status, 'generate', side_effect=generate), \
-                patch.object(ce_orca_quota, '_default_orca_read', return_value={'ok': True, 'result': {}}), \
+                patch.object(om_orca_quota, '_default_orca_read', return_value={'ok': True, 'result': {}}), \
                 patch.object(status.time, 'time', return_value=1000), patch.object(relay, 'control') as control:
             root = pathlib.Path(tmp)
             admin = types.SimpleNamespace(store=types.SimpleNamespace(root=root / 'admin'))
-            monitor = ce_monitor.Monitor(root=root / 'monitor', admin=lambda: admin)
+            monitor = om_monitor.Monitor(root=root / 'monitor', admin=lambda: admin)
             cached = root / 'monitor' / 'om-status.json'
             control.return_value = accepted
             monitor.refresh_status({}, 1000)
@@ -1655,10 +1655,10 @@ class StatusTests(unittest.TestCase):
 
     def test_sources_use_real_module_apis_and_shared_pod_reader(self):
         from unittest.mock import create_autospec
-        from ce_admin_fam_pod import Native
+        from om_admin_fam_pod import Native
         native = create_autospec(Native, instance=True)
         fixture = support.ROOT / 'tests/fixtures/pod-022/status-all.json'
-        rows = ce_pod_reads.objectives(0, fixture.read_bytes())
+        rows = om_pod_reads.objectives(0, fixture.read_bytes())
         native.pod_objectives.return_value = rows
         native.orca.return_value = {'ok': True, 'result': {'worktrees': [], 'truncated': False,
             'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}}
@@ -1670,9 +1670,9 @@ class StatusTests(unittest.TestCase):
         admin = types.SimpleNamespace(store=types.SimpleNamespace(list=lambda **kw: []))
         request = {'id': 'oq-1', 'state': 'open', 'kind': 'question', 'question': 'Choose',
             'thread': {'project': 'test', 'task': 'job'}, 'card': {'message_id': 41, 'status': 'sent', 'nonce': 'abc'}}
-        with patch('ce_admin_fam_pod.Native', return_value=native), \
-             patch('ce_kit.installed_release', return_value={'state': 'ok', 'version': '4.6.1'}) as installed, \
-             patch('ce_owner_requests.Requests') as requests, patch('ce_roles_thin.RoleRecords') as roles:
+        with patch('om_admin_fam_pod.Native', return_value=native), \
+             patch('om_kit.installed_release', return_value={'state': 'ok', 'version': '4.6.1'}) as installed, \
+             patch('om_owner_requests.Requests') as requests, patch('om_roles_thin.RoleRecords') as roles:
             requests.return_value.rows.return_value = [request]
             roles.return_value.rows.return_value = []
             source = status.Sources(admin)
@@ -1687,10 +1687,10 @@ class StatusTests(unittest.TestCase):
         self.assertIs(result['board']['pod_hold_reports_observed'], False)
         self.assertFalse(any(row.get('pod_hold') for row in result['board']['work']))
         with patch.object(native, 'pod_objectives', return_value=[]), \
-             patch('ce_kit.installed_release', return_value={}), \
-             patch('ce_owner_requests.Requests.rows', return_value=[]), \
-             patch('ce_roles_thin.RoleRecords.rows', return_value=[]), \
-             patch('ce_orca_resume._manifests', return_value=[]):
+             patch('om_kit.installed_release', return_value={}), \
+             patch('om_owner_requests.Requests.rows', return_value=[]), \
+             patch('om_roles_thin.RoleRecords.rows', return_value=[]), \
+             patch('om_orca_resume._manifests', return_value=[]):
             empty = status.generate(source, now=1000)['board']
         self.assertIs(empty['pod_inventory_observed'], True)
         self.assertIs(empty['pod_hold_reports_observed'], False)
@@ -1699,7 +1699,7 @@ class StatusTests(unittest.TestCase):
     def test_partial_pod_and_orca_readings_are_visible_and_stopped_is_terminal(self):
         def read(name):
             if name == 'pod':
-                return [ce_pod_reads.Row(objective='broken-log', repository='j3w1--test', problem='log_damaged')]
+                return [om_pod_reads.Row(objective='broken-log', repository='j3w1--test', problem='log_damaged')]
             if name == 'orca':
                 return {'worktrees': [{'displayName': 'Task', 'repo': 'test', 'terminalVerdict': 'unverifiable',
                     'unverifiableTerminalCount': 1, 'agents': [{'state': 'working'}]}], 'truncated': False,
@@ -1787,7 +1787,7 @@ class StatusTests(unittest.TestCase):
             self.assertEqual(by_id['role:programme/director']['tab'], '')
 
     def test_generate_sanitizes_ps_surrogates_in_summary_generic_rows_and_fixed_role_tab_state(self):
-        from ce_work import board
+        from om_work import board
 
         director_wt = '/home/j3w1/dev/director-wt'
         lead_wt = '/home/j3w1/dev/lead-wt'
@@ -1873,14 +1873,14 @@ class StatusTests(unittest.TestCase):
     def test_shared_pod_problem_codes_survive_without_exception_messages(self):
         def read(name):
             if name == 'pod':
-                raise ce_pod_reads.Problem('pod_refused:fixture', 'private details')
+                raise om_pod_reads.Problem('pod_refused:fixture', 'private details')
             return {} if name in ('dev', 'orca') else []
         text = status.generate(read, now=1000)['text']
         self.assertIn('pod_refused:fixture', text)
         self.assertNotIn('private details', text)
 
     def test_agent_analyst_run_accepts_legacy_analyst_objective_and_enforces_identity(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         runtime, handle = 'rt-1', 'term_cs_analyst'
         topic = 'Report layout redesign'
@@ -1917,7 +1917,7 @@ class StatusTests(unittest.TestCase):
             self.assertIsNone(src.agent_analyst_run(runtime, handle, topic=topic))
 
         def fail_cleanup(*_a, **_kw):
-            raise hb.ReadCleanupUnknown('ce-observe-run.service')
+            raise hb.ReadCleanupUnknown('om-observe-run.service')
 
         src.native = types.SimpleNamespace(orca=fail_cleanup)
         with self.assertRaises(hb.ReadCleanupUnknown):
@@ -2042,8 +2042,8 @@ class StatusTests(unittest.TestCase):
                 ])
 
     def test_compatibility_fallback_respects_phase_deadline_and_floor_through_real_native(self):
-        from ce_admin_fam_pod import Native
-        from ce_hermes_broker import ReadCleanupUnknown
+        from om_admin_fam_pod import Native
+        from om_hermes_broker import ReadCleanupUnknown
 
         runtime, handle = 'rt-compat', 'term_compat1'
 
@@ -2216,21 +2216,21 @@ class StatusTests(unittest.TestCase):
 
         def cleanup_after_deadline(argv, _props, _env, **kwargs):
             clock[0] = 130.40
-            raise ReadCleanupUnknown('ce-observe-compat-late.service')
+            raise ReadCleanupUnknown('om-observe-compat-late.service')
 
         src_cu1 = make_source(cleanup_after_deadline)
         with patch.object(status.time, 'monotonic', side_effect=lambda: clock[0]), \
                 self.assertRaises(ReadCleanupUnknown):
             src_cu1.agent_analyst_run(runtime, handle, topic='Budget', timeout=2, deadline=130.0)
         self.assertTrue(src_cu1._native_halted)
-        self.assertEqual(src_cu1._native_halt_unit, 'ce-observe-compat-late.service')
+        self.assertEqual(src_cu1._native_halt_unit, 'om-observe-compat-late.service')
 
         clock = [128.50]
         src_cu2 = make_source(cleanup_after_deadline)
         with patch.object(status.time, 'monotonic', side_effect=lambda: clock[0]):
             self.assertEqual(src_cu2.agent_run_holders(runtime, ['run_compat1'], deadline=130.0), {'run_compat1': None})
         self.assertTrue(src_cu2._native_halted)
-        self.assertEqual(src_cu2._native_halt_unit, 'ce-observe-compat-late.service')
+        self.assertEqual(src_cu2._native_halt_unit, 'om-observe-compat-late.service')
 
         # 6. agent_worker also bounds --full refusal to one invocation under deadline and floor.
         clock = [128.95]
@@ -2252,8 +2252,8 @@ class StatusTests(unittest.TestCase):
 
     def test_real_native_and_owner_unit_single_full_budgeted_e2e(self):
         import subprocess
-        import ce_admin_fam_pod as fam_pod
-        import ce_hermes_broker as hb
+        import om_admin_fam_pod as fam_pod
+        import om_hermes_broker as hb
 
         runtime, handle = 'rt-e2e', 'term_e2e1'
         run_payload = {'run': {
@@ -2277,7 +2277,7 @@ class StatusTests(unittest.TestCase):
         def completed_unit(args, body, inner_rc=0):
             unit = next(a.removeprefix('--unit=') for a in args if a.startswith('--unit='))
             return subprocess.CompletedProcess(
-                args, 0, body, (f'\nce-read-complete:{unit}:{inner_rc}\n').encode(),
+                args, 0, body, (f'\nom-read-complete:{unit}:{inner_rc}\n').encode(),
             )
 
         def ok_body(payload):
@@ -2464,10 +2464,10 @@ class StatusTests(unittest.TestCase):
                         {'run_e2e1': None},
                     )
             self.assertTrue(src._native_halted)
-            self.assertTrue(str(src._native_halt_unit).startswith('ce-hermes-observe-'))
+            self.assertTrue(str(src._native_halt_unit).startswith('om-hermes-observe-'))
 
     def test_sources_agent_roster_verifies_private_companion_contract_and_fails_closed(self):
-        from ce_work import wake
+        from om_work import wake
         import hashlib
 
         now_ts = 1_795_828_000.0
@@ -2670,8 +2670,8 @@ class AntigravityStatusTests(unittest.TestCase):
     def test_unreadable_role_records_surface_exact_safe_gap_and_holder_handles_broker_refusal(self):
         import time
         from unittest.mock import MagicMock
-        import ce_admin_store as st_mod
-        import ce_hermes_broker as hb
+        import om_admin_store as st_mod
+        import om_hermes_broker as hb
         with tempfile.TemporaryDirectory() as tmp:
             store = st_mod.Store(root=pathlib.Path(tmp))
             roles_dir = store.root / 'roles'
@@ -2681,16 +2681,16 @@ class AntigravityStatusTests(unittest.TestCase):
             native.project = 'os'
             native.orca.side_effect = hb.Refusal('broker_busy', 'private detail')
             admin = types.SimpleNamespace(store=store)
-            with patch('ce_admin_fam_pod.Native', return_value=native):
+            with patch('om_admin_fam_pod.Native', return_value=native):
                 source = status.Sources(admin)
                 # ordinary Refusal must propagate out of Sources.holder (not swallow to empty) so lead_holder records
                 # its scoped refusal diagnostic without halting subsequent healthy reads
                 with self.assertRaises(hb.Refusal):
                     source.holder({'run': 'run_1', 'worktree': '/tmp/x'}, time.monotonic() + 5)
                 self.assertFalse(source._native_halted)
-                # ReadCleanupUnknown from real stop_bounded_read (bare ce-hermes-observe-<12hex>) must propagate,
+                # ReadCleanupUnknown from real stop_bounded_read (bare om-hermes-observe-<12hex>) must propagate,
                 # retain the exact broker unit, and halt any subsequent native reads on this snapshot
-                broker_unit = 'ce-hermes-observe-0123456789ab'
+                broker_unit = 'om-hermes-observe-0123456789ab'
                 def fail_stop(*_a, **_kw):
                     with patch('subprocess.run', return_value=types.SimpleNamespace(returncode=1, stdout=b'', stderr=b'')):
                         hb.stop_bounded_read(broker_unit, 1.0)
@@ -2727,13 +2727,13 @@ class AntigravityStatusTests(unittest.TestCase):
                 self.assertTrue(native.orca.call_args.kwargs.get('bounded_read'))
                 self.assertEqual(source2.agent_worker('ctx_after'), {})
                 self.assertEqual(native.orca.call_count, 1)
-                # Legacy ce-observe-*.service and broker .service forms remain accepted; arbitrary strings are rejected
-                for valid in (broker_unit, broker_unit + '.service', 'ce-observe-reads1.service'):
+                # Legacy om-observe-*.service and broker .service forms remain accepted; arbitrary strings are rejected
+                for valid in (broker_unit, broker_unit + '.service', 'om-observe-reads1.service'):
                     board_gaps = {'gaps': []}
                     status.Reads(native, board_gaps).halt(valid)
                     self.assertIn(f'({valid})', board_gaps['gaps'][0])
-                for invalid in ('orca-serve', 'ce-hermes-observe-short', 'ce-hermes-observe-ABCDEF012345',
-                                'ce-observe-nosuffix', broker_unit + '\n'):
+                for invalid in ('orca-serve', 'om-hermes-observe-short', 'om-hermes-observe-ABCDEF012345',
+                                'om-observe-nosuffix', broker_unit + '\n'):
                     board_gaps = {'gaps': []}
                     status.Reads(native, board_gaps).halt(invalid)
                     self.assertEqual(board_gaps['gaps'], [
@@ -2743,21 +2743,21 @@ class AntigravityStatusTests(unittest.TestCase):
                     source('roles')
         def read_fail(name):
             if name == 'roles':
-                raise PermissionError('secret /var/lib/ce-dev/admin/roles')
+                raise PermissionError('secret /var/lib/om/admin/roles')
             return {} if name in ('dev', 'orca') else []
         result = status.generate(read_fail, now=1000)
         self.assertIn('role records unreadable: permission denied', result['board']['gaps'])
-        self.assertNotIn('/var/lib/ce-dev/admin/roles', result['text'])
+        self.assertNotIn('/var/lib/om/admin/roles', result['text'])
 
     def test_production_reads_are_bounded_and_late_or_mid_observation_halt_stops_all_native_calls(self):
         import subprocess
-        import ce_admin_fam_pod as fam_pod
-        import ce_hermes_broker as hb
+        import om_admin_fam_pod as fam_pod
+        import om_hermes_broker as hb
         from unittest.mock import MagicMock
 
         # 1. Production Sources._reads passes bounded_read=True through real Native.orca without an admission budget,
-        # and a timeout whose stop_bounded_read fails halts Sources with the exact bare ce-hermes-observe-<12hex> unit.
-        broker_unit = 'ce-hermes-observe-a1b2c3d4e5f6'
+        # and a timeout whose stop_bounded_read fails halts Sources with the exact bare om-hermes-observe-<12hex> unit.
+        broker_unit = 'om-hermes-observe-a1b2c3d4e5f6'
         seen_bounded = []
 
         def fake_owner_unit(argv, props, env=None, *, stdin=None, timeout=300, kind='observe', cwd=None, bounded_read=False):
@@ -2773,8 +2773,8 @@ class AntigravityStatusTests(unittest.TestCase):
         src = status.Sources.__new__(status.Sources)
         src.admin, src.native, src.page = types.SimpleNamespace(), real_native, False
         src._native_halted, src._native_halt_unit, src._halt_lock = False, None, status.threading.Lock()
-        with patch('ce_admin_store.admission_deadline', return_value=None), \
-                patch('ce_admin_store.admission_check'):
+        with patch('om_admin_store.admission_deadline', return_value=None), \
+                patch('om_admin_store.admission_check'):
             terms, rt, valid = src.agent_terminals()
             self.assertEqual((terms, rt, valid), ([], 'rt-1', True))
             self.assertTrue(seen_bounded[-1][1], 'terminal inventory must run with bounded_read=True')
@@ -2787,7 +2787,7 @@ class AntigravityStatusTests(unittest.TestCase):
             # Zero native subprocesses after halt: agent_worker, release_tool_versions, pod
             self.assertEqual(src.agent_worker('ctx_late'), {})
             with patch.object(status, 'running_orca_release', return_value='1.4.278'), \
-                    patch('ce_toolchain.pod_material', return_value={'version': '0.23.31', 'bundle_digest': 'a' * 64}) as pod:
+                    patch('om_toolchain.pod_material', return_value={'version': '0.23.31', 'bundle_digest': 'a' * 64}) as pod:
                 self.assertEqual(src.release_tool_versions(), {'Orca': '1.4.278', 'Pod': '0.23.31'})
                 pod.assert_called_once_with()
             with self.assertRaises(ValueError):
@@ -2832,7 +2832,7 @@ class AntigravityStatusTests(unittest.TestCase):
                         patch.object(status.c, 'DEV_ROOT', root / 'dev'), \
                         patch.object(status, 'workboard_usage', return_value={}), \
                         patch.object(status, 'running_orca_release', return_value=running_ver), \
-                        patch('ce_toolchain.pod_material', side_effect=FileNotFoundError):
+                        patch('om_toolchain.pod_material', side_effect=FileNotFoundError):
                     status.refresh(admin, now=1000, root=monitor_dir)
                 native.call.assert_not_called()
                 native.orca.assert_not_called()
@@ -2856,7 +2856,7 @@ class AntigravityStatusTests(unittest.TestCase):
             with patch('subprocess.run', side_effect=subprocess.TimeoutExpired('systemctl', 1)):
                 hb.stop_bounded_read(unit, 1.0)
 
-        mid_unit_1 = 'ce-hermes-observe-112233445566'
+        mid_unit_1 = 'om-hermes-observe-112233445566'
         src_mid1 = status.Sources.__new__(status.Sources)
         src_mid1.native = MagicMock()
         src_mid1.native.hb = types.SimpleNamespace(pod_command=lambda *a: ['pod', *a])
@@ -2871,11 +2871,11 @@ class AntigravityStatusTests(unittest.TestCase):
     def test_real_owner_unit_cleanup_halt_blocks_cold_sleeping_work_concierge_and_publishes_release_unit(self):
         import re
         import subprocess
-        import ce_admin
-        import ce_admin_fam_pod as fam_pod
-        import ce_hermes_broker as hb
-        import ce_hermes_paths as hp
-        from ce_work import projection as proj
+        import om_admin
+        import om_admin_fam_pod as fam_pod
+        import om_hermes_broker as hb
+        import om_hermes_paths as hp
+        from om_work import projection as proj
 
         leads = [f'repo-{i}' for i in range(1, 8)]
         healthy_agents = [
@@ -2893,7 +2893,7 @@ class AntigravityStatusTests(unittest.TestCase):
             return None
 
         def run_case(stage, *, warm_sleeping=False, warm_slow_inputs=False, retained_catalog=False):
-            from ce_work import slow_inputs
+            from om_work import slow_inputs
             with tempfile.TemporaryDirectory() as tmp:
                 root = pathlib.Path(tmp)
                 admin_dir = root / 'admin'
@@ -2904,7 +2904,7 @@ class AntigravityStatusTests(unittest.TestCase):
                 monitor_dir.mkdir(parents=True)
                 (dev_root / 'os' / '.git').mkdir(parents=True)
                 hermes_home.mkdir(parents=True)
-                (hermes_home / ce_admin.GATEWAY_STATE).write_text(json.dumps({
+                (hermes_home / om_admin.GATEWAY_STATE).write_text(json.dumps({
                     'gateway_state': 'running', 'active_agents': 0, 'pid': 4242,
                     'start_time': 100, 'updated_at': '2026-11-27T00:00:00Z',
                 }), encoding='utf-8')
@@ -2974,14 +2974,14 @@ class AntigravityStatusTests(unittest.TestCase):
                     if '--version' in cmd:
                         return types.SimpleNamespace(
                             returncode=0, stdout=b'0.22.0\n',
-                            stderr=f'\nce-read-complete:{unit}:0\n'.encode())
+                            stderr=f'\nom-read-complete:{unit}:0\n'.encode())
                     if 'status' in cmd:
                         body = json.dumps({'ok': True, '_meta': {'runtimeId': 'rt-1'},
                                            'result': {'runtime': {'reachable': True, 'runtimeId': 'rt-1',
                                                                   'appVersion': 'v1.4.278'}}}).encode()
                         return types.SimpleNamespace(
                             returncode=0, stdout=body,
-                            stderr=f'\nce-read-complete:{unit}:0\n'.encode())
+                            stderr=f'\nom-read-complete:{unit}:0\n'.encode())
                     raise AssertionError(f'Unexpected subprocess.run call: {cmd!r}')
 
                 def fake_check_output(argv, *args, **kwargs):
@@ -2993,7 +2993,7 @@ class AntigravityStatusTests(unittest.TestCase):
                 def fake_systemd(argv, *args, **kwargs):
                     systemd_calls.append(list(argv))
                     if halted_seen[0]:
-                        raise AssertionError(f'Concierge systemctl started after halt: {argv!r}')
+                        raise AssertionError(f'OM Hermes systemctl started after halt: {argv!r}')
                     return 1, b'', b''
 
                 def fake_generate(src_arg, **_kw):
@@ -3016,7 +3016,7 @@ class AntigravityStatusTests(unittest.TestCase):
                         patch.object(status.c, 'DEV_ROOT', dev_root), \
                         patch.object(status, 'workboard_usage', return_value={}), \
                         patch.object(status, 'running_orca_release', return_value='1.4.278'), \
-                        patch('ce_toolchain.pod_material',
+                        patch('om_toolchain.pod_material',
                               side_effect=None if retained_catalog else FileNotFoundError,
                               return_value={'version': '0.23.31', 'bundle_digest': 'a' * 64}) as pod, \
                         patch.object(hp, 'HERMES_HOME', hermes_home), \
@@ -3024,9 +3024,9 @@ class AntigravityStatusTests(unittest.TestCase):
                         patch.object(hb, 'observe_props', return_value=()), \
                         patch.object(hb, 'env_values', return_value={}), \
                         patch.object(hb, 'pod_command', side_effect=lambda *w: ['/usr/bin/pod', *w]), \
-                        patch('ce_admin_store.admission_deadline', return_value=None), \
-                        patch('ce_admin_store.admission_check'), \
-                        patch.object(ce_admin, '_systemd', side_effect=fake_systemd), \
+                        patch('om_admin_store.admission_deadline', return_value=None), \
+                        patch('om_admin_store.admission_check'), \
+                        patch.object(om_admin, '_systemd', side_effect=fake_systemd), \
                         patch.object(subprocess, 'run', side_effect=fake_subprocess_run), \
                         patch.object(subprocess, 'check_output', side_effect=fake_check_output):
                     status.refresh(admin, now=1000, root=monitor_dir, cached_inputs=slow_cache)
@@ -3036,11 +3036,11 @@ class AntigravityStatusTests(unittest.TestCase):
                 board = json.loads((monitor_dir / 'om-status.json').read_text())['board']
                 return board, stopped_units, after_halt_cmds, git_check_outputs, systemd_calls
 
-        # 1. Late worker cleanup halt on cold cache: zero cold sleeping-work Git, zero Concierge systemctl,
+        # 1. Late worker cleanup halt on cold cache: zero cold sleeping-work Git, zero OM Hermes systemctl,
         # zero release subprocesses, exact broker unit in gaps, Director + all 7 leads + work retained.
         board, stopped, after_cmds, git_calls, sys_calls = run_case('late_worker', warm_sleeping=False)
         self.assertEqual(len(stopped), 1)
-        self.assertRegex(stopped[0], r'^ce-hermes-observe-[0-9a-f]{12}\.service$')
+        self.assertRegex(stopped[0], r'^om-hermes-observe-[0-9a-f]{12}\.service$')
         unit = stopped[0].removesuffix('.service')
         expected_gap = f'A bounded public read could not be confirmed stopped ({unit}); remaining agents are unknown.'
         self.assertEqual(after_cmds, [])
@@ -3069,7 +3069,7 @@ class AntigravityStatusTests(unittest.TestCase):
             with self.subTest(stage=stage):
                 r_board, r_stopped, r_after, _, _ = run_case(stage, warm_sleeping=True)
                 self.assertEqual(len(r_stopped), 1)
-                self.assertRegex(r_stopped[0], r'^ce-hermes-observe-[0-9a-f]{12}\.service$')
+                self.assertRegex(r_stopped[0], r'^om-hermes-observe-[0-9a-f]{12}\.service$')
                 r_unit = r_stopped[0].removesuffix('.service')
                 r_gap = f'A bounded public read could not be confirmed stopped ({r_unit}); remaining agents are unknown.'
                 self.assertEqual(r_after, [])
@@ -3084,7 +3084,7 @@ class AntigravityStatusTests(unittest.TestCase):
         #    and publishes the exact safe broker unit diagnostic.
         cw_board, cw_stopped, cw_after, cw_git, cw_sys = run_case('late_worker', warm_slow_inputs=True)
         self.assertEqual(len(cw_stopped), 1)
-        self.assertRegex(cw_stopped[0], r'^ce-hermes-observe-[0-9a-f]{12}\.service$')
+        self.assertRegex(cw_stopped[0], r'^om-hermes-observe-[0-9a-f]{12}\.service$')
         cw_unit = cw_stopped[0].removesuffix('.service')
         cw_gap = f'A bounded public read could not be confirmed stopped ({cw_unit}); remaining agents are unknown.'
         self.assertEqual(cw_after, [])
@@ -3099,7 +3099,7 @@ class AntigravityStatusTests(unittest.TestCase):
             with self.subTest(retained_stage=stage):
                 r_board, r_stopped, r_after, _, _ = run_case(stage, retained_catalog=True)
                 self.assertEqual(len(r_stopped), 1)
-                self.assertRegex(r_stopped[0], r'^ce-hermes-observe-[0-9a-f]{12}\.service$')
+                self.assertRegex(r_stopped[0], r'^om-hermes-observe-[0-9a-f]{12}\.service$')
                 r_unit = r_stopped[0].removesuffix('.service')
                 self.assertIn(
                     f'A bounded public read could not be confirmed stopped ({r_unit}); remaining agents are unknown.',
@@ -3113,7 +3113,7 @@ class AntigravityStatusTests(unittest.TestCase):
                 self.assertEqual({row['id']: row.get('dev') for row in r_board['release_rows']}, expected_dev)
 
     def test_cached_inputs_serve_github_without_git_or_gh(self):
-        from ce_work import slow_inputs
+        from om_work import slow_inputs
 
         now = 1_790_000_000.0
         cached = {
@@ -3138,8 +3138,8 @@ class AntigravityStatusTests(unittest.TestCase):
 
     def test_installed_versions_via_hot_slow_inputs_path(self):
         import datetime as dt
-        import ce_admin_store as st
-        from ce_work import slow_inputs
+        import om_admin_store as st
+        from om_work import slow_inputs
 
         t0 = dt.datetime(2026, 11, 27, 17, 1, tzinfo=status.CHINA).timestamp()
         obs0 = t0 - 120.0
@@ -3193,15 +3193,15 @@ class AntigravityStatusTests(unittest.TestCase):
                       patch.object(status.c, 'uidgid', return_value=(1000, 1000)),
                       patch.object(status, 'workboard_usage', return_value={}),
                       patch.object(status, 'concierge_agent', return_value={
-                          'id': 'role:concierge', 'who': 'Concierge', 'project': '', 'agent': 'hermes',
+                          'id': 'role:concierge', 'who': 'OM Hermes', 'project': '', 'agent': 'hermes',
                           'model': '', 'effort': '', 'state': 'idle', 'source': 'fixture'}),
                       patch.object(status, '_read_dev_receipt', side_effect=FileNotFoundError),
-                      patch('ce_kit.installed_release', return_value={
+                      patch('om_kit.installed_release', return_value={
                           'state': 'ok', 'version': '5.0.16', 'source_commit': commit, 'manifest_digest': 'c' * 64}),
-                      patch('ce_owner_requests.Requests.rows', return_value=[]),
-                      patch('ce_roles_thin.RoleRecords.rows', return_value=[]),
-                      patch('ce_orca_resume._manifests', return_value=[]),
-                      patch('ce_admin_fam_edge.check_target', return_value=None),
+                      patch('om_owner_requests.Requests.rows', return_value=[]),
+                      patch('om_roles_thin.RoleRecords.rows', return_value=[]),
+                      patch('om_orca_resume._manifests', return_value=[]),
+                      patch('om_admin_fam_edge.check_target', return_value=None),
                       patch.object(store, 'list', return_value=[])):
                     status.refresh(admin, now=ts, root=mon_dir, cached_inputs=cache_doc)
                 return json.loads((mon_dir / 'om-status.json').read_text(encoding='utf-8'))['board']
@@ -3232,7 +3232,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
         return json.loads(self.FIXTURE.read_text(encoding='utf-8'))
 
     def test_fixture_parses_all_providers_pools_fable_credits_and_precision(self):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         raw = self._fixture()
         # Add synthetic sensitive/unrelated fields outside rateLimits to verify strict scrubbing.
@@ -3289,8 +3289,8 @@ class OrcaQuotaReaderTests(unittest.TestCase):
         self.assertEqual(precise['pools']['claude-max']['weekly']['remaining_percent'], 0.875)
 
     def test_owner_runtime_command_runs_account_list_json_without_environment_flag(self):
-        import ce_admin_fam_pod as pod_fam
-        import ce_orca_quota as oq
+        import om_admin_fam_pod as pod_fam
+        import om_orca_quota as oq
 
         seen = []
         raw_bytes = self.FIXTURE.read_bytes()
@@ -3311,7 +3311,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
         self.assertTrue(kwargs.get('bounded_read'))
 
     def test_stale_future_expired_and_invalid_payloads_fail_explicitly(self):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         raw = self._fixture()
         # Stale (> 600s old)
@@ -3361,7 +3361,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
     def test_shared_cache_concurrency_and_corrupt_recovery(self):
         import threading
         import time
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         raw = self._fixture()
         now = 1795764540.0
@@ -3482,7 +3482,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
 
     def test_cache_dates_success_and_failure_at_completion_and_waits_for_fetch_budget(self):
         import contextlib
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         now = 1795764540.0
         raw = self._fixture()
@@ -3526,7 +3526,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
             self.assertEqual(elapsed, 40)
 
     def test_cache_reapplies_allowlists_and_reselects_agy_buckets(self):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         now = 1795764540.0
         raw = self._fixture()
@@ -3562,7 +3562,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
             self.assertIsNone(oq.read_cached_quota(now=now + 5, state_dir=root))
 
     def test_authoritative_groups_durations_and_output_allowlist(self):
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         now = 1795764540.0
         raw = self._fixture()
@@ -3607,7 +3607,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
 
     def test_hourly_history_repeat_rotation_and_no_cross_window_delta_fiction(self):
         import datetime as dt
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         base_dt = dt.datetime(2026, 11, 10, 9, 15, tzinfo=status.CHINA)
         reset_w1 = int((base_dt + dt.timedelta(minutes=90)).timestamp() * 1000)
@@ -3713,7 +3713,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
 
     def test_daily_usage_provider_timestamps_midnight_negative_and_reset_ambiguity(self):
         import datetime as dt
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         day1_late = dt.datetime(2026, 11, 20, 23, 58, tzinfo=status.CHINA).timestamp()
         day2_poll = dt.datetime(2026, 11, 21, 0, 3, tzinfo=status.CHINA).timestamp()
@@ -3793,7 +3793,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
     def test_daily_usage_sums_valid_segments_and_separates_zero_gap_and_missing(self):
         """#759: one bad or missing interval costs only itself; the rest of the day still sums."""
         import datetime as dt
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         day = dt.datetime(2026, 11, 22, 0, 0, tzinfo=status.CHINA).timestamp()
         reset = day + 5 * 86400
@@ -3894,8 +3894,8 @@ class OrcaQuotaReaderTests(unittest.TestCase):
         """#759: a cached previous-day provider stamp in the next day's first stored hour is not missing coverage."""
         import copy
         import datetime as dt
-        from ce_work import projection as proj
-        import ce_orca_quota as oq
+        from om_work import projection as proj
+        import om_orca_quota as oq
 
         # The real history shape (tests/fixtures/quota-history-759.json: four pools plus fable_weekly), Nov 24 00:00
         # to Nov 25 02:59, with one change: the 00:59 poll on Nov 25 still carries Claude's 23:58 stamp from Nov 24,
@@ -3947,7 +3947,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
 
     def test_history_validates_persisted_clocks_and_counts_each_stored_hour_once(self):
         import datetime as dt
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         now = dt.datetime(2026, 11, 21, 0, 3, tzinfo=status.CHINA).timestamp()
         reset = now + 3600
@@ -4020,8 +4020,8 @@ class OrcaQuotaReaderTests(unittest.TestCase):
 
     def test_agy_usage_parser_and_native_owner_runtime_contract(self):
         import datetime as dt
-        import ce_admin_fam_pod as pod_fam
-        import ce_orca_quota as oq
+        import om_admin_fam_pod as pod_fam
+        import om_orca_quota as oq
 
         now = dt.datetime(2026, 12, 3, 3, 45, tzinfo=dt.timezone.utc).timestamp()
         payload = self._agy_usage_fixture()
@@ -4096,8 +4096,8 @@ class OrcaQuotaReaderTests(unittest.TestCase):
 
     def test_agy_fallback_precedence_cache_freshness_and_daily_history(self):
         import datetime as dt
-        from ce_work import projection as proj
-        import ce_orca_quota as oq
+        from om_work import projection as proj
+        import om_orca_quota as oq
 
         now = dt.datetime(2026, 12, 3, 3, 45, tzinfo=dt.timezone.utc).timestamp()
 
@@ -4215,7 +4215,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
     def test_agy_fallback_shares_one_monotonic_timeout_budget_and_lock_wait(self):
         """#752 a2.2: Orca + agy share one bounded monotonic deadline, respecting Native 60s cap and read_quota lock wait."""
         import datetime as dt
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         now = dt.datetime(2026, 12, 3, 3, 45, tzinfo=dt.timezone.utc).timestamp()
 
@@ -4298,8 +4298,8 @@ class OrcaQuotaReaderTests(unittest.TestCase):
     def test_agy_per_pool_fallback_partial_orca_and_mixed_staleness(self):
         """#752 follow-up: per-pool native fallback for Gemini-only/Claude-only Orca snapshots and mixed staleness."""
         import datetime as dt
-        from ce_work import projection as proj
-        import ce_orca_quota as oq
+        from om_work import projection as proj
+        import om_orca_quota as oq
 
         now = dt.datetime(2026, 12, 3, 3, 45, tzinfo=dt.timezone.utc).timestamp()
 
@@ -4508,7 +4508,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
     def test_agy_usage_unix_epoch_placeholder_resets_cache_roundtrip_and_safeguards(self):
         """#798 item 1: Unix-epoch reset placeholders in native agy usage yield valid fresh readings with unknown reset, survive cache round trips (full and per-pool), and keep expired/invalid/Orca safeguards intact."""
         import datetime as dt
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         now = dt.datetime(2026, 12, 4, 1, 0, tzinfo=dt.timezone.utc).timestamp()
 
@@ -4589,7 +4589,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
 
         # Orca-sourced antigravity still rejects resetsAt: None (only native agy-usage allows unknown reset),
         # even if live Orca payload claims source='agy-usage'.
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
         orca_null_reset = self._fixture()
         rl_null = orca_null_reset['result']['rateLimits']
         rl_null['claude']['updatedAt'] = int((now - 5) * 1000)
@@ -4769,9 +4769,9 @@ class OrcaQuotaReaderTests(unittest.TestCase):
             self.assertFalse(cached_corrupt['pools']['agy-gemini']['available'])
 
     def test_agy_post_reset_missing_bucket_reports_full_window_not_started(self):
-        import ce_orca_quota as oq
-        import ce_quota_handoff as qh
-        from ce_work import projection as proj
+        import om_orca_quota as oq
+        import om_quota_handoff as qh
+        from om_work import projection as proj
 
         t_before = 1_797_600_000.0
         t_reset = t_before + 1800.0
@@ -4918,7 +4918,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
             self.assertEqual(empty_buckets['pools']['agy-gemini']['state'], 'missing')
             self.assertFalse(empty_buckets['pools']['agy-gemini']['available'])
 
-            # 9. ce_quota_handoff treats window_not_started as healthy/routable (not unknown or empty).
+            # 9. om_quota_handoff treats window_not_started as healthy/routable (not unknown or empty).
             assessed = qh.assess_agy(after_snap, now=t_after + 5.0)
             self.assertEqual(assessed['agy-claude']['stage'], 'healthy')
             self.assertEqual(assessed['agy-claude']['remaining_percent'], 100.0)
@@ -4937,7 +4937,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
                 'antigravity', quota_snapshot=after_snap, model='claude-opus-5-5', now=t_after + 5.0,
             ))
 
-            # 10. ce_quota_handoff upkeep unpauses an auto-paused agy-claude pool on window_not_started.
+            # 10. om_quota_handoff upkeep unpauses an auto-paused agy-claude pool on window_not_started.
             records = {
                 'paused_providers': {
                     'agy-claude': {
@@ -5035,7 +5035,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
             self.assertEqual(stale_orca_cached['pools']['agy-claude']['state'], 'ok')
             self.assertEqual(stale_orca_cached['pools']['agy-claude']['code'], 'window_not_started')
 
-            # 12. ce_work.projection keeps window_not_started visible as 0% used / ok / available.
+            # 12. om_work.projection keeps window_not_started visible as 0% used / ok / available.
             usage = proj.workboard_usage(after_snap, None, t_after + 5.0, paused_agents=[], soft_drained_agents=[])
             agy_view = next(p for p in usage['providers'] if p['provider'] == 'antigravity')
             cld_view = agy_view['pools']['agy-claude']
@@ -5062,8 +5062,8 @@ class OrcaQuotaReaderTests(unittest.TestCase):
             self.assertEqual(started_snap['pools']['agy-claude']['weekly']['remaining_percent'], 95.0)
 
     def test_agy_post_reset_review_findings_malformed_mixed_fallback_and_history_token_race(self):
-        import ce_orca_quota as oq
-        import ce_quota_handoff as qh
+        import om_orca_quota as oq
+        import om_quota_handoff as qh
 
         t_before = 1_797_600_000.0
         t_reset = t_before + 1800.0
@@ -5324,7 +5324,7 @@ class ObservePodLocalTests(unittest.TestCase):
         return item, holder, inv
 
     def _source(self, holder, inv, call_fn):
-        from ce_admin_fam_pod import Native
+        from om_admin_fam_pod import Native
 
         src = status.Sources(types.SimpleNamespace())
         src.native = Native('os')
@@ -5334,7 +5334,7 @@ class ObservePodLocalTests(unittest.TestCase):
         return src
 
     def test_observe_pod_uses_local_flag_and_accepts_recorded_real_reply(self):
-        import ce_core as c
+        import om_core as c
 
         item, holder, inv = self._fixture()
         seen_calls = []
@@ -5408,7 +5408,7 @@ class ObservePodLocalTests(unittest.TestCase):
                     self.assertEqual(out, expected)
 
     def test_observe_pod_deadline_halt_and_cleanup_unknown_guards_unchanged(self):
-        from ce_hermes_broker import ReadCleanupUnknown
+        from om_hermes_broker import ReadCleanupUnknown
 
         item, holder, inv = self._fixture()
         good_raw = json.dumps(self.RECORDED_LOCAL_REPLY).encode('utf-8')
@@ -5427,12 +5427,12 @@ class ObservePodLocalTests(unittest.TestCase):
 
         # 3. ReadCleanupUnknown propagates and halts further calls
         src_cu = self._source(holder, inv, lambda _a, **_k: (_ for _ in ()).throw(
-            ReadCleanupUnknown('ce-hermes-observe-aabbccddeeff')))
+            ReadCleanupUnknown('om-hermes-observe-aabbccddeeff')))
         with patch.object(status.time, 'monotonic', return_value=10.0):
             with self.assertRaises(ReadCleanupUnknown):
                 src_cu.observe_pod(item, inv, 28.0)
         self.assertTrue(src_cu._native_halted)
-        self.assertEqual(src_cu._native_halt_unit, 'ce-hermes-observe-aabbccddeeff')
+        self.assertEqual(src_cu._native_halt_unit, 'om-hermes-observe-aabbccddeeff')
         self.assertEqual(src_cu.observe_pod(item, inv, 28.0), {})
         self.assertEqual(src_cu.native.call.call_count, 1)
 
@@ -5450,7 +5450,7 @@ class ObservePodLocalTests(unittest.TestCase):
 
     def test_observe_pod_sibling_cleanup_unknown_during_managed_nonzero_exit_preserves_holder(self):
         """Regression test (a10.1): preserves the holder when a sibling marks cleanup unknown mid-flight and status exits nonzero."""
-        from ce_hermes_broker import ReadCleanupUnknown
+        from om_hermes_broker import ReadCleanupUnknown
 
         for start_op in ('op-000000000033', None):
             item, holder, inv = self._fixture(start_operation=start_op)
@@ -5458,7 +5458,7 @@ class ObservePodLocalTests(unittest.TestCase):
             src_holder = []
 
             def sibling_halt_then_nonzero(_argv, **_kw):
-                src_holder[0]._mark_cleanup_unknown(ReadCleanupUnknown('ce-hermes-observe-112233445566'))
+                src_holder[0]._mark_cleanup_unknown(ReadCleanupUnknown('om-hermes-observe-112233445566'))
                 return 1, b'', b'err'
 
             src = self._source(holder, inv, sibling_halt_then_nonzero)
@@ -5469,7 +5469,7 @@ class ObservePodLocalTests(unittest.TestCase):
                     out = src.observe_pod(item, inv, 28.0)
                 self.assertEqual(out, expected)
                 self.assertTrue(src._native_halted)
-                self.assertEqual(src._native_halt_unit, 'ce-hermes-observe-112233445566')
+                self.assertEqual(src._native_halt_unit, 'om-hermes-observe-112233445566')
                 # Subsequent observe_pod while halted returns {} without invoking native.call again.
                 self.assertEqual(src.observe_pod(item, inv, 28.0), {})
                 self.assertEqual(src.native.call.call_count, 1)
@@ -5481,9 +5481,9 @@ class ObservePodLocalTests(unittest.TestCase):
         Verifies functional correctness and `--local` argv only; never asserts on wall-clock timing.
         """
         import time as _time
-        import ce_core as c
-        from ce_work import board
-        from ce_pod_reads import Row
+        import om_core as c
+        from om_work import board
+        from om_pod_reads import Row
 
         names = [f'obj-{i}' for i in range(4)]
         rows, holders, agents = [], {}, []
@@ -5538,7 +5538,7 @@ class ObservePodLocalTests(unittest.TestCase):
         self.assertTrue(all('--local' in argv for argv in fast_argvs))
 
     def test_generate_projects_pod_waits_from_single_pod_read(self):
-        import ce_pod_reads as pr
+        import om_pod_reads as pr
 
         calls = []
         raw_doc = {
@@ -5589,7 +5589,7 @@ class ObservePodLocalTests(unittest.TestCase):
 
     def test_usage_forecasts_single_read_and_a6_regressions(self):
         import datetime as dt
-        import ce_orca_quota as oq
+        import om_orca_quota as oq
 
         china = dt.timezone(dt.timedelta(hours=8))
         t_now = dt.datetime(2026, 12, 3, 16, 0, tzinfo=china).timestamp()
@@ -5973,7 +5973,7 @@ class ReleaseCatalogSourceTests(unittest.TestCase):
     """Retained issue titles and the size limit on stored board snapshots."""
 
     def write_snapshot(self, root, state):
-        from ce_work import board
+        from om_work import board
 
         path = root / 'monitor' / 'om-status.json'
         path.parent.mkdir(exist_ok=True)

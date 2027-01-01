@@ -24,11 +24,11 @@ installed commit contains it. If local history cannot prove containment, the boa
 the comparison as not checked. A stale list cannot establish current publication status.
 
 Live tailnet link latency on the System page (for configured workstations, the phone, and
-`ce-edge`) is sampled inside the existing `ce-om-comms.service` collector over Tailscale's
+`ce-edge`) is sampled inside the existing `om-comms.service` collector over Tailscale's
 observation-only LocalAPI (`/localapi/v0/status` and `/localapi/v0/ping`), pushed over the private
-`/run/ce-admin/om/link-latency.sock` subscription to `/api/om/comms/stream?scope=links`. The root
+`/run/om-admin/om/link-latency.sock` subscription to `/api/om/comms/stream?scope=links`. The root
 socket admits only the OM Browser controller (verified owner UID, exact systemd unified cgroup,
-normal `NoNewPrivileges=1`, pinned by `ce_peer`), so non-viewer local connections trigger zero probes.
+normal `NoNewPrivileges=1`, pinned by `om_peer`), so non-viewer local connections trigger zero probes.
 Sampling runs in one 2 s in-memory batch (150-sample ring, 30 s backoff for non-responding peers) while
 a System latency stream or an authenticated Phone picture WebSocket is connected. It stops after the
 last viewer disconnects, writes no per-tick disk history, and reports unavailable if `tailscaled`
@@ -60,7 +60,7 @@ Confirmation words `REPLACE` and `DRAINED` come from j3w1, typed at a terminal o
 never by an agent.
 `REPLACE` is asked when a managed file was edited by hand — either typed after reading the difference at a
 terminal, or given by j3w1's verified tap on a `dev.config.replace` confirmation card that summarizes each
-supported hand-edited managed file (generated kit files, `/etc/shells`, `/etc/php/conf.d/60-ce-dev.ini`,
+supported hand-edited managed file (generated kit files, `/etc/shells`, `/etc/php/conf.d/60-om.ini`,
 managed Hermes files, Orca unit and retired Orca drop-ins, and retired ledger entries) with action, line
 count, and disclosed live effects, displays the exact diff SHA-256, and replies directly to the full
 byte-exact diff attached via `owner.file.send` (a changed diff, an unsupported drifted path such as a
@@ -82,14 +82,14 @@ session. The current recovery reader records ended terminal handles as manual ho
 OS uses Pod's owner-side soft drain with a reason naming the card and a TTL matching its remaining
 lifetime. Pod 0.23.25 and later honor these holds for follow-ups. Older versions allow follow-ups through,
 so the final census also checks for sessions they start.
-The `ce-dev-drained` owner fence requires Pod 0.23.26 or later. Older versions can clear an owned hold.
+The `om-drained` owner fence requires Pod 0.23.26 or later. Older versions can clear an owned hold.
 OS preserves independent provider holds and lets the TTL expire when ownership is unclear. A provider that
 quota or j3w1 already holds counts as held: the card goes out, OS drains only the others, and the last step
 before the stop refuses if that hold ended meanwhile.
 
 ## Install a release on dev
 
-The installer requires a valid `/etc/ce-dev/settings.toml` and checks it before applying a release.
+The installer requires a valid `/etc/om/settings.toml` and checks it before applying a release.
 
 ### Check an OS release
 
@@ -116,7 +116,7 @@ tag and exact commit. Have the operator prepare the root-owned copy and record d
 below. Never use a writable checkout or run a plain installed updater for this switch.
 
 Use `NEW` below as a placeholder for the absolute path
-`/var/lib/ce-dev/release-src/<first 12 commit digits>-<numeric suffix>/tree`.
+`/var/lib/om/release-src/<first 12 commit digits>-<numeric suffix>/tree`.
 Root must own the protected base, containing folder, tree and sibling `source.json`.
 None may be writable by group or others. The existing record uses these fields.
 
@@ -132,7 +132,7 @@ From the owner's SSH login, substitute the verified protected tree path for `NEW
 settings against the machine before applying the release. The check applies no settings.
 
 ```bash
-sudo python3 -I -B NEW/kit/lib/ce_settings.py check /etc/ce-dev/settings.toml --machine --strict-perms
+sudo python3 -I -B NEW/kit/lib/om_settings.py check /etc/om/settings.toml --machine --strict-perms
 sudo python3 -I -B NEW/kit/bin/omctl host update apply --no-pull
 ```
 
@@ -140,6 +140,378 @@ This local handover needs no Git fetch or GitHub download. Use a fresh protected
 and its own record for each version, including an upgrade from 0.6.630 to 0.6.631.
 Afterward, check `sudo omctl host update integrity` and confirm the installed
 `release.json` names the intended version, commit, tree and manifest digest.
+
+### Move the installed layout
+
+This one-time transition requires the owner's approval **on the day of installation**.
+Use the exact published release that passed the offline rehearsal. Do not run the
+move from a checkout, the installed kit or a folder that the move will rename.
+Keep a tested independent console available. Keep the original SSH session open.
+Save handovers for all seats. Complete the approved shutdown of Orca and all jobs
+first. Keep every other update and configuration writer stopped until verification.
+Nobody changes system files, SSH, sudo or units during the move.
+
+Before the move, check the following conditions. A refusal names the affected
+file, unit or permission bucket. Keep the existing setup intact while you
+resolve it.
+
+- Check `tailscale serve status --json` before shutdown. A proxy to the old
+  browser UI socket on any port blocks the move, as does an unreadable Serve
+  configuration. The mover never changes Serve. If the old unnamed viewer
+  owns the mapping, use `sudo omctl host browser viewer disable apply` on
+  the old installation before the move. Verify unrelated mappings remain
+  intact. Keep the unnamed viewer disabled until the move is accepted
+  or the return is complete. Only then use the installed version’s
+  `sudo omctl host browser viewer enable apply` to restore it.
+  A private name’s TCP forward and a gateway door are separate configurations.
+- Keep project names and settings filenames intact. The mover locates each
+  record by its directory move and checks the project in each lead record.
+- Claude browser permission rules in allow, ask or deny prevent this move.
+  The mover does not translate rules. Do not delete them to get past the check.
+  Rules added after the move stay as written on return. Review their scope
+  before using the browser again.
+- The three Neon launchers must match a supported writer if they use the old
+  library. Resolve an unrecognized launcher with its owner.
+- Every parent must be a real directory owned by root or the recorded owner
+  of that tree. System paths require root. Group and other writes are forbidden
+  except on the exact refresh, browser runtime, X11 and phone data directories
+  with their configured owners, groups and modes. Never replace a missing shared
+  parent with a guessed directory or a link. If return reports an unsafe parent,
+  keep the original login open, restore that directory and repeat `--back`.
+  Keep the journal, archive and saved copies in place.
+- Check the installer staging names before shutdown, including `.omctl.new`,
+  `.om-sudoers-check`, the engine stage and link, configuration staging files
+  and both layouts' Hermes skin, script and environment staging files. An
+  occupied name, even a dangling link, blocks the move. Preserve interrupted
+  writes. The mover checks again before access, installation and Hermes setup.
+  For a conflict before shutdown, “Nothing was changed. Do not start line 1.
+  Send this line to the OS lead.” If the first move command refuses before
+  access after shutdown, start Orca again and tell the OS lead.
+- Before shutdown, check that the installed file inventory lists both
+  `/etc/hermes/config.yaml` and `/etc/hermes/.env` if either exists. Verify
+  both fingerprints. The mover refuses a missing partner, an unrecorded file
+  or changed contents before access. A machine without either file can proceed.
+  On a saved launch the files must still match both inventories.
+- Check the Hermes workspace’s `AGENTS.md` entry without following it. The
+  mover carries the two known absolute links to `/etc/om/AGENTS.md`, including
+  the obsolete link to `/etc/ce-devbox/AGENTS.md`, even if the build is deferred.
+  A personal file or another link stays untouched. This does not make Hermes
+  load instructions outside its workspace. After undo compare the original
+  entry type, target and ownership, even when the original link was broken.
+- When the browser engine changes, the installer keeps the new version and
+  the previous one. Before it prunes any older directory, the mover checks
+  the completion marker and derives the directory name from the package and
+  lock files without following links. An unproved directory blocks the move.
+  The selected and requested versions need the same proof. If present,
+  `current` must be the installer's link to a single sibling version.
+  Undo leaves the new engine selected and does not recover pruned versions.
+- An existing browser download folder requires a committed activation record,
+  both matching service drop-ins and the active managed mount. An ordinary
+  folder or interrupted migration blocks the move. Keep the files intact.
+  **Before shutdown, after the move and after undo**, run
+  `sudo omctl host browser status --json` on the server before resuming work.
+  Check `download_cap.ok` and `activated` are true, `state` is `ok` and
+  `loop_discard_max_bytes` is present and zero. Check `mountpoint` against
+  the owner's `Downloads/ce-browser` before and on return, or
+  `Downloads/om-browser` after the move. The privileged check verifies the
+  exact `downloads.img` backing file for that layout, offset zero,
+  2,000,000,000 bytes, ext4, `rw,nodev,nosuid,noexec` and nodiscard.
+  Compare `backing_file` with `image_path`. Missing proof blocks acceptance.
+  A memory mount in rehearsal cannot prove the backing file or browser startup.
+- Planning and the checks before access and shutdown read the marked
+  Chromium profile’s `Default/Preferences`. A missing file is fine when the
+  browser never ran (no `Preferences`, no `Last Version`, no marker and no
+  rollback copy). Forward checks refuse a `Preferences` file or written result
+  above 1 MiB, a download or Save As folder string that is not in plain normal
+  form, an unsafe or unreadable file, or a missing, invalid, oversized
+  (> 4096 characters) or `restore_generation`-bearing profile marker. With
+  Chromium stopped, the mover updates the download and Save As folders when
+  they point to the old browser download root or below it. Undo maps every
+  current normal-form value at or below `Downloads/om-browser` back to
+  `Downloads/ce-browser`, including a newly selected subfolder or a field
+  that already named the new location before the move. That field can differ
+  from its original value because undo removes the new folder. Other choices
+  and unrelated browser changes stay intact. If an odd folder or unreadable
+  settings appear on return, the mover leaves them alone and names the file
+  (and odd field) to check. A changed data root or an open writer still blocks
+  an unsafe return. After the move and after undo, verify an ordinary download
+  and a Save As in the actual mounted directory. A successful save alone can
+  hide a file written outside the capped mount. Keep profile contents out of
+  reports.
+- **No package updates from start until acceptance.** Run no package update
+  (system, OS or manual) from before line 1 until the move is accepted.
+  Compare the installed Chromium version (`/usr/lib/chromium/chromium --version`)
+  against the profile’s `Last Version` before starting the move and again
+  before acceptance. Stop the browser (`sudo omctl host browser stop apply`)
+  and quiesce its session writers before the move, verify inactivity, and copy
+  the whole stopped browser folder (`~/.local/share/ce-browser`) with owners,
+  modes and timestamps preserved into a root-only mode `0700` sibling
+  `/var/lib/os-move/browser-before-<date and time of the copy>` beside
+  `/var/lib/os-move/tree`. Compare the copy’s directory tree, metadata and
+  regular-file SHA-256 digests against the stopped source before starting
+  line 1, and retain it until acceptance and recovery sign-off. Forward
+  refuses at planning, right before shutdown and right after shutdown (before
+  the first rename, triggering automatic undo) if installed Chromium differs
+  from `Last Version`, `Last Version` is missing or unreadable on a populated
+  profile, any `.partial` entry sits in `rollback/`, or the marker is invalid,
+  carries `restore_generation` or exceeds 4096 characters. A manual `--back`
+  after a completed forward move refuses before any change (leaving `move.json`
+  byte for byte unchanged) on a version mismatch, missing or unreadable
+  `Last Version`, or `.partial` entry in `rollback/`. Right before starting
+  services in either direction, any mismatch is reported plainly with
+  `/var/lib/os-move/browser-before-*` and one next step — leave the browser
+  off (`sudo omctl host browser stop apply`) and mail the lead — repeated in
+  the summary at the end. Because the browser is stopped before the move, the
+  first start afterwards is by hand (`sudo omctl host browser start apply`)
+  only after rechecking the Chromium version comparison, rollback folder,
+  marker, download mount and absence of pre-start warnings.
+- Leave `/etc/ssh/.os-move-sshd_config` free. The mover reserves it exclusively
+  for each validation. An unrelated unit that the installer would retire
+  blocks the move, including a disabled one. Check the operator's inventory
+  before starting. The mover checks again before installation.
+
+1. Follow the archive and build proof checks above. On a protected filesystem,
+   prepare the verified tree at `/var/lib/os-move/tree`. Its parent must be root-owned
+   mode 0700. Prepare the sibling `source.json` described above using the actual tree
+   path and the verified `manifest_digest` of `SHA256SUMS`. Check root ownership and
+   contents before executing anything. Confirm the installed release has a clean
+   integrity report, the independent backup has been read back, and there are no open
+   protected cards (`omctl tasks needs-you`) and no open or unknown admin operation
+   (`sudo omctl host admin ops`) before starting. Pre-move finished operation results
+   remain in `/var/lib/private/ce-govx` (not moved; finished operations keep their
+   recorded state without needing that folder) and are removed only during
+   post-acceptance cleanup, not by the mover.
+2. From the owner's original SSH session, run the move command below. Review the
+   commit against the approval. The move records its plan, saves the original SSH
+   configuration, reads every SSH drop-in and checks the complete candidate with
+   `sshd -t -f` and `sshd -T -f` before publishing it. Wait for the service log to
+   confirm the access step finished before opening the second connection.
+
+```bash
+sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py
+```
+
+3. From a second, newly authenticated SSH connection without multiplexing, run the
+   access-proof command below. It proves the login and sudo before retiring either original
+   policy. The mover checks the proven SSH inputs again before removing old files
+   and publishing the wildcard. If it names a login conflict, keep the working
+   session open. A new include link or an unsafe main file blocks return before
+   displacement. Have a person resolve the named conflict and repeat `--back`.
+   A changed or removed unmanaged regular include stays as found. Check the
+   notice and the SSH validation result. If a person edited the protected
+   `sshd_config`, return preserves the edit under `/var/lib/os-move` in a
+   root-only copy named by digest, reports its path and the original mode,
+   and restores the original configuration. The saved edit is inactive.
+
+   Both directions check for unexpected slice members and queued jobs at
+   preflight, before stopping services and before stopping the empty slices. Each
+   check names blockers and allows up to 100 seconds for them to finish.
+   That wait also covers old Hermes builds, boundary probes and snapshots
+   outside the slices. The boundary probe normally finishes well inside the
+   wait. The mover never stops these old helpers. If one is still busy, wait
+   for it and any automatic return to finish before following the retry
+   instructions below. A failed or incomplete read stops the attempt.
+
+   Before stopping timers and paths, the mover blocks new starts of both layouts'
+   triggers. Existing sweeps can still use their sockets. After the first sweep
+   check it blocks service and socket starts, including accepted request
+   instances and Orca. These temporary systemd conditions persist through a
+   reboot. They leave SSH, sudo, networking, necessary mounts and the recovery
+   commands independent. Do not remove them, restart services or launch jobs
+   by hand. The mover records their names before arming them and removes only
+   its own files when the selected layout is ready to start.
+
+   A running monitor has up to 300 seconds to finish. The two projections and
+   comms can end with their timers. After stopping sockets, the mover allows
+   accepted requests up to 100 seconds together, checks scheduled jobs again
+   for up to 300 seconds and stops triggers again. Before service shutdown the
+   forward move allows known open operations up to 100 seconds. Unknown or
+   unreadable records block it immediately. On return, operation records alone
+   trigger warnings. A live request, active writer or queued start can still
+   block unsafe changes. The mover checks services again to catch a late start,
+   including a phone connection during login. The original activity list is for
+   restart. Activation requested by the installer is deferred until release.
+
+   **Let each wait finish. Do not interrupt the program because it appears idle.**
+   The waits in forward shutdown add up to 16 minutes 40 seconds, or 18 minutes
+   20 seconds including preflight. On manual return the waits can add up to
+   20 minutes 5 seconds, including both preflight checks and up to 105 seconds
+   for Hermes installation units. Allow up to 15 additional seconds in either
+   direction for the final scheduled-job readback. Commands, reads, backup, installation and
+   recovery take additional time. These totals exclude any wait before a retry.
+
+   After stopping services, the downloads mount and empty slices, the forward
+   move checks for open operations once more and verifies the backup (measuring
+   its duration separately —
+   including the full stopped Hermes state in `/var/lib/os-move/before.tar`, which requires
+   free space on `/var` and stays untouched until the undo of the rename is closed and
+   `/var/lib/os-move` is removed after a clean readback; five exact heavy subtrees that come
+   back by renaming — rollback snapshots, tool installers, Orca update staging, the phone
+   image store, and old browser rollback versions — are listed with their sizes before the
+   stop and left out of the tar copy), renames the layout, moves the old phone image store
+   aside to `/home/om-phone/.os-before-phone-store` (removed only together with
+   `/usr/local/lib/.os-before-move` and `/opt/.os-before-hermes` after the rename is
+   accepted; the phone loads its pinned-digest image on first start while keeping existing
+   Android data and ADB keys), installs the verified release and starts services.
+   Unit-derived Watch alert keys (`dev/failed-unit:om-*` and `service:om-*`) follow the new
+   unit names, so a pre-move open unit alert can notify once under the new unit key after
+   cutover. The command returning only proves dispatch. Inspect `/var/lib/os-move/steps.log`
+   and `journalctl -u os-layout-move -f`.
+
+```bash
+sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py --prove-access
+```
+
+4. **Hermes rebuild and readback (same window, while `--back` stays open).** The
+   previous Hermes runtime folder is moved aside to `/opt/.os-before-hermes` while
+   its build cache moves in place to `/var/cache/om-hermes-build`, so the installer
+   rebuilds Hermes into `/opt/om-hermes` during step 3 when network is available.
+   Do not run `sudo omctl host update apply` while `--back` stays open: an ordinary
+   update runs rollback retention (which can prune pre-move rollback snapshots
+   excluded from `before.tar`) and can select a newer release. When
+   `/opt/om-hermes/current` is present, verify `om-hermes.service` is active (or
+   start it with `sudo omctl host hermes start apply`) and answers
+   `omctl host hermes status`. If `/opt/om-hermes/current` is absent (for example
+   after a transient network error), the move defers starting `om-hermes.service`
+   and reports `Hermes: not started, rebuild owed` — never treat that as green.
+   Either run the Hermes-only rebuild below (allowed only when the move finished,
+   the undo of the rename is still open, and nothing else is running), then start
+   Hermes (`sudo omctl host hermes start apply`) and verify `omctl host hermes status`,
+   or return with `--back` (which restores `/opt/.os-before-hermes`,
+   `/etc/hermes/config.yaml` and the matching saved Hermes state even if the new
+   Hermes already ran once) and make a new rehearsed attempt.
+   Undo does not restore the previous mode of the `/etc/hermes` directory
+   or remove a newly created `hermes.json`.
+
+```bash
+sudo python3 -IB -c "import json, pathlib, sys; sys.path.insert(0, '/usr/local/lib/om/lib'); import om_hermes_paths as hp, om_hermes_update as upd; print(upd.stage(hp.pin_of(json.loads(pathlib.Path('/usr/local/lib/om/templates/toolchain.json').read_text()))))"
+```
+
+If you enabled the unnamed viewer on the new layout, disable it before a planned return
+with the new kit’s `sudo omctl host browser viewer disable apply`. Check
+`tailscale serve status --json` for removal of the new viewer mapping and
+preservation of unrelated entries. Never delay an emergency return for this.
+Undo leaves Serve unchanged. If the new mapping remains, keep the old viewer
+off and report the mapping to the OS lead before trying to enable it.
+
+Through `creators-off`, a failure during shutdown, operation checks, backup or partial
+retirement of startup definitions triggers automatic undo. This step retires only
+recorded tmpfiles and sysusers definitions with verified contents. The installer
+creates their replacements after the renames. On return, `back-creators-off` retires
+the replacements before reverse renames. The original definitions return after
+the last rename. A missing or corrupt `before.tar` blocks restoration. Keep the
+journal and repair the backup before repeating `--back`.
+
+If the move stops before it attempts to retire startup definitions, return can
+restore access and restart the original services without waiting again for busy
+requests. From the first attempt at `creators-off`, return checks for live
+requests before touching the moved data, including on a retry. If the journal
+shows `back-requests` and `waiting`, a handler was seen running or queued.
+A running handler can take up to **30 minutes** from its start to end.
+An `unreadable` entry means two reads failed. Neither entry proves the
+request is still open. End nothing by hand. Leave Orca stopped. Wait five
+minutes, repeat the same `--back` command and check the returned layout again.
+If a read error persists or the wait lasts 40 minutes, stop and get help
+through the independent console. Never start a new attempt with an open journal.
+
+Return checks writers at both the current and destination paths, including
+restored Hermes state. Follow any instruction to leave a directory before
+retrying. The original browser policy directory returns intact. The new
+directory, including interrupted writes, is preserved separately at the path
+reported in the log. A failed service start after release is reported by name.
+Keep the log for the lead.
+
+Before removing new configuration files, return compares them with the
+installed inventory. If the digest differs or cannot be read, it keeps a
+private copy named by digest under `/var/lib/os-move`. The log names each
+source and copy. If there is no space, keep the originals in place and
+resolve the space problem before repeating `--back`. Return parks each live
+Hermes directory once, even when archive extraction needs another attempt.
+If the journal was already retired when recovery stopped, `--back` says
+“No move in progress.” Check the returned journal and archive together.
+A later backup preserves a leftover `before.tar` as `before-orphan-<number>.tar`.
+
+Before shutdown, retry the first command only if access has not finished. Use
+`--prove-access` once after a fresh login. If the machine restarted at that pause,
+use `--back`. Once shutdown begins, never resume a stopped forward move. If the
+automatic return has not finished, use `--back`. From `agents` onward only
+`--back` is available. If preflight names a foreign job, let it finish or arrange
+its approved stop before retrying. If a busy slice triggers automatic undo, verify
+the return and start Orca for the lead to investigate. A busy request that
+caused a completed automatic return allows one retry after five minutes if the
+machine did not restart.
+If the original login is lost, the old or new policy fails, a record differs, or
+the installed identity or integrity check fails, keep services and seats offline.
+If `os-layout-move.service` is still running, stop it first with
+`sudo systemctl stop os-layout-move.service`, then use the independent console or
+original SSH session to start the undo of the rename with
+`sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py --back`.
+It refuses while `os-layout-move.service` is active, checks the reversal plan
+synchronously, reserves `reversing` in `move.json` under lock, runs the undo of
+the rename in its own `os-layout-back.service` from `/var/lib/os-move/tree` (even
+if `/usr/local/lib/om` is damaged or missing), and prints
+`journalctl -u os-layout-back -f`. A duplicate `--back` while the undo is running
+is refused in one sentence; `--back` works from every stop, also when `--back`
+itself was broken off (power, reboot, kill), any number of times — repeat the
+exact same `--back` command to continue cleanly from `move.json`. Keep the backup
+and log for diagnosis. Confirm the original release identity and integrity before
+resuming work. After a verified return, start Orca even if the undo log names
+role records left unchanged. The lead checks each named seat afterwards and
+reconciles it if necessary. A conflicting or new role stays intact while the
+rest of the installation returns. The log also names settings preserved aside.
+
+Keep the recovery names in the log and the closed journal. Before extracting
+the backup, return saves changed ordinary files, including a later edit to
+`.zshrc`, in protected `return-copy-*` files under `/var/lib/os-move`.
+It parks entries with extra metadata, unexpected links and other occupants
+without replacing an earlier save. Look for parked launcher edits with old
+paths at the top of the owner's home under `.os-back-aside-*`. The mover
+also keeps `.os-return-*` entries outside scanned settings folders. Check
+the source and destination in the log before recovering an edit.
+Each interrupted Hermes extraction can
+leave a separate `.os-return-partial-*` tree beside the original live tree's
+`.os-return-hermes-state-*` copy. Allow disk space for those copies and the
+next extraction. If storage is short, keep the originals and saved copies,
+resolve the space shortage and repeat `--back`. Never clear files by pattern.
+Only a completed backup receives an archive number. An attempt that ends
+before backup leaves an earlier loose archive for the next backup to preserve.
+
+The installer may leave one extra line in each of `.bashrc`, `.profile`,
+`.bash_profile` and `.zprofile` after return. It sources
+`/etc/profile.d/om.sh` only when readable. Verify that file is absent and
+record any differences in these four files before accepting the return.
+
+If the layout returns but the log names unrestored agent files, leave Orca
+stopped. Resolve the named files and repeat `--back`. The retry checks for
+Orca processes and finishes the agent files. On the same boot it leaves
+recovered services running. After a restart it repeats startup and verifies
+the mount again. Check the logged locations of preserved wrapper edits and
+plugin files.
+
+**A restart during the move ends the attempt for that day.** After returning to
+the old version, a second attempt requires a separately approved restart on a
+later day. This rule takes precedence over the busy-request retry. The next
+preflight may report `Target exists` for `/run/om-hermes`, `/run/om-secrets`
+or `/run/om-owner-pts`. Do not delete those folders or their contents by hand.
+
+After every return, repeat the privileged download check above. Verify that
+`browser.json` selects the original native host and its exact manifest is back
+with the recorded contents, ownership, permissions and executable path.
+
+After a completed move, compare the installed commit and tree with the release,
+run `sudo omctl host update integrity`, check the active units, repeat the
+privileged download check above, then
+verify a fresh login and sudo from each registered workstation. Verify the
+private gateway, browser extension connection, saved sign-ins, Telegram in both
+directions, Watch, scheduled digest, seat identities and pending requests. The
+`review-risk-paths` list and renamed files change in the same release; after
+installation run `python3 -I /usr/local/lib/om/lib/om_review_risk.py BASE CANDIDATE`
+once on a change of an `om_admin` file and verify that it exits `1` and demands
+the card. The registered Analysts project keeps its existing real folder and conversation
+IDs. If any check fails, stop the return to service and follow the rollback
+procedure. Reboot and restart seats only in the approved window. After the move is
+accepted, update the private copy of the settings through the lead who keeps it; its
+README names the new path.
 
 ### Install a verified release on OS
 
@@ -219,86 +591,86 @@ If the controller is busy, unreadable or pending after the retry, stop and repor
 
 
 The dev phone needs the declared Android tools and runtime packages. If they are missing, install
-them with `sudo omctl host update apply --missing`. The kit enables `ce-dev-phone.socket`.
+them with `sudo omctl host update apply --missing`. The kit enables `om-phone.socket`.
 The Android service starts when the OM Browser controller connects. Activate the updated
 controller at the quiet point described above so it can use the socket.
 
 When an existing dev host upgrades to a release containing the OM Browser
-2,000,000,000-byte download staging mount (`home-j3w1-Downloads-ce\x2dbrowser.mount`), the ordinary
+2,000,000,000-byte download staging mount (`home-j3w1-Downloads-om\x2dbrowser.mount`), the ordinary
 release update (`sudo omctl host update apply`) stages managed source, unit definitions
 (including the inactive `.mount` unit), and the exact-backing-match udev rule
-(`/etc/udev/rules.d/90-ce-browser-download-cap.rules`), reloads udev rules, and applies the
+(`/etc/udev/rules.d/90-om-browser-download-cap.rules`), reloads udev rules, and applies the
 identity-guarded `queue/discard_max_bytes=0` setting only if `downloads.img` is already mounted on
 its proven loop device — without creating or mounting `downloads.img`, enabling the mount, moving
-files, touching `~/Downloads/ce-browser`, altering unrelated loop devices or global `fstrim.timer`,
+files, touching `~/Downloads/om-browser`, altering unrelated loop devices or global `fstrim.timer`,
 or restarting a live browser. While genuinely unmigrated (no committed
-`/etc/ce-dev/browser-download-cap.json` and no managed `ce-download-cap.conf` drop-ins), ordinary
-restarts of `ce-browser.service` and `ce-browser-controller.service` (`omctl host browser restart apply`,
+`/etc/om/browser-download-cap.json` and no managed `om-download-cap.conf` drop-ins), ordinary
+restarts of `om-browser.service` and `om-browser-controller.service` (`omctl host browser restart apply`,
 `omctl host browser restart --controller apply`, or `systemctl try-restart`) continue on existing
 staging, while `omctl host browser status --json` reports `download_cap.ok: false` so share-link
 downloads stay refused. Migration happens only at a scheduled quiet point (verified from
 `omctl host browser status --json` above): stop the browser, controller and its activating
-sockets so neither holds the old `~/Downloads/ce-browser` bind or stages `.ce-uploads`, review the
+sockets so neither holds the old `~/Downloads/om-browser` bind or stages `.ce-uploads`, review the
 read-only setup plan, apply setup to migrate and commit activation, then start OM Browser
 again:
 
 ```bash
-sudo systemctl stop ce-browser.service ce-browser-controller.service ce-browser-controller.socket ce-browser-ui.socket ce-browser-ui-tls.socket
+sudo systemctl stop om-browser.service om-browser-controller.service om-browser-controller.socket om-browser-ui.socket om-browser-ui-tls.socket
 sudo omctl host browser setup         # read-only plan; changes nothing
 sudo omctl host browser setup apply   # migrate, verify, commit state/drop-ins, enable mount
 sudo omctl host browser start apply
 ```
 
-Once committed, `/etc/ce-dev/browser-download-cap.json` and the managed drop-ins
-(`ce-browser.service.d/ce-download-cap.conf` and `ce-browser-controller.service.d/ce-download-cap.conf`)
+Once committed, `/etc/om/browser-download-cap.json` and the managed drop-ins
+(`om-browser.service.d/om-download-cap.conf` and `om-browser-controller.service.d/om-download-cap.conf`)
 carry mount enforcement across restarts and later releases, and both
 `omctl host browser restart apply` and `omctl host browser restart --controller apply` refuse
 pre-stop if the mount is unverified. Migration refuses safely without touching originals if existing
-files in `~/Downloads/ce-browser` exceed the 2,000,000,000-byte image's ext4 headroom, if `/home`
+files in `~/Downloads/om-browser` exceed the 2,000,000,000-byte image's ext4 headroom, if `/home`
 lacks 2,000,000,000 bytes plus 512 MiB free, if symlinks/special files/hardlinks are present, if a
 late write modifies the moved originals before rename (rolling them back intact), if activation
 state is corrupt/unsafe, or if an interrupted switch left
-`/home/.ce-browser-downloads/pre-migration-in-progress`. Pre-migration copies of non-empty
-downloads are preserved under `/home/.ce-browser-downloads/migrated-originals-*` (never deleted
+`/home/.om-browser-downloads/pre-migration-in-progress`. Pre-migration copies of non-empty
+downloads are preserved under `/home/.om-browser-downloads/migrated-originals-*` (never deleted
 automatically).
 
 <a id="download-staging-recovery"></a>
 ### Download staging recovery
 
 Never delete unverified owner files during recovery. Keep OM Browser, its controller and
-its activating sockets stopped (`sudo systemctl stop ce-browser.service ce-browser-controller.service ce-browser-controller.socket ce-browser-ui.socket ce-browser-ui-tls.socket`)
+its activating sockets stopped (`sudo systemctl stop om-browser.service om-browser-controller.service om-browser-controller.socket om-browser-ui.socket om-browser-ui-tls.socket`)
 while inspecting or recovering any interrupted switch state:
 
-- **`interrupted-migration` (`/home/.ce-browser-downloads/pre-migration-in-progress` exists):**
-  1. Check whether the mount is active: `findmnt /home/j3w1/Downloads/ce-browser`.
-  2. If mounted, compare the live mounted files against `/home/.ce-browser-downloads/pre-migration-in-progress`
-     (e.g. `sudo diff -rq --no-dereference /home/.ce-browser-downloads/pre-migration-in-progress /home/j3w1/Downloads/ce-browser`, ignoring `lost+found`). Once verified identical, preserve the
-     originals under a timestamped folder (`sudo mv /home/.ce-browser-downloads/pre-migration-in-progress /home/.ce-browser-downloads/migrated-originals-$(date -u +%Y%m%dT%H%M%SZ)`), then rerun `sudo omctl host browser setup apply`.
-  3. If **not** mounted and `/home/j3w1/Downloads/ce-browser` is absent or empty, remove the empty
-     mountpoint directory if present (`sudo rmdir /home/j3w1/Downloads/ce-browser`), restore the
-     originals (`sudo mv /home/.ce-browser-downloads/pre-migration-in-progress /home/j3w1/Downloads/ce-browser`),
-     inspect any unmounted `/home/.ce-browser-downloads/downloads.img` read-only per the next bullet
+- **`interrupted-migration` (`/home/.om-browser-downloads/pre-migration-in-progress` exists):**
+  1. Check whether the mount is active: `findmnt /home/j3w1/Downloads/om-browser`.
+  2. If mounted, compare the live mounted files against `/home/.om-browser-downloads/pre-migration-in-progress`
+     (e.g. `sudo diff -rq --no-dereference /home/.om-browser-downloads/pre-migration-in-progress /home/j3w1/Downloads/om-browser`, ignoring `lost+found`). Once verified identical, preserve the
+     originals under a timestamped folder (`sudo mv /home/.om-browser-downloads/pre-migration-in-progress /home/.om-browser-downloads/migrated-originals-$(date -u +%Y%m%dT%H%M%SZ)`), then rerun `sudo omctl host browser setup apply`.
+  3. If **not** mounted and `/home/j3w1/Downloads/om-browser` is absent or empty, remove the empty
+     mountpoint directory if present (`sudo rmdir /home/j3w1/Downloads/om-browser`), restore the
+     originals (`sudo mv /home/.om-browser-downloads/pre-migration-in-progress /home/j3w1/Downloads/om-browser`),
+     inspect any unmounted `/home/.om-browser-downloads/downloads.img` read-only per the next bullet
      before moving it aside, then rerun `sudo omctl host browser setup apply`.
   4. If the unmounted download path is non-empty and both directories exist, inspect both and
      preserve the newly created directory under a separate name before restoring the originals.
      Follow the same read-only image check before rerunning setup.
-- **`nonempty-mountpoint-with-existing-image` (unmounted `downloads.img` beside non-empty `~/Downloads/ce-browser`):**
-  1. Mount `/home/.ce-browser-downloads/downloads.img` **read-only** at a temporary root-only folder:
-     `mnt=$(sudo mktemp -d /home/.ce-browser-downloads/inspect.XXXXXX) && sudo mount -t ext4 -o loop,ro,nodev,nosuid,noexec,nodiscard /home/.ce-browser-downloads/downloads.img "$mnt"`.
-  2. Inspect `"$mnt"` against `/home/j3w1/Downloads/ce-browser`. Copy any unique owner files from
+- **`nonempty-mountpoint-with-existing-image` (unmounted `downloads.img` beside non-empty `~/Downloads/om-browser`):**
+  1. Mount `/home/.om-browser-downloads/downloads.img` **read-only** at a temporary root-only folder:
+     `mnt=$(sudo mktemp -d /home/.om-browser-downloads/inspect.XXXXXX) && sudo mount -t ext4 -o loop,ro,nodev,nosuid,noexec,nodiscard /home/.om-browser-downloads/downloads.img "$mnt"`.
+  2. Inspect `"$mnt"` against `/home/j3w1/Downloads/om-browser`. Copy any unique owner files from
      `"$mnt"` to a safe location before touching `downloads.img`.
   3. Unmount and remove the temporary mountpoint (`sudo umount "$mnt" && sudo rmdir "$mnt"`).
   4. Only after verifying `downloads.img` holds no uncopied owner data, move it aside (or remove it:
-     `sudo rm /home/.ce-browser-downloads/downloads.img`) and rerun `sudo omctl host browser setup apply`.
+     `sudo rm /home/.om-browser-downloads/downloads.img`) and rerun `sudo omctl host browser setup apply`.
 - **Interrupted stage promotion (`downloads.img` hardlinked to `.downloads.img.stage`, `nlink=2`):**
   If a crash happens between promoting the staged image and unlinking `.downloads.img.stage` while
   `pre-migration-in-progress` is absent and the image is unmounted, the next
   `sudo omctl host browser setup apply` retry safely clears only that unmounted staging pair
-  without touching originals in `~/Downloads/ce-browser`. Any other hardlink (`nlink != 2` or
+  without touching originals in `~/Downloads/om-browser`. Any other hardlink (`nlink != 2` or
   unrelated path) remains refused as `unsafe-backing`.
-- **`unsafe-state` (corrupt/unsafe `/etc/ce-dev/browser-download-cap.json` or managed drop-ins):**
+- **`unsafe-state` (corrupt/unsafe `/etc/om/browser-download-cap.json` or managed drop-ins):**
   Startup, restart and setup fail closed without overwriting untrusted symlinks or malformed state.
-  Verify `findmnt /home/j3w1/Downloads/ce-browser` and `/home/.ce-browser-downloads/downloads.img`
+  Verify `findmnt /home/j3w1/Downloads/om-browser` and `/home/.om-browser-downloads/downloads.img`
   read-only, remove only the confirmed bad state/drop-in file after inspection, then rerun
   `sudo omctl host browser setup` and `sudo omctl host browser setup apply`.
 - **`unsafe-backing` (sparse backing allocation on an exact-size live `downloads.img`, `blocks * 512 < 2,000,000,000`) and `start-limit-hit` recovery:**
@@ -309,22 +681,22 @@ while inspecting or recovering any interrupted switch state:
   or `mkfs.ext4`, which would alter or destroy ext4 content):
   1. **Prove exact mount, loop identity, backing file safety, and `/home` free space read-only first:**
      ```bash
-     findmnt -no TARGET,SOURCE,FSTYPE,OPTIONS /home/j3w1/Downloads/ce-browser
+     findmnt -no TARGET,SOURCE,FSTYPE,OPTIONS /home/j3w1/Downloads/om-browser
      # Replace loopN with the exact loop device from findmnt above:
      cat /sys/block/loopN/loop/backing_file /sys/block/loopN/loop/offset \
          /sys/block/loopN/loop/sizelimit /sys/block/loopN/size \
          /sys/block/loopN/queue/discard_max_bytes
      sudo stat -c '%F %u:%g %a nlink=%h size=%s blocks=%b' \
-         /home/.ce-browser-downloads /home/.ce-browser-downloads/downloads.img
+         /home/.om-browser-downloads /home/.om-browser-downloads/downloads.img
      df -B1 /home
      ```
-     Confirm `/home/.ce-browser-downloads` is a root `0700` directory, `downloads.img` is a root `0600`
+     Confirm `/home/.om-browser-downloads` is a root `0700` directory, `downloads.img` is a root `0600`
      regular file (never a symlink) with `nlink=1`, exact logical `size=2000000000`, `blocks * 512 < 2000000000`,
-     and `loopN` backs `/home/.ce-browser-downloads/downloads.img` at offset `0` and `3906250` sectors.
+     and `loopN` backs `/home/.om-browser-downloads/downloads.img` at offset `0` and `3906250` sectors.
   2. **Restore missing extents allocate-only on the pinned existing file, `fsync`, and disable discard on that proven loop only:**
      ```bash
-     sudo /usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/local/lib/ce-dev/lib"); import ce_browser_download_cap as c; print(c.ensure_full_allocation(c.IMAGE_PATH, phase="manual recovery"))'
-     sudo /usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/local/lib/ce-dev/lib"); import ce_browser_download_cap as c; print(c.disable_mounted_loop_discard())'
+     sudo /usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/local/lib/om/lib"); import om_browser_download_cap as c; print(c.ensure_full_allocation(c.IMAGE_PATH, phase="manual recovery"))'
+     sudo /usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/local/lib/om/lib"); import om_browser_download_cap as c; print(c.disable_mounted_loop_discard())'
      ```
      `ensure_full_allocation` pins the existing file with `O_RDWR|O_NOFOLLOW` (no `O_CREAT`, no
      `O_TRUNC`), runs allocate-only `os.posix_fallocate(fd, 0, 2_000_000_000)` without zeroing
@@ -335,17 +707,17 @@ while inspecting or recovering any interrupted switch state:
      driver rejects backing `fallocate` passthrough.
   3. **Verify read-only proof and clear `start-limit-hit` if a unit stopped restarting:**
      ```bash
-     sudo /usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-launch download-mount-check
+     sudo /usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-launch download-mount-check
      cat /sys/block/loopN/queue/discard_max_bytes   # must be 0
      ```
-     Once `download-mount-check` exits `0`, if `ce-browser-controller.service` entered `failed`
+     Once `download-mount-check` exits `0`, if `om-browser-controller.service` entered `failed`
      (`start-limit-hit`), recover only the controller without restarting a running Chromium:
      ```bash
-     sudo systemctl reset-failed ce-browser-controller.service
-     sudo systemctl start ce-browser-controller.service
+     sudo systemctl reset-failed om-browser-controller.service
+     sudo systemctl start om-browser-controller.service
      ```
-     If `ce-browser.service` itself also hit `start-limit-hit` while stopped, run
-     `sudo systemctl reset-failed ce-browser.service` followed by `sudo omctl host browser start apply`.
+     If `om-browser.service` itself also hit `start-limit-hit` while stopped, run
+     `sudo systemctl reset-failed om-browser.service` followed by `sudo omctl host browser start apply`.
      Confirm `sudo omctl host browser status --json` reports `download_cap.ok: true`,
      `download_cap.state: "ok"`, `download_cap.loop_discard_max_bytes: 0`, and active units.
 
@@ -356,7 +728,7 @@ commits land on `main`), archive SHA-256 and manifest digest; all four values, t
 checks on that exact commit are rechecked before install, and old checkout-format cards are refused. On legacy checkout
 hosts, `dev.release.install` requires a `Ship it` / `Decline` confirmation card (`oq-…`) sealing the full
 candidate SHA and approved `main` base. An install-only reissue also seals the exact merged `main` SHA.
-After PR merge, request the exact checked `main` commit once through `ce-govr-…`, which runs from
+After PR merge, request the exact checked `main` commit once through `om-govr-…`, which runs from
 the protected copy of that commit. The Director must supply that SHA and all checks must pass
 ([ADMIN.md](ADMIN.md#confirmation-cards)). The install verdict reports whether the controller
 restart is pending or its status is unknown. If supported managed-file drift stops an install, propose a separate
@@ -424,7 +796,7 @@ The private AppImage transfer enforces its byte limit and five-minute deadline f
 the request. DNS, connection setup, response headers and redirects count toward the deadline and the
 60-second limit without image bytes. After the transfer, the updater checks the completed file's
 size and SHA-256. A vendor fallback uses the same protected file through extraction. Private staging
-checks durable cancellation, operation epoch and Stage D
+checks durable cancellation, operation epoch and Maintenance hold
 holds at its boundaries. The existing pre-stop gate checks native caller binding and live work after staging.
 On an existing dev host, `sudo omctl host update apply --missing` can install `squashfs-tools`,
 which reads the AppImage's packaged version without running it.
@@ -518,7 +890,7 @@ How `--only` treats your other tools:
   that is unchanged but does not run is named as a warning.
 - **Failures:** each run records itself first (`phase: started`), so every exit is its own record:
   discovery (resolving the npm lock included), preflight (an unfinished Orca update or a tool that
-  cannot be read included), install or verification (`/var/lib/ce-dev/machine-update-status.json`
+  cannot be read included), install or verification (`/var/lib/om/machine-update-status.json`
   `failed_phase`).
 - **OM Hermes:** discovery for it runs as you in a transient unit with the network, because its
   planner has neither. The unit is otherwise confined like a coding worker: its own PID namespace, a
@@ -547,18 +919,18 @@ How `--only` treats your other tools:
 ## Finished-task scratch
 
 **Agents' copies.** `/tmp` is memory. Claude sessions therefore keep their scratchpad on disk, under
-`~/.cache/ce-dev/claude`: each install sets `CLAUDE_CODE_TMPDIR` in the `env` of `~/.local/state/claude/settings.json`
+`~/.cache/om/claude`: each install sets `CLAUDE_CODE_TMPDIR` in the `env` of `~/.local/state/claude/settings.json`
 when it is not set, and keeps another value. A session that runs under an Orca Claude profile does not read that file and
 stays in `/tmp/claude-<uid>`, and so does a session that was already running. `TMPDIR` is not changed, so `mktemp` and tests still use `/tmp`. To go back, a release that no longer
 sets the value is needed, plus removing it from that file; new sessions then use `/tmp` again and nothing is moved.
 
-`ce-root-hygiene` runs every hour and removes a session's scratch, in both places, once the session has ended (its tab is
+`om-root-hygiene` runs every hour and removes a session's scratch, in both places, once the session has ended (its tab is
 closed or its process is gone), nothing in it changed for an hour and no process holds it open; both are checked again
 directly before each removal. A Git copy with changed files, or with commits that no branch or tag of a checkout under
 `~/dev` has, stays, and the service's journal names it. Files that Git ignores, and copies without Git data, are not protected. While one live Claude
 session cannot be identified, no session scratch goes: the round looks again up to 20 times, for about 2.5 minutes, and
-then ends. `/var/lib/ce-dev/scratch-round.json` counts why folders stayed. When a round frees no session scratch, or ends
-early like that, although ten or more old folders stay for no good reason, OS Watch mails one lead once: the lead of the repository whose session holds them,
+then ends. `/var/lib/om/scratch-round.json` counts why folders stayed. When a round frees no session scratch, or ends
+early like that, although ten or more old folders stay for no good reason, Watch mails one lead once: the lead of the repository whose session holds them,
 with its folder and tab, else the os lead. After Orca starts, a folder last changed
 before that start stays for 24 hours, because its seat may be asleep or still owed; a seat that comes back later keeps
 its conversation, not its scratch. While Orca does not run, its start time cannot be read, or it restarts during the
@@ -566,7 +938,7 @@ round, no more session scratch goes. A reboot empties `/tmp` itself; only the sc
 `omctl host check` warns (`claude-scratch`) when the folder on
 disk passes 20 GiB. OS has no backup or sync of `~/.cache`, so nothing copies the folder elsewhere.
 
-The daily user hygiene removes `~/.cache/ce-dev/tasks/REPO/TASK` once a week when its task has no worktree and no open
+The daily user hygiene removes `~/.cache/om/tasks/REPO/TASK` once a week when its task has no worktree and no open
 Pod objective. Before that, the lead that owns the repository may remove the folders of its finished tasks by hand, under the
 [cleanup rules](../agents/ROLES.md#completion-and-evidence-led-cleanup), without owner keep/preserve questions.
 Anything unknown or unreadable keeps the folder. A removal never touches evidence, archive, worktrees,
@@ -574,12 +946,12 @@ OS state or tool state.
 
 `/tmp` can run out of file slots (inodes) long before it runs out of space, and then commands and tests
 fail on the whole host. `omctl host check` reports both: `space:/tmp` is WARN at 85% and FAIL at 95%, and
-`inodes:/tmp` is WARN above 85%. `ce-monitor` reads both rows at medium cadence as the incidents
+`inodes:/tmp` is WARN above 85%. `om-monitor` reads both rows at medium cadence as the incidents
 `dev/disk:/tmp` and `dev/inodes:/tmp`. By hand, use `df -h /tmp` and `df -i /tmp`. A live session's folder
 is never pruned, however many files it holds: the agent deletes its own copies.
 
 Disk space is checked on demand (and at medium monitor cadence) by `omctl host check` at WARN 85%
-and FAIL 95% for `/home`, `/`, `/boot` and `/tmp`. On every sweep, `ce-monitor` reads filesystem identity
+and FAIL 95% for `/home`, `/`, `/boot` and `/tmp`. On every sweep, `om-monitor` reads filesystem identity
 and `statvfs` capacity from the same open directory for `/`, `/home` and `/boot` as the incidents
 `dev/disk:/`, `dev/disk:/home` and `dev/disk:/boot`: independent `/` and `/home` round usage to one
 decimal before checking WARN >= 80% and FAIL >= 95% (so 79.96% warns and 94.96% fails), while a
@@ -593,9 +965,9 @@ starts clean without inheriting pending or open streak or severity fields (openi
 incident and notice when alerting). From those same bounded per-sweep observations (true 24-hour
 maximum window, fenced by boot ID and `/proc/self/mountinfo` mount identity, segmented on capacity
 changes and gaps over 30 minutes, rejecting unknown identity, and never duplicated across shared
-mounts), `ce-monitor` computes a per-mount disk-full forecast (`dev/disk-forecast:<path>`, WARN when
+mounts), `om-monitor` computes a per-mount disk-full forecast (`dev/disk-forecast:<path>`, WARN when
 under 7 days after at least 4 fresh observations spanning at least 1 hour) and publishes both the
-forecast and a daily off-peak space scan to `/run/ce-admin/om/monitor-storage.json` (`root:j3w1`,
+forecast and a daily off-peak space scan to `/run/om-admin/om/monitor-storage.json` (`root:j3w1`,
 `0640`). The daily scan runs once per China calendar day (03:00–06:00 China time) in an isolated
 low-priority (`nice 19`) owner-credential subprocess with a hard 15 s wall-clock timeout and bounded
 output/entry/inode caps, covering each distinct mount among `/`, `/home`, and `/boot` (shared mounts
@@ -611,14 +983,14 @@ partial). There is no separate `dev/disk-pressure` notice; host memory pressure
 (`dev/pressure:memory`, same-condition two-sweep onset, retaining the incident cause and explicit
 active/recovering/unobserved state until four consecutive good sweeps) and its observation blind
 spot (`dev/observed:pressure-memory`) are tracked separately on the monitor sweep and surfaced in
-`/run/ce-admin/om/monitor-findings.json` (see [ADMIN.md](ADMIN.md#monitoring-and-reports)). On each
-5-minute sweep, `ce-monitor` also publishes bounded per-service (`memory_services`, independent
+`/run/om-admin/om/monitor-findings.json` (see [ADMIN.md](ADMIN.md#monitoring-and-reports)). On each
+5-minute sweep, `om-monitor` also publishes bounded per-service (`memory_services`, independent
 cgroup v2 `memory.current` frontier totals under `/sys/fs/cgroup` without parent+child
 double-counting, capped at 256 directories, depth 4, 1 s budget, top 16 plus remainder) and per-tool
 (`memory_tools`, reading only `Name` and `VmRSS` from `/proc/<pid>/status`—never `cmdline` or
 `environ`—capped at 2,500 processes, 200 groups, 4 KiB per file, 2 s budget, top 16 plus remainder,
 labeled as summed RSS because shared pages may overlap) memory summaries inside
-`/run/ce-admin/om/monitor-storage.json` with explicit partial/stale/unavailable states and no new
+`/run/om-admin/om/monitor-storage.json` with explicit partial/stale/unavailable states and no new
 request-time sampler.
 
 ## Activate new Orca settings
@@ -759,7 +1131,7 @@ repair_os() {
 import fcntl, hashlib, io, json, os, re, stat, subprocess, sys, tarfile, time
 from pathlib import Path
 
-base = Path('/var/lib/ce-dev/release-src')
+base = Path('/var/lib/om/release-src')
 states = ['installed', 'verified', 'installed-with-warnings']
 
 def require(ok, why):
@@ -772,7 +1144,7 @@ def protected(path, kind=stat.S_ISDIR):
             f'Unsafe owner, permissions or type: {path}')
 
 def receipt():
-    path = Path('/usr/local/lib/ce-dev/release.json')
+    path = Path('/usr/local/lib/om/release.json')
     try:
         for parent in reversed(path.parents):
             protected(parent)
@@ -1083,7 +1455,7 @@ units already done and performs the same single delay and readback.
 A restart's nonzero exit, timeout or error does the same, with the exact prior live and the
 record readback only; nothing retries in a loop, and later restarts and re-acceptance do not run.
 
-The root-only (0600) `/var/lib/ce-dev/release-lane.json` is limited to 65,536 bytes. It contains
+The root-only (0600) `/var/lib/om/release-lane.json` is limited to 65,536 bytes. It contains
 identities, digests, paths, statuses and short reason codes, not probe output or environments.
 Reasons/details and row ids are bounded at 160 characters. Observed blocking row ids have their
 own limit of 160 distinct ids, reserving room for failure data and both acceptance reports. The
@@ -1099,7 +1471,7 @@ before the exchange and `restored_unaccepted` after it, using the recorded direc
 if the exchange outpaced its journal update. Text and JSON plans print the recorded command:
 
 ```bash
-sudo python3 -I /var/lib/ce-dev/rollback/kit-<ns>/lib/ce_release_lane.py recover --transaction <id>
+sudo python3 -I /var/lib/om/rollback/kit-<ns>/lib/om_release_lane.py recover --transaction <id>
 ```
 
 The retained runner prints text by default and JSON with `--json`; its exit code is 0 only for
@@ -1136,15 +1508,15 @@ steps without deleting the journal or inventing missing identity fields:
 1. Inspect the journal's type, ownership and mode:
 
    ```bash
-   sudo stat --format='%F %U:%G %a %s' /var/lib/ce-dev/release-lane.json
+   sudo stat --format='%F %U:%G %a %s' /var/lib/om/release-lane.json
    ```
 
    If it is a regular file with only incorrect ownership or mode, repair those and read the plan
    again. Do not apply this repair to a symlink or another file type.
 
    ```bash
-   sudo chown root:root /var/lib/ce-dev/release-lane.json
-   sudo chmod 0600 /var/lib/ce-dev/release-lane.json
+   sudo chown root:root /var/lib/om/release-lane.json
+   sudo chmod 0600 /var/lib/om/release-lane.json
    sudo omctl host update accept plan --json
    ```
 
@@ -1152,8 +1524,8 @@ steps without deleting the journal or inventing missing identity fields:
    command can finish an observed post-exchange restore; it cannot run against an unreadable
    journal (`recovery_record_unreadable`). No move aside is needed after successful repair/recovery.
 2. If the journal still cannot be used, inspect its readable bytes as root, the release record
-   `/var/lib/ce-dev/release-update-status.json`, the installed kit and the retained kits under
-   `/var/lib/ce-dev/rollback`. A malformed RESTORE may have stopped before or after the exchange;
+   `/var/lib/om/release-update-status.json`, the installed kit and the retained kits under
+   `/var/lib/om/rollback`. A malformed RESTORE may have stopped before or after the exchange;
    do not infer which kit is live from its step alone. Resolve that manually from the kits' release
    identities and manifests. Cross-check the lane journal's transaction id against the release
    record's id, and its prior/candidate identities against the installed and retained kits before
@@ -1169,13 +1541,13 @@ steps without deleting the journal or inventing missing identity fields:
    restore result for the damaged journal.
 
    ```bash
-   sudo mv --no-clobber /var/lib/ce-dev/release-lane.json /var/lib/ce-dev/rollback/release-lane-unreadable-$(date -u +%Y%m%dT%H%M%SZ).json
+   sudo mv --no-clobber /var/lib/om/release-lane.json /var/lib/om/rollback/release-lane-unreadable-$(date -u +%Y%m%dT%H%M%SZ).json
    ```
 
 The accepted limits of this slice are explicit:
 
 - The unchanged installer promotion still uses two renames. A crash between them can leave the live
-  kit absent, or the prior at `/usr/local/lib/.ce-dev-old-<ns>` before it reaches rollback. The lane's
+  kit absent, or the prior at `/usr/local/lib/.om-old-<ns>` before it reaches rollback. The lane's
   atomic restore does not repair that pre-existing forward-promotion window; use the existing repair
   procedure when needed.
 - Directory device/inode recovery assumes the documented ext4 single-root layout and stable device
@@ -1187,8 +1559,8 @@ The accepted limits of this slice are explicit:
 - `HOLD acceptance_unknown` is terminal even for a transient health gap. This differs from a read-only
   recovery-observation refusal, which leaves its active journal available for later readback.
 - Archived lane records and their referenced kits are kept without a count limit.
-- On a dev host with OM Browser set up, every update restarts `ce-browser-cert-window.service`;
-  after integrity verification, the release checks a running `ce-telegram-relay.service` against
+- On a dev host with OM Browser set up, every update restarts `om-browser-cert-window.service`;
+  after integrity verification, the release checks a running `om-telegram-relay.service` against
   the installed launcher, kit imports and unit bytes recorded at startup for its current invocation.
   Before promoting the kit, the release records the installed input digest. The configuration step
   writes the unit and completes `daemon-reload` before the release checks the digest again. When bytes
@@ -1219,7 +1591,7 @@ The accepted limits of this slice are explicit:
   Every dev release also runs admin-migrate; a known no-change report satisfies that phase's
   prerequisite, while a change, warning or unknown effect holds `irreversible_effect:admin-migrate`.
 
-- **The kit** is saved under `/var/lib/ce-dev/rollback/` at promotion.
+- **The kit** is saved under `/var/lib/om/rollback/` at promotion.
 - **Generated files** replaced or removed after `REPLACE` are saved there too.
 - **Retention.** Dev keeps the installed release, one previous `kit-*` snapshot, and the newest
   entry per other rollback kind (`nginx`, `managed` per path, `orca`, `orca-profile`, `dns`,
@@ -1240,21 +1612,21 @@ The accepted limits of this slice are explicit:
   `sudo omctl host update apply --no-pull --commit PREVIOUS_REVIEWED_FULL_COMMIT`, run
   `sudo omctl host orca start apply`, then return the checkout with
   `git -C ~/dev/os switch main`; that installs nothing. Before reinstalling, the retired
-  PTY state at `/run/ce-owner-pts/orca-serve.service` must be absent, and `~/.local/bin` symlinks must resolve
+  PTY state at `/run/om-owner-pts/orca-serve.service` must be absent, and `~/.local/bin` symlinks must resolve
   under `/usr` or the owner's HOME. Follow [the inspection and cleanup steps](../agents/ORCA.md#activate-and-roll-back-the-trust-migration).
   The old release refuses to stage its confined policy over a running trusted NNP=0 process.
-  The policy stage keeps removed drop-ins under `/var/lib/ce-dev/rollback/orca-*`;
+  The policy stage keeps removed drop-ins under `/var/lib/om/rollback/orca-*`;
   owner tool and login state stays in place.
-- **OM Hermes:** releases stay in `/opt/ce-hermes/releases`, and a failed activation rolls back by
+- **OM Hermes:** releases stay in `/opt/om-hermes/releases`, and a failed activation rolls back by
   itself.
 
 ## Optional login neighbour
 
 The Password Manager can serve one separately installed controller for logins.
-Without `/etc/ce-dev/neighbour.json` there is no neighbour. Only root may own and read
+Without `/etc/om/neighbour.json` there is no neighbour. Only root may own and read
 this file (root group, mode `0600`). Use the controller's exact system cgroup without
 the `0::` prefix. List its controller, desk and any related units with one common
-service prefix. Never use `ce-` or `om-` for the neighbour.
+service prefix. Never use `om-` or `om-` for the neighbour.
 
 ```json
 {"unit":"example-controller.service","cgroup":"/example.slice/example-controller.service","units":["example-controller.service","example-desk.service"]}
@@ -1300,7 +1672,7 @@ Before selecting a commit, Cut writes a summary listing what merged since the la
   quietly as superseded and records that in its summary.
 - **Red `main`:** if `Main` fails or does not turn green within 8 minutes, Cut publishes nothing
   and ends red once with one clear sentence in the workflow summary naming the commit and run.
-- **Urgent repairs:** `ce_kit`, `build-release.py`, and the offline repair check accept an
+- **Urgent repairs:** `om_kit`, `build-release.py`, and the offline repair check accept an
   optional signed `"urgent": true` field inside `RELEASE.json` (omitted on routine releases;
   any other value or extra key is refused). The Cut workflow does not expose an urgent dispatch
   input until a release that understands `"urgent": true` is installed everywhere. After an
@@ -1367,7 +1739,7 @@ that `/proc/swaps` contains only its header. The container shares that table wit
 Follow the [OS evening release](#os-evening-release) rules for planned and manual Cuts.
 Publication stops if the selected commit differs from `GITHUB_SHA` (the commit GitHub attests).
 A dry run (`dry_run: true`) can still try the newest green commit without publishing. On upgrade,
-`Update in a container` keeps the previous release's `/etc/ce-dev/settings.toml` unchanged and
+`Update in a container` keeps the previous release's `/etc/om/settings.toml` unchanged and
 runs the real updater (`omctl host update apply --no-pull --yes`) from a root-owned protected
 copy so any new required setting without a default fails the trial. Cut publishes one verified
 versioned archive with GitHub build provenance and plain release notes.
@@ -1380,7 +1752,7 @@ a successful build or an earlier installation. Verify the installed release and 
 before recording success. Keep incomplete attempts available for diagnosis.
 
 When no label decision was recorded for a commit, review intake falls back to the issue's verified
-GitHub label tier (`ce_roles_thin.coordinator_issue_tier`), failing closed to `unproved`
+GitHub label tier (`om_roles_thin.coordinator_issue_tier`), failing closed to `unproved`
 (`review-deep` required) when unreadable.
 
 For an unsettled unknown operation, a confirmation card is available when the preview selects
@@ -1413,7 +1785,7 @@ The lead decides routing per this standard.
   for required live proof or ends with an independent follow-up on the issue follows the Waits rule in
   [Completion and evidence-led cleanup](../agents/ROLES.md#completion-and-evidence-led-cleanup).
 - Routes are fixed at open.
-- Use smaller slices for the seat-lifecycle files (`ce_coordinator_launch`, `ce_roles_thin`, `ce_orca_resume`, `ce_monitor`).
+- Use smaller slices for the seat-lifecycle files (`om_coordinator_launch`, `om_roles_thin`, `om_orca_resume`, `om_monitor`).
 - Other lanes never pause: priority orders slots only.
 - Review rounds and cap cards stay; passed work keeps its pass.
 - The ledger is one issue with a member table: prior fails, slice, status, release, live check.

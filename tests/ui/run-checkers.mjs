@@ -270,7 +270,7 @@ async function runAlignCheck(browser, targetSpec, { tol = 0.5, shotPath = null }
 async function runEscapeCheck(
   browser,
   {
-    helpersPath = join(STATIC_DIR, 'ce-ui.js'),
+    helpersPath = join(STATIC_DIR, 'om-ui.js'),
     helpersContent = null,
     agentMapPath = CARRIED_AGENT_MAP,
     agentMapContent = null,
@@ -278,7 +278,7 @@ async function runEscapeCheck(
 ) {
   const allDiagnostics = [];
   let sinkCalls = 0;
-  const sitePath = join(STATIC_DIR, 'ce-site.js');
+  const sitePath = join(STATIC_DIR, 'om-site.js');
   const siteSinkMatches = isRegularFile(sitePath)
     ? readFileSync(sitePath, 'utf8').split(SITE_NODES_SOURCE).length - 1
     : 0;
@@ -295,7 +295,7 @@ async function runEscapeCheck(
     ...allDiagnostics.map(d => `diagnostic: ${d}`),
   ];
   if (siteSinkMatches !== 1) {
-    faults.push(`ce-site.js does not hold the audited CESite.nodes sink once (found ${siteSinkMatches})`);
+    faults.push(`om-site.js does not hold the audited CESite.nodes sink once (found ${siteSinkMatches})`);
   }
   if (!(sinkCalls > 0)) {
     faults.push(`escape check recorded ${sinkCalls} CESite.nodes sink calls (expected > 0)`);
@@ -346,7 +346,7 @@ async function cmdEscape(argv) {
     console.error(`unsupported --version flag (runner is pinned to ${FIXTURE_VERSION})`);
     return 2;
   }
-  const helpersPath = resolve(argValue(argv, 'helpers', join(STATIC_DIR, 'ce-ui.js')));
+  const helpersPath = resolve(argValue(argv, 'helpers', join(STATIC_DIR, 'om-ui.js')));
   const agentMapPath = resolve(argValue(argv, 'agent-map', CARRIED_AGENT_MAP));
   if (!isRegularFile(helpersPath)) {
     console.error(`missing helpers file: ${helpersPath}`);
@@ -500,22 +500,22 @@ async function cmdLayout(argv) {
   const preFaults = [];
 
   if (!deckMode) {
-    const fontCssMatch = htmlText.match(/<link[^>]+href="([^"]*ce-font\.css)"/);
-    const cssMatch = htmlText.match(/<link[^>]+href="([^"]*ce-ui\.css)"/);
-    const jsMatch = htmlText.match(/<script[^>]+src="([^"]*ce-ui\.js)"/);
-    const amMatch = htmlText.match(/<script[^>]+src="([^"]*ce-agent-map\.js)"/);
+    const fontCssMatch = htmlText.match(/<link[^>]+href="([^"]*om-font\.css)"/);
+    const cssMatch = htmlText.match(/<link[^>]+href="([^"]*om-ui\.css)"/);
+    const jsMatch = htmlText.match(/<script[^>]+src="([^"]*om-ui\.js)"/);
+    const amMatch = htmlText.match(/<script[^>]+src="([^"]*om-agent-map\.js)"/);
     if (!cssMatch) {
-      preFaults.push('layout URL page does not load ce-ui.css');
+      preFaults.push('layout URL page does not load om-ui.css');
     } else {
       cssText = await fetchSameOriginText(new URL(cssMatch[1], targetUrl).href, allowedOrigin);
     }
     if (!jsMatch) {
-      preFaults.push('layout URL page does not load ce-ui.js');
+      preFaults.push('layout URL page does not load om-ui.js');
     } else {
       helpersText = await fetchSameOriginText(new URL(jsMatch[1], targetUrl).href, allowedOrigin);
     }
     if (!fontCssMatch) {
-      preFaults.push('C23 layout URL page does not load ce-font.css');
+      preFaults.push('C23 layout URL page does not load om-font.css');
     } else {
       const fontCssUrl = new URL(fontCssMatch[1], targetUrl).href;
       fontCssText = await fetchSameOriginText(fontCssUrl, allowedOrigin);
@@ -531,7 +531,7 @@ async function cmdLayout(argv) {
       agentMapText = readFileSync(CARRIED_AGENT_MAP, 'utf8');
       engineSource = 'carried';
     } else {
-      preFaults.push('layout URL kit page does not load ce-agent-map.js');
+      preFaults.push('layout URL kit page does not load om-agent-map.js');
     }
   } else {
     const sharedDir = join(deckRoot, 'shared');
@@ -1147,11 +1147,11 @@ async function cmdLayout(argv) {
       faults.push(...v3Res.faults.slice(0, 60));
       summary.v3 = v3Res.n;
 
-      // 2. C23 served font (font bytes SHA-256, ce-font.css declaration, --mono stack, and CDP drawn faces)
+      // 2. C23 served font (font bytes SHA-256, om-font.css declaration, --mono stack, and CDP drawn faces)
       {
         const font = { drawn: {} };
         if (!fontBytes) {
-          faults.push(`C23 ${FONT_FILE} could not be read from ${deckMode ? 'deck shared/' : 'served ce-font.css'}`);
+          faults.push(`C23 ${FONT_FILE} could not be read from ${deckMode ? 'deck shared/' : 'served om-font.css'}`);
         } else {
           const gotFontSha = sha256(fontBytes);
           font.sha256 = gotFontSha;
@@ -1238,7 +1238,7 @@ async function cmdLayout(argv) {
           'scrollbar-width: thin',
           '@supports not selector(::-webkit-scrollbar)',
         ]) {
-          if (!cssText.includes(reqSb)) faults.push(`C8 missing scrollbar rule "${reqSb}" in ce-ui.css`);
+          if (!cssText.includes(reqSb)) faults.push(`C8 missing scrollbar rule "${reqSb}" in om-ui.css`);
         }
         const v31 = await page.evaluate(isDeckMode => {
           const faults = [];
@@ -1506,17 +1506,17 @@ async function cmdLayout(argv) {
         ['the parked CLI sprite sg-behind', /\bsg-behind\b/],
       ]) {
         if (re.test(htmlText)) f321.push(`removed code is back in page HTML: ${what}`);
-        if (re.test(cssText)) f321.push(`removed code is back in ce-ui.css: ${what}`);
-        if (re.test(helpersText)) f321.push(`removed code is back in ce-ui.js: ${what}`);
-        if (re.test(agentMapText)) f321.push(`removed code is back in ce-agent-map.js: ${what}`);
+        if (re.test(cssText)) f321.push(`removed code is back in om-ui.css: ${what}`);
+        if (re.test(helpersText)) f321.push(`removed code is back in om-ui.js: ${what}`);
+        if (re.test(agentMapText)) f321.push(`removed code is back in om-agent-map.js: ${what}`);
       }
       if (/\.hist(?:-row)?\b/.test(cssText)) {
-        f321.push('removed code is back in ce-ui.css: preview history .hist rules');
+        f321.push('removed code is back in om-ui.css: preview history .hist rules');
       }
       const sinkWords = { helpers: 0, engine: 0 };
       for (const word of BANNED_SINK_WORDS) {
-        if (helpersText.includes(word)) { sinkWords.helpers++; f321.push(`v3.2.3 ce-ui.js holds banned sink word "${word}"`); }
-        if (agentMapText.includes(word)) { sinkWords.engine++; f321.push(`v3.2.3 ce-agent-map.js holds banned sink word "${word}"`); }
+        if (helpersText.includes(word)) { sinkWords.helpers++; f321.push(`v3.2.3 om-ui.js holds banned sink word "${word}"`); }
+        if (agentMapText.includes(word)) { sinkWords.engine++; f321.push(`v3.2.3 om-agent-map.js holds banned sink word "${word}"`); }
       }
       summary.v323.sinkWords = sinkWords;
       if (!deckMode) {
@@ -2011,7 +2011,7 @@ async function cmdLayout(argv) {
                 const cmd = c.querySelector('.part-cmd-box');
                 if (cmd) {
                   out.counts.ownerCmds++;
-                  if (!HINT_KEYS.includes(c.dataset.finding)) F.push(`${id}: S3 ${c.dataset.finding} shows a command ce-monitor has no owner hint for`);
+                  if (!HINT_KEYS.includes(c.dataset.finding)) F.push(`${id}: S3 ${c.dataset.finding} shows a command om-monitor has no owner hint for`);
                 } else if (HINT_KEYS.includes(c.dataset.finding)) {
                   F.push(`${id}: S3 ${c.dataset.finding} has an owner hint but no command`);
                 }

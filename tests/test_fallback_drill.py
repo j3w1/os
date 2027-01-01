@@ -6,8 +6,8 @@ import io
 import json
 import unittest
 
-import ce_fallback_drill as drill
-import ce_pod_reads as pod
+import om_fallback_drill as drill
+import om_pod_reads as pod
 
 NOW = 1797190900
 NEON = 'antigravity/gemini-4-neon/medium'

@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""CE's serial coordinator launcher; no command is typed into an interactive shell."""
+import pathlib
+import sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
+if sys.argv[1:2] == ['fallback-drill']:
+    sys.dont_write_bytecode = True
+    import om_fallback_drill
+    sys.exit(om_fallback_drill.main(sys.argv[2:]))
+import om_coordinator_launch  # noqa: E402
+sys.exit(om_coordinator_launch.main(sys.argv[1:]))

@@ -1,4 +1,4 @@
-"""OM Browser's private-host certificate exceptions (kit/lib/ce_browser_ctl/certs.py, PES #149 R12 c), mocked: the
+"""OM Browser's private-host certificate exceptions (kit/lib/om_browser_ctl/certs.py, PES #149 R12 c), mocked: the
 scripted site and fake vault of test_browser_login, with a fake Chromium for certificate interstitials (page.certificate,
 page.cert_proceed, Page.reload, Target.closeTarget) and a vault that keeps a ledger of exceptions and the broker's
 policy window (pm.cert, pm.cert_check, pm.cert_window). Nothing reaches this machine's browser, vault or policy folder.
@@ -25,16 +25,16 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
 
-import ce_pm_api
-import ce_browser_instances as instances
-import ce_secrets as s
-from ce_browser_ctl import Config, certs, desktop, facade, login, policy, tools
-from ce_browser_ctl.control import Refused
-from ce_browser_ctl.engine import EngineError, EngineUnavailable
+import om_pm_api
+import om_browser_instances as instances
+import om_secrets as s
+from om_browser_ctl import Config, certs, desktop, facade, login, policy, tools
+from om_browser_ctl.control import Refused
+from om_browser_ctl.engine import EngineError, EngineUnavailable
 from test_browser_login import (Case, FakeVault, PASSWORD, World, field, correct, run)
 from test_browser_controller import FakeDesktop
 import test_browser_controller as controller_tests
-from ce_browser_ctl import server
+from om_browser_ctl import server
 
 LAN = '192.168.99.20'
 NAS = 'nas.lan'
@@ -74,7 +74,7 @@ class CertWorld(World):
 
 
 class CertVault(FakeVault):
-    """The fake vault plus a ledger per account and the broker's policy window, with ce_pm_api's caller matrix."""
+    """The fake vault plus a ledger per account and the broker's policy window, with om_pm_api's caller matrix."""
 
     def __init__(self, base: FakeVault):
         super().__init__()
@@ -325,7 +325,7 @@ class InstanceCertificateTests(unittest.IsolatedAsyncioTestCase):
 class PolicyWindowFileTests(unittest.TestCase):
     def test_the_broker_resource_bounds_remain_in_place(self):
         from support import ROOT
-        unit = (ROOT / 'kit/templates/ce-secrets-broker@.service').read_text()
+        unit = (ROOT / 'kit/templates/om-secrets-broker@.service').read_text()
         self.assertIn('RuntimeMaxSec=90\n', unit)
         self.assertIn('MemoryMax=128M\n', unit)
         self.assertIn('TasksMax=4\n', unit)
@@ -343,16 +343,16 @@ class PolicyWindowFileTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 read()                         # missing is unknown, even though the broker treats absence as closed
             for hosts in ([], [NAS], ['[fd00::5]']):
-                write({ce_pm_api.CERT_WINDOW_KEY: hosts})
+                write({om_pm_api.CERT_WINDOW_KEY: hosts})
                 self.assertEqual(read()[0], hosts)
             with self.assertRaises(ValueError):
                 certs.read_window(path, trusted_uid=uid + 1)
-            for data in ({}, {ce_pm_api.CERT_WINDOW_KEY: None}, {ce_pm_api.CERT_WINDOW_KEY: [NAS, NAS]},
-                         {ce_pm_api.CERT_WINDOW_KEY: ['example.test']}, {ce_pm_api.CERT_WINDOW_KEY: [], 'extra': True}):
+            for data in ({}, {om_pm_api.CERT_WINDOW_KEY: None}, {om_pm_api.CERT_WINDOW_KEY: [NAS, NAS]},
+                         {om_pm_api.CERT_WINDOW_KEY: ['example.test']}, {om_pm_api.CERT_WINDOW_KEY: [], 'extra': True}):
                 write(data)
                 with self.assertRaises(ValueError):
                     read()
-            write({ce_pm_api.CERT_WINDOW_KEY: []})
+            write({om_pm_api.CERT_WINDOW_KEY: []})
             for mode in (0o666, 0o600):
                 path.chmod(mode)
                 with self.assertRaises(ValueError):
@@ -473,7 +473,7 @@ class FlowTests(CertCase):
                     self.accept(w)
                     w.chromium.show('T1', announce=False)
                     prepare(w)
-                    with patch.object(certs, 'WINDOW_MARGIN', ce_pm_api.CERT_WINDOW_S - 0.2), \
+                    with patch.object(certs, 'WINDOW_MARGIN', om_pm_api.CERT_WINDOW_S - 0.2), \
                             patch.object(certs, 'RELOAD_WAIT', 0.01), patch.object(certs, 'asyncio', CertClock()):
                         result = await w.ctl.certs.apply('T1', LAN, LEAF, on_behalf='owner_ui')
                     self.assertEqual(result, {'proceeded': False, 'why': why})
@@ -505,7 +505,7 @@ class FlowTests(CertCase):
             self.accept(w)
             clock = CertClock()
             w.ctl.certs.clock = clock.time
-            with patch.object(certs, 'WINDOW_MARGIN', ce_pm_api.CERT_WINDOW_S - 0.2), \
+            with patch.object(certs, 'WINDOW_MARGIN', om_pm_api.CERT_WINDOW_S - 0.2), \
                     patch.object(certs, 'RELOAD_WAIT', 0.01), patch.object(certs, 'asyncio', clock):
                 w.chromium.show('T1', reloads_needed=10 ** 6)
                 await w.until(lambda: w.vault.windows[-1:] == [('close', LAN)])
@@ -938,7 +938,7 @@ class BackstopTests(CertCase):
                 path = pathlib.Path(tmp) / 'window.json'
                 tick = [100.0]
                 def write(hosts):
-                    path.write_text(json.dumps({ce_pm_api.CERT_WINDOW_KEY: hosts}))
+                    path.write_text(json.dumps({om_pm_api.CERT_WINDOW_KEY: hosts}))
                     path.chmod(0o644)
                     os.utime(path, (87400, 87400))
                 def read():
@@ -1514,8 +1514,8 @@ class AcceptToolTests(CertCase):
                     stored = w.vault.ledger[account['id']][(LAN, LEAF)]
                     self.assertEqual(stored, {'error': ERROR, 'on_behalf': kind, 'label': 'open the NAS admin page'})
                     accept = next(c for c in w.vault.calls if c['operation'] == 'pm.cert')
-                    self.assertEqual(ce_pm_api.principal(ce_pm_api.MODE_CONTROLLER,
-                                                         '0::/ce.slice/ce-browser.slice/ce-browser-controller.service',
+                    self.assertEqual(om_pm_api.principal(om_pm_api.MODE_CONTROLLER,
+                                                         '0::/om.slice/om-browser.slice/om-browser-controller.service',
                                                          accept['on_behalf']), 'controller')
                     self.assertEqual(w.vault.windows, [('open', LAN), ('close', LAN)])
                     self.assertNotIn(PASSWORD, json.dumps(out))
@@ -1572,7 +1572,7 @@ class AcceptToolTests(CertCase):
         self.world(body, accounts=accounts)
 
     def test_the_tool_is_offered_with_its_schema(self):
-        spec = next(t for t in policy.CE_TOOLS if t['name'] == 'browser_cert_accept')
+        spec = next(t for t in policy.OM_TOOLS if t['name'] == 'browser_cert_accept')
         self.assertEqual(spec['inputSchema']['required'], ['tab'])
         self.assertEqual(set(spec['inputSchema']['properties']), {'tab', 'account', 'task_label'})
         self.assertLessEqual(len(spec['description']), 220)

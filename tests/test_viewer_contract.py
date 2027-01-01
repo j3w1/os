@@ -1,7 +1,7 @@
-"""The private viewer's name (PES #147): the settings key `names` and the certificate store (ce_browser_certs), mocked.
+"""The private viewer's name (PES #147): the settings key `names` and the certificate store (om_browser_certs), mocked.
 
 What must hold: a settings file without `names` (every file written before #147) stays valid; `names` holds at most the
-one private name ce_core names, and each name is its own origin on the origin's port; certificates are installed in
+one private name om_core names, and each name is its own origin on the origin's port; certificates are installed in
 root-only versions behind an atomically switched `current` link, the replaced version is kept, older ones go, and
 current() refuses anything install() would not have written.
 """
@@ -15,10 +15,10 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401  (kit/lib on the path)
-import ce_browser_certs as certs
-import ce_core
-import ce_browser_instances as instances
-from ce_browser_ui import settings as ui_settings
+import om_browser_certs as certs
+import om_core
+import om_browser_instances as instances
+from om_browser_ui import settings as ui_settings
 
 ORIGIN = 'https://forge.tail0000.ts.net'
 
@@ -40,31 +40,31 @@ class NamesSettingsTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     certs.name_label(retired)
                 with self.assertRaisesRegex(ValueError, 'reserved'):
-                    ce_core.preview_hostname(retired)
+                    om_core.preview_hostname(retired)
         for label in ('name', 'retired', 'tailnet'):
             with self.subTest(label=label), self.assertRaises(ValueError):
                 certs.label_dir(label)
 
-    def test_the_uis_copy_of_the_private_name_is_ce_cores(self):
-        self.assertEqual(ui_settings.PRIVATE_NAMES[:1], (ce_core.VIEWER_NAME,))
-        self.assertEqual(ui_settings.PRIVATE_NAMES, ce_core.VIEWER_NAMES)
-        self.assertEqual(ce_core.VIEWER_NAME, 'dev.example.com')
-        self.assertEqual(ce_core.VIEWER_NAMES, ('dev.example.com',))
+    def test_the_uis_copy_of_the_private_name_is_om_cores(self):
+        self.assertEqual(ui_settings.PRIVATE_NAMES[:1], (om_core.VIEWER_NAME,))
+        self.assertEqual(ui_settings.PRIVATE_NAMES, om_core.VIEWER_NAMES)
+        self.assertEqual(om_core.VIEWER_NAME, 'dev.example.com')
+        self.assertEqual(om_core.VIEWER_NAMES, ('dev.example.com',))
 
     def test_private_name_cannot_select_another_port_or_arbitrary_origin(self):
-        source = settings_doc(origin=ORIGIN + ':8443', port=8443, names=[ce_core.VIEWER_NAME])
+        source = settings_doc(origin=ORIGIN + ':8443', port=8443, names=[om_core.VIEWER_NAME])
         with self.assertRaises(ui_settings.Invalid):
             ui_settings.checked(source, instances.MAIN)
         for instance in (instances.MAIN,):
-            doc = settings_doc(names=[ce_core.VIEWER_NAME])
+            doc = settings_doc(names=[om_core.VIEWER_NAME])
             with self.subTest(instance=instance.name), self.assertRaises(ui_settings.Invalid):
                 ui_settings.checked(dict(doc, origin='https://' + instance.private_name), instance)
 
     def test_active_private_name_is_reserved_from_previews(self):
-        for name in ce_core.VIEWER_NAMES:
+        for name in om_core.VIEWER_NAMES:
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'reserved'):
-                ce_core.preview_hostname(name)
-        self.assertEqual(ce_core.preview_hostname('fixture.dev.example.com'), 'fixture.dev.example.com')
+                om_core.preview_hostname(name)
+        self.assertEqual(om_core.preview_hostname('fixture.dev.example.com'), 'fixture.dev.example.com')
 
     def test_a_file_without_names_stays_valid_and_serves_only_its_origin(self):
         doc = ui_settings.checked(settings_doc())
@@ -73,23 +73,23 @@ class NamesSettingsTests(unittest.TestCase):
         self.assertEqual(ui_settings.origins(doc), [ORIGIN])
 
     def test_the_private_name_is_its_own_origin_on_the_origins_port(self):
-        doc = ui_settings.checked(settings_doc(names=[ce_core.VIEWER_NAME]))
+        doc = ui_settings.checked(settings_doc(names=[om_core.VIEWER_NAME]))
         self.assertEqual(ui_settings.origins(doc), ['https://dev.example.com'])
-        moved = ui_settings.checked(settings_doc(origin=ORIGIN + ':8443', port=8443, names=[ce_core.VIEWER_NAME]))
+        moved = ui_settings.checked(settings_doc(origin=ORIGIN + ':8443', port=8443, names=[om_core.VIEWER_NAME]))
         self.assertEqual(ui_settings.origins(moved), ['https://dev.example.com:8443'])
         self.assertEqual(ui_settings.origins(ui_settings.checked(settings_doc(names=[]))), [ORIGIN])
         self.assertEqual(ui_settings.origins(ui_settings.checked(settings_doc(origin=None))), [])
 
     def test_names_refuses_anything_but_the_one_private_name(self):
-        for bad in (['example.dev.example.com'], [ce_core.VIEWER_NAME, ce_core.VIEWER_NAME], ce_core.VIEWER_NAME,
-                    [ce_core.VIEWER_NAME.upper()], [None], ['forge.tail0000.ts.net']):
+        for bad in (['example.dev.example.com'], [om_core.VIEWER_NAME, om_core.VIEWER_NAME], om_core.VIEWER_NAME,
+                    [om_core.VIEWER_NAME.upper()], [None], ['forge.tail0000.ts.net']):
             with self.subTest(bad=bad), self.assertRaises(ui_settings.Invalid):
                 ui_settings.checked(settings_doc(names=bad))
         with self.assertRaises(ui_settings.Invalid):
             ui_settings.checked(dict(settings_doc(), other=1))
 
     def test_render_keeps_names(self):
-        doc = settings_doc(names=[ce_core.VIEWER_NAME])
+        doc = settings_doc(names=[om_core.VIEWER_NAME])
         self.assertIn('"names"', ui_settings.render(doc))
 
 
@@ -115,7 +115,7 @@ class CertificateStoreTests(unittest.TestCase):
         return stat.S_IMODE(os.lstat(path).st_mode)
 
     def test_install_writes_a_root_only_version_and_current_names_it(self):
-        chain, key = self.throwaway(ce_core.VIEWER_NAME)
+        chain, key = self.throwaway(om_core.VIEWER_NAME)
         version = certs.install('dev', chain, key, root=self.root)
         self.assertEqual(self.mode(self.root), 0o700)
         self.assertEqual(self.mode(self.root / 'dev'), 0o700)
@@ -170,27 +170,27 @@ class CertificateStoreTests(unittest.TestCase):
             certs.install('dev', *self.throwaway('a.example'), root=self.root)
 
     def test_describe_reads_names_and_dates(self):
-        chain, key = self.throwaway(ce_core.VIEWER_NAME, days=90)
+        chain, key = self.throwaway(om_core.VIEWER_NAME, days=90)
         path = self.dir / 'chain.pem'
         path.write_text(chain)
         info = certs.describe(path)
-        self.assertEqual(info['names'], [ce_core.VIEWER_NAME])
+        self.assertEqual(info['names'], [om_core.VIEWER_NAME])
         self.assertIn(info['days_left'], (88, 89, 90))
         self.assertEqual(info['lifetime_days'], 90)
         path.write_text('not a certificate')
         self.assertIsNone(certs.describe(path))
 
     def test_status_never_calls_a_multi_name_or_non_dns_certificate_valid(self):
-        import ce_browser_viewer as viewer
-        for san in (ce_core.VIEWER_NAME + ',DNS:second.invalid',
-                    ce_core.VIEWER_NAME + ',IP:100.64.0.10'):
+        import om_browser_viewer as viewer
+        for san in (om_core.VIEWER_NAME + ',DNS:second.invalid',
+                    om_core.VIEWER_NAME + ',IP:100.64.0.10'):
             chain, _ = self.throwaway(san)
             path = self.dir / 'multi.pem'
             path.write_text(chain)
-            self.assertEqual(viewer.certificate_state(path, ce_core.VIEWER_NAME)['state'], 'invalid')
+            self.assertEqual(viewer.certificate_state(path, om_core.VIEWER_NAME)['state'], 'invalid')
 
     def test_retired_slot_cannot_replace_or_expose_the_shared_pair(self):
-        chain, key = self.throwaway(ce_core.VIEWER_NAME)
+        chain, key = self.throwaway(om_core.VIEWER_NAME)
         current = certs.install('dev', chain, key, root=self.root)
         with self.assertRaises(ValueError):
             certs.install('retired', chain, key, root=self.root)

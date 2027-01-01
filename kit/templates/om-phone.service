@@ -1,0 +1,38 @@
+[Unit]
+Description=Android runtime for the dev phone
+Wants=network-online.target
+After=network-online.target
+Wants=modprobe@loop.service modprobe@dm_mod.service modprobe@dm_verity.service modprobe@dm_bufio.service modprobe@reed_solomon.service modprobe@tun.service modprobe@overlay.service
+After=modprobe@loop.service modprobe@dm_mod.service modprobe@dm_verity.service modprobe@dm_bufio.service modprobe@reed_solomon.service modprobe@tun.service modprobe@overlay.service
+RequiresMountsFor=/home/om-phone
+
+[Service]
+Type=exec
+User=root
+Group=root
+Sockets=om-phone.socket
+RuntimeDirectory=om-phone
+RuntimeDirectoryMode=0755
+UMask=0077
+PrivateMounts=yes
+PrivateTmp=yes
+Delegate=cpu cpuset memory pids
+CPUQuota=400%
+MemoryMax=4G
+DevicePolicy=closed
+# The OCI runtime may create nodes for enumerated host devices. Only these
+# loop/APEX, mapper, Binder and Pasta devices also need to be opened.
+DeviceAllow=char-* m
+DeviceAllow=block-* m
+# The numeric rules select the fixed loop-control, mapper-control and tun minors.
+DeviceAllow=/dev/char/10:237 rw
+DeviceAllow=block-loop rw
+DeviceAllow=/dev/char/10:236 rw
+DeviceAllow=block-device-mapper rw
+DeviceAllow=char-rust_binder rw
+DeviceAllow=/dev/char/10:200 rw
+CapabilityBoundingSet=~CAP_SYS_MODULE CAP_SYS_BOOT CAP_SYS_TIME CAP_SYS_RAWIO CAP_SYSLOG CAP_AUDIT_CONTROL
+ExecStart=/usr/bin/python3 -I /usr/local/lib/om/lib/om_phone.py
+KillMode=mixed
+TimeoutStopSec=55s
+Restart=no

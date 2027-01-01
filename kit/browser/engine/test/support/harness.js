@@ -34,13 +34,13 @@ function modules() {
   } catch (e) {
     throw new Error(`The engine's dependencies are missing or not the versions package.json names ` +
       `(${e.message}). Install them with ` +
-      `\`npm ci --ignore-scripts --omit=dev\` in a folder outside the repository and set CE_BROWSER_ENGINE_MODULES to it.`);
+      `\`npm ci --ignore-scripts --omit=dev\` in a folder outside the repository and set OM_BROWSER_ENGINE_MODULES to it.`);
   }
 }
 
 function tmpdir(prefix) {
-  const base = process.env.CE_ENGINE_TEST_TMP || os.tmpdir();
-  return fs.mkdtempSync(path.join(base, `ce-engine-${prefix}-`));
+  const base = process.env.OM_ENGINE_TEST_TMP || os.tmpdir();
+  return fs.mkdtempSync(path.join(base, `om-engine-${prefix}-`));
 }
 
 const TICK_MS = 50;

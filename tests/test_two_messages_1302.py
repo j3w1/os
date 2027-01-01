@@ -19,14 +19,14 @@ from unittest.mock import Mock, patch
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'kit/lib'))
 
-import ce_admin as adm  # noqa: E402
-import ce_admin_store as st  # noqa: E402
-import ce_decisions as decisions  # noqa: E402
-import ce_orca_maintenance as om  # noqa: E402
-import ce_orca_restart as restart  # noqa: E402
-import ce_owner_requests as owner_requests  # noqa: E402
-import ce_telegram_relay as telegram  # noqa: E402
-import ce_telegram_results as tr  # noqa: E402
+import om_admin as adm  # noqa: E402
+import om_admin_store as st  # noqa: E402
+import om_decisions as decisions  # noqa: E402
+import om_orca_maintenance as om  # noqa: E402
+import om_orca_restart as restart  # noqa: E402
+import om_owner_requests as owner_requests  # noqa: E402
+import om_telegram_relay as telegram  # noqa: E402
+import om_telegram_results as tr  # noqa: E402
 
 START = 'a' * 32
 LATER_START = 'b' * 32
@@ -276,7 +276,7 @@ class TwoMessagesCardAndFoldoutTests(unittest.TestCase):
                 self.assertNotIn(forbidden, text)
 
             # 3) Workboard HTML renderer includes every single one of the 100 names.
-            import ce_browser_ui.server as ui_server
+            import om_browser_ui.server as ui_server
             body = ui_server.render_drain_list_html(loaded)
             for name in names:
                 self.assertIn(html.escape(name), body)
@@ -300,7 +300,7 @@ class TwoPartCardEditBugTests(unittest.TestCase):
             # Initial delivery sends 2+ parts.
             parts = telegram.telegram_parts(relay._owner_text(row))
             self.assertGreaterEqual(len(parts), 2)
-            sent_ids = relay._send_ce_parts(parts, {'inline_keyboard': relay._owner_buttons(row)}, owner_card=True)
+            sent_ids = relay._send_om_parts(parts, {'inline_keyboard': relay._owner_buttons(row)}, owner_card=True)
             self.assertEqual(len(sent_ids), len(parts))
             row['card'].update(status='sent', message_id=sent_ids[0], owner=12345,
                                parts={'message_ids': list(sent_ids), 'state': 'sent'})
@@ -334,7 +334,7 @@ class TwoPartCardEditBugTests(unittest.TestCase):
             }
             parts2 = telegram.telegram_parts(relay._owner_text(row))
             self.assertEqual(len(parts2), 2)
-            sent_ids = relay._send_ce_parts(parts2, {'inline_keyboard': relay._owner_buttons(row)}, owner_card=True)
+            sent_ids = relay._send_om_parts(parts2, {'inline_keyboard': relay._owner_buttons(row)}, owner_card=True)
             row['card'].update(status='sent', message_id=sent_ids[0], owner=12345,
                                parts={'message_ids': list(sent_ids), 'state': 'sent'})
             sends_before_grow = sum(1 for m, _ in api.calls if m == 'sendMessage')
@@ -377,7 +377,7 @@ class TwoPartCardEditBugTests(unittest.TestCase):
                 'card': {'nonce': 'E' * 22, 'status': 'unsent'}, 'delivery': {},
             }
             parts2 = telegram.telegram_parts(relay._owner_text(row))
-            sent_ids = relay._send_ce_parts(parts2, {'inline_keyboard': relay._owner_buttons(row)}, owner_card=True)
+            sent_ids = relay._send_om_parts(parts2, {'inline_keyboard': relay._owner_buttons(row)}, owner_card=True)
             row['card'].update(status='sent', message_id=sent_ids[0], owner=12345,
                                parts={'message_ids': list(sent_ids), 'state': 'sent'})
             with patch.object(relay, '_admission', return_value={'ok': True}):
@@ -438,8 +438,8 @@ class TwoPartCardEditBugTests(unittest.TestCase):
             self.assertEqual(len([c for c in api.calls if c[0] == 'sendMessage']), sends_before)
 
     def test_a1_7_workboard_drain_list_route_csp_hash_and_cross_site_refusal(self):
-        import ce_browser_ui.server as ui_server
-        import ce_browser_ui.web as ui_web
+        import om_browser_ui.server as ui_server
+        import om_browser_ui.web as ui_web
 
         with tempfile.TemporaryDirectory() as tmp:
             pub_dir = pathlib.Path(tmp)
@@ -933,17 +933,17 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
               patch.object(om, 'already', return_value='1.5.0'),
               patch.object(om, 'root_binding', return_value={}),
               patch.object(om, 'live'),
-              patch('ce_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None))):
+              patch('om_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None))):
             res = om.maintain_step(step, read=lambda *w: {'ok': True}, store=self.store, sleep=lambda _: None)
         self.assertEqual(res['native'], {'action': 'current', 'version': '1.5.0'})
         self.assertNotIn('restart_progress', self.store.state())
 
     def test_a1_3_pre_stop_seat_labels_reads_running_roles_live_pod_coordinators_and_open_analysts(self):
-        import ce_coordinator_launch as launch
-        import ce_pod_reads
-        import ce_roles_thin as rt
-        import ce_seat_report as sr
-        from ce_admin_fam_pod import Native
+        import om_coordinator_launch as launch
+        import om_pod_reads
+        import om_roles_thin as rt
+        import om_seat_report as sr
+        from om_admin_fam_pod import Native
 
         self.assertEqual(om.pre_stop_seat_labels(self.store, drain_binding={'down': False, 'count': 0}), [])
         fake_rows = [
@@ -955,18 +955,18 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
         inspected_ok = {'ok': True, 'code': None, 'detail': None, 'rows': fake_rows, 'errors': []}
         analysts_wt = str(launch.analysts_root())
         proj_uuid = '11111111-1111-1111-1111-111111111111'
-        # Native.pod_objectives() returns ce_pod_reads.Row objects for open objectives only (no 'state' field).
+        # Native.pod_objectives() returns om_pod_reads.Row objects for open objectives only (no 'state' field).
         fake_objectives = [
             # Multi-objective live Run -> collapsed to one seat via _coordinator_home
-            ce_pod_reads.Row(objective='issue-1302', repository='j3w1/os', worktree='/wt/1302', run='run_live1'),
-            ce_pod_reads.Row(objective='issue-1304', repository='j3w1/os', worktree='/wt/1302', run='run_live1'),
+            om_pod_reads.Row(objective='issue-1302', repository='j3w1/os', worktree='/wt/1302', run='run_live1'),
+            om_pod_reads.Row(objective='issue-1304', repository='j3w1/os', worktree='/wt/1302', run='run_live1'),
             # Ended Run waiting for release/drop -> omitted (matches _recover_coordinator returning False)
-            ce_pod_reads.Row(objective='issue-ended', repository='j3w1/os', worktree='/wt/ended', run='run_ended1'),
+            om_pod_reads.Row(objective='issue-ended', repository='j3w1/os', worktree='/wt/ended', run='run_ended1'),
             # Missing Run (run_not_found) -> included (recovery emits a held item)
-            ce_pod_reads.Row(objective='issue-lost', repository='j3w1/os', worktree='/wt/lost', run='run_gone1'),
+            om_pod_reads.Row(objective='issue-lost', repository='j3w1/os', worktree='/wt/lost', run='run_gone1'),
             # Folder Analyst objectives
-            ce_pod_reads.Row(objective='obj-open-plan', repository=f'folder-{proj_uuid}', worktree=analysts_wt),
-            ce_pod_reads.Row(objective='obj-plan-closed', repository=f'folder-{proj_uuid}', worktree=analysts_wt),
+            om_pod_reads.Row(objective='obj-open-plan', repository=f'folder-{proj_uuid}', worktree=analysts_wt),
+            om_pod_reads.Row(objective='obj-plan-closed', repository=f'folder-{proj_uuid}', worktree=analysts_wt),
         ]
         # Real .analyst records have NO 'state' key; closure comes from analyst_plan_closed() & Pod open objective rows.
         fake_analysts = [
@@ -1012,9 +1012,9 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
         )
         self.assertIn('✅ <b>Orca is restarted</b>', res_html)
         self.assertIn('All 2 seats are back.', res_html)
-        import ce_orca_resume
+        import om_orca_resume
         snap = restart._pre_stop_snapshot(
-            ce_orca_resume.recovery_items(same_seat_summary), ['Director', 'coordinator os/issue-1302']
+            om_orca_resume.recovery_items(same_seat_summary), ['Director', 'coordinator os/issue-1302']
         )
         self.assertEqual(len(snap), 2)
         # Corrupt roles, unreadable Pod rows, unreadable Orca runs, or unreadable analyst records must fail safe to None.
@@ -1026,7 +1026,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
         with (patch.object(rt.RoleRecords, 'inspect_rows', return_value=inspected_ok),
               patch.object(Native, 'pod_objectives', return_value=[
                   *fake_objectives,
-                  ce_pod_reads.Row(objective='issue-bad', repository='j3w1--os', problem='log_unreadable'),
+                  om_pod_reads.Row(objective='issue-bad', repository='j3w1--os', problem='log_unreadable'),
               ])):
             self.assertIsNone(om.pre_stop_seat_labels(self.store))
         with (patch.object(rt.RoleRecords, 'inspect_rows', return_value=inspected_ok),
@@ -1041,7 +1041,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
             self.assertIsNone(om.pre_stop_seat_labels(self.store))
 
     def test_a3_2_and_a3_3_admit_card_records_restart_progress_before_start_and_skips_duplicates(self):
-        import ce_admin as adm
+        import om_admin as adm
 
         admin = adm.Admin(store=self.store, registered=['os'], wall=lambda: 1700000000.0)
         cap = adm.caps.get('dev.reboot')
@@ -1123,7 +1123,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
 
     def test_a3_4_maintain_step_clears_restart_progress_on_all_pre_stop_failure_exits(self):
         import time
-        from ce_admin_exec import StepError
+        from om_admin_exec import StepError
 
         def make_op_and_step(args, *, drain_digest=None):
             facts = dict(args)
@@ -1151,7 +1151,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
         with (patch.object(om, 'root_binding', return_value={}),
               patch.object(om, 'live'),
               patch.object(om, 'interrupted', return_value=True),
-              patch('ce_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None))):
+              patch('om_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None))):
             with self.assertRaises(StepError) as ctx:
                 om.maintain_step(step, read=lambda *w: {'ok': True}, store=self.store, sleep=lambda _: None)
         self.assertEqual(ctx.exception.code, 'interrupted_recovery_required')
@@ -1164,10 +1164,10 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
               patch.object(om, 'progress'),
               patch.object(om, 'root_binding', return_value={}),
               patch.object(om, 'live'),
-              patch('ce_admin_exec.dispatch'),
+              patch('om_admin_exec.dispatch'),
               patch.object(om, 'adoptable', return_value=([], 0.0, [])),
               patch.object(om, '_record_hold', side_effect=OSError('disk full')),
-              patch('ce_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None))):
+              patch('om_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None))):
             with self.assertRaises(StepError) as ctx:
                 om.maintain_step(step, read=lambda *w: {'ok': True}, store=self.store, sleep=lambda _: None)
         self.assertEqual(ctx.exception.code, 'hold')
@@ -1180,13 +1180,13 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
               patch.object(om, 'progress'),
               patch.object(om, 'root_binding', return_value={}),
               patch.object(om, 'live'),
-              patch('ce_admin_exec.dispatch'),
+              patch('om_admin_exec.dispatch'),
               patch.object(om, 'adoptable', return_value=([], 0.0, [])),
               patch.object(om, '_record_hold'),
               patch.object(om, 'mark_adopted'),
               patch.object(om, 'pause', side_effect=om.PauseFailed('could not pause', still=[])),
               patch.object(om, '_keep_adopted'),
-              patch('ce_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None))):
+              patch('om_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None))):
             with self.assertRaises(StepError) as ctx:
                 om.maintain_step(step, read=lambda *w: {'ok': True}, store=self.store, sleep=lambda _: None)
         self.assertEqual(ctx.exception.code, 'hold')
@@ -1200,7 +1200,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
               patch.object(om, 'progress'),
               patch.object(om, 'root_binding', return_value={}),
               patch.object(om, 'live'),
-              patch('ce_admin_exec.dispatch'),
+              patch('om_admin_exec.dispatch'),
               patch.object(om, 'adoptable', return_value=([], 0.0, [])),
               patch.object(om, '_record_hold'),
               patch.object(om, 'mark_adopted'),
@@ -1211,7 +1211,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
               patch.object(om, '_window_end'),
               patch.object(om, '_service', return_value={'InvocationID': 'inv-1'}),
               patch.object(om, '_unchanged', return_value=True),
-              patch('ce_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None))):
+              patch('om_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None))):
             with self.assertRaises(StepError):
                 om.maintain_step(step, read=lambda *w: {'ok': True}, store=self.store, sleep=lambda _: None)
         self.assertNotIn('restart_progress', self.store.state())
@@ -1223,7 +1223,7 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
               patch.object(om, 'interrupted', return_value=False),
               patch.object(om, 'already', return_value=None),
               patch.object(om, 'drain_census', side_effect=om.DrainCensusError('sessions changed')),
-              patch('ce_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None))):
+              patch('om_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None))):
             with self.assertRaises(StepError):
                 om.maintain_step(step, read=lambda *w: {'ok': True}, store=self.store, sleep=lambda _: None)
         self.assertNotIn('restart_progress', self.store.state())
@@ -1234,17 +1234,17 @@ class ProgressAndOneResultLifecycleTests(unittest.TestCase):
               patch.object(om, 'progress'),
               patch.object(om, 'root_binding', return_value={}),
               patch.object(om, 'live'),
-              patch('ce_admin_exec.dispatch'),
+              patch('om_admin_exec.dispatch'),
               patch.object(om, 'adoptable', return_value=([], 0.0, [])),
               patch.object(om, '_record_hold'),
               patch.object(om, 'mark_adopted', side_effect=OSError('mark failed')),
-              patch('ce_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None))):
+              patch('om_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None))):
             with self.assertRaises(OSError):
                 om.maintain_step(step, read=lambda *w: {'ok': True}, store=self.store, sleep=lambda _: None)
         self.assertNotIn('restart_progress', self.store.state())
 
     def test_a4_2_cancel_start_waiting_and_safely_stopped_clear_restart_progress(self):
-        import ce_admin as adm
+        import om_admin as adm
 
         admin = adm.Admin(store=self.store, registered=['os'], wall=lambda: 1700000000.0)
         who = {'kind': 'owner-card', 'peer': 'owner', 'unit': None, 'scope': None}
@@ -1453,17 +1453,17 @@ class C1DeletionAndHermesCheckTests(unittest.TestCase):
         self.assertIn('Kernel 6.18.61 is installed; 6.18.60 runs.\nEverything comes back by itself.', r4)
         r5 = telegram.Relay._owner_text(base_row({
             'type': 'confirm', 'capability': 'dev.reboot', 'args': {},
-            'reason': 'Owner requested host reboot via /ce_recover.', 'binding': None,
+            'reason': 'Owner requested host reboot via /os_recover.', 'binding': None,
         }))
         self.assertIn('Restarts dev. Everything comes back by itself.', r5)
-        self.assertNotIn('/ce_recover', r5)
+        self.assertNotIn('/os_recover', r5)
 
 
 class RestartWindowAlertSuppressionTests(unittest.TestCase):
     """PoD#4 / R5: alert suppression during update/restart/reboot with <=20m cap and dead-run release."""
 
     def setUp(self):
-        self.enterContext(patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[]))      # The reboot saves no coordinator here.
+        self.enterContext(patch('om_admin_fam_pod.Native.pod_objectives', return_value=[]))      # The reboot saves no coordinator here.
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = pathlib.Path(self.tmp.name)
@@ -1471,7 +1471,7 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
         self.store.init()
 
     def test_disk_security_backup_money_edge_and_failed_steps_alert_at_once_while_restarted_units_wait(self):
-        import ce_monitor as mon
+        import om_monitor as mon
 
         started = 1798200000.0
         ctx = {
@@ -1480,7 +1480,7 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
                 'action': 'update',
                 'started_at': started,
                 'suppress_until': started + 1200.0,
-                'units': ['ce-custom.service'],
+                'units': ['om-custom.service'],
             },
         }
         # Findings that MUST go out at once (never suppressed by restart window):
@@ -1506,8 +1506,8 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
             # An Orca update does NOT restart Hermes or Relay unless explicitly listed in units
             mon.finding('hermes', 'gateway', 'FAIL', 'stopped', source='hermes'),
             mon.finding('relay', 'service', 'FAIL', 'stopped', source='relay status'),
-            # Prefix-spoof guard: must NOT match ce-custom.service-other
-            mon.finding('dev', 'failed-unit:ce-custom.service-other', 'FAIL', 'listed', source='host check'),
+            # Prefix-spoof guard: must NOT match om-custom.service-other
+            mon.finding('dev', 'failed-unit:om-custom.service-other', 'FAIL', 'listed', source='host check'),
         ]
         # Findings that MUST wait during the active Orca update window (real installed unit names):
         waiting = [
@@ -1515,8 +1515,8 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
             mon.finding('orca', 'ipc', 'FAIL', 'unreachable', source='host check'),
             mon.finding('orca', 'role-exited:abc', 'WARN', 'seat exited', source='exited'),
             mon.finding('dev', 'failed-unit:orca-serve.service', 'FAIL', 'listed', source='host check'),
-            mon.finding('dev', 'failed-unit:ce-orca-restart-report.service', 'FAIL', 'listed', source='host check'),
-            mon.finding('dev', 'failed-unit:ce-custom.service', 'FAIL', 'listed', source='host check'),
+            mon.finding('dev', 'failed-unit:om-orca-restart-report.service', 'FAIL', 'listed', source='host check'),
+            mon.finding('dev', 'failed-unit:om-custom.service', 'FAIL', 'listed', source='host check'),
         ]
         judged = {f['key']: f for f in mon.judge(immediate + waiting, ctx)}
         for item in immediate:
@@ -1541,17 +1541,17 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
             mon.finding('tailnet', 'service', 'FAIL', 'rebooting', source='host check'),
             mon.finding('tailnet', 'address', 'FAIL', 'rebooting', source='host check'),
             mon.finding('tailnet', 'state', 'FAIL', 'rebooting', source='host check'),
-            mon.finding('dev', 'failed-unit:ce-hermes.service', 'FAIL', 'listed', source='host check'),
-            mon.finding('dev', 'failed-unit:ce-telegram-relay.service', 'FAIL', 'listed', source='host check'),
-            mon.finding('dev', 'failed-unit:ce-browser.service', 'FAIL', 'listed', source='host check'),
-            mon.finding('dev', 'failed-unit:ce-orca-restart-report.service', 'FAIL', 'listed', source='host check'),
+            mon.finding('dev', 'failed-unit:om-hermes.service', 'FAIL', 'listed', source='host check'),
+            mon.finding('dev', 'failed-unit:om-telegram-relay.service', 'FAIL', 'listed', source='host check'),
+            mon.finding('dev', 'failed-unit:om-browser.service', 'FAIL', 'listed', source='host check'),
+            mon.finding('dev', 'failed-unit:om-orca-restart-report.service', 'FAIL', 'listed', source='host check'),
         ]
         reboot_now = [
             mon.finding('dev', 'disk:/', 'FAIL', '98% full', source='disk-statvfs'),
             mon.finding('relay', 'custody', 'FAIL', 'token mismatch', source='relay status'),
             mon.finding('relay', 'identity', 'FAIL', 'bot changed', source='relay status'),
             mon.finding('relay', 'token', 'FAIL', 'rejected', source='relay status'),
-            mon.finding('dev', 'failed-unit:ce-backup-daily.service', 'FAIL', 'listed', source='host check'),
+            mon.finding('dev', 'failed-unit:om-backup-daily.service', 'FAIL', 'listed', source='host check'),
             mon.finding('dev', 'failed-unit:unrelated.service', 'FAIL', 'listed', source='host check'),
         ]
         reboot_judged = {f['key']: f for f in mon.judge(reboot_wait + reboot_now, reboot_ctx)}
@@ -1561,8 +1561,8 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
             self.assertIsNone(reboot_judged[item['key']]['suppressed'], f'{item["key"]} must alert at once on reboot')
 
     def test_a8_2_held_locks_and_plan_locks_never_bypass_r5_never_suppress_or_orca_narrowing(self):
-        import ce_core as c
-        import ce_monitor as mon
+        import om_core as c
+        import om_monitor as mon
 
         started = 1798200000.0
         scopes = mon.lock_scopes()
@@ -1581,18 +1581,18 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
         judged = {f['key']: f for f in mon.judge([
             mon.finding('orca', 'service', 'FAIL', 'down', source='host check'),
             mon.finding('dev', 'failed-unit:orca-serve.service', 'FAIL', 'listed', source='host check'),
-            mon.finding('dev', 'failed-unit:ce-orca-restart-report.service', 'FAIL', 'listed', source='host check'),
+            mon.finding('dev', 'failed-unit:om-orca-restart-report.service', 'FAIL', 'listed', source='host check'),
             mon.finding('hermes', 'gateway', 'FAIL', 'down', source='hermes'),
             mon.finding('relay', 'service', 'FAIL', 'down', source='relay status'),
             mon.finding('relay', 'custody', 'FAIL', 'mismatch', source='relay status'),
-            mon.finding('dev', 'failed-unit:ce-backup-daily.service', 'FAIL', 'listed', source='host check'),
+            mon.finding('dev', 'failed-unit:om-backup-daily.service', 'FAIL', 'listed', source='host check'),
             mon.finding('dev', 'failed-unit:unrelated.service', 'FAIL', 'listed', source='host check'),
         ], orca_lock_ctx)}
         self.assertEqual(judged['orca/service']['effective'], 'MAINTENANCE')
         self.assertEqual(judged['dev/failed-unit:orca-serve.service']['effective'], 'MAINTENANCE')
-        self.assertEqual(judged['dev/failed-unit:ce-orca-restart-report.service']['effective'], 'MAINTENANCE')
+        self.assertEqual(judged['dev/failed-unit:om-orca-restart-report.service']['effective'], 'MAINTENANCE')
         for must_alert in ('hermes/gateway', 'relay/service', 'relay/custody',
-                           'dev/failed-unit:ce-backup-daily.service', 'dev/failed-unit:unrelated.service'):
+                           'dev/failed-unit:om-backup-daily.service', 'dev/failed-unit:unrelated.service'):
             self.assertIsNone(judged[must_alert]['suppressed'], f'{must_alert} must NOT be hidden by c.LOCKS[orca]')
 
         # 2. dev.reboot with plan.locks=['release:dev'] uses reboot allowlist, never hiding security/backup/unrelated
@@ -1606,14 +1606,14 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
         }
         rj = {f['key']: f for f in mon.judge([
             mon.finding('relay', 'custody', 'FAIL', 'mismatch', source='relay status'),
-            mon.finding('dev', 'failed-unit:ce-backup-daily.service', 'FAIL', 'listed', source='host check'),
+            mon.finding('dev', 'failed-unit:om-backup-daily.service', 'FAIL', 'listed', source='host check'),
             mon.finding('dev', 'failed-unit:unrelated.service', 'FAIL', 'listed', source='host check'),
-            mon.finding('dev', 'failed-unit:ce-hermes.service', 'FAIL', 'listed', source='host check'),
+            mon.finding('dev', 'failed-unit:om-hermes.service', 'FAIL', 'listed', source='host check'),
         ], reboot_op_ctx)}
         self.assertIsNone(rj['relay/custody']['suppressed'])
-        self.assertIsNone(rj['dev/failed-unit:ce-backup-daily.service']['suppressed'])
+        self.assertIsNone(rj['dev/failed-unit:om-backup-daily.service']['suppressed'])
         self.assertIsNone(rj['dev/failed-unit:unrelated.service']['suppressed'])
-        self.assertEqual(rj['dev/failed-unit:ce-hermes.service']['effective'], 'MAINTENANCE')
+        self.assertEqual(rj['dev/failed-unit:om-hermes.service']['effective'], 'MAINTENANCE')
 
         # 3. Held release lock still never suppresses security/backup/disk, while edge:nginx op still covers edge/nginx-config
         rel_ctx = {
@@ -1623,17 +1623,17 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
         }
         lj = {f['key']: f for f in mon.judge([
             mon.finding('relay', 'custody', 'FAIL', 'mismatch', source='relay status'),
-            mon.finding('dev', 'failed-unit:ce-backup-daily.service', 'FAIL', 'listed', source='host check'),
+            mon.finding('dev', 'failed-unit:om-backup-daily.service', 'FAIL', 'listed', source='host check'),
             mon.finding('dev', 'disk:/', 'FAIL', '99% full', source='disk-statvfs'),
             mon.finding('edge', 'nginx-config', 'FAIL', 'reloading', source='host check'),
         ], rel_ctx)}
         self.assertIsNone(lj['relay/custody']['suppressed'])
-        self.assertIsNone(lj['dev/failed-unit:ce-backup-daily.service']['suppressed'])
+        self.assertIsNone(lj['dev/failed-unit:om-backup-daily.service']['suppressed'])
         self.assertIsNone(lj['dev/disk:/']['suppressed'])
         self.assertEqual(lj['edge/nginx-config']['effective'], 'MAINTENANCE')
 
     def test_stored_end_time_capped_at_20_min_and_dead_or_finished_run_releases_wait(self):
-        import ce_monitor as mon
+        import om_monitor as mon
 
         started = 1798200000.0
         # record_restart_progress clamps suppress_until to <= started_at + 20 min
@@ -1724,7 +1724,7 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
             self.assertIsNone(mon.judge([unit_f], holding_ctx)[0]['suppressed'])
 
     def test_monitor_context_integrates_store_restart_progress_and_dead_op_release(self):
-        import ce_monitor as mon
+        import om_monitor as mon
 
         started = 1798200000.0
         op = self.store.create({
@@ -1833,7 +1833,7 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
         self.assertFalse(txt_unproved.startswith('✅'), txt_unproved)
 
     def test_progress_message_wired_before_stop_for_orca_and_reboot_and_failing_edit_never_stops_run(self):
-        import ce_admin_fam_dev as fam_dev
+        import om_admin_fam_dev as fam_dev
 
         # 'The machine did not start.' only for reboot; 'Orca did not start.' for Orca step.
         reboot_html = om.format_restart_progress('Restarting dev', ['✅ Everything saved'],
@@ -1887,7 +1887,7 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
               patch.object(om, 'update_restart_progress', side_effect=fake_update_progress),
               patch.object(adm.c, 'config', return_value={'repos': []}),
               patch.object(adm, 'POLICY', pathlib.Path(self.tmp.name) / 'policy.json'),
-              patch('ce_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None, status_prune=None))):
+              patch('om_orca_window.lifecycle', return_value=Mock(crossed=False, wait_budget=None, status_prune=None))):
             res = om.maintain_step(step, read=lambda *w: {'ok': True}, store=self.store,
                                    sleep=lambda _: None, clock=lambda: 1798200000.0)
         self.assertEqual(res['native']['action'], 'restart')
@@ -1917,7 +1917,7 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
                                  'back_by': back_by, 'kind': kind})
             raise OSError('relay down before reboot')
 
-        with (patch('ce_admin_exec.dispatch'),
+        with (patch('om_admin_exec.dispatch'),
               patch.object(fam_dev, '_run', side_effect=lambda argv, **kw: (cmd_calls.append(argv), Mock(returncode=0, stdout='', stderr=''))[1]),
               patch.object(om, 'update_restart_progress', side_effect=fake_reboot_prog),
               patch.object(adm.c, 'config', return_value={'repos': []}),
@@ -1931,8 +1931,8 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
         self.assertEqual(reboot_calls[0]['title'], 'Restarting dev')
         self.assertIsNotNone(reboot_calls[0]['back_by'])
 
-    def test_all_result_variants_pass_tasks_result_check_and_never_fold_under_ce_dev_notice(self):
-        import ce_telegram_results as tr
+    def test_all_result_variants_pass_tasks_result_check_and_never_fold_under_om_notice(self):
+        import om_telegram_results as tr
 
         with tempfile.TemporaryDirectory() as tmp:
             relay = _make_relay(pathlib.Path(tmp), _FakeTelegramApi())
@@ -2122,7 +2122,7 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
                 self.assertEqual(admissions3[-1]['status'], 'unknown')
 
     def test_a11_1_to_a11_5_claim_restart_facts_confirm_refused_reedit_and_advisories(self):
-        import ce_admin_fam_dev as fam_dev
+        import om_admin_fam_dev as fam_dev
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
@@ -2238,7 +2238,7 @@ class RestartWindowAlertSuppressionTests(unittest.TestCase):
             })
             om.record_restart_progress(self.store, message_id=9901, action='reboot',
                                        started_at=1798200000.0, op_id=op_r['id'])
-            with (patch('ce_admin_exec.dispatch'),
+            with (patch('om_admin_exec.dispatch'),
                   patch.object(fam_dev, '_run', return_value=Mock(returncode=0, stdout='', stderr='')),
                   patch('time.time', return_value=1798200600.0),
                   patch.object(om, 'update_restart_progress', return_value={'ok': True}),

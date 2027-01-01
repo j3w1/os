@@ -11,24 +11,24 @@ import unittest
 import urllib.parse
 from unittest.mock import Mock, patch
 
-import ce_admin_fam_owner as fam
-from ce_admin_exec import StepError
-from ce_dev import cli as public_cli, registry
-import ce_password_manager as pm
-import ce_pm_api as principal
-import ce_secrets as s
-import ce_secrets_broker as broker
-import ce_secrets_setup as setup
-import ce_vault as v
-import ce_vault_api as api
-import ce_vault_cli as vault_cli
+import om_admin_fam_owner as fam
+from om_admin_exec import StepError
+from omctl import cli as public_cli, registry
+import om_password_manager as pm
+import om_pm_api as principal
+import om_secrets as s
+import om_secrets_broker as broker
+import om_secrets_setup as setup
+import om_vault as v
+import om_vault_api as api
+import om_vault_cli as vault_cli
 from test_secrets import catalog
 
 VALUE = 'synthetic-value-one'
 OTHER = 'synthetic-value-two'
 META = 'synthetic-private-metadata'
 TARGET = 'example:dev:/FIXTURE'
-PUBLIC_TARGET = 'example:dev:/ce-fixtures/PUBLIC_CLI'
+PUBLIC_TARGET = 'example:dev:/om-fixtures/PUBLIC_CLI'
 ITEM = 'v0123456789abcdef'
 
 
@@ -457,14 +457,14 @@ class VaultTests(VaultCase):
 
     def test_broker_every_operation_by_every_principal_before_catalog(self):
         contexts = [(principal.MODE_LOGIN, '0::/user.slice/user-1000.slice/session-1.scope', principal.OWNER),
-            (principal.MODE_ADMIN_AGENT, '0::/ce.slice/ce-workloads.slice/ce-admin-0123456789ab.service', principal.ADMIN_AGENT),
-            (principal.MODE_ORCA, '0::/ce.slice/ce-workloads.slice/orca-serve.service', principal.ORCA_AGENT),
-            (principal.MODE_CODING, '0::/ce.slice/ce-workloads.slice/ce-agent-0123456789ab.service', principal.CODING_WORKER),
-            (principal.MODE_ROOT_STEP, '0::/ce.slice/ce-gov.slice/ce-govr-0123456789ab-1.service', principal.HERMES),
-            (principal.MODE_CONTROLLER, '0::/ce.slice/ce-browser.slice/ce-browser-controller.service', principal.CONTROLLER),
-            (principal.MODE_RELAY, '0::/system.slice/ce-telegram-relay.service', principal.RELAY),
-            ('OM Hermes SERVICE', '0::/system.slice/ce-hermes.service', None),
-            ('CE BROWSER', '0::/ce.slice/ce-browser.slice/ce-browser.service', None),
+            (principal.MODE_ADMIN_AGENT, '0::/om.slice/om-workloads.slice/om-admin-0123456789ab.service', principal.ADMIN_AGENT),
+            (principal.MODE_ORCA, '0::/om.slice/om-workloads.slice/orca-serve.service', principal.ORCA_AGENT),
+            (principal.MODE_CODING, '0::/om.slice/om-workloads.slice/om-agent-0123456789ab.service', principal.CODING_WORKER),
+            (principal.MODE_ROOT_STEP, '0::/om.slice/om-gov.slice/om-govr-0123456789ab-1.service', principal.HERMES),
+            (principal.MODE_CONTROLLER, '0::/om.slice/om-browser.slice/om-browser-controller.service', principal.CONTROLLER),
+            (principal.MODE_RELAY, '0::/system.slice/om-telegram-relay.service', principal.RELAY),
+            ('OM Hermes SERVICE', '0::/system.slice/om-hermes.service', None),
+            ('CE BROWSER', '0::/om.slice/om-browser.slice/om-browser.service', None),
             ('UNCLASSIFIED SESSION', '0::/unknown', None)]
         for operation, (required, _, allowed) in api.OPERATIONS.items():
             for mode, group, who in contexts:

@@ -5,40 +5,40 @@
       "  | `GH_*`, `GITHUB_*`, `COPILOT_*`, `SSH_*`, `GIT_*`, `XDG_*`, `AWS_*`, `*_CONFIG_DIR`, `CODEX_HOME`, `NETRC`, `GOOGLE_APPLICATION_CREDENTIALS` | Where credentials and tool configuration come from |"
     ]
   },
-  "kit/lib/ce_admin_capabilities.py": {
+  "kit/lib/om_admin_capabilities.py": {
     "reason": "Explicit retirement refusal only; no compatible tool entry.",
     "lines": [
       "            if spec.pattern is ONLY_TOOL and item == 'copilot':"
     ]
   },
-  "kit/lib/ce_hermes_paths.py": {
+  "kit/lib/om_hermes_paths.py": {
     "reason": "Credential-pointer denial and its regression cases; required security boundary.",
     "lines": [
       "#: ANTHROPIC_*, OPENROUTER_*, COPILOT_*, GH_*, GITHUB_*, AWS_*). Endpoints are covered by *_BASE_URL.",
       "    'GH_', 'GITHUB_', 'COPILOT_', 'SSH_', 'GIT_', 'XDG_', 'AWS_',       # credential and config pointers"
     ]
   },
-  "kit/lib/ce_install.py": {
+  "kit/lib/om_install.py": {
     "reason": "Withdraw retired HOME entry and writable grant from existing merged configuration without touching contents.",
     "lines": [
       "RETIRED_PROFILES=(RETIRED_PROFILE,'.local/share/claude','.local/share/junie','.copilot')",
       "RETIRED_HOME_ENTRIES=('.copilot',)"
     ]
   },
-  "kit/lib/ce_machine_update.py": {
+  "kit/lib/om_machine_update.py": {
     "reason": "Explicit refusal and retired executable removal only.",
     "lines": [
       "    if 'copilot' in names:",
       "    (NPM_ROOT / 'bin/copilot').unlink(missing_ok=True)"
     ]
   },
-  "kit/lib/ce_orca_maintenance.py": {
+  "kit/lib/om_orca_maintenance.py": {
     "reason": "Generic Orca drain safety and product-settings regression; not installation support.",
     "lines": [
       "AGENTS = frozenset({'claude', 'codex', 'hermes', 'node', 'copilot', 'junie', 'opencode', 'gemini', 'qwen', 'cursor-agent',"
     ]
   },
-  "kit/lib/ce_retired.py": {
+  "kit/lib/om_retired.py": {
     "reason": "Explicit retirement refusal only; no compatible tool entry.",
     "lines": [
       "COPILOT_RETIRED_IN = '4.6.15'",
@@ -61,7 +61,7 @@
   "tests/test_orca.py": {
     "reason": "Generic Orca drain safety and product-settings regression; not installation support.",
     "lines": [
-      "        s=(ROOT/'kit/lib/ce_orca.py').read_text();self.assertIn(\"if not a.apply:cmd+=['--dry-run']\",s);self.assertNotIn('github-copilot,junie',s)"
+      "        s=(ROOT/'kit/lib/om_orca.py').read_text();self.assertIn(\"if not a.apply:cmd+=['--dry-run']\",s);self.assertNotIn('github-copilot,junie',s)"
     ]
   },
   "tests/test_retired_tools.py": {
@@ -69,19 +69,19 @@
     "lines": [
       "            for tools in ('copilot', 'codex,copilot'):",
       "            args = {'only': ['codex', 'copilot']}",
-      "        self.assertIn(ce_retired.COPILOT_RETIRED_IN, ce_retired.retirement_message())",
+      "        self.assertIn(om_retired.COPILOT_RETIRED_IN, om_retired.retirement_message())",
       "            self.assertEqual(cli.run(['agents', 'run', 'apply', 'example.com', 'copilot']), 2)",
-      "        self.assertNotIn('copilot', ce_agent.TOOLS)",
+      "        self.assertNotIn('copilot', om_agent.TOOLS)",
       "        self.assertNotIn('copilot', [r['id'] for r in rows])",
       "        self.assertNotIn('copilot', [call.args[0].id for call in probe.call_args_list])",
       "            self.assertNotIn('copilot', names)",
       "        self.assertNotIn('@github/copilot', update.NPM)",
-      "        self.assertNotIn('COPILOT_CUSTOM_INSTRUCTIONS_DIRS', ce_core.env_values())",
-      "        self.assertNotIn('.copilot', ce_install.ENTRIES)",
-      "        self.assertNotIn('.copilot', ce_install.PROFILES)",
-      "        self.assertNotIn('.copilot/copilot-instructions.md', ce_install.AGENT_POLICY_TARGETS)",
+      "        self.assertNotIn('COPILOT_CUSTOM_INSTRUCTIONS_DIRS', om_core.env_values())",
+      "        self.assertNotIn('.copilot', om_install.ENTRIES)",
+      "        self.assertNotIn('.copilot', om_install.PROFILES)",
+      "        self.assertNotIn('.copilot/copilot-instructions.md', om_install.AGENT_POLICY_TARGETS)",
       "        self.assertNotIn('@github/copilot', pins['npm_packages'])",
-      "        self.assertNotIn('copilot', [name for _, name, _ in ce_toolchain.pin_entries(pins)])",
+      "        self.assertNotIn('copilot', [name for _, name, _ in om_toolchain.pin_entries(pins)])",
       "            history = home / '.copilot/history'",
       "            old = {'repos': ['owner-project'], 'writable_profiles': ['.copilot', 'owner-profile'],",
       "                   'home_entries': ['.copilot', 'owner-entry']}",

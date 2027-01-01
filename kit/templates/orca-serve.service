@@ -10,12 +10,12 @@ Type=simple
 User=j3w1
 Group=j3w1
 WorkingDirectory=/home/j3w1/dev
-EnvironmentFile=/etc/ce-dev/environment
+EnvironmentFile=/etc/om/environment
 Environment=LIBGL_ALWAYS_SOFTWARE=1
-Slice=ce-workloads.slice
+Slice=om-workloads.slice
 OOMPolicy=continue
-ExecStartPre=+/usr/local/lib/ce-dev/bin/ce-firewall-check dev
-ExecStart=/usr/local/lib/ce-dev/bin/orca-serve-start
+ExecStartPre=+/usr/local/lib/om/bin/om-firewall-check dev
+ExecStart=/usr/local/lib/om/bin/orca-serve-start
 Restart=on-failure
 RestartPreventExitStatus=3
 # catatonit (4.3.32) reports Orca's death by a signal as 128+n; a stop by SIGHUP, SIGINT, SIGPIPE or SIGTERM stays a

@@ -9,16 +9,16 @@ import time
 import unittest
 from unittest.mock import patch
 
-import ce_admin_exec as ex
-import ce_admin_fam_dev as dev
-import ce_admin_store as st
-import ce_coordinator_launch as cl
-import ce_core as c
-import ce_orca_maintenance as om
-import ce_orca_resume as resume
-import ce_orca_window as window
-import ce_peer
-import ce_pod_reads as pod_reads
+import om_admin_exec as ex
+import om_admin_fam_dev as dev
+import om_admin_store as st
+import om_coordinator_launch as cl
+import om_core as c
+import om_orca_maintenance as om
+import om_orca_resume as resume
+import om_orca_window as window
+import om_peer
+import om_pod_reads as pod_reads
 from test_coordinator_recovery_1166 import CLAUDE, OLD, OTHER_RUN, PANE, RUN, SESSION, CoordinatorDesk, fenced_argv
 
 REAL_MANIFESTS, REAL_TIME, REAL_WRITE = resume._manifests, time.time, st.write_atomic
@@ -59,7 +59,7 @@ class RebootSavesSeatsTests(CoordinatorDesk):
                     (effect, len(self.files())))),
                 (resume, '_directory', lambda path, **_: os.open(path, os.O_RDONLY | os.O_DIRECTORY))):
             self.enterContext(patch.object(target, name, value))
-        self.enterContext(patch('ce_admin_fam_pod.Native', lambda *_a, **_k: desk))
+        self.enterContext(patch('om_admin_fam_pod.Native', lambda *_a, **_k: desk))
         self.transaction, self.phase, self.lock = {}, {}, self.home / 'no.lck'
         self.enterContext(patch.object(dev, '_transaction', side_effect=lambda: self.transaction))
         self.enterContext(patch.object(dev, '_json', side_effect=lambda _path: self.phase))
@@ -83,7 +83,7 @@ class RebootSavesSeatsTests(CoordinatorDesk):
         return dev.reboot({'op': self.op, 'args': {}, 'facts': {'boot_id': BEFORE}}, store=self.store)
 
     def recovery_reboot(self):
-        """The reboot button of /ce_recover, which checks for live work once more right before the reboot."""
+        """The reboot button of /os_recover, which checks for live work once more right before the reboot."""
         def idle(**_):
             if self.busy:
                 raise ValueError('A worker is busy.')
@@ -104,7 +104,7 @@ class RebootSavesSeatsTests(CoordinatorDesk):
             'only': None, 'reboot': True, 'boot_id': BEFORE}}
         with (patch.object(dev, 'installed_identity', return_value=step['facts']['installed']),
               patch.object(dev, '_protected', return_value={'path': str(self.home)}),
-              patch('ce_maintenance_inputs.verify'), patch.object(dev, '_apply_from', side_effect=apply),
+              patch('om_maintenance_inputs.verify'), patch.object(dev, '_apply_from', side_effect=apply),
               patch.object(dev, '_json', side_effect=lambda _path: dict(
                   attempt, operation=self.op, phase='accepted', scope='system')),
               patch.object(c, 'reboot_pending', return_value=True),
@@ -115,7 +115,7 @@ class RebootSavesSeatsTests(CoordinatorDesk):
                   'ok': True, 'saved_runs': [], 'unanswered': [], 'seconds': 0}),
               patch.object(om, '_check_never_cut', side_effect=lambda **_: self.never_cut),
               patch.object(om, 'drain_census', return_value={'down': False, 'runtime': 'rt', 'rows': []}),
-              patch('ce_neighbour_restart.restart_blocker', side_effect=lambda: self.neighbour)):
+              patch('om_neighbour_restart.restart_blocker', side_effect=lambda: self.neighbour)):
             return dev.system_maintain(step)
 
     def during_save(self, change):
@@ -163,7 +163,7 @@ class RebootSavesSeatsTests(CoordinatorDesk):
             self.assertRebootedNaming('os/issue-1166')
 
     def test_a_save_that_runs_out_of_time_never_stops_the_reboot_and_names_the_seat(self):
-        with patch.object(self.desk, 'orca', side_effect=ce_peer.Refusal('admission_deadline', 'Ended.')):
+        with patch.object(self.desk, 'orca', side_effect=om_peer.Refusal('admission_deadline', 'Ended.')):
             self.assertRebootedNaming('os/issue-1166')
         self.assertEqual(self.files(), [])
 
@@ -321,7 +321,7 @@ class RebootSavesSeatsTests(CoordinatorDesk):
 
     def test_a_reboot_record_is_no_open_restart(self):
         self.reboot()
-        with (patch('ce_orca.latest_ready', return_value={'runtimeId': 'rt-after-boot'}) as ready,
+        with (patch('om_orca.latest_ready', return_value={'runtimeId': 'rt-after-boot'}) as ready,
               patch.object(window, 'settle_start', return_value=True) as settle):
             self.assertIs(window.ready_owed(), False)
             ready.assert_not_called()

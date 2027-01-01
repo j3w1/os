@@ -1,7 +1,7 @@
 """LIVE synthetic fixture: source controller, engine and desktop on the harness's private Chromium/display.
 
 Only the fixture broker writes the scratch policy file. No installed socket, vault, profile or owner display is used.
-CE_CERT_CONTROLLER_LIB can select a retained source baseline to demonstrate that the same R1 regression fails there.
+OM_CERT_CONTROLLER_LIB can select a retained source baseline to demonstrate that the same R1 regression fails there.
 """
 import asyncio
 import dataclasses
@@ -17,15 +17,15 @@ import uuid
 
 LIB = pathlib.Path(__file__).resolve().parents[4] / 'lib'
 sys.path.insert(0, str(LIB))
-if os.environ.get('CE_CERT_CONTROLLER_LIB'):
-    sys.path.insert(0, os.environ['CE_CERT_CONTROLLER_LIB'])
+if os.environ.get('OM_CERT_CONTROLLER_LIB'):
+    sys.path.insert(0, os.environ['OM_CERT_CONTROLLER_LIB'])
 
-from ce_browser_ctl import Config, certs, tools  # noqa: E402
-from ce_browser_ctl.desktop import Desktop  # noqa: E402
-from ce_browser_ctl.control import Refused, Session  # noqa: E402
-from ce_browser_ctl.peers import Principal  # noqa: E402
-from ce_browser_ctl.server import Controller  # noqa: E402
-from ce_browser_ctl.broker import Broker as ThreadBroker  # noqa: E402
+from om_browser_ctl import Config, certs, tools  # noqa: E402
+from om_browser_ctl.desktop import Desktop  # noqa: E402
+from om_browser_ctl.control import Refused, Session  # noqa: E402
+from om_browser_ctl.peers import Principal  # noqa: E402
+from om_browser_ctl.server import Controller  # noqa: E402
+from om_browser_ctl.broker import Broker as ThreadBroker  # noqa: E402
 
 
 async def until(fn, timeout=20):
@@ -46,10 +46,10 @@ async def main():
     open_entered, open_release, open_landed = threading.Event(), threading.Event(), threading.Event()
 
     # Actual source broker/store seam in private scratch, including durable fence and atomic policy writes.
-    import ce_password_manager as pm
-    import ce_pm_store as pms
-    import ce_pm_api as api
-    import ce_secrets as secrets
+    import om_password_manager as pm
+    import om_pm_store as pms
+    import om_pm_api as api
+    import om_secrets as secrets
     state = root / 'broker-state'
     state.mkdir(mode=0o700)
     pm.STATE, pm.CERT_WINDOW = state, root / 'policy/ce-cert-window.json'
@@ -117,7 +117,7 @@ async def main():
     class LocalDesktop(Desktop):
         @property
         def vnc_socket(self):
-            return root / 'vnc.sock'          # never the real browser's desktop in /run/ce-browser
+            return root / 'vnc.sock'          # never the real browser's desktop in /run/om-browser
     class HeadlessDesktop(LocalDesktop):
         async def clipboard_clear(self):
             return {}                         # r3 has no X display; its assertions use page/CDP input only

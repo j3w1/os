@@ -17,11 +17,11 @@ import unittest
 from unittest.mock import patch
 
 import support
-import ce_core as c
-import ce_project_contract as contract
-import ce_project_create as pc
+import om_core as c
+import om_project_contract as contract
+import om_project_create as pc
 REAL_ORCA_SYNC = pc.orca_sync    # Base stubs it; OrcaSyncTests exercises the real one with Orca's apply mocked
-import ce_projects as projects
+import om_projects as projects
 
 ABSENT = "GraphQL: Could not resolve to a Repository with the name 'j3w1/{}'. (repository)"
 TOKEN = 'ghp_' + 'A' * 36
@@ -172,7 +172,7 @@ class Base(unittest.TestCase):
         self.t = tempfile.TemporaryDirectory()
         base = pathlib.Path(self.t.name)
         self.home = base / 'home'
-        for d in ('dev', 'worktrees', '.local/state/ce-dev'):
+        for d in ('dev', 'worktrees', '.local/state/om'):
             (self.home / d).mkdir(parents=True)
         for r in self.repos:
             for p in ('dev', 'worktrees'): (self.home / p / r).mkdir()
@@ -184,7 +184,7 @@ class Base(unittest.TestCase):
         self.stack = contextlib.ExitStack()
         enter = self.stack.enter_context
         for obj, key, val in ((c, 'HOME', self.home), (c, 'CONFIG', self.config),
-                              (c, 'STATE', self.home / '.local/state/ce-dev'), (c, 'ENTRY', self.entry),
+                              (c, 'STATE', self.home / '.local/state/om'), (c, 'ENTRY', self.entry),
                               (projects, 'DROPINS', base / 'dropins')):
             enter(patch.object(obj, key, val))
         enter(patch.object(c, 'capture', side_effect=self.host.capture))
@@ -193,7 +193,7 @@ class Base(unittest.TestCase):
         enter(patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())))
         self.require_owner = enter(patch.object(c, 'require_owner'))
         self.require_host = enter(patch.object(c, 'require_host'))
-        self.context = enter(patch.object(pc.ce_context, 'inspect', return_value={'no_new_privileges': 0}))
+        self.context = enter(patch.object(pc.om_context, 'inspect', return_value={'no_new_privileges': 0}))
         self.inspect = enter(patch.object(contract, 'inspect', return_value=[]))
 
     def tearDown(self):
@@ -455,7 +455,7 @@ class CreateApplyTests(Base):
         self.assert_nothing_changed()
 
     def test_lock_lives_in_the_owner_state(self):
-        self.assertEqual(pc.lock_path(), self.home / '.local/state/ce-dev/projects.lock')
+        self.assertEqual(pc.lock_path(), self.home / '.local/state/om/projects.lock')
         pc.execute('create', 'demo-radio', 'private', 'empty')
         self.assertTrue(pc.lock_path().exists())
 
@@ -531,7 +531,7 @@ class ProgressRecordTests(Base):
         return found[0], json.loads(found[0].read_text())
 
     def test_reports_folder_is_the_owner_state_not_repository_evidence(self):
-        self.assertEqual(pc.reports_dir(), self.home / '.local/state/ce-dev/reports')
+        self.assertEqual(pc.reports_dir(), self.home / '.local/state/om/reports')
 
     def test_plans_and_refused_preflights_write_nothing(self):
         pc.plan('create', 'demo-radio', 'private', 'readme')
@@ -700,7 +700,7 @@ def _locked(path):
 
 class CommandLineTests(Base):
     def test_exactly_one_visibility_without_a_terminal(self):
-        from ce_dev.model import Usage
+        from omctl.model import Usage
         with self.assertRaises(Usage):
             self.main('create', 'demo-radio')
         with self.assertRaises(ValueError):
@@ -708,7 +708,7 @@ class CommandLineTests(Base):
         self.assert_nothing_changed()
 
     def test_json_never_prompts(self):
-        from ce_dev.model import Usage
+        from omctl.model import Usage
         with self.assertRaises(Usage):
             self.main('create', 'demo-radio', '--json', tty=True)
         self.asked.assert_not_called()
@@ -781,20 +781,20 @@ class OrcaSyncTests(Base):
                 self.assertEqual('drained restart' in pc.render(result), pending)
 
     def test_the_real_hook_uses_the_one_repos_apply_and_never_fails_the_registration(self):
-        import ce_orca
+        import om_orca
         cases = {'added': ({'added': [self.path], 'add': []}, 'Orca: added ' + self.path + '.'),
                  'already': ({'added': [], 'add': []}, 'Orca: already lists ' + self.path + '.')}
         for name, (plan, line) in cases.items():
             with self.subTest(case=name), patch.object(os, 'geteuid', return_value=1000), \
-                    patch.object(ce_orca, 'repos_apply', return_value=plan) as applied:
+                    patch.object(om_orca, 'repos_apply', return_value=plan) as applied:
                 self.assertEqual(REAL_ORCA_SYNC('demo-tagging-app'), line)
                 applied.assert_called_once_with()
         stopped = ValueError('orca repo list did not answer (connect ENOENT). Is Orca running? sudo omctl host orca status')
-        with patch.object(os, 'geteuid', return_value=1000), patch.object(ce_orca, 'repos_apply', side_effect=stopped):
+        with patch.object(os, 'geteuid', return_value=1000), patch.object(om_orca, 'repos_apply', side_effect=stopped):
             line = REAL_ORCA_SYNC('demo-tagging-app')
         self.assertTrue(line.startswith('Orca: `omctl host orca repos apply` is owed ('), line)
         with patch.object(os, 'geteuid', return_value=0), \
-                patch.object(ce_orca, 'repos_apply', side_effect=AssertionError('never as root')):
+                patch.object(om_orca, 'repos_apply', side_effect=AssertionError('never as root')):
             self.assertIn('is owed (run it as j3w1', REAL_ORCA_SYNC('demo-tagging-app'))
 
 

@@ -1,4 +1,4 @@
-"""The Password Manager CLI (ce_pm_cli) against a fake broker that follows the contract (ce_pm_api).
+"""The Password Manager CLI (om_pm_cli) against a fake broker that follows the contract (om_pm_api).
 
 Covered: every verb in plan and apply; the owner's direct Default changes and an agent's proposals for each kind of
 Default change, with the labelled plaintext, the bounded wait and each outcome; import preview then apply binding
@@ -6,7 +6,7 @@ the same bytes; bulk sync with ambiguous, missing and --all names and an injecte
 every code; that no value reaches argv, a plan, an error or JSON other than get's and an agent's proposal; the 4.4
 verbs' syntax through the real command line; adoption as root.
 
-Mocked: ce_pm_api.call is FakeBroker, which checks each request against ce_pm_api's tables and the caller matrix;
+Mocked: om_pm_api.call is FakeBroker, which checks each request against om_pm_api's tables and the caller matrix;
 the catalog, the host check and the kernel context are patched; adoption's systemctl and journalctl are patched.
 No socket, network, Telegram, store or service. Accounts and values are synthetic.
 """
@@ -23,9 +23,9 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_pm_api as api
-import ce_pm_cli as cli
-import ce_secrets as s
+import om_pm_api as api
+import om_pm_cli as cli
+import om_secrets as s
 from test_secrets_admission import v3
 
 PROJECT = '00000000-0000-0000-0000-0000000000a7'
@@ -60,9 +60,9 @@ def b64(text):
 
 
 class FakeBroker:
-    """The root broker as the CLI meets it: ce_pm_api.call(request) -> result, or a Coded refusal.
+    """The root broker as the CLI meets it: om_pm_api.call(request) -> result, or a Coded refusal.
 
-    Each request is checked against ce_pm_api.OPERATIONS, WRITE_FIELDS and PROPOSE_FIELDS (exact fields) and the
+    Each request is checked against om_pm_api.OPERATIONS, WRITE_FIELDS and PROPOSE_FIELDS (exact fields) and the
     principal matrix, so a request the real broker would refuse as malformed fails the test. It keeps values apart
     from the views it answers with, as the contract does."""
 
@@ -433,7 +433,7 @@ class FakeBroker:
 
 
 class Harness(unittest.TestCase):
-    """ce_secrets.main with a FakeBroker, a schema 4 catalog, this host and a kernel context the test chooses."""
+    """om_secrets.main with a FakeBroker, a schema 4 catalog, this host and a kernel context the test chooses."""
 
     principal = api.OWNER
 
@@ -1403,7 +1403,7 @@ class Syntax(Harness):
     """The 4.4 verbs, unchanged, and the new ones, through the real command line (registry, gate and dispatch)."""
 
     def run_cli(self, *words, stdin=b''):
-        from ce_dev import cli as devbox
+        from omctl import cli as devbox
         out, err = io.TextIOWrapper(io.BytesIO(), encoding='utf-8', write_through=True), io.StringIO()
         with patch.object(devbox, 'detect_role', return_value='dev'), patch('sys.stdout', out), \
                 patch('sys.stderr', err), patch('sys.stdin', self.stdin(stdin)):
@@ -1636,14 +1636,14 @@ class Caller(unittest.TestCase):
     def test_the_owner_is_only_the_login_session_with_kernel_facts(self):
         login = '0::/user.slice/user-1000.slice/session-3.scope'
         self.assertEqual(self.facts(login, api.MODE_LOGIN), api.OWNER)
-        for change in ({'nnp': 1}, {'name': 'ce-hermes'}, {'euid': 0}, {'uid': 0}, {'error': True}):
+        for change in ({'nnp': 1}, {'name': 'om-hermes'}, {'euid': 0}, {'uid': 0}, {'error': True}):
             with self.subTest(change=change):
                 self.assertIsNone(self.facts(login, api.MODE_LOGIN, **change))
         self.assertIsNone(self.facts('0::/user.slice/user-1000.slice/user@1000.service/x.scope', api.MODE_LOGIN))
-        self.assertEqual(self.facts('0::/ce.slice/ce-workloads.slice/orca-serve.service', api.MODE_ORCA, nnp=1), AGENT)
-        self.assertEqual(self.facts('0::/ce.slice/ce-workloads.slice/ce-admin-0123456789ab.service',
+        self.assertEqual(self.facts('0::/om.slice/om-workloads.slice/orca-serve.service', api.MODE_ORCA, nnp=1), AGENT)
+        self.assertEqual(self.facts('0::/om.slice/om-workloads.slice/om-admin-0123456789ab.service',
                                     api.MODE_ADMIN_AGENT), api.ADMIN_AGENT)
-        self.assertEqual(self.facts('0::/ce.slice/ce-workloads.slice/ce-agent-0123456789ab.service', api.MODE_CODING,
+        self.assertEqual(self.facts('0::/om.slice/om-workloads.slice/om-agent-0123456789ab.service', api.MODE_CODING,
                                     nnp=1), api.CODING_WORKER)
 
 
@@ -1663,7 +1663,7 @@ class Adopt(unittest.TestCase):
                 return Mock(stdout='LoadState=loaded\nResult=' + result + '\nExecMainStatus=0\nInvocationID=abc\n',
                             returncode=0)
             if argv[:2] == ['systemctl', 'start']:
-                return Mock(stdout='', stderr='Job for ce-pm-adopt.service failed.\n' if start else '',
+                return Mock(stdout='', stderr='Job for om-pm-adopt.service failed.\n' if start else '',
                             returncode=start)
             return Mock(stdout='adopted 0 accounts (prod), 0 (dev)\n', returncode=0)
         return run
@@ -1690,7 +1690,7 @@ class Adopt(unittest.TestCase):
         code, out, _ = self.main('apply', result='exit-code', start=1)
         self.assertEqual(code, 1)
         self.assertIn('Adoption FAILED', out)
-        self.assertIn('Job for ce-pm-adopt.service failed.', out)
+        self.assertIn('Job for om-pm-adopt.service failed.', out)
 
     def test_adoption_keeps_the_password_manager_binding_after_domain_grants(self):
         catalog = pm_catalog()

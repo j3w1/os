@@ -13,7 +13,7 @@ importScripts('lib/common.js', 'lib/offers.js', 'lib/native.js');
 const C = globalThis.CEPMCommon;
 const W = globalThis.CEPMOffers;
 const N = globalThis.CEPMNative;
-const HOST = 'com.example.ce_browser';
+const HOST = 'com.example.om_browser';
 const REMEMBER_MS = 3 * 60 * 1000;
 const PROMPT_DELAYS = [0, 500, 1500, 3000];
 
@@ -60,8 +60,8 @@ function badge() {
   chrome.action.setBadgeText({ text: n ? String(n) : '' }).catch(() => undefined);
   if (n) chrome.action.setBadgeBackgroundColor({ color: '#0a66d8' }).catch(() => undefined);
   // The toolbar icon has no popup (OM Browser's policy blocks the extension's pages): its title says what the badge counts.
-  chrome.action.setTitle({ title: n ? 'OS Password Manager: ' + n + (n === 1 ? ' login waits' : ' logins wait')
-    + ' in the OM Browser viewer\'s Password Manager panel' : 'OS Password Manager' }).catch(() => undefined);
+  chrome.action.setTitle({ title: n ? 'Password Manager: ' + n + (n === 1 ? ' login waits' : ' logins wait')
+    + ' in the OM Browser viewer\'s Password Manager panel' : 'Password Manager' }).catch(() => undefined);
 }
 
 function arm(w) {

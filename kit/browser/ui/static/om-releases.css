@@ -1,0 +1,175 @@
+/* Releases page site-only rules (#790; BUILD-FIDELITY §1.1, §2.5, §7).
+   Loaded after om-ui.css as a blocking head stylesheet. Zero raw hex colours, zero @font-face or @import. */
+
+.vp {
+  min-height: 100vh;
+}
+
+.work-mount {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+[data-releases-view] .rel-train-body {
+  padding-top: 12px;
+}
+
+[data-releases-view] .rel-notice {
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+[data-releases-view] .rel-notice.is-danger {
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+
+[data-releases-view] .rel-panel-notice,
+.utb .inbox-notice {
+  margin: 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--divider);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+[data-releases-view] .rel-panel-notice {
+  border-top: 1px solid var(--divider);
+  border-bottom: 0;
+}
+
+[data-releases-view] .rel-search-wrap {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+[data-releases-view] .rel-search-inp {
+  width: 200px;
+  max-width: 100%;
+}
+
+[data-releases-view] .rel-row-title,
+[data-releases-view] .rel-issue-text,
+[data-releases-view] .kv-grid dd,
+[data-releases-view] .kv-grid code,
+[data-releases-view] .rel-receipt-list li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+[data-releases-view] .rel-issues {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+[data-releases-view] .data-row.rel-row-clickable {
+  position: relative;
+}
+
+[data-releases-view] .data-row.rel-row-clickable:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.03));
+}
+
+[data-releases-view] .rel-row-link {
+  text-decoration: none;
+  color: inherit;
+}
+
+[data-releases-view] .data-row.rel-row-clickable .rel-row-link::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+[data-releases-view] .rel-row-link:hover {
+  color: var(--heading);
+}
+
+[data-releases-view] .rel-row-link:focus-visible {
+  outline: 1px dashed var(--active);
+  outline-offset: -2px;
+}
+
+[data-releases-view] .rel-issues,
+[data-releases-view] .rel-issue-link {
+  position: relative;
+  z-index: 2;
+}
+
+[data-releases-view] .rel-detail-title {
+  margin: 0 0 10px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--heading);
+  overflow-wrap: anywhere;
+}
+
+[data-releases-view] .rel-detail-foot {
+  display: flex;
+  justify-content: flex-start;
+}
+
+[data-releases-view] .rel-issue-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+[data-releases-view] .rel-issue-link:hover,
+[data-releases-view] .rel-issue-link:hover .iss {
+  color: var(--heading);
+}
+
+[data-releases-view] .rel-issue-link:focus-visible {
+  outline: 1px dashed var(--active);
+  outline-offset: -2px;
+}
+
+[data-releases-view] .t-sel-wrap[data-t-select] {
+  max-width: 100%;
+}
+
+[data-releases-view] .t-sel-list {
+  max-width: calc(100vw - 24px);
+}
+
+[data-releases-view] .rel-receipt-list {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+[data-releases-view] .rel-receipt-list b {
+  color: var(--heading);
+}
+
+[data-releases-view] .rel-evidence-note {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.ship-edge-mark { position: absolute; inset-inline: 8%; height: 2px; background: var(--ch-s2-bg); pointer-events: none; }

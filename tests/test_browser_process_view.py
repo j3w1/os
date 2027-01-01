@@ -22,15 +22,15 @@ if sys.argv[1:2] == ['--namespace']:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import support
-import ce_browser_instances as I
-import ce_browser_launch as L
+import om_browser_instances as I
+import om_browser_launch as L
 
 
 class ProcessViewTests(unittest.TestCase):
     def test_main_keeps_each_untrusted_unit_private_and_controller_in_host_view(self):
         for instance in (I.MAIN,):
             for role in ('', '-session', '-display', '-controller'):
-                text = I.render((support.ROOT / ('kit/templates/ce-browser' + role + '.service')).read_text(), instance)
+                text = I.render((support.ROOT / ('kit/templates/om-browser' + role + '.service')).read_text(), instance)
                 with self.subTest(instance=instance.name, role=role):
                     self.assertEqual('PrivatePIDs=yes\n' in text, role != '-controller')
                     self.assertNotIn('JoinsNamespaceOf=', text)
@@ -75,12 +75,12 @@ class ProcessViewTests(unittest.TestCase):
                 (proc / '401/cmdline').write_bytes(b'chromium\0--user-data-dir\0alias\0')
                 self.assertEqual(L.lock_state(profiles[1])['state'], 'live')
                 # Managed kernel cgroup identity holds even when argv/comm claim another role.
-                (proc / '401/cgroup').write_text('0::/ce.slice/ce-browser.slice/ce-browser.service\n')
+                (proc / '401/cgroup').write_text('0::/om.slice/om-browser.slice/om-browser.service\n')
                 (proc / '401/comm').write_text('worker\n')
                 (proc / '401/cmdline').write_bytes(b'claimed-label\0')
                 with patch.object(L, 'PROFILE', profiles[1]):
                     self.assertEqual(L.lock_state(profiles[1])['state'], 'live')
-                    (proc / '401/cgroup').write_text('0::/ce.slice/ce-browser.slice/ce-browser-session.service\n')
+                    (proc / '401/cgroup').write_text('0::/om.slice/om-browser.slice/om-browser-session.service\n')
                     self.assertEqual(L.lock_state(profiles[1])['state'], 'stale', 'a surviving session is not a browser holder')
                 (proc / '401/status').write_text('corrupt')
                 self.assertEqual(L.lock_state(profiles[1])['state'], 'unknown')
@@ -92,7 +92,7 @@ class ProcessViewTests(unittest.TestCase):
                 self.assertEqual(L.lock_state(profiles[1])['state'], 'free')
 
     def test_host_condition_and_preserve_never_accept_unknown_as_stale(self):
-        import ce_browser_preserve as P
+        import om_browser_preserve as P
         with tempfile.TemporaryDirectory() as d:
             for original in (I.MAIN,):
                 instance = dataclasses.replace(original, data=Path(d) / original.name)
@@ -123,7 +123,7 @@ class ProcessViewTests(unittest.TestCase):
                     self.assertEqual(L.lock_state(instance.profile)['state'], 'unknown')
 
     def test_loaded_private_policy_does_not_relabel_an_old_active_host_namespace(self):
-        import ce_browser as B
+        import om_browser as B
         with tempfile.TemporaryDirectory() as d:
             proc = Path(d)
             for pid in ('self', '12', '13'):
@@ -163,7 +163,7 @@ class ProcessViewTests(unittest.TestCase):
             stage.write_bytes(b'synthetic approved bytes')
             token_r, token_w = os.pipe()
             code = ('import sys; sys.path.insert(0,' + repr(str(support.ROOT / 'kit/lib')) + '); '
-                    'import ce_browser_launch as L; sys.exit(L.main(["display"]))')
+                    'import om_browser_launch as L; sys.exit(L.main(["display"]))')
             try:
                 with stage.open('r+b') as output:
                     p = subprocess.run([sys.executable, '-I', '-c', code], stdout=token_r, stderr=output, timeout=5)
@@ -317,7 +317,7 @@ class LockPidTests(unittest.TestCase):
 
     def consumers(self):
         """What the host profile-check phase and preservation make of the same lock."""
-        import ce_browser_preserve as P
+        import om_browser_preserve as P
         with I.selected(self.instance), patch.object(P, 'unit_running', return_value=False):
             try:
                 check = L._profile_lock_check()
@@ -737,7 +737,7 @@ class LockPidTests(unittest.TestCase):
                                 L._profile_lock_check()
                             self.assertEqual(caught.exception.code, L.EXIT_PROFILE_IN_USE)
                         else:
-                            import ce_browser_preserve as P
+                            import om_browser_preserve as P
                             with patch.object(P, 'unit_running', return_value=False):
                                 self.assertTrue([p for p in P.live_problems() if 'SingletonLock' in p])
                     self.assertEqual(len(calls), 1, 'the barrier fired once, after the first resolution')
@@ -776,7 +776,7 @@ class LockPidTests(unittest.TestCase):
                             with self.assertRaises(L.Refusal):
                                 L._profile_lock_check()
                         else:
-                            import ce_browser_preserve as P
+                            import om_browser_preserve as P
                             with patch.object(P, 'unit_running', return_value=False):
                                 self.assertTrue([p for p in P.live_problems() if 'SingletonLock' in p])
                     self.assertEqual(len(calls), threshold)
@@ -786,7 +786,7 @@ class LockPidTests(unittest.TestCase):
 import ctypes, json, os, sys
 sys.path[:0] = [sys.argv[1]]
 import support
-import ce_browser_launch as L
+import om_browser_launch as L
 from test_browser_process_view import LockPidTests
 libc = ctypes.CDLL(None, use_errno=True)
 results = []
@@ -998,12 +998,12 @@ print(json.dumps(results), flush=True)
 
     def test_the_managed_cgroup_and_a_normal_cross_namespace_holder_are_live(self):
         for comm, cgroup in (('chromium', '0::/synthetic-unrelated.scope'),
-                             ('browser-main', '0::/ce.slice/ce-browser.slice/ce-browser.service')):
+                             ('browser-main', '0::/om.slice/om-browser.slice/om-browser.service')):
             with self.subTest(comm=comm, cgroup=cgroup):
                 self.setUp()
                 self.incident()
                 process = self.holder(comm=comm, cgroup=cgroup)
-                if 'ce-browser.service' in cgroup:
+                if 'om-browser.service' in cgroup:
                     (process / 'cmdline').write_bytes(b'/usr/lib/chromium/chromium --user-data-dir=x --title\0')
                 with I.selected(self.instance), patch.object(L, 'PROFILE', self.profile):
                     result = self.lock(self.host + '-5')
@@ -1089,7 +1089,7 @@ print(json.dumps(results), flush=True)
 
     # ---- j3w1's acceptance rule ----
 
-    def test_ce_browser_shouldnt_lock_itself_when_no_one_is_using_it(self):
+    def test_om_browser_shouldnt_lock_itself_when_no_one_is_using_it(self):
         """'ce browser shouldnt lock itself when no one is using it.' A lock an exited Chromium left, with no
         process holding the profile's kernel locks, never blocks a start, whatever PID it names."""
         other = self.owner + 1
@@ -1117,7 +1117,7 @@ print(json.dumps(results), flush=True)
                 self.started()
                 self.assertEqual(os.readlink(self.profile / 'SingletonLock'), self.host + '-' + str(pid))
 
-    def test_ce_browser_shouldnt_lock_itself_when_a_real_unrelated_process_has_the_lock_pid(self):
+    def test_om_browser_shouldnt_lock_itself_when_a_real_unrelated_process_has_the_lock_pid(self):
         """The same rule over this machine's real processes: the test itself and a real child at the lock PID."""
         self.databases()
         child = subprocess.Popen(['sleep', '30'])
@@ -1160,9 +1160,9 @@ print(json.dumps(results), flush=True)
 
     def test_browser_unit_retries_255_and_never_restart_10_to_18(self):
         for instance in (I.MAIN,):
-            text = I.render((support.ROOT / 'kit/templates/ce-browser.service').read_text(), instance)
+            text = I.render((support.ROOT / 'kit/templates/om-browser.service').read_text(), instance)
             with self.subTest(instance=instance.name):
-                self.assertIn('ExecCondition=+/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-launch '
+                self.assertIn('ExecCondition=+/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-launch '
                               'profile-check' + instance.argv + '\n', text)
                 self.assertIn('\nRestart=on-failure\n', text)
                 prevent = re.search(r'\nRestartPreventExitStatus=([0-9 ]+)\n', text).group(1).split()
@@ -1294,7 +1294,7 @@ print(json.dumps(results), flush=True)
         self.assertEqual(self.lock('another-host-5'), {'state': 'foreign', 'host': 'another-host', 'pid': 5})
         # A fixed host name without a trailing -digits: on a runner named like ip-10-0-132-161 the bare name is
         # exactly Chromium's "host ip-10-0-132, pid 161" form, so the real host name cannot be the fixture here.
-        host = 'ce-test-host'
+        host = 'om-test-host'
         with patch('socket.gethostname', return_value=host):
             for target in (host + '-abc', host, host + '-', '-'):
                 with self.subTest(target=target):
@@ -1376,7 +1376,7 @@ def masked_fixture_command(root, mode):
 
 def condition_reader_fixture(root):
     """Actual non-root UID, cap-less/NNP checker and holders, all in ONE own user/PID namespace."""
-    import ce_browser_preserve as P
+    import om_browser_preserve as P
     uid, gid = os.getuid(), os.getgid()
     assert uid > 0 and gid > 0
     status = dict(line.split(':', 1) for line in Path('/proc/self/status').read_text().splitlines() if ':' in line)

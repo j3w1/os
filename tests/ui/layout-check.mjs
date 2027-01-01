@@ -1174,7 +1174,7 @@ try {
   });
   v31Faults.push(...r31.faults); Object.assign(v31, r31.n);
   // A4 · every sample command exists in the OS registry; DRAINED belongs to the Orca apply
-  { const regPath = join(homedir(), 'dev', 'os', 'kit', 'lib', 'ce_dev', 'registry.py');
+  { const regPath = join(homedir(), 'dev', 'os', 'kit', 'lib', 'omctl', 'registry.py');
     const cmds = await page.evaluate(() => [...new Set([...document.querySelectorAll('.vp code, .vp kbd, .vp pre, .vp [data-copy]')].map(e => e.textContent.trim()).filter(t => /(^|\s)omctl\s/.test(t)))]);
     v31.a4Commands = cmds;
     if (!existsSync(regPath)) { v31.a4Registry = 'not readable: commands NOT verified'; v31Faults.push('A4 the OS registry could not be read, so the sample commands are unverified'); }
@@ -2195,7 +2195,7 @@ try {
           // S3 · every Needs a look card is a stored finding with its judged time; an owner command only for an OWNER_HINTS key
           for (const c of r.querySelectorAll('[data-finding]')) { out.counts.findings++;
             if (/^judged \d\d:\d\d$/.test(c.querySelector('[data-judged]')?.textContent.trim() || '')) out.counts.judged++; else F.push(`${id}: S3 ${c.dataset.finding} carries no judged time`);
-            const cmd = c.querySelector('.part-cmd-box'); if (cmd) { out.counts.ownerCmds++; if (!HINT_KEYS.includes(c.dataset.finding)) F.push(`${id}: S3 ${c.dataset.finding} shows a command ce-monitor has no owner hint for`); }
+            const cmd = c.querySelector('.part-cmd-box'); if (cmd) { out.counts.ownerCmds++; if (!HINT_KEYS.includes(c.dataset.finding)) F.push(`${id}: S3 ${c.dataset.finding} shows a command om-monitor has no owner hint for`); }
             else if (HINT_KEYS.includes(c.dataset.finding)) F.push(`${id}: S3 ${c.dataset.finding} has an owner hint but no command`); }
           const nl = r.querySelector('[data-needs-look]'); if (nl && nl.dataset.needsLook === 'not-collected' && (r.querySelector('[data-finding]') || /Nothing needs a look/.test(t))) F.push(`${id}: S3 findings not collected but the page guesses`);
         }
@@ -2342,7 +2342,7 @@ try {
       ['12.1b', 'Files (Evidence read-only · single shell)'],
       ['13.1', 'Passwords (GitHub + Default · single shell)'],
       ['14.A-411-deg', 'System Topology A (D43 + D44)'],
-      ['14.M-stress-411', 'Machine Care (plain readings; ce-monitor’s disk finding)'],
+      ['14.M-stress-411', 'Machine Care (plain readings; om-monitor’s disk finding)'],
       ['15.4-411', 'Previews (registry records and time left)'],
     ], 3, 'complete-deck-411.png');
 
@@ -2385,8 +2385,8 @@ try {
     await makePlate('fit2', 'C13 · D58 · 60 AND 80 AGENTS ON TABLET AND phone COVER · EVERY ZONE AND EVERYONE WHO NEEDS j3w1 ON THE FIRST SCREEN', [['9.G.1024.80', '80 · 1024 × 768'], ['9.G.768.80', '80 · 768 × 1024'], ['9.G.411.60', '60 · phone cover'], ['9.G.411.80', '80 · phone cover']], 2, 'agent-map-fit-tablet-fold.png');
     await makePlate('lat', 'C16 · C17 · D61 · D62 · LATENCY METER · phone ↔ dev · LIVE, STALE, WARNING, OFFLINE', [['10.L-1440', 'desktop'], ['10.L-750', 'phone inner'], ['10.L-411', 'phone cover: the 44 px row and the sheet\'s meter']], 1, 'latency-states.png');
     await makePlate('latp', 'C17 · THE METER ON THE PHONE PAGE · SIDE PANEL (750, 1440) · ROW UNDER THE KEYS AND ITS SHEET (411)', [['10.4', 'phone inner'], ['10.1', 'phone cover'], ['10.1-sheet', 'phone cover, sheet open']], 3, 'latency-phone.png');
-    // v3.2.4: System draws no link time (PES-Y R1); the plates show its reads and ce-monitor's findings instead
-    await makePlate('lats', 'v3.2.4 · SYSTEM FROM WHAT CE DEV ALREADY READS · NEEDS A LOOK FROM CE-MONITOR', [['14.A-1440-deg', '1440 · three findings, each with its sweep'], ['14.L-1440', '1440 · laptop-2 selected: state, seen, read']], 1, 'latency-system-1440.png');
+    // v3.2.4: System draws no link time (PES-Y R1); the plates show its reads and om-monitor's findings instead
+    await makePlate('lats', 'v3.2.4 · SYSTEM FROM WHAT CE DEV ALREADY READS · NEEDS A LOOK FROM OM-MONITOR', [['14.A-1440-deg', '1440 · three findings, each with its sweep'], ['14.L-1440', '1440 · laptop-2 selected: state, seen, read']], 1, 'latency-system-1440.png');
     await makePlate('lats4', 'v3.2.4 · phone COVER · A TAP OPENS THE NODE AS A SHEET', [['14.A-411-deg', 'laptop-2 offline · seen 14:04'], ['14.L-411', 'laptop-2 tapped']], 2, 'latency-system-411.png');
     await makePlate('rev', 'C19 · D69 · "IN REVIEW" IS TRUE WHITE #f9faf9 WITH THE i GLYPH · WORKING STAYS BLUE WITH ◐ · FILLS USE THE WHITE AT REDUCED STRENGTH', [['5.roles', 'the Review role beside Info'], ['2.1', 'Dashboard: the flow and the "today" timeline'], ['9.G.1440.40', 'Agent Map: reviewers and counts']], 1, 'review-white.png');
     await shotEl('[data-frame="K.1440"] .kit-cell:has([data-t-date])', 'date-picker.png');

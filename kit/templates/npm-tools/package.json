@@ -1,5 +1,5 @@
 {
-  "name": "ce-npm-tools",
+  "name": "om-npm-tools",
   "private": true,
   "dependencies": {
     "@openai/codex": "0.180.0",

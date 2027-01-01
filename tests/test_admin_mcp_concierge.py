@@ -1,4 +1,4 @@
-"""The Concierge MCP publishes fixed record/handover tools and cannot run legacy operations."""
+"""The OM Hermes MCP publishes fixed record/handover tools and cannot run legacy operations."""
 import support
 import importlib.machinery
 import importlib.util
@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 def load_server():
-    path = pathlib.Path(__file__).resolve().parents[1] / 'kit/bin/ce-hermes-mcp'
+    path = pathlib.Path(__file__).resolve().parents[1] / 'kit/bin/om-hermes-mcp'
     loader = importlib.machinery.SourceFileLoader('concierge_mcp', str(path))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
@@ -16,7 +16,7 @@ def load_server():
     return module
 
 
-class ConciergeToolsTests(unittest.TestCase):
+class OMHermesToolsTests(unittest.TestCase):
     def setUp(self):
         self.server = load_server()
 

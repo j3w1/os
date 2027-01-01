@@ -10,11 +10,11 @@ from unittest.mock import patch
 import support  # noqa: F401
 
 from test_admin import AdminCase
-import ce_admin as adm
-import ce_admin_capabilities as caps
-import ce_admin_credential as cred
-import ce_admin_families as families
-import ce_admin_store as st
+import om_admin as adm
+import om_admin_capabilities as caps
+import om_admin_credential as cred
+import om_admin_families as families
+import om_admin_store as st
 
 
 class EffectBindingTests(AdminCase):
@@ -64,7 +64,7 @@ class EffectBindingTests(AdminCase):
             with self.subTest(capability=cap.id):
                 op = self.store.create({'capability': cap.id, 'state': 'starting', 'args': {},
                     'plan_digest': 'fixture', 'plan': {}, 'steps': []})
-                unit = 'ce-govr-' + op['id'][3:] + '-1.service'
+                unit = 'om-govr-' + op['id'][3:] + '-1.service'
                 self.store.update(op['id'], lambda r: r.update(steps=[{'n': 1, 'unit': unit,
                     'state': 'starting', 'credentials': [], 'delivered': []}]))
                 with patch.object(adm.Admin, 'effect_binding') as checked, patch.object(
@@ -73,9 +73,9 @@ class EffectBindingTests(AdminCase):
                 self.assertEqual([call.kwargs.get('locked', False) for call in checked.call_args_list], [False, True])
         for cap, audience, instruction, unit_prefix, step_credentials in (
                 (cap, *shape) for cap in (caps.get('dev.orca.maintain'),) for shape in (
-                (('github-native',), 'step', 'ce-govr-', []),
-                ((), 'step', 'ce-govx-', []), ((), 'step', 'ce-govr-', ['github-native']),
-                (('github-native',), 'github-native', 'ce-govr-', ['github-native']))):
+                (('github-native',), 'step', 'om-govr-', []),
+                ((), 'step', 'om-govx-', []), ((), 'step', 'om-govr-', ['github-native']),
+                (('github-native',), 'github-native', 'om-govr-', ['github-native']))):
             with self.subTest(capability=cap.id, audience=audience, instruction=instruction, unit_prefix=unit_prefix):
                 op = self.store.create({'capability': cap.id, 'state': 'starting', 'args': {},
                     'plan_digest': 'fixture', 'plan': {}, 'steps': []})
@@ -91,7 +91,7 @@ class EffectBindingTests(AdminCase):
     def root_instruction_step(self, capability='dev.orca.maintain'):
         op = self.store.create({'capability': capability, 'state': 'starting', 'args': {}, 'plan_digest': 'fixture',
             'plan': {}, 'steps': []})
-        unit = 'ce-govr-' + op['id'][3:] + '-1.service'
+        unit = 'om-govr-' + op['id'][3:] + '-1.service'
         self.store.update(op['id'], lambda r: r.update(steps=[{'n': 1, 'unit': unit,
             'state': 'starting', 'credentials': [], 'delivered': []}]))
         return unit
@@ -207,7 +207,7 @@ class EffectBindingTests(AdminCase):
     def test_typed_reboot_and_maintenance_deliver_and_reprove_at_root_entry(self):
         import io
         import os
-        import ce_admin_exec as executor
+        import om_admin_exec as executor
 
         self.set_up()
         for capability in ('dev.reboot', 'dev.system.maintain'):
@@ -240,7 +240,7 @@ class EffectBindingTests(AdminCase):
 
     def test_root_entry_refuses_record_drift_and_a_replacement_launcher_proof(self):
         import io
-        import ce_admin_exec as executor
+        import om_admin_exec as executor
 
         self.set_up()
         for replace_proof in (False, True):
@@ -279,14 +279,14 @@ class EffectBindingTests(AdminCase):
                     self.assertTrue(self.store.read(op['id'])['cancel'])
 
     def test_pre_dispatch_refusal_is_kept_beside_the_protected_update_copy(self):
-        import ce_admin_exec as executor
-        import ce_admin_fam_dev as dev
-        import ce_kit
+        import om_admin_exec as executor
+        import om_admin_fam_dev as dev
+        import om_kit
 
         self.set_up()
         tree = self.tmp / 'protected' / 'tree'
         tree.mkdir(parents=True)
-        record = ce_kit.note({'path': str(tree)}, state='verified', reason=None)
+        record = om_kit.note({'path': str(tree)}, state='verified', reason=None)
         step = {'op': 'op-aaaaaaaaaaaa', 'capability': 'dev.release.install', 'caller_native': 'fixture'}
         reason = 'The root executor could not recheck its protected caller records before dispatch.'
         with patch.object(cred, 'verify_root_launch', side_effect=cred.Refused(reason, 'binding')) as checked, \
@@ -297,13 +297,13 @@ class EffectBindingTests(AdminCase):
         dispatch.assert_not_called()
         child.assert_not_called()
         self.assertEqual((raised.exception.code, str(raised.exception)), ('binding', reason))
-        saved = json.loads((tree.parent / ce_kit.RECORD_NAME).read_text())
+        saved = json.loads((tree.parent / om_kit.RECORD_NAME).read_text())
         self.assertEqual((saved['state'], saved['reason']), ('refused', reason))
         self.assertIn(reason, (tree.parent / 'install.log').read_text())
 
     def test_new_root_executor_refuses_when_its_native_proof_fails_before_dispatch(self):
         import io
-        import ce_admin_exec as executor
+        import om_admin_exec as executor
         from unittest.mock import Mock
         self.set_up()
         op = self.launched_typed_step('dev.host.check')
@@ -326,9 +326,9 @@ class EffectBindingTests(AdminCase):
         import io
         import os
         from types import SimpleNamespace
-        import ce_admin_exec as executor
-        import ce_admin_fam_dev as dev
-        import ce_maintenance_inputs as inputs
+        import om_admin_exec as executor
+        import om_admin_fam_dev as dev
+        import om_maintenance_inputs as inputs
 
         self.set_up()
         installed = {'commit': 'a' * 40, 'version': '4.6.242'}
@@ -363,7 +363,7 @@ class EffectBindingTests(AdminCase):
 
                     def run_child(_argv, *, env, **_):
                         self.assertEqual(json.loads(marker.read_text())['effect'], capability)
-                        status.write_text(json.dumps({'operation': op['id'], 'attempt': env.get('CE_UPDATE_ATTEMPT'),
+                        status.write_text(json.dumps({'operation': op['id'], 'attempt': env.get('OM_UPDATE_ATTEMPT'),
                                                       'phase': 'accepted', 'scope': 'system'}))
                         return SimpleNamespace(returncode=0)
 
@@ -412,7 +412,7 @@ class EffectBindingTests(AdminCase):
             with self.subTest(claimed=claimed):
                 op = self.store.create({'capability': 'dev.orca.maintain', 'state': 'starting', 'args': {'action': 'drain'},
                     'plan_digest': 'fixture', 'plan': {}, 'steps': []})
-                unit = 'ce-govr-' + op['id'][3:] + '-1.service'
+                unit = 'om-govr-' + op['id'][3:] + '-1.service'
                 step = {'n': 1, 'unit': unit, 'state': 'running', 'credentials': [], 'delivered': []}
                 if claimed:
                     step['dispatching'] = '2026-11-06T15:00:00+00:00'
@@ -491,7 +491,7 @@ class EffectBindingTests(AdminCase):
             with self.subTest(number=number, kind=kind):
                 op = self.store.create({'capability': 'dev.orca.maintain', 'state': 'starting', 'args': {},
                     'plan_digest': 'fixture', 'plan': {}, 'steps': []})
-                unit = 'ce-govr-' + op['id'][3:] + '-' + str(number) + '.service'
+                unit = 'om-govr-' + op['id'][3:] + '-' + str(number) + '.service'
                 self.store.update(op['id'], lambda row: row.update(steps=[dict(n=number, kind=kind,
                     unit=unit, state='starting', credentials=[], delivered=[])]))
                 with patch.object(adm.Admin, 'effect_binding') as checked, patch.object(cred, 'owner_github_id', return_value=None):
@@ -518,7 +518,7 @@ class EffectBindingTests(AdminCase):
         args = {'repo': 'j3w1/os', 'number': number, 'body': body}
         plan = self.admin.plan(cap, args)
         op = self.store.create({'capability': cap.id, 'class': cap.cls, 'args': args, 'state': 'requested',
-                                'initiator': {'kind': 'hermes-gateway', 'unit': 'ce-hermes.service', 'scope': None},
+                                'initiator': {'kind': 'hermes-gateway', 'unit': 'om-hermes.service', 'scope': None},
                                 'source': {'kind': 'telegram', 'update_id': 900}, 'steps': [], 'plan': plan,
                                 'plan_digest': adm.plan_digest(plan), 'epoch': self.store.state()['epoch']})
         return self.store.update(op['id'], lambda o: o.update(state='planned'))
@@ -664,7 +664,7 @@ class EffectBindingTests(AdminCase):
         # with the operation; a chat's instruction is that chat's alone.
         self.set_up()
         args = {'summary': 'Synthetic owner request.'}
-        chats = [dict(self.hermes('hermes-chat'), unit='ce-hermes-chat-' + n * 12 + '.service') for n in 'ab']
+        chats = [dict(self.hermes('hermes-chat'), unit='om-hermes-chat-' + n * 12 + '.service') for n in 'ab']
         ops = [self.ask({'v': 3, 'capability': 'work.handover', 'args': args, 'source': {'kind': 'chat'}},
                         chat)['op']['id'] for chat in chats]
         self.assertNotEqual(*ops)
@@ -733,7 +733,7 @@ class PlanProseTests(AdminCase):
                 op = self.store.create({'capability': cap.id, 'class': cap.cls, 'args': args, 'state': 'starting',
                                         'source': {'kind': 'telegram', 'update_id': 901}, 'steps': [], 'plan': plan,
                                         'plan_digest': adm.plan_digest(plan), 'epoch': self.store.state()['epoch'],
-                                        'initiator': {'kind': 'hermes-gateway', 'unit': 'ce-hermes.service', 'scope': None}})
+                                        'initiator': {'kind': 'hermes-gateway', 'unit': 'om-hermes.service', 'scope': None}})
                 moved = replace(cap, family='X')
                 self.assertEqual(plan['family'], cap.family)
                 self.assertFalse(adm.same_plan(op, self.admin.plan(moved, args, replan=True)))
@@ -741,7 +741,7 @@ class PlanProseTests(AdminCase):
                     self.admin.effect_binding(op, moved, replan=True)
                 self.admin.effect_binding(op, cap, replan=True)
                 # Recorded before this fix: no family in the stored plan or its digest. It binds the family its
-                # capability had in the release that admitted it (ce_admin.RELEASED_FAMILY), and is still accepted.
+                # capability had in the release that admitted it (om_admin.RELEASED_FAMILY), and is still accepted.
                 legacy = {k: v for k, v in plan.items() if k != 'family'}
                 op = self.store.update(op['id'], lambda o: o.update(plan=legacy, plan_digest=adm.plan_digest(legacy)))
                 self.admin.effect_binding(op, cap, replan=True)
@@ -750,10 +750,10 @@ class PlanProseTests(AdminCase):
                     self.admin.effect_binding(op, moved, replan=True)
 
     def test_review_a1_f4_an_effect_string_that_code_compares_is_not_prose(self):
-        import ce_admin_fam_pod as pod
+        import om_admin_fam_pod as pod
         # Re-seated (#403): both capabilities are retired, so their rows are the recorded ones and the effect is
-        # the literal their start compared (ce_admin_fam_pod.LEGACY_EFFECT, removed with it).
-        legacy = ('worktree (orca/pod-OP) → Orca terminal titled ce-objective OP → prompt with --retry-request → '
+        # the literal their start compared (om_admin_fam_pod.LEGACY_EFFECT, removed with it).
+        legacy = ('worktree (orca/pod-OP) → Orca terminal titled om-objective OP → prompt with --retry-request → '
                   'Run bound to that terminal → Pod objective in that worktree')
         self.assertEqual(adm.PLAN_SEMANTIC, {capability: ('effect',) for capability in pod.STARTS})
         for capability in pod.STARTS:

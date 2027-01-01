@@ -15,12 +15,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import ce_admin as adm
-import ce_admin_capabilities as caps
-import ce_admin_credential as cred
-import ce_admin_exec as ex
-import ce_admin_families as families
-import ce_admin_fam_git as fam
+import om_admin as adm
+import om_admin_capabilities as caps
+import om_admin_credential as cred
+import om_admin_exec as ex
+import om_admin_families as families
+import om_admin_fam_git as fam
 import test_admin as ta
 
 FAKE_GH = 'gho_' + 'G' * 36
@@ -190,7 +190,7 @@ class ValidationTests(unittest.TestCase):
                 self.assertFalse(any(n.version == ipaddress.ip_network(net).version and n.overlaps(ipaddress.ip_network(net))
                                      for n in local))
         props = adm.govx_props('op-0123456789ab', 2, caps.get('git.push'), extra=('bundle',))
-        self.assertIn('LoadCredential=bundle:/run/ce-admin/credential.sock', props)
+        self.assertIn('LoadCredential=bundle:/run/om-admin/credential.sock', props)
         self.assertIn('PrivateTmp=yes', props)
 
 
@@ -289,7 +289,7 @@ class BundleTests(World, unittest.TestCase):
 
     def test_a_unit_that_answers_with_anything_but_the_bundle_is_refused(self):
         for rc, out, code in ((0, b'not a bundle', 'bundle_failed'), (1, b'', 'bundle_failed'),
-                              (0, b'# v2 git bundle\n' + ('b' * 40).encode() + b' refs/heads/ce-push\n\nPACK', 'bundle_failed')):
+                              (0, b'# v2 git bundle\n' + ('b' * 40).encode() + b' refs/heads/om-push\n\nPACK', 'bundle_failed')):
             with self.subTest(rc=rc, out=out[:20]):
                 with self.assertRaises(fam.BundleError) as e:
                     fam.make_bundle(PROJECT, self.sha, self.main, lambda argv, timeout=0: (rc, out, b'boom'), as_root=True)
@@ -623,7 +623,7 @@ class LauncherTests(LaunchCase):
     def test_stage_state_eagain_surfaces_needs_check_and_retains_operation_without_bundle_refused(self):
         """a6.4/a9.1: one-shot state EAGAIN in stage propagates control_state_needs_check, moves op to unknown, and never terminalizes as bundle_refused."""
         import errno
-        import ce_admin_store as st
+        import om_admin_store as st
         op, cap = self.planned_op()
         real_stage = self.admin.stage
         real_open = os.open
@@ -655,7 +655,7 @@ class LauncherTests(LaunchCase):
         self.assertEqual(self.launches, [{'kind': 'base', 'extra': ()}])
 
     def test_launch_step_state_eagain_after_stage_retains_bundle_and_operation(self):
-        import ce_admin_store as st
+        import om_admin_store as st
         op, cap = self.planned_op()
         calls = {'n': 0}
 
@@ -701,7 +701,7 @@ class LauncherTests(LaunchCase):
     def test_post_probe_control_eagain_across_seams_recovers_via_resolve_and_unblocks_same_branch(self):
         """a9.1: one-shot state EAGAIN after a real settled probe at update/stage/launch_step is recoverable via resolve and never strands the branch."""
         import errno
-        import ce_admin_store as st
+        import om_admin_store as st
 
         for seam in ('bundle_update', 'bundle_bytes_update', 'stage', 'launch_step'):
             with self.subTest(seam=seam):
@@ -785,7 +785,7 @@ class LauncherTests(LaunchCase):
 
     def test_post_book_control_eagain_after_push_step_recorded_preserves_step_and_bundle(self):
         """a9.1: a control fault after the push step is already booked never marks the op failed/unknown or unlinks its staged bundle."""
-        import ce_admin_store as st
+        import om_admin_store as st
         op, cap = self.planned_op()
 
         def launch_step_fails_after_booking_push(cur_op, cur_cap, extra=(), kind=None):
@@ -926,12 +926,12 @@ class EndToEndTests(LaunchCase):
     executor unit run in process from what the credential service delivers."""
 
     def deliver(self, unit, name):
-        import ce_secrets
+        import om_secrets
         catalog = {'native_placements': {'github-native': {'kind': 'gh-hosts', 'path': '/home/j3w1/.config/gh/hosts.yml',
                                                             'class': 'NATIVE_NONEXPORTABLE', 'owner': 'j3w1',
                                                             'consumers': ['admin-executor']}}}
         hosts = ta.HOSTS.replace(ta.FAKE_GH.encode(), FAKE_GH.encode())
-        with patch.object(ce_secrets, 'admit', side_effect=lambda cat, cap, cr: cat['native_placements'][cr]), \
+        with patch.object(om_secrets, 'admit', side_effect=lambda cat, cap, cr: cat['native_placements'][cr]), \
                 patch.object(cred, 'open_owned', return_value=hosts), patch.object(cred, 'STAGED_OWNER', os.getuid()):
             return cred.deliver(unit, name, self.store, catalog_reader=lambda: catalog, owner_uid=1000)
 
@@ -945,7 +945,7 @@ class EndToEndTests(LaunchCase):
         step = json.loads(self.deliver(unit + '.service', 'step'))
         token = self.deliver(unit + '.service', 'github-native')
         open_, _ = self.github(login=getattr(self, 'login', 'j3w1'))
-        intent = {'dispatched': False}                 # as ce-admin-exec: a failure before the push is definite
+        intent = {'dispatched': False}                 # as om-admin-exec: a failure before the push is definite
         dispatch = ex.DISPATCH.set(intent)
         try:
             if step.get('kind'):
@@ -1120,7 +1120,7 @@ class EndToEndTests(LaunchCase):
         self.assertEqual(self.admin.blockers(dict(op, id='op-000000000000')), [])
 
     def _roll_control_history_past_stop(self):
-        import ce_hermes_preserve as preserve
+        import om_hermes_preserve as preserve
         with patch.object(preserve, 'admin_store', return_value=self.store), patch.object(self.store, 'publish'):
             for _ in range(200):
                 preserve.bump_admin_epoch('test-revision')
@@ -1205,7 +1205,7 @@ class EndToEndTests(LaunchCase):
 
     def test_repeated_post_probe_read_faults_retain_noop_until_reconcile_reads_its_receipt(self):
         import errno
-        import ce_admin_store as st
+        import om_admin_store as st
 
         git(self.src, 'push', '-q', str(self.remote), self.sha + ':refs/heads/' + BRANCH)
         update = self.admin._update_if_guarded
@@ -1287,7 +1287,7 @@ class EndToEndTests(LaunchCase):
     def test_cancelled_unbooked_push_never_completes_after_cancel_from_independent_matching_ref(self):
         """a11.1: real request, base probe + settle, stage EAGAIN, concurrent cancel, independent matching ref, reconcile."""
         import errno
-        import ce_admin_store as st
+        import om_admin_store as st
 
         real_stage = self.admin.stage
         real_open = os.open
@@ -1428,7 +1428,7 @@ class EndToEndTests(LaunchCase):
     def test_detached_waiter_pre_claim_eio_recovers_after_ended_via_start_waiting_and_reconcile(self):
         """a11.2: two real same-branch git.push requests + real settle/run_launch/ended recover after pre-claim EIO via start_waiting or reconcile."""
         import errno
-        import ce_admin_store as st
+        import om_admin_store as st
 
         for recovery in ('start_waiting', 'reconcile'):
             with self.subTest(recovery=recovery):
@@ -1470,7 +1470,7 @@ class EndToEndTests(LaunchCase):
                 op2_id = reply2['op']['id']
                 self.assertEqual(self.store.read(op2_id)['waiting_on'], [op1['id']])
 
-                # 3. Real settle of blocker op1 reserves op2 with launch_handoff and queues ce-govf once.
+                # 3. Real settle of blocker op1 reserves op2 with launch_handoff and queues om-govf once.
                 state_root = self.tmp / ('settle-' + recovery)
                 folder = state_root / (op1['id'][3:] + '-2')
                 folder.mkdir(parents=True)
@@ -1489,7 +1489,7 @@ class EndToEndTests(LaunchCase):
                 self.assertEqual(queued['launch_handoff']['waiting_on'], [op1['id']])
                 self.assertEqual(queued['launch_handoff']['attempt'], 1)
 
-                # 4. Detached launcher ce-govf hits one-shot EIO on its first protected state read before launch_claimed.
+                # 4. Detached launcher om-govf hits one-shot EIO on its first protected state read before launch_claimed.
                 real_open = os.open
                 hit = {'eio': False}
 
@@ -1505,7 +1505,7 @@ class EndToEndTests(LaunchCase):
                 self.assertTrue(hit['eio'])
                 self.assertEqual(err.exception.code, 'control_state_unavailable')
 
-                # 5. Normal ExecStopPost ended hook runs after the failed ce-govf launch.
+                # 5. Normal ExecStopPost ended hook runs after the failed om-govf launch.
                 after_ended = self.admin.ended(op2_id, 'exit-code', generation=queued['reservation_generation'])
                 self.assertEqual(after_ended['state'], 'planned')
                 self.assertFalse(after_ended.get('reserved'))
@@ -1514,7 +1514,7 @@ class EndToEndTests(LaunchCase):
                 self.assertEqual(after_ended.get('waiting_on'), [op1['id']])
                 self.assertEqual(after_ended.get('launch_attempts'), 1)
 
-                # 6. Healthy recovery via start_waiting or reconcile queues ce-govf attempt 2 once.
+                # 6. Healthy recovery via start_waiting or reconcile queues om-govf attempt 2 once.
                 if recovery == 'start_waiting':
                     started = self.admin.start_waiting()
                     self.assertEqual([r['op']['id'] for r in started], [op2_id])
@@ -1527,7 +1527,7 @@ class EndToEndTests(LaunchCase):
                 self.assertTrue(attempt2.get('reserved'))
                 self.assertEqual(attempt2['launch_handoff']['attempt'], 2)
 
-                # Neither scheduler duplicates ce-govf while attempt 2 is active.
+                # Neither scheduler duplicates om-govf while attempt 2 is active.
                 self.assertEqual(self.admin.start_waiting(), [])
                 self.assertEqual(self.admin.reconcile(runner=mock_units), [])
                 self.assertEqual(len(govf_starts), 2)

@@ -15,10 +15,10 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_coordinator_launch as launch
-import ce_pod_reads as pod_reads
-import ce_resume_stopped as rs
-import ce_start_ready as sr
+import om_coordinator_launch as launch
+import om_pod_reads as pod_reads
+import om_resume_stopped as rs
+import om_start_ready as sr
 
 
 def _make_row(
@@ -53,7 +53,7 @@ def _orca_ok(result: dict) -> tuple[int, str, str]:
 
 class ResumeStoppedTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='ce-resume-stopped-'))
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='om-resume-stopped-'))
         self.addCleanup(lambda: self._cleanup())
         self.pod_objectives_dir = self.tmp / 'pod-state' / 'objectives'
         self.pod_objectives_dir.mkdir(parents=True, exist_ok=True)
@@ -345,7 +345,7 @@ class ResumeStoppedTests(unittest.TestCase):
         self.assertEqual(dry['restartable'][0]['wait_state'], 'all_met')
 
     def test_mixed_train_and_legacy_waits_match_watch(self):
-        from ce_release_waits import RETIRED_RELEASE_WAIT_REASON, ready
+        from om_release_waits import RETIRED_RELEASE_WAIT_REASON, ready
 
         objective, repo, at = 'issue-894', 'j3w1/os', 1797150000
         self._write_objective_log(objective, issue_num=894)
@@ -403,7 +403,7 @@ class ResumeStoppedTests(unittest.TestCase):
 
     def test_release_issue_and_commit_waits_prove_merge_containment_and_fail_closed(self):
         import subprocess
-        from ce_release_waits import (
+        from om_release_waits import (
             CLOSED_WITHOUT_MERGE_REASON,
             RETIRED_RELEASE_WAIT_REASON,
             is_release_wait_git_cmd,
@@ -614,8 +614,8 @@ class ResumeStoppedTests(unittest.TestCase):
             self.assertEqual(eval_wait(f'#{num}'), ('unknown', f'release_issue_evidence_unavailable:{num}'))
 
     def test_release_wait_privacy_guard_watch_allowlist_and_shallow_repo(self):
-        import ce_privacy_gh as privacy_gh
-        from ce_release_waits import (
+        import om_privacy_gh as privacy_gh
+        from om_release_waits import (
             commit_in_release,
             issue_merge_graphql_args,
             release_wait_git_args,
@@ -1630,7 +1630,7 @@ class ResumeStoppedTests(unittest.TestCase):
                 patch.object(launch, '_stored_coordinator_receipt_route', return_value=codex_route), \
                 patch.object(launch, 'select_coordinator_launch_route', return_value=sel) as select_fn, \
                 patch.object(launch, '_preflight_coordinator_agy'), \
-                patch('ce_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
+                patch('om_roles_thin.agent_executable', return_value='/usr/bin/agy'), \
                 patch.object(launch, '_launch_coordinator_pane', side_effect=launch.Refused('stop_here')):
             with self.assertRaises(launch.Refused) as exc:
                 launch.resume_coordinator(
@@ -1800,7 +1800,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         euid=None,
         now=1_800_000_000.0,
     ):
-        import ce_quota_handoff as qh
+        import om_quota_handoff as qh
         from test_start_ready import _healthy_quota_snap, _worker_list_envelope, _worktree_reply
 
         cfg = pod_config if pod_config is not None else {
@@ -2069,7 +2069,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 self.assertIn(name, result['message'])
 
     def test_watch_relaunch_keeps_profile_route_and_replaces_off_profile_effort(self):
-        from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES
+        from om_roles_thin import COORDINATOR_DEFAULT_ROUTES
 
         sol, neon, _ = COORDINATOR_DEFAULT_ROUTES
         for issue, recorded, expected in (
@@ -2093,8 +2093,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 prepare.assert_called_once_with(wt, expected, objective=objective, run_id=f'run_{issue}')
 
     def test_watch_skips_relabelled_holder_before_ranking_dead_and_refused_seats(self):
-        import ce_core as c
-        import ce_roles_thin as roles
+        import om_core as c
+        import om_roles_thin as roles
 
         first, second = 'issue-901', 'issue-902'
         wt = self._make_worktree(first)
@@ -2922,7 +2922,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         self.assertEqual(saved2['state'], 'unknown')
 
     def test_submit_watch_restart_pins_receipt_and_retains_ambiguous_send(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         wt = self._make_worktree('issue-906')
         binding = {
@@ -3153,7 +3153,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
 
     def test_1090_watch_absent_refusal_routing_shared_cap_prepared_branch_and_strict_records(self):
         """#1090: Watch absent-refusal next-step routing, unroutable skipping, shared 6h cap, #1058 prepared branch, duplicate keys."""
-        from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER
+        from om_roles_thin import COORDINATOR_ROUTES_BY_TIER
 
         wt_ref = self._make_worktree('issue-1091a')
         wt_dead = self._make_worktree('issue-1091b')
@@ -3262,7 +3262,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         with patch.object(launch, 'coordinator_status_path'), \
                 patch.object(launch, '_local_call', side_effect=lambda _n, *a, **kw: (
                 {'terminal': live_term} if a[:2] == ('terminal', 'show') else {'worktrees': []})), \
-                patch('ce_roles_thin.read_status_file', return_value=receipt), \
+                patch('om_roles_thin.read_status_file', return_value=receipt), \
                 patch.object(launch, 'coordinator_workspace', return_value=({'unverifiableTerminalCount': 0}, {'tree': 'ok'})), \
                 patch.object(launch, '_is_coordinator_adopted', return_value=False), \
                 patch.object(launch, '_run_coordinator_holder', return_value='term_sol-gone') as holder_mock, \
@@ -3553,8 +3553,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
         self.assertEqual((code_p, res_p.get('state')), (0, 'prepared'))
 
     def test_a7_4_watch_absent_refusal_and_kept_cross_tier_restart_preserve_reserved_tier(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         now_ts = 1_797_300_000.0
         sol_med = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
@@ -3670,8 +3670,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
             self.assertEqual(saved_rec.get('reserved_tier'), 'complex')
 
     def test_1287_watch_restarts_a_recorded_opus_5_5_coordinator_on_opus_5_6(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         now_ts = 1_797_300_000.0
         status_root = self.root / 'status-root'
@@ -3718,8 +3718,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
         self.assertEqual(result['route'], {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'})
 
     def test_a9_3_kept_out_of_chain_watch_restart_prompt_records_reserved_tier_and_identifies_kept_route(self):
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         now_ts = 1_797_300_000.0
         sol_med = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
@@ -3838,8 +3838,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
             self.assertNotIn('step 1 of permanent coordinator fallback chain', prompt)
 
     def test_legacy_complex_restart_reaches_pane_receipt_verification(self):
-        import ce_core as c
-        import ce_roles_thin as roles
+        import om_core as c
+        import om_roles_thin as roles
         from test_start_ready import _healthy_quota_snap, _pod_config
 
         objective = 'issue-1105'
@@ -3913,9 +3913,9 @@ class WatchRestartStoppedTests(unittest.TestCase):
         self.assertEqual(saved['route'], record['route'])
 
     def test_a2_3_reoffers_receipt_verified_approved_astra_low_restart_after_missed_host_confirmation(self):
-        import ce_core as c
-        import ce_coordinator_launch as launch
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles_thin
 
         now = 1_797_400_000.0
         astra_low = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'low'}
@@ -4070,9 +4070,9 @@ class WatchRestartStoppedTests(unittest.TestCase):
             self.assertEqual(q_dis['reason'], 'prepared_route_held', q_dis)
 
     def test_1288_watch_restarts_an_approved_astra_route_outside_the_chain_and_keeps_the_approval(self):
-        import ce_core as c
-        import ce_coordinator_launch as launch
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles_thin
 
         now = 1_797_400_000.0
         codex_bin = self.root / 'bin-1288' / 'codex'
@@ -4168,9 +4168,9 @@ class WatchRestartStoppedTests(unittest.TestCase):
             record_path.unlink(missing_ok=True)
 
     def test_a3_2_disabled_approved_sol_high_restart_propagates_prepared_route_held_to_start(self):
-        import ce_core as c
-        import ce_coordinator_launch as launch
-        import ce_roles_thin as roles_thin
+        import om_core as c
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles_thin
 
         now = 1_797_400_000.0
         sol_high = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
@@ -4312,7 +4312,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         self.assertIn('os lead', row['detail'])
 
     def test_1147_resume_all_and_watch_hold_reserved_role_worktrees(self):
-        import ce_core as c
+        import om_core as c
 
         lead_wt = self.worktrees_root / 'os' / 'lead'
         dir_wt = self.worktrees_root / 'os' / 'director'

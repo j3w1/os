@@ -1,0 +1,71 @@
+[Unit]
+Description=OM Hermes
+After=network-online.target om-hermes-broker.socket
+Wants=network-online.target om-hermes-broker.socket om-hermes-boundary.service
+
+[Service]
+Type=simple
+User=om-hermes
+Group=om-hermes
+Slice=om-hermes.slice
+WorkingDirectory=/home/om-hermes/workspace
+Environment=HOME=/home/om-hermes
+Environment=HERMES_HOME=/home/om-hermes/.hermes
+Environment=HERMES_MANAGED_DIR=/etc/hermes
+Environment=PYTHONNOUSERSITE=1
+Environment=USER=om-hermes
+Environment=LOGNAME=om-hermes
+Environment=HERMES_SUPERVISED_CHILD=1
+Environment=HERMES_DISABLE_LAZY_INSTALLS=1
+Environment=MESSAGING_CWD=/home/om-hermes/workspace
+Environment=VIRTUAL_ENV=/opt/om-hermes/current/venv
+Environment=LANG=C.UTF-8
+Environment=PATH=/opt/om-hermes/current/venv/bin:/usr/local/bin:/usr/bin
+# The Telegram bot token (TELEGRAM_BOT_TOKEN), root-only; read by systemd, absent until stored.
+EnvironmentFile=-/etc/om/hermes/telegram.env
+# Root, before the sandboxed start: journal, release identity and managed configuration.
+# Every Python here runs with -I: HOME is Hermes's own, and its ~/.local would otherwise be imported.
+ExecCondition=+/usr/bin/python3 -I /usr/local/lib/om/bin/om-hermes-guard
+# Then as om-hermes, in this sandbox and environment, through Hermes's own loaders: what it will
+# actually load must carry every managed setting (a config.yaml the gateway cannot process, or a
+# HERMES_MANAGED_DIR in its .env, would make it skip them).
+ExecCondition=/opt/om-hermes/current/venv/bin/python -I /usr/local/lib/om/bin/om-assist-state effective
+# Both refuse with exit 3. As conditions, a refusal skips the start and is never retried
+# (RestartPreventExitStatus= covers only the main process; an ExecStartPre= refusal would loop).
+# -I: the working directory, a workspace Hermes writes, is never on sys.path (python -m would put
+# it first, so a hermes_bootstrap.py there would run before Hermes itself).
+ExecStart=/opt/om-hermes/current/venv/bin/python -I -m hermes_cli.main gateway run
+# Hermes's stop helpers. Importing any Hermes package imports the home's model-provider plugins,
+# so the planned-stop mark runs only behind the home checks (refused, the stop just goes unmarked),
+# and the cgroup sweep imports Hermes packages, so it uses the sealed release as its home
+# and working directory, without the service credential or environment.
+ExecStop=-/opt/om-hermes/current/venv/bin/python -I /usr/local/lib/om/bin/om-assist-state guarded /opt/om-hermes/current/venv/bin/python -I -m gateway.systemd_stop_mark
+ExecStopPost=-/usr/bin/env -i -C /opt/om-hermes/current PATH=/usr/bin HOME=/opt/om-hermes/current HERMES_HOME=/opt/om-hermes/current HERMES_DISABLE_LAZY_INSTALLS=1 /opt/om-hermes/current/venv/bin/python -I /opt/om-hermes/current/src/gateway/cgroup_cleanup.py
+Restart=on-failure
+RestartSec=5
+RestartForceExitStatus=75
+SuccessExitStatus=75
+RestartPreventExitStatus=3 78
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=60
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=~cgroup
+LockPersonality=yes
+InaccessiblePaths=-/run/user -/run/dbus -/root
+UMask=0077
+BindPaths=/home/om-hermes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# CE's operating guide, read-only from the installed release: Hermes loads it as its own skill and
+# cannot edit it (its notes go to ce-operator-notes).
+BindReadOnlyPaths=-/usr/local/lib/om/templates/hermes-seed/skills/ce-operator:/home/om-hermes/.hermes/skills/ce-operator
+
+[Install]
+WantedBy=multi-user.target

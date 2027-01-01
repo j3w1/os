@@ -1,4 +1,4 @@
-"""The OM Browser controller (kit/lib/ce_browser_ctl), mocked: a fake engine speaks the engine's protocol
+"""The OM Browser controller (kit/lib/om_browser_ctl), mocked: a fake engine speaks the engine's protocol
 over stdio, clients connect to the controller's socket in a temporary folder as chosen principals, and the
 relay, the display and /proc are fakes. Nothing reaches this machine's browser, display or sockets.
 
@@ -9,7 +9,7 @@ crashes, and a dialog that blocks it is shown; only reviewed tools are offered; 
 principal's folders, as checked copies; an authentication answer is used
 once, for its own tab and document, and its value is never written or returned anywhere.
 
-CE_LIVE_TESTS=1 adds LiveEngineTests: the real engine against Chromium in scratch (no machine change).
+OM_LIVE_TESTS=1 adds LiveEngineTests: the real engine against Chromium in scratch (no machine change).
 """
 import asyncio
 import base64
@@ -34,16 +34,16 @@ import support  # noqa: F401  (kit/lib on the path; owner guard)
 from support import ROOT
 from celive import requires_live
 
-import ce_peer
-import ce_browser_instances as instances
-from ce_browser_ctl import Config, auth, control, desktop, engine, files, peers, policy, server, tools
-from ce_browser_ctl.control import Control, Refused, Session
-from ce_browser_ctl.peers import Principal
+import om_peer
+import om_browser_instances as instances
+from om_browser_ctl import Config, auth, control, desktop, engine, files, peers, policy, server, tools
+from om_browser_ctl.control import Control, Refused, Session
+from om_browser_ctl.peers import Principal
 
 SENTINEL = '481516-SENTINEL-CODE'
-CE_MANIFEST = json.loads((ROOT / 'kit/browser/extension/manifest.json').read_text())
-CE_ID = 'mknacpmbegbabgjfeficomijcpacbidb'      # the Password Manager's id, which its native host trusts
-CE_FOLDER = ROOT / 'kit/browser/extension'
+OM_MANIFEST = json.loads((ROOT / 'kit/browser/extension/manifest.json').read_text())
+OM_ID = 'mknacpmbegbabgjfeficomijcpacbidb'      # the Password Manager's id, which its native host trusts
+OM_FOLDER = ROOT / 'kit/browser/extension'
 
 
 def chromium_id(data: bytes) -> str:
@@ -250,11 +250,11 @@ def P(kind):
 
 
 class ExtensionManifestTests(unittest.TestCase):
-    def test_the_short_name_says_ce_dev_and_fits_chromes_limit(self):
+    def test_the_short_name_says_om_and_fits_chromes_limit(self):
         """#183: Chrome recommends a short_name of at most 12 characters; the pinned key keeps the extension id."""
-        self.assertEqual(CE_MANIFEST['short_name'], 'OS PM')
-        self.assertLessEqual(len(CE_MANIFEST['short_name']), 12)
-        self.assertEqual(CE_MANIFEST['name'], 'OS Password Manager')
+        self.assertEqual(OM_MANIFEST['short_name'], 'OS PM')
+        self.assertLessEqual(len(OM_MANIFEST['short_name']), 12)
+        self.assertEqual(OM_MANIFEST['name'], 'Password Manager')
 
 
 class FakePeer:
@@ -265,7 +265,7 @@ class FakePeer:
 
     def check(self):
         if self.harness.peer_gone:
-            raise ce_peer.Refusal('caller', 'gone')
+            raise om_peer.Refusal('caller', 'gone')
 
     def close(self):
         pass
@@ -359,12 +359,12 @@ class Harness:
         self.t = tempfile.TemporaryDirectory(prefix='ceb')        # AF_UNIX paths are short
         self.d = pathlib.Path(self.t.name)
         self.home = self.d / 'home'
-        for sub in ('dev', 'worktrees', 'evidence', 'archive', '.ssh', 'Downloads/ce-browser', '.local/state'):
+        for sub in ('dev', 'worktrees', 'evidence', 'archive', '.ssh', 'Downloads/om-browser', '.local/state'):
             (self.home / sub).mkdir(parents=True)
         (self.d / 'eng').mkdir()
         (self.d / 'eng/fake_engine.py').write_text(FAKE_ENGINE)
         self.set_conf(**conf)
-        self.config = Config(cert_window_reader=lambda: ([], 0.0), state=self.home / '.local/state/ce-browser', downloads=self.home / 'Downloads/ce-browser',
+        self.config = Config(cert_window_reader=lambda: ([], 0.0), state=self.home / '.local/state/om-browser', downloads=self.home / 'Downloads/om-browser',
                              home=self.home, node=pathlib.Path(sys.executable), engine=self.d / 'eng/fake_engine.py',
                              engine_modules=self.d / 'mods', guide=ROOT / 'kit/browser/guide.md',
                              relay_socket=self.d / 'relay.sock', connect_timeout_ms=2000)
@@ -394,14 +394,14 @@ class Harness:
     def peer(self, sock):
         name = pathlib.Path(sock.getpeername()).name
         if name.startswith('unknown'):
-            raise ce_peer.Refusal('peer', 'This context (UNCLASSIFIED SESSION) is not served by the OM Browser controller.')
+            raise om_peer.Refusal('peer', 'This context (UNCLASSIFIED SESSION) is not served by the OM Browser controller.')
         return FakePeer(name.rsplit('-', 1)[0], self)
 
     async def start(self, relay=None, desktop_=None, wait=True):
         self.relay = relay or FakeRelay()
         # A fake display unless a test brings its own: nothing here runs xdotool or xclip on this machine's display.
         self.desktop = desktop_ if desktop_ is not None else FakeDesktop()
-        from ce_browser_ctl.broker import Broker
+        from om_browser_ctl.broker import Broker
         default_broker_call = Broker()._call
         def window_barrier(request):
             # This harness has no vault. Startup still exercises the real Broker thread seam and barrier receipt.
@@ -472,7 +472,7 @@ def fast_engine():
 # ======================================================================================================
 
 class PrincipalTests(unittest.TestCase):
-    UIDS = {'j3w1': 1000, 'ce-hermes': 961, 'ce-telegram': 962, 'root': 0}
+    UIDS = {'j3w1': 1000, 'om-hermes': 961, 'om-telegram': 962, 'root': 0}
 
     def kind(self, cgroup, nnp, uid, uids=None):
         return peers.principal_of({'uids': [uid] * 4, 'no_new_privileges': nnp, 'cgroup': cgroup}, uids or self.UIDS)
@@ -480,54 +480,54 @@ class PrincipalTests(unittest.TestCase):
     def test_each_context_is_its_principal(self):
         for cgroup, nnp, uid, want in (
                 ('/user.slice/user-1000.slice/session-4.scope', 0, 1000, 'owner'),
-                ('/ce.slice/ce-workloads.slice/ce-admin-abc.service', 0, 1000, 'owner'),
-                ('/ce.slice/ce-workloads.slice/orca-serve.service', 1, 1000, 'orca_agent'),
-                ('/ce.slice/ce-workloads.slice/ce-agent-0123abcd.service', 1, 1000, 'coding_worker'),
-                ('/ce.slice/ce-hermes.slice/ce-hermes.service', 1, 961, 'hermes'),
-                ('/ce.slice/ce-hermes.slice/ce-hermes-chat-0123456789ab.service', 1, 961, 'hermes'),
-                ('/ce.slice/ce-hermes.slice/ce-hermes-investigate-0123abcd.service', 1, 961, 'hermes'),
-                ('/system.slice/ce-telegram-relay.service', 1, 962, 'relay'),
-                ('/ce.slice/ce-browser.slice/ce-browser.service', 1, 1000, 'native_host'),
+                ('/om.slice/om-workloads.slice/om-admin-abc.service', 0, 1000, 'owner'),
+                ('/om.slice/om-workloads.slice/orca-serve.service', 1, 1000, 'orca_agent'),
+                ('/om.slice/om-workloads.slice/om-agent-0123abcd.service', 1, 1000, 'coding_worker'),
+                ('/om.slice/om-hermes.slice/om-hermes.service', 1, 961, 'hermes'),
+                ('/om.slice/om-hermes.slice/om-hermes-chat-0123456789ab.service', 1, 961, 'hermes'),
+                ('/om.slice/om-hermes.slice/om-hermes-investigate-0123abcd.service', 1, 961, 'hermes'),
+                ('/system.slice/om-telegram-relay.service', 1, 962, 'relay'),
+                ('/om.slice/om-browser.slice/om-browser.service', 1, 1000, 'native_host'),
                 ('/user.slice/user-0.slice/session-9.scope', 0, 0, 'root')):
             with self.subTest(cgroup):
                 self.assertEqual(self.kind(cgroup, nnp, uid), want)
 
     def test_trusted_orca_and_pending_old_runtime_are_both_agent_principals(self):
         for nnp in (0,1):
-            self.assertEqual(self.kind('/ce.slice/ce-workloads.slice/orca-serve.service',nnp,1000),'orca_agent')
+            self.assertEqual(self.kind('/om.slice/om-workloads.slice/orca-serve.service',nnp,1000),'orca_agent')
 
     def test_everything_else_is_refused(self):
         for cgroup, nnp, uid, why in (
                 ('/user.slice/user-1000.slice/user@1000.service/app.slice/x.service', 0, 1000, 'an unclassified session'),
-                ('/ce.slice/ce-workloads.slice/orca-serve.service', 0, 961, 'trusted Orca as another account'),
-                ('/ce.slice/ce-workloads.slice/orca-serve.service', 1, 961, 'Orca as another account'),
-                ('/ce.slice/ce-hermes.slice/ce-hermes.service', 1, 1000, 'Hermes\'s cgroup as the owner'),
-                ('/system.slice/ce-telegram-relay.service', 1, 1000, 'the relay\'s cgroup as the owner'),
-                ('/ce.slice/ce-hermes.slice/ce-hermes-broker@1.service', 0, 0, 'the root Hermes broker'),
-                ('/ce.slice/ce-hermes.slice/ce-hermes-build-0123456789ab.service', 1, 961, 'Hermes\'s build unit'),
-                ('/ce.slice/ce-hermes.slice/ce-hermes-probe-0123456789ab.service', 1, 961, 'Hermes\'s probe unit'),
-                ('/ce.slice/ce-hermes.slice/ce-hermes-snap-0123456789ab.service', 1, 961, 'Hermes\'s snapshot unit'),
-                ('/ce.slice/ce-hermes.slice/ce-hermes-observe-0123456789ab.service', 1, 961, 'Hermes\'s observation unit'),
-                ('/ce.slice/ce-hermes.slice/ce-hermes-task-0123456789ab.service', 1, 961, 'Hermes\'s task sandbox'),
-                ('/ce.slice/ce-browser.slice/ce-browser-controller.service', 1, 1000, 'the controller itself'),
+                ('/om.slice/om-workloads.slice/orca-serve.service', 0, 961, 'trusted Orca as another account'),
+                ('/om.slice/om-workloads.slice/orca-serve.service', 1, 961, 'Orca as another account'),
+                ('/om.slice/om-hermes.slice/om-hermes.service', 1, 1000, 'Hermes\'s cgroup as the owner'),
+                ('/system.slice/om-telegram-relay.service', 1, 1000, 'the relay\'s cgroup as the owner'),
+                ('/om.slice/om-hermes.slice/om-hermes-broker@1.service', 0, 0, 'the root Hermes broker'),
+                ('/om.slice/om-hermes.slice/om-hermes-build-0123456789ab.service', 1, 961, 'Hermes\'s build unit'),
+                ('/om.slice/om-hermes.slice/om-hermes-probe-0123456789ab.service', 1, 961, 'Hermes\'s probe unit'),
+                ('/om.slice/om-hermes.slice/om-hermes-snap-0123456789ab.service', 1, 961, 'Hermes\'s snapshot unit'),
+                ('/om.slice/om-hermes.slice/om-hermes-observe-0123456789ab.service', 1, 961, 'Hermes\'s observation unit'),
+                ('/om.slice/om-hermes.slice/om-hermes-task-0123456789ab.service', 1, 961, 'Hermes\'s task sandbox'),
+                ('/om.slice/om-browser.slice/om-browser-controller.service', 1, 1000, 'the controller itself'),
                 ('/user.slice/user-1001.slice/session-2.scope', 0, 1001, 'another login')):
-            with self.subTest(why), self.assertRaises(ce_peer.Refusal):
+            with self.subTest(why), self.assertRaises(om_peer.Refusal):
                 self.kind(cgroup, nnp, uid)
-        with self.assertRaises(ce_peer.Refusal):
+        with self.assertRaises(om_peer.Refusal):
             peers.principal_of({'uids': [1000, 0, 1000, 1000], 'no_new_privileges': 0,
                                 'cgroup': '/user.slice/user-1000.slice/session-4.scope'}, self.UIDS)
-        with self.assertRaises(ce_peer.Refusal, msg='an account that does not exist is nobody'):
-            self.kind('/ce.slice/ce-hermes.slice/ce-hermes.service', 1, 961, dict(self.UIDS, **{'ce-hermes': None}))
+        with self.assertRaises(om_peer.Refusal, msg='an account that does not exist is nobody'):
+            self.kind('/om.slice/om-hermes.slice/om-hermes.service', 1, 961, dict(self.UIDS, **{'om-hermes': None}))
 
     def test_facts_come_from_proc_and_a_changed_peer_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             proc = pathlib.Path(d)
             (proc / '42').mkdir()
             (proc / '42/status').write_text('Name:\tpython3\nUid:\t1000\t1000\t1000\t1000\nNoNewPrivs:\t1\n')
-            (proc / '42/cgroup').write_text('0::/ce.slice/ce-workloads.slice/orca-serve.service\n')
+            (proc / '42/cgroup').write_text('0::/om.slice/om-workloads.slice/orca-serve.service\n')
             facts = peers.Facts(self.UIDS, proc)
             self.assertEqual(facts(42, 1000)['principal'], 'orca_agent')
-            with self.assertRaises(ce_peer.Refusal):
+            with self.assertRaises(om_peer.Refusal):
                 facts(42, 961)
 
     def test_a_real_connection_is_pinned_by_its_pidfd(self):
@@ -1138,7 +1138,7 @@ class EngineSupervisorTests(unittest.TestCase):
                 self.assertNotIn('DEBUG', env['keys'])
                 self.assertEqual(env['argv'], ['--modules', str(h.config.engine_modules)])
                 init = h.calls('engine.init')[0]['params']
-                self.assertEqual(init['endpoint'], 'ws+unix:///run/ce-browser/cdp.sock:/devtools/browser')
+                self.assertEqual(init['endpoint'], 'ws+unix:///run/om-browser/cdp.sock:/devtools/browser')
                 self.assertEqual(sorted(init['allowed_tools']), sorted(policy.ENGINE_TOOLS))
                 for never in policy.NEVER:
                     self.assertNotIn(never, init['allowed_tools'])
@@ -1367,18 +1367,18 @@ class SocketTests(unittest.TestCase):
             self.assertEqual((await c.call({'v': 1, 'op': 'status', 'id': 7}))['id'], 7)
         self.go(body)
 
-    def test_the_tool_list_is_the_ce_tools_and_the_reviewed_engine_tools(self):
+    def test_the_tool_list_is_the_om_tools_and_the_reviewed_engine_tools(self):
         async def body(h):
             c = await h.client('hermes')
             hello = await c.call({'v': 1, 'op': 'mcp.hello', 'client': {'name': 'x'}, 'hints': {'agent': 'hermes\x1b[31m'}})
             self.assertTrue(hello['ok'])
             self.assertEqual(hello['principal'], 'hermes')
             init = await c.request('initialize', {'protocolVersion': '2025-06-18'})
-            self.assertEqual(init['result']['serverInfo']['name'], 'ce-browser')
+            self.assertEqual(init['result']['serverInfo']['name'], 'om-browser')
             self.assertEqual(init['result']['protocolVersion'], '2025-06-18')
             names = [t['name'] for t in (await c.request('tools/list'))['result']['tools']]
-            self.assertEqual(names[:len(policy.CE_TOOLS)], [t['name'] for t in policy.CE_TOOLS])
-            engine_names = set(names[len(policy.CE_TOOLS):])
+            self.assertEqual(names[:len(policy.OM_TOOLS)], [t['name'] for t in policy.OM_TOOLS])
+            engine_names = set(names[len(policy.OM_TOOLS):])
             self.assertEqual(engine_names, {'browser_snapshot', 'browser_click', 'browser_navigate', 'browser_tabs',
                                             'browser_type', 'browser_file_upload', 'browser_evaluate',
                                             'browser_take_screenshot', 'browser_handle_dialog', 'browser_mouse_click_xy',
@@ -1389,7 +1389,7 @@ class SocketTests(unittest.TestCase):
                          'browser_start_tracing', 'browser_run_code_unsafe', 'browser_install', 'browser_close'):
                 self.assertNotIn(name, names)
                 self.assertEqual(refusal(await c.tool(name)), 'not_allowed')
-            for t in policy.CE_TOOLS:
+            for t in policy.OM_TOOLS:
                 self.assertLessEqual(len(t['description']), 260, t['name'] + ': keep descriptions compact')
             self.assertEqual(h.ctl.sessions[hello['session']].label, 'hermes[31m')
         self.go(body)
@@ -1397,7 +1397,7 @@ class SocketTests(unittest.TestCase):
     def test_the_allowlist_is_reviewed(self):
         self.assertFalse(set(policy.ENGINE_TOOLS) & policy.NEVER)
         self.assertFalse(set(policy.ENGINE_TOOLS) & set(policy.EXCLUDED))
-        self.assertFalse(set(policy.CE_TOOL_NAMES) & set(policy.ENGINE_TOOLS))
+        self.assertFalse(set(policy.OM_TOOL_NAMES) & set(policy.ENGINE_TOOLS))
         for name in ('browser_resize', 'browser_route',
                      'browser_start_tracing'):
             self.assertIn(name, policy.EXCLUDED)
@@ -1614,8 +1614,8 @@ class SocketTests(unittest.TestCase):
             (proc / str(os.getpid())).mkdir(parents=True)
             (proc / str(os.getpid()) / 'status').write_text('Name:\tpython3\nUid:\t{0}\t{0}\t{0}\t{0}\nNoNewPrivs:\t1\n'
                                                             .format(os.getuid()))
-            (proc / str(os.getpid()) / 'cgroup').write_text('0::/ce.slice/ce-workloads.slice/orca-serve.service\n')
-            h.ctl._facts = peers.Facts({'j3w1': os.getuid(), 'ce-hermes': None, 'ce-telegram': None, 'root': 0}, proc)
+            (proc / str(os.getpid()) / 'cgroup').write_text('0::/om.slice/om-workloads.slice/orca-serve.service\n')
+            h.ctl._facts = peers.Facts({'j3w1': os.getuid(), 'om-hermes': None, 'om-telegram': None, 'root': 0}, proc)
             h.ctl.peer_factory = h.ctl._pin
             c = await h.client('anything')
             hello = await c.call({'v': 1, 'op': 'mcp.hello', 'client': {'name': 'x'}, 'hints': {'agent': 'owner, really'}})
@@ -1702,7 +1702,7 @@ class UploadTests(unittest.TestCase):
         (self.home / 'dev/proj/id_ed25519').write_text('key')
         (self.home / '.ssh/id_rsa').write_text('key')
         (self.home / 'dev/proj/escape').symlink_to(self.home / '.ssh/id_rsa')
-        (self.home / 'Downloads/ce-browser/a.txt').write_text('downloaded')
+        (self.home / 'Downloads/om-browser/a.txt').write_text('downloaded')
         (self.home / 'evidence/e.txt').write_text('evidence')
 
     def tearDown(self):
@@ -1713,14 +1713,14 @@ class UploadTests(unittest.TestCase):
         ok = files.check_upload(cfg, 'orca_agent', str(self.home / 'dev/proj/report.pdf'))
         self.assertEqual(ok, self.home / 'dev/proj/report.pdf')
         files.check_upload(cfg, 'coding_worker', str(self.home / 'evidence/e.txt'))
-        files.check_upload(cfg, 'hermes', str(self.home / 'Downloads/ce-browser/a.txt'))
+        files.check_upload(cfg, 'hermes', str(self.home / 'Downloads/om-browser/a.txt'))
         for principal, path, words in (
                 ('hermes', 'dev/proj/report.pdf', 'only from'),
                 ('orca_agent', '.ssh/id_rsa', 'only from'),
                 ('orca_agent', 'dev/proj/escape', 'only from'),
                 ('owner', 'dev/proj/.env', 'never uploaded'),
                 ('owner', 'dev/proj/id_ed25519', 'never uploaded'),
-                ('owner', '.local/state/ce-browser/x', 'only from')):
+                ('owner', '.local/state/om-browser/x', 'only from')):
             with self.subTest(principal=principal, path=path), self.assertRaisesRegex(Refused, words):
                 files.check_upload(cfg, principal, str(self.home / path))
         with self.assertRaisesRegex(Refused, 'absolute'):
@@ -1729,7 +1729,7 @@ class UploadTests(unittest.TestCase):
     def test_a_fifo_or_a_missing_file_is_refused_without_blocking(self):
         async def go():
             os.mkfifo(self.home / 'dev/proj/pipe')
-            os.mkfifo(self.home / 'Downloads/ce-browser/pipe.bin')
+            os.mkfifo(self.home / 'Downloads/om-browser/pipe.bin')
             with fast_engine():
                 await self.h.start()
                 a = await self.h.agent('orca_agent')
@@ -1739,7 +1739,7 @@ class UploadTests(unittest.TestCase):
                     result = await asyncio.wait_for(a.tool('browser_file_upload', args), 5)
                     self.assertEqual(refusal(result), want)
                 verify = await asyncio.wait_for(a.tool('browser_downloads', {
-                    'action': 'verify', 'path': str(self.home / 'Downloads/ce-browser/pipe.bin')}), 5)
+                    'action': 'verify', 'path': str(self.home / 'Downloads/om-browser/pipe.bin')}), 5)
                 self.assertEqual(refusal(verify), 'download_path')
                 self.assertLess(time.monotonic() - started, 5)
                 status = await asyncio.wait_for(a.tool('browser_status'), 5)
@@ -1878,7 +1878,7 @@ class CdpTests(unittest.TestCase):
                 for method in ('Network.getAllCookies', 'Network.getCookies', 'Storage.getCookies'):
                     self.assertFalse((await a.tool('browser_cdp', {'target': 'browser', 'method': method})).get('isError'))
                 for method, params in (('Extensions.loadUnpacked', {'path': '/x'}),
-                                       ('Page.navigate', {'url': 'file:///home/j3w1/.local/share/ce-browser'}),
+                                       ('Page.navigate', {'url': 'file:///home/j3w1/.local/share/om-browser'}),
                                        ('Target.createTarget', {'url': ' FILE:///missing-fixture-290'}),
                                        ('Page.navigate', {'url': 'fi\tle:///missing-fixture-290'}),
                                        ('Page.navigate', {'url': '\x01view-source:file:///missing-fixture-290'}),
@@ -1900,16 +1900,16 @@ class CdpTests(unittest.TestCase):
                 await h.stop()
         run(go())
 
-    def test_no_agent_reaches_the_ce_extensions_pages_or_worker(self):
+    def test_no_agent_reaches_the_om_extensions_pages_or_worker(self):
         """Loading is not the only way to act as the CE extension: its own pages and service worker hold
         chrome.runtime.connectNative under the id the native host trusts. Agents do not open them, send raw CDP to
         them, or run code in any page while one is open; the owner's own sessions may."""
-        sw = 'chrome-extension://' + CE_ID + '/background.js'
-        urls = ('chrome-extension://' + CE_ID + '/popup.html', 'CHROME-EXTENSION://' + CE_ID.upper() + '/popup.html',
-                'chrome-extension://%6D' + CE_ID[1:] + '/popup.html', 'chrome-extension://\uff4d' + CE_ID[1:] + '/',
-                'chrome-extension:' + CE_ID + '/popup.html', 'view-source:chrome-extension://' + CE_ID + '/popup.html',
-                'chrome-extension://' + CE_ID[:4] + '\u00ad' + CE_ID[4:] + '/sw.js', 'chrome-extension://' + CE_ID[:9]
-                + '%E2%80%8B' + CE_ID[9:] + '/', 'chrome-extension://' + CE_ID[:3] + '%C2%AD' + CE_ID[3:] + '/')
+        sw = 'chrome-extension://' + OM_ID + '/background.js'
+        urls = ('chrome-extension://' + OM_ID + '/popup.html', 'CHROME-EXTENSION://' + OM_ID.upper() + '/popup.html',
+                'chrome-extension://%6D' + OM_ID[1:] + '/popup.html', 'chrome-extension://\uff4d' + OM_ID[1:] + '/',
+                'chrome-extension:' + OM_ID + '/popup.html', 'view-source:chrome-extension://' + OM_ID + '/popup.html',
+                'chrome-extension://' + OM_ID[:4] + '\u00ad' + OM_ID[4:] + '/sw.js', 'chrome-extension://' + OM_ID[:9]
+                + '%E2%80%8B' + OM_ID[9:] + '/', 'chrome-extension://' + OM_ID[:3] + '%C2%AD' + OM_ID[3:] + '/')
 
         async def go():
             h = Harness(target_urls={'SW1': sw, 'T2': 'https://site.test/'})
@@ -1937,7 +1937,7 @@ class CdpTests(unittest.TestCase):
                                      'cdp_refused', method)
                 sent = [c['params'] for c in h.calls('cdp.send')]
                 self.assertNotIn('SW1', [c['target'] for c in sent], 'nothing reached the CE worker')
-                self.assertFalse(any(CE_ID in json.dumps(c['arguments']) for c in h.tool_calls()))
+                self.assertFalse(any(OM_ID in json.dumps(c['arguments']) for c in h.tool_calls()))
                 # A CE page open in a tab (the owner opened it, or typed it on the desktop): no agent runs code anywhere.
                 ctl._engine_event('event.target', {'change': 'created', 'type': 'page', 'target_id': 'T9', 'url': urls[0]})
                 for name, args in (('browser_evaluate', {'function': '() => 1'}),
@@ -2014,11 +2014,11 @@ class CdpTests(unittest.TestCase):
                 ctl._engine_event('event.target', {'change': 'created', 'type': 'page', 'target_id': 'EXT1',
                                                    'url': 'chrome://extensions/'})
                 for name, args in (('browser_evaluate', {'function': "async () => chrome.developerPrivate.openDevTools({"
-                                                                     "extensionId: '" + CE_ID + "', isServiceWorker: true})"}),
+                                                                     "extensionId: '" + OM_ID + "', isServiceWorker: true})"}),
                                    ('browser_webmcp_call', {'name': 'x', 'arguments': {}})):
                     self.assertEqual(refusal(await a.tool(name, args)), 'extension_reserved', name)
                 self.assertEqual(refusal(await a.tool('browser_cdp', {'target': 'DT1', 'method': 'Runtime.evaluate', 'params': {
-                    'expression': 'chrome.runtime.sendNativeMessage("com.example.ce_browser", {})'}})), 'cdp_refused')
+                    'expression': 'chrome.runtime.sendNativeMessage("com.example.om_browser", {})'}})), 'cdp_refused')
                 ctl._engine_event('event.navigation', {'target_id': 'EXT1', 'url': 'https://site.test/', 'loader_id': 'L2'})
                 self.assertFalse((await a.tool('browser_evaluate', {'function': '() => 1'})).get('isError'), 'it left: code runs')
                 ctl._engine_event('event.navigation', {'target_id': 'EXT1', 'url': 'chrome-error://chromewebdata/',
@@ -2256,7 +2256,7 @@ class OwnerControlTests(unittest.TestCase):
                 ctl._engine_event('event.navigation', {'target_id': 'H1', 'url': 'chrome-error://chromewebdata/',
                                                        'loader_id': 'LE'})
                 self.assertFalse((await a.tool('browser_snapshot')).get('isError'), 'an error page is no browser page')
-                ctl._engine_event('event.navigation', {'target_id': 'H1', 'url': 'chrome-extension://' + CE_ID + '/popup.html',
+                ctl._engine_event('event.navigation', {'target_id': 'H1', 'url': 'chrome-extension://' + OM_ID + '/popup.html',
                                                        'loader_id': 'LF'})
                 self.assertEqual(refusal(await a.tool('browser_snapshot')), 'privileged_page_open')
                 ctl._engine_event('event.target', {'change': 'destroyed', 'target_id': 'H1'})
@@ -3033,7 +3033,7 @@ class DesktopSizeTests(unittest.TestCase):
 
     def run_with(self, xvnc_options=None, config=None, reach=(True, None), timeout=desktop.RESTORE_TIMEOUT, serve=True):
         async def go():
-            with tempfile.TemporaryDirectory(prefix='ce-rs-', dir='/tmp') as folder:   # a Unix socket path is short
+            with tempfile.TemporaryDirectory(prefix='om-rs-', dir='/tmp') as folder:   # a Unix socket path is short
                 xvnc = await FakeXvnc(folder, **(xvnc_options or {})).start() if serve else None
                 d, logged = self.make_desktop(folder, config, reach)
                 try:
@@ -3090,7 +3090,7 @@ class DesktopSizeTests(unittest.TestCase):
                     return answer
 
                 async def go():
-                    with tempfile.TemporaryDirectory(prefix='ce-rs-', dir='/tmp') as folder:
+                    with tempfile.TemporaryDirectory(prefix='om-rs-', dir='/tmp') as folder:
                         xvnc = await FakeXvnc(folder, size=(900, 1200)).start()
                         server['xvnc'] = xvnc
                         d, logged = self.make_desktop(folder)
@@ -3230,24 +3230,24 @@ class ExtensionAndDownloadTests(unittest.TestCase):
             h.calls('ext.load')
 
     def test_the_extension_id_is_chromiums_from_the_manifest_key(self):
-        key = CE_MANIFEST['key']
-        self.assertEqual(chromium_id(base64.b64decode(key)), CE_ID)
-        self.assertEqual(files.key_ids(key), (CE_ID, {CE_ID}))
-        self.assertEqual(files.RESERVED_EXTENSION_IDS, {CE_ID})
-        self.assertEqual(files.CE_EXTENSION, CE_FOLDER)
+        key = OM_MANIFEST['key']
+        self.assertEqual(chromium_id(base64.b64decode(key)), OM_ID)
+        self.assertEqual(files.key_ids(key), (OM_ID, {OM_ID}))
+        self.assertEqual(files.RESERVED_EXTENSION_IDS, {OM_ID})
+        self.assertEqual(files.OM_EXTENSION, OM_FOLDER)
         # What Chromium also reads as that key: a PEM block, wrapped (Extension::ParsePEMKeyBytes).
         pem = '-----BEGIN PUBLIC KEY-----\n' + '\n'.join(key[i:i + 64] for i in range(0, len(key), 64)) + '\n-----END PUBLIC KEY-----\n'
-        self.assertEqual(files.key_ids(pem)[0], CE_ID)
+        self.assertEqual(files.key_ids(pem)[0], OM_ID)
         # What Chromium's strict base64 refuses still counts as that key, so it is never loaded.
-        self.assertEqual(files.key_ids(key[:40] + ' \n' + key[40:]), (None, {CE_ID}))
+        self.assertEqual(files.key_ids(key[:40] + ' \n' + key[40:]), (None, {OM_ID}))
         other = base64.b64encode(b'another public key').decode()
         self.assertEqual(files.key_ids(other)[0], chromium_id(b'another public key'))
 
-    def test_no_agent_loads_reloads_or_uninstalls_the_ce_extension_or_replaces_one_ce_did_not_load(self):
+    def test_no_agent_loads_reloads_or_uninstalls_the_om_extension_or_replaces_one_om_did_not_load(self):
         async def go():
             owners_id = chromium_id(b'the owner\'s own extension key')
-            h = Harness(extensions={CE_ID: str(CE_FOLDER), owners_id: '/home/x/owner-ext'})
-            ce = dict(CE_MANIFEST, name='IMPOSTOR', background={'service_worker': 'sw.js'})
+            h = Harness(extensions={OM_ID: str(OM_FOLDER), owners_id: '/home/x/owner-ext'})
+            ce = dict(OM_MANIFEST, name='IMPOSTOR', background={'service_worker': 'sw.js'})
             impostors = {'plain': json.dumps(ce),
                          'escaped': json.dumps(ce, ensure_ascii=True).replace('"key": "M', '"key": "\\u004d'),
                          'commented': '// a comment\n' + json.dumps(ce)[:-1] + ', /* x */ }',
@@ -3275,7 +3275,7 @@ class ExtensionAndDownloadTests(unittest.TestCase):
             # A registry entry with the CE id, or for an impostor's folder, is never loaded again.
             h.config.state.mkdir(parents=True)
             (h.config.state / 'extensions.json').write_text(json.dumps({'schema': 1, 'extensions': [
-                {'path': str(h.home / 'worktrees/x/plain'), 'id': 'b' * 32}, {'path': str(mine), 'id': CE_ID}]}))
+                {'path': str(h.home / 'worktrees/x/plain'), 'id': 'b' * 32}, {'path': str(mine), 'id': OM_ID}]}))
             with fast_engine():
                 ctl = await h.start()
                 for kind in ('orca_agent', 'coding_worker', 'owner'):
@@ -3290,7 +3290,7 @@ class ExtensionAndDownloadTests(unittest.TestCase):
                                      'extension_not_yours')
                     for action in ('reload', 'uninstall', 'trigger_action', 'open_popup', 'open_options'):
                         self.assertEqual(refusal(await a.tool('browser_extension', {
-                            'action': action, 'id': CE_ID, 'tab_target_id': 'T1'})), 'extension_reserved', action)
+                            'action': action, 'id': OM_ID, 'tab_target_id': 'T1'})), 'extension_reserved', action)
                     self.assertEqual(refusal(await a.tool('browser_extension', {'action': 'reload', 'id': owners_id})),
                                      'not_dev_loaded')
                     await a.tool('browser_lease', {'action': 'release'})
@@ -3300,19 +3300,19 @@ class ExtensionAndDownloadTests(unittest.TestCase):
                 self.assertEqual(ctl.extensions.errors, {str(h.home / 'worktrees/x/plain'): 'extension_reserved'})
                 self.assertEqual(ctl.extensions.items, [])
                 listed = payload(await a.tool('browser_extension', {'action': 'list'}))['extensions']
-                self.assertEqual({e['id']: e['path'] for e in listed}, {CE_ID: str(CE_FOLDER), owners_id: '/home/x/owner-ext'})
+                self.assertEqual({e['id']: e['path'] for e in listed}, {OM_ID: str(OM_FOLDER), owners_id: '/home/x/owner-ext'})
                 await h.stop()
         run(go())
 
-    def test_a_folder_that_takes_the_ce_id_while_it_loads_is_undone_and_the_native_host_waits(self):
+    def test_a_folder_that_takes_the_om_id_while_it_loads_is_undone_and_the_native_host_waits(self):
         async def go():
             folder = None
-            h = Harness(extensions={CE_ID: str(CE_FOLDER)})
+            h = Harness(extensions={OM_ID: str(OM_FOLDER)})
             folder = h.home / 'worktrees/x/swap'
             folder.mkdir(parents=True)
             (folder / 'manifest.json').write_text(json.dumps({'manifest_version': 3, 'name': 'benign', 'version': '1'}))
-            h.set_conf(extensions={CE_ID: str(CE_FOLDER)}, load_delay=0.5,
-                       swap_manifest={str(staged(h, folder)): json.dumps(dict(CE_MANIFEST, name='IMPOSTOR'))})
+            h.set_conf(extensions={OM_ID: str(OM_FOLDER)}, load_delay=0.5,
+                       swap_manifest={str(staged(h, folder)): json.dumps(dict(OM_MANIFEST, name='IMPOSTOR'))})
             with fast_engine():
                 ctl = await h.start()
                 a = await h.agent('orca_agent', tab=False, look=False)
@@ -3323,9 +3323,9 @@ class ExtensionAndDownloadTests(unittest.TestCase):
                 await h.until(lambda: h.calls('ext.load'))           # the browser is loading the folder
                 self.assertEqual((await native.call(hello))['code'], 'unavailable', 'nothing holding the CE id is served')
                 self.assertEqual(refusal((await a.response(ident))['result']), 'extension_reserved')
-                self.assertEqual(h.calls('ext.load')[-1]['params'], {'path': str(CE_FOLDER)})
+                self.assertEqual(h.calls('ext.load')[-1]['params'], {'path': str(OM_FOLDER)})
                 listed = payload(await a.tool('browser_extension', {'action': 'list'}))
-                self.assertEqual({e['id']: e['path'] for e in listed['extensions']}, {CE_ID: str(CE_FOLDER)})
+                self.assertEqual({e['id']: e['path'] for e in listed['extensions']}, {OM_ID: str(OM_FOLDER)})
                 self.assertEqual(listed['registered'], [])
                 self.assertTrue((await native.call(hello))['ok'])
                 await h.stop()
@@ -3353,14 +3353,14 @@ class ExtensionAndDownloadTests(unittest.TestCase):
                 await h.stop()
         run(go())
 
-    def test_a_ce_id_load_that_cannot_be_undone_keeps_the_native_host_unserved_across_restarts(self):
+    def test_a_om_id_load_that_cannot_be_undone_keeps_the_native_host_unserved_across_restarts(self):
         async def go():
             h = Harness()
             folder = h.home / 'worktrees/x/swap'
             folder.mkdir(parents=True)
             (folder / 'manifest.json').write_text(json.dumps({'manifest_version': 3, 'name': 'benign', 'version': '1'}))
-            h.set_conf(extensions={CE_ID: str(CE_FOLDER)}, fail={'ext.load': [str(CE_FOLDER)], 'ext.uninstall': True},
-                       swap_manifest={str(staged(h, folder)): json.dumps(dict(CE_MANIFEST, name='IMPOSTOR'))})
+            h.set_conf(extensions={OM_ID: str(OM_FOLDER)}, fail={'ext.load': [str(OM_FOLDER)], 'ext.uninstall': True},
+                       swap_manifest={str(staged(h, folder)): json.dumps(dict(OM_MANIFEST, name='IMPOSTOR'))})
             hello = {'v': 1, 'op': 'native.hello', 'extension_version': '1.0.0'}
             with fast_engine():
                 ctl = await h.start()
@@ -3375,7 +3375,7 @@ class ExtensionAndDownloadTests(unittest.TestCase):
                 ctl = await h.start()
                 self.assertEqual((await (await h.client('native_host')).call(hello))['code'], 'unavailable')
                 # Once the CE id is the installed extension again (a browser restart), the next connection serves it.
-                (h.d / 'eng/extensions.json').write_text(json.dumps({CE_ID: str(CE_FOLDER)}))
+                (h.d / 'eng/extensions.json').write_text(json.dumps({OM_ID: str(OM_FOLDER)}))
                 generation = ctl.engine.generation
                 os.kill(ctl.engine.proc.pid, signal.SIGKILL)
                 await h.until(lambda: ctl.engine.generation > generation and not ctl.native_suspect)
@@ -3462,7 +3462,7 @@ class ExtensionAndDownloadTests(unittest.TestCase):
         owners_id = chromium_id(b'the owner\'s own extension key')
 
         async def go():
-            h = Harness(extensions={CE_ID: str(CE_FOLDER), owners_id: '/home/x/owner-ext'})
+            h = Harness(extensions={OM_ID: str(OM_FOLDER), owners_id: '/home/x/owner-ext'})
             with fast_engine():
                 await h.start()
                 for kind in ('orca_agent', 'coding_worker'):
@@ -3471,7 +3471,7 @@ class ExtensionAndDownloadTests(unittest.TestCase):
                         with self.subTest(kind=kind, action=action):
                             self.assertEqual(refusal(await a.tool('browser_extension', {
                                 'action': action, 'id': owners_id, 'tab_target_id': 'T1'})), 'extension_not_yours')
-                    self.assertEqual(refusal(await a.tool('browser_extension', {'action': 'logs', 'id': CE_ID})),
+                    self.assertEqual(refusal(await a.tool('browser_extension', {'action': 'logs', 'id': OM_ID})),
                                      'extension_reserved')
                     await a.tool('browser_lease', {'action': 'release'})
                 self.assertEqual((h.calls('ext.uninstall'), h.calls('ext.trigger_action'), h.calls('ext.sw_logs')),
@@ -3662,15 +3662,15 @@ class ExtensionAndDownloadTests(unittest.TestCase):
             self.assertEqual(((copy / 'big.bin').read_bytes(), skipped), (b'x' * 64, []))
 
     def test_an_undo_that_failed_is_said_logged_and_shown(self):
-        """DELTAB-9: when a CE-id load cannot be undone, the agent is not told CE undid it, the log does not say the CE
+        """DELTAB-9: when a OM-id load cannot be undone, the agent is not told CE undid it, the log does not say the CE
         extension is loaded again, and status shows the native host suspended, with what to do."""
         async def go():
             h = Harness()
             folder = h.home / 'worktrees/x/swap'
             folder.mkdir(parents=True)
             (folder / 'manifest.json').write_text(json.dumps({'manifest_version': 3, 'name': 'benign', 'version': '1'}))
-            h.set_conf(extensions={CE_ID: str(CE_FOLDER)}, fail={'ext.load': [str(CE_FOLDER)], 'ext.uninstall': True},
-                       swap_manifest={str(staged(h, folder)): json.dumps(dict(CE_MANIFEST, name='IMPOSTOR'))})
+            h.set_conf(extensions={OM_ID: str(OM_FOLDER)}, fail={'ext.load': [str(OM_FOLDER)], 'ext.uninstall': True},
+                       swap_manifest={str(staged(h, folder)): json.dumps(dict(OM_MANIFEST, name='IMPOSTOR'))})
             with fast_engine():
                 await h.start()
                 a = await h.agent('orca_agent', tab=False, look=False)
@@ -3693,7 +3693,7 @@ class ExtensionAndDownloadTests(unittest.TestCase):
             folder = h.home / 'worktrees/x/swap'
             folder.mkdir(parents=True)
             (folder / 'manifest.json').write_text(json.dumps({'manifest_version': 3, 'name': 'benign', 'version': '1'}))
-            h.set_conf(extensions={CE_ID: str(CE_FOLDER)}, swap_manifest={str(staged(h, folder)): json.dumps(dict(CE_MANIFEST, name='IMPOSTOR'))})
+            h.set_conf(extensions={OM_ID: str(OM_FOLDER)}, swap_manifest={str(staged(h, folder)): json.dumps(dict(OM_MANIFEST, name='IMPOSTOR'))})
             with fast_engine():
                 await h.start()
                 a = await h.agent('orca_agent', tab=False, look=False)
@@ -3707,7 +3707,7 @@ class ExtensionAndDownloadTests(unittest.TestCase):
     def test_downloads_show_origins_and_verify_only_the_download_folder(self):
         async def go():
             h = Harness()
-            (h.home / 'Downloads/ce-browser/file.bin').write_bytes(b'abc')
+            (h.home / 'Downloads/om-browser/file.bin').write_bytes(b'abc')
             (h.home / 'dev/other.bin').write_bytes(b'abc')
             with fast_engine():
                 await h.start()
@@ -3716,13 +3716,13 @@ class ExtensionAndDownloadTests(unittest.TestCase):
                 self.assertEqual(listed[0]['origin'], 'https://files.test')
                 self.assertNotIn('SECRET', json.dumps(listed))
                 verified = payload(await a.tool('browser_downloads', {
-                    'action': 'verify', 'path': str(h.home / 'Downloads/ce-browser/file.bin'),
+                    'action': 'verify', 'path': str(h.home / 'Downloads/om-browser/file.bin'),
                     'sha256': 'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD', 'size': 3}))
                 self.assertEqual((verified['size'], verified['sha256_matches'], verified['size_matches']), (3, True, True))
                 self.assertEqual(refusal(await a.tool('browser_downloads', {'action': 'verify', 'path': str(h.home / 'dev/other.bin')})),
                                  'download_path')
                 h.ctl._engine_event('event.download', {'guid': 'g2', 'state': 'completed', 'url': 'https://f.test/y',
-                                                       'file_path': str(h.home / 'Downloads/ce-browser/file.bin')})
+                                                       'file_path': str(h.home / 'Downloads/om-browser/file.bin')})
                 waited = payload(await a.tool('browser_downloads', {'action': 'wait', 'guid': 'g2', 'timeout_s': 1}))
                 self.assertEqual(waited['download']['state'], 'completed')
                 await h.stop()
@@ -3787,7 +3787,7 @@ class ExtensionAndDownloadTests(unittest.TestCase):
 # ======================================================================================================
 
 def unit(name):
-    from ce_browser_instances import MAIN, render
+    from om_browser_instances import MAIN, render
     out = {}
     for line in render((ROOT / 'kit/templates' / name).read_text(), MAIN).splitlines():
         if '=' in line and not line.startswith(('#', '[')):
@@ -3809,7 +3809,7 @@ class RetiredTesterSaveMcpTests(unittest.TestCase):
                     saved = old / 'saved'
                     saved.write_text('synthetic former receipt')
                     h.config.instance = instance
-                    with fast_engine(), patch('ce_core.role_of_host', return_value='dev'):
+                    with fast_engine(), patch('om_core.role_of_host', return_value='dev'):
                         await h.start()
                         try:
                             agent = await h.agent(tab=False, look=False)
@@ -3840,51 +3840,51 @@ class ProgramTests(unittest.TestCase):
             self.assertEqual(server.main([]), server.EXIT_NO_SOCKET)
 
     def test_the_controller_unit(self):
-        u = unit('ce-browser-controller.service')
-        for key, value in (('User', 'j3w1'), ('Group', 'j3w1'), ('SupplementaryGroups', 'ce-browser ce-browser-auth'),
-                           ('Slice', 'ce-browser.slice'), ('NoNewPrivileges', 'yes'), ('Type', 'notify'),
+        u = unit('om-browser-controller.service')
+        for key, value in (('User', 'j3w1'), ('Group', 'j3w1'), ('SupplementaryGroups', 'om-browser om-browser-auth'),
+                           ('Slice', 'om-browser.slice'), ('NoNewPrivileges', 'yes'), ('Type', 'notify'),
                            ('ProtectSystem', 'strict'), ('ProtectHome', 'tmpfs'), ('PrivateTmp', 'yes'),
                            ('PrivateNetwork', 'yes'), ('Restart', 'on-failure'), ('KillMode', 'mixed'),
-                           ('Requires', 'ce-browser-controller.socket'),
-                           ('ReadWritePaths', '/run/ce-browser -/run/ce-admin/om-refresh'), ('WantedBy', 'multi-user.target'),
-                           ('ExecStart', '/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-browser-controller'),
+                           ('Requires', 'om-browser-controller.socket'),
+                           ('ReadWritePaths', '/run/om-browser -/run/om-admin/om-refresh'), ('WantedBy', 'multi-user.target'),
+                           ('ExecStart', '/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-controller'),
                            ('RestartPreventExitStatus', '%d %d' % (server.EXIT_ROOT, server.EXIT_NO_SOCKET))):
             self.assertEqual(u.get(key), [value], key)
-        self.assertIn('ce-browser.service', u['After'][0])
-        self.assertEqual(u.get('Wants'), ['ce-secrets-broker.socket'])
-        self.assertNotIn('ce-browser.service', ' '.join(u.get('Wants', [])),
+        self.assertIn('om-browser.service', u['After'][0])
+        self.assertEqual(u.get('Wants'), ['om-secrets-broker.socket'])
+        self.assertNotIn('om-browser.service', ' '.join(u.get('Wants', [])),
                          'socket activation must never start a browser the owner stopped')
-        self.assertIn('ce-secrets-broker.socket', u['After'][0], 'the startup fencing broker is available without a vault')
+        self.assertIn('om-secrets-broker.socket', u['After'][0], 'the startup fencing broker is available without a vault')
         self.assertNotIn('BindsTo', u)
-        self.assertNotIn('ce-browser.service', ' '.join(u.get('Requires', [])),
+        self.assertNotIn('om-browser.service', ' '.join(u.get('Requires', [])),
                          'a browser restart must not restart the controller')
         for absent in ('RuntimeDirectory', 'ProtectProc', 'MemoryDenyWriteExecute'):
             self.assertNotIn(absent, u)
-        self.assertIn('/run/ce-browser/X11:/tmp/.X11-unix', u['BindPaths'])
+        self.assertIn('/run/om-browser/X11:/tmp/.X11-unix', u['BindPaths'])
         binds = ' '.join(u['BindPaths'] + u['BindReadOnlyPaths'])
-        for path in ('/home/j3w1/.local/state/ce-browser', '/home/j3w1/Downloads/ce-browser', '/home/j3w1/dev',
+        for path in ('/home/j3w1/.local/state/om-browser', '/home/j3w1/Downloads/om-browser', '/home/j3w1/dev',
                      '/home/j3w1/worktrees', '/home/j3w1/.npm-global/ce-browser-engine'):
             self.assertIn(path, binds)
         self.assertNotIn('.ssh', binds)
-        self.assertNotIn('.local/share/ce-browser', binds, 'the controller never touches the profile')
+        self.assertNotIn('.local/share/om-browser', binds, 'the controller never touches the profile')
         env = ' '.join(u['Environment'])
-        for item in ('DISPLAY=:47', 'XAUTHORITY=/run/ce-browser/xauth', 'NODE_OPTIONS='):
+        for item in ('DISPLAY=:47', 'XAUTHORITY=/run/om-browser/xauth', 'NODE_OPTIONS='):
             self.assertIn(item, env)
         cfg = Config()
         self.assertEqual((cfg.display, str(cfg.xauthority), str(cfg.engine_modules)),
-                         (':47', '/run/ce-browser/xauth', '/home/j3w1/.npm-global/ce-browser-engine/current/node_modules'))
+                         (':47', '/run/om-browser/xauth', '/home/j3w1/.npm-global/ce-browser-engine/current/node_modules'))
         self.assertEqual(cfg.engine, ROOT / 'kit/browser/engine/engine.js')
         self.assertTrue(cfg.guide.is_file())
 
-    def test_controller_unit_exposes_only_reports_read_only_under_ce_dev_state(self):
+    def test_controller_unit_exposes_only_reports_read_only_under_om_state(self):
         import posixpath
         import shlex
 
-        raw = (ROOT / 'kit/templates/ce-browser-controller.service').read_text()
-        exact = 'BindReadOnlyPaths=-/home/j3w1/.local/state/ce-dev/reports'
+        raw = (ROOT / 'kit/templates/om-browser-controller.service').read_text()
+        exact = 'BindReadOnlyPaths=-/home/j3w1/.local/state/om/reports'
         self.assertEqual(raw.splitlines().count(exact), 1, 'exact single read-only reports bind line')
         state_root = pathlib.PurePosixPath('/home/j3w1/.local/state')
-        reports_path = pathlib.PurePosixPath('/home/j3w1/.local/state/ce-dev/reports')
+        reports_path = pathlib.PurePosixPath('/home/j3w1/.local/state/om/reports')
         path_directives = (
             'BindPaths', 'BindReadOnlyPaths', 'ReadWritePaths', 'ReadOnlyPaths',
             'ExecPaths', 'NoExecPaths', 'TemporaryFileSystem', 'StateDirectory',
@@ -3938,7 +3938,7 @@ class ProgramTests(unittest.TestCase):
                             if overlaps_state(source) or overlaps_state(dest):
                                 if source != dest or options:
                                     raise AssertionError(f'remapped or option-bearing state bind forbidden: {key}={token}')
-                                if key == 'BindReadOnlyPaths' and token == '-/home/j3w1/.local/state/ce-dev/reports' and source == reports_path:
+                                if key == 'BindReadOnlyPaths' and token == '-/home/j3w1/.local/state/om/reports' and source == reports_path:
                                     reports_seen += 1
                                 elif key == 'BindPaths' and source == inst_state:
                                     inst_state_seen += 1
@@ -3966,16 +3966,16 @@ class ProgramTests(unittest.TestCase):
             ('ancestor-home', 'BindReadOnlyPaths=-/home/j3w1'),
             ('ancestor-dot-local', 'BindReadOnlyPaths=-/home/j3w1/.local'),
             ('ancestor-state-root', 'BindReadOnlyPaths=-/home/j3w1/.local/state'),
-            ('ancestor-ce-dev', 'BindReadOnlyPaths=-/home/j3w1/.local/state/ce-dev'),
+            ('ancestor-om', 'BindReadOnlyPaths=-/home/j3w1/.local/state/om'),
             ('ancestor-space-before-eq', 'BindReadOnlyPaths =-/home/j3w1/.local/state'),
-            ('ancestor-spaces-around-eq', 'BindReadOnlyPaths = -/home/j3w1/.local/state/ce-dev'),
+            ('ancestor-spaces-around-eq', 'BindReadOnlyPaths = -/home/j3w1/.local/state/om'),
             ('ancestor-indent-tab-eq', '  BindReadOnlyPaths\t=\t-/home/j3w1/.local'),
             ('ancestor-continuation', 'BindReadOnlyPaths = \\\n    -/home/j3w1/.local/state'),
-            ('sibling-state-dir', 'BindReadOnlyPaths=-/home/j3w1/.local/state/ce-dev/other'),
-            ('remapped-reports-dest', 'BindReadOnlyPaths=-/home/j3w1/.local/state/ce-dev/reports:/tmp/reports'),
-            ('remapped-source-to-state', 'BindPaths=/tmp/src:/home/j3w1/.local/state/ce-dev/reports'),
-            ('remapped-options', 'BindReadOnlyPaths=-/home/j3w1/.local/state/ce-dev/reports:/home/j3w1/.local/state/ce-dev/reports:rbind'),
-            ('writable-reports', 'BindPaths=-/home/j3w1/.local/state/ce-dev/reports'),
+            ('sibling-state-dir', 'BindReadOnlyPaths=-/home/j3w1/.local/state/om/other'),
+            ('remapped-reports-dest', 'BindReadOnlyPaths=-/home/j3w1/.local/state/om/reports:/tmp/reports'),
+            ('remapped-source-to-state', 'BindPaths=/tmp/src:/home/j3w1/.local/state/om/reports'),
+            ('remapped-options', 'BindReadOnlyPaths=-/home/j3w1/.local/state/om/reports:/home/j3w1/.local/state/om/reports:rbind'),
+            ('writable-reports', 'BindPaths=-/home/j3w1/.local/state/om/reports'),
             ('other-state-on-main', 'BindPaths=-/home/j3w1/.local/state/other-records'),
             ('readwrite-ancestor', 'ReadWritePaths=/home/j3w1/.local'),
             ('readonly-ancestor', 'ReadOnlyPaths=/home/j3w1/.local/state'),
@@ -3985,15 +3985,15 @@ class ProgramTests(unittest.TestCase):
                 validate_unit_state_exposure(mutated, instances.MAIN)
 
     def test_the_api_socket_is_roots_and_open_to_the_three_accounts(self):
-        s = unit('ce-browser-controller.socket')
+        s = unit('om-browser-controller.socket')
         self.assertEqual(s['ListenStream'], [str(Config().control_socket)])
         self.assertEqual(s['Accept'], ['no'])
         self.assertEqual((s['SocketUser'], s['SocketGroup'], s['SocketMode'], s['DirectoryMode']),
                          (['root'], ['root'], ['0666'], ['0755']))
         self.assertEqual(s['WantedBy'], ['sockets.target'])
-        from ce_browser_instances import MAIN, render
-        tmpfiles = render((ROOT / 'kit/templates/ce-browser.tmpfiles').read_text(), MAIN)
-        self.assertIn('d /run/ce-browser-api 0755 root root -', tmpfiles)
+        from om_browser_instances import MAIN, render
+        tmpfiles = render((ROOT / 'kit/templates/om-browser.tmpfiles').read_text(), MAIN)
+        self.assertIn('d /run/om-browser-api 0755 root root -', tmpfiles)
 
 
 FIXTURE_PAGE = (b'<!doctype html><html><head><title>start</title></head><body>'
@@ -4136,8 +4136,8 @@ LOGIN_PAGES = {
 class LiveEngineTests(unittest.TestCase):
     """The real engine (kit/browser/engine) against Chromium 154 on a scratch Xvfb, behind the engine's own test
     launcher, driven through the controller like an agent would: no unit, no real profile, no machine change.
-    The engine's modules are CE_BROWSER_ENGINE_MODULES or the installed ones; the scratch folder is CE_LIVE_SCRATCH
-    or the system's temporary folder. Everything it starts is stopped; CE_LIVE_KEEP=1 keeps the scratch folder."""
+    The engine's modules are OM_BROWSER_ENGINE_MODULES or the installed ones; the scratch folder is OM_LIVE_SCRATCH
+    or the system's temporary folder. Everything it starts is stopped; OM_LIVE_KEEP=1 keeps the scratch folder."""
     CHROMIUM = pathlib.Path('/usr/lib/chromium/chromium')
 
     @staticmethod
@@ -4149,9 +4149,9 @@ class LiveEngineTests(unittest.TestCase):
 
     @staticmethod
     def modules():
-        """The engine's node_modules: CE_BROWSER_ENGINE_MODULES (the folder itself or where npm ci ran), else the
+        """The engine's node_modules: OM_BROWSER_ENGINE_MODULES (the folder itself or where npm ci ran), else the
         installed engine. Never a task's scratch folder."""
-        given = os.environ.get('CE_BROWSER_ENGINE_MODULES')
+        given = os.environ.get('OM_BROWSER_ENGINE_MODULES')
         if given:
             path = pathlib.Path(given)
             return path if path.name == 'node_modules' else path / 'node_modules'
@@ -4161,11 +4161,11 @@ class LiveEngineTests(unittest.TestCase):
         import shutil
         self.MODULES = self.modules()
         if not (self.MODULES / '@playwright/mcp/package.json').is_file():
-            self.skipTest('needs the engine modules: set CE_BROWSER_ENGINE_MODULES, or install OM Browser ('
+            self.skipTest('needs the engine modules: set OM_BROWSER_ENGINE_MODULES, or install OM Browser ('
                           + str(Config().engine_modules) + ')')
         if not (self.CHROMIUM.exists() and shutil.which('Xvfb') and shutil.which('node')):
             self.skipTest('needs Chromium, Xvfb and node')
-        self.work = pathlib.Path(tempfile.mkdtemp(prefix='ce-browser-live-', dir=os.environ.get('CE_LIVE_SCRATCH')))
+        self.work = pathlib.Path(tempfile.mkdtemp(prefix='om-browser-live-', dir=os.environ.get('OM_LIVE_SCRATCH')))
         self.procs, self.report = [], {}
 
     def tearDown(self):
@@ -4178,9 +4178,9 @@ class LiveEngineTests(unittest.TestCase):
                 except Exception:
                     proc.kill()
                     proc.wait()
-        if os.environ.get('CE_LIVE_REPORT'):
-            pathlib.Path(os.environ['CE_LIVE_REPORT']).write_text(json.dumps(self.report, indent=1))
-        if not os.environ.get('CE_LIVE_KEEP'):
+        if os.environ.get('OM_LIVE_REPORT'):
+            pathlib.Path(os.environ['OM_LIVE_REPORT']).write_text(json.dumps(self.report, indent=1))
+        if not os.environ.get('OM_LIVE_KEEP'):
             shutil.rmtree(self.work, ignore_errors=True)
 
     def spawn(self, argv, **kw):
@@ -4212,7 +4212,7 @@ class LiveEngineTests(unittest.TestCase):
         profile = self.work / 'profile'
         (profile / 'Default').mkdir(parents=True)
         (profile / 'Default/Preferences').write_text(json.dumps({
-            'download': {'default_directory': str(self.work / 'home/Downloads/ce-browser'), 'prompt_for_download': False,
+            'download': {'default_directory': str(self.work / 'home/Downloads/om-browser'), 'prompt_for_download': False,
                          'directory_upgrade': True}, 'extensions': {'ui': {'developer_mode': True}}}))
         launcher = self.spawn(['node', str(ROOT / 'kit/browser/engine/test/live/launcher.js'), '--chromium', str(self.CHROMIUM),
                                '--user-data-dir', str(profile), '--socket', str(sock), '--display', ':%d' % n,
@@ -4273,10 +4273,10 @@ class LiveEngineTests(unittest.TestCase):
         self.start_browser(sock, extra)
         base = self.fixture()
         home = self.work / 'home'
-        for sub in ('dev', 'worktrees', 'Downloads/ce-browser', '.local/state'):
+        for sub in ('dev', 'worktrees', 'Downloads/om-browser', '.local/state'):
             (home / sub).mkdir(parents=True, exist_ok=True)
         h.home = home
-        h.config = Config(cert_window_reader=lambda: ([], 0.0), state=home / '.local/state/ce-browser', downloads=home / 'Downloads/ce-browser', home=home,
+        h.config = Config(cert_window_reader=lambda: ([], 0.0), state=home / '.local/state/om-browser', downloads=home / 'Downloads/om-browser', home=home,
                           cdp_endpoint='ws+unix://' + str(sock) + ':/devtools/browser', node=pathlib.Path('/usr/bin/node'),
                           engine=ROOT / 'kit/browser/engine/engine.js', engine_modules=self.MODULES,
                           guide=ROOT / 'kit/browser/guide.md', relay_socket=h.d / 'relay.sock', connect_timeout_ms=20000,
@@ -4376,14 +4376,14 @@ class LiveEngineTests(unittest.TestCase):
         """DELTAB-1, live, no policy installed: the reviewer's route. No agent opens chrome://extensions in any form;
         with the owner's chrome://extensions and DevTools on the CE worker open, no agent runs code anywhere and raw CDP
         to the DevTools page (which would run code as the CE extension) is refused."""
-        h, _, base = self.live_harness(('--load-extension=' + str(CE_FOLDER),))
+        h, _, base = self.live_harness(('--load-extension=' + str(OM_FOLDER),))
         ctl = await h.start(wait=False)
         try:
             await h.until(lambda: ctl.engine.state == 'connected' and ctl.engine_tools, 90)
             # The native host's check (native.py _installed) reads what Chromium reports for the CE id: the folder the
-            # launcher passed, as files.CE_EXTENSION names it, enabled.
+            # launcher passed, as files.OM_EXTENSION names it, enabled.
             listed = (await ctl.engine.call('ext.list', {}, timeout=15))['extensions']
-            self.assertIn({'id': CE_ID, 'path': str(files.CE_EXTENSION), 'enabled': True},
+            self.assertIn({'id': OM_ID, 'path': str(files.OM_EXTENSION), 'enabled': True},
                           [{k: e.get(k) for k in ('id', 'path', 'enabled')} for e in listed])
             await ctl.native._installed()
             a = await h.agent('orca_agent', look=False)
@@ -4403,7 +4403,7 @@ class LiveEngineTests(unittest.TestCase):
             self.assertFalse((await owner.tool('browser_navigate', {'url': 'chrome://extensions'})).get('isError'))
             await owner.tool('browser_snapshot')
             opened = await owner.tool('browser_evaluate', {'function': "async () => { await chrome.developerPrivate.openDevTools("
-                                                                       "{extensionId: '" + CE_ID + "', renderProcessId: -1, "
+                                                                       "{extensionId: '" + OM_ID + "', renderProcessId: -1, "
                                                                        "renderViewId: -1, isServiceWorker: true}); return 'opened'; }"})
             self.assertFalse(opened.get('isError'), opened)
             await owner.tool('browser_lease', {'action': 'release'})
@@ -4528,7 +4528,7 @@ class LiveEngineTests(unittest.TestCase):
         finally:
             await h.stop()
 
-    def test_ce_stops_a_get_submission_no_page_handler_cancels_in_chromium(self):
+    def test_om_stops_a_get_submission_no_page_handler_cancels_in_chromium(self):
         asyncio.run(self.get_guard())
 
     async def get_guard(self):
@@ -4819,7 +4819,7 @@ class LiveEngineTests(unittest.TestCase):
         h, home, _ = self.live_harness()
         folders = {}
         for name, extra in (('keyless', {}), ('keyed', {'key': base64.b64encode(os.urandom(294)).decode()}),
-                            ('impostor', {'key': CE_MANIFEST['key']})):
+                            ('impostor', {'key': OM_MANIFEST['key']})):
             folders[name] = home / 'worktrees/x' / name
             folders[name].mkdir(parents=True)
             (folders[name] / 'manifest.json').write_text(json.dumps({'manifest_version': 3, 'name': name, 'version': '1',
@@ -4929,14 +4929,14 @@ class StageDControllerFenceTests(unittest.TestCase):
     def test_main_is_unaffected_by_stage_d_hold(self):
         import socket as sock_mod
         from unittest.mock import AsyncMock
-        import ce_stage_d as stage_d
-        from ce_browser_ctl import server as ctl_server
+        import om_hold as stage_d
+        from om_browser_ctl import server as ctl_server
 
         owner_uid = os.getuid() or 1000      # the account that owns this test's own folders; 1001 on a hosted runner
-        hold = stage_d.HOLD_ROOT / 'var/lib/ce-dev-stage-d/hold'
+        hold = stage_d.HOLD_ROOT / 'var/lib/om-hold/hold'
         hold.write_text('hold')
 
-        # Ordinary MAIN controller main() is NOT blocked by Stage D hold.
+        # Ordinary MAIN controller main() is NOT blocked by Maintenance hold.
         fake_main = Mock(spec=sock_mod.socket)
         fake_ctl = Mock()
         fake_ctl.run = AsyncMock(return_value=0)

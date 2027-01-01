@@ -9,9 +9,9 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
-import ce_pod_reads as pod
-import ce_start_ready as ready
-from ce_dev import cli
+import om_pod_reads as pod
+import om_start_ready as ready
+from omctl import cli
 from test_start_ready import _make_runner, _pod_row, _worker_list_envelope
 
 
@@ -98,7 +98,7 @@ class WindowFreeze(unittest.TestCase):
         self.assert_watch_held()
 
     def test_public_cli_saves_inventory_before_effects_and_blocks_real_watch_paths(self):
-        import ce_resume_stopped as stopped
+        import om_resume_stopped as stopped
 
         original = self.command
         def inspect(args, *, timeout):
@@ -179,7 +179,7 @@ class WindowFreeze(unittest.TestCase):
         self.assert_watch_held()
 
     def test_released_snapshots_do_not_fill_either_watch_inventory(self):
-        import ce_resume_stopped as stopped
+        import om_resume_stopped as stopped
 
         original = self.command
 

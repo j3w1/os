@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT
-import ce_rebuild as rb
-from ce_dev import cli, registry
+import om_rebuild as rb
+from omctl import cli, registry
 
 
 class StageTests(unittest.TestCase):
@@ -45,7 +45,7 @@ class StageTests(unittest.TestCase):
             self.assertEqual(row['state'], rb.UNKNOWN, error)
 
     def test_owner_only_stages_are_never_done(self):
-        with patch('ce_auth_registry.check', return_value={'summary': {'required_unhealthy': ['github']},
+        with patch('om_auth_registry.check', return_value={'summary': {'required_unhealthy': ['github']},
                                                         'providers': [{'title': 'GitHub', 'state': 'MISSING'}]}):
             self.assertEqual(rb.logins()['state'], rb.OWNER)
         with patch.object(rb, '_active', return_value=True):
@@ -79,7 +79,7 @@ class ReadinessTests(unittest.TestCase):
     EMPTY = {'packages': [], 'targets': [], 'package_blocked': None, 'tools': [], 'conflicts': [], 'not_inspectable': []}
 
     def test_every_declared_setup_step_has_a_probe(self):
-        import ce_inventory as inv
+        import om_inventory as inv
         self.assertEqual({s['id'] for s in inv.SETUP}, set(rb.SETUP_PROBES))
 
     def test_pending_setup_leaves_a_complete_installation_complete(self):
@@ -104,7 +104,7 @@ class ReadinessTests(unittest.TestCase):
         with patch.dict(rb.SETUP_PROBES, {k: refused for k in rb.SETUP_PROBES}):
             d = rb.readiness('dev', dict(self.EMPTY))
         self.assertEqual({r['state'] for r in d['setup']}, {rb.UNKNOWN})
-        with patch('ce_machine_update.missing_components', side_effect=OSError('no pacman')), \
+        with patch('om_machine_update.missing_components', side_effect=OSError('no pacman')), \
              patch.dict(rb.SETUP_PROBES, {k: refused for k in rb.SETUP_PROBES}):
             self.assertEqual(rb.readiness('dev')['installation']['state'], rb.UNKNOWN)
 
@@ -115,7 +115,7 @@ class ReadinessTests(unittest.TestCase):
         self.assertNotIn('open(', source)
 
     def test_auth_readiness_needs_live_registry_answer_and_fresh_machine_stays_pending(self):
-        import ce_auth_registry as auth
+        import om_auth_registry as auth
         provider = auth.by_id('vercel')
         with patch.object(rb, '_exists', return_value=False), patch.object(auth, 'probe') as probe:
             self.assertEqual(rb._auth_setup(provider)[0], rb.PENDING)
@@ -127,14 +127,14 @@ class ReadinessTests(unittest.TestCase):
                 self.assertEqual(rb._auth_setup(provider)[0], expected)
 
     def test_live_login_stage_uses_registry(self):
-        with patch('ce_auth_registry.check', return_value={'summary': {'required_unhealthy': []},
+        with patch('om_auth_registry.check', return_value={'summary': {'required_unhealthy': []},
                                                         'providers': [{'title': 'GitHub', 'state': 'AUTHENTICATED'}]}):
             row = rb.logins()
         self.assertEqual(row['state'], rb.DONE)
         self.assertIn('AUTHENTICATED', row['evidence'])
 
     def test_env_override_readiness_uses_native_answer_even_without_a_file(self):
-        import ce_auth_registry as auth
+        import om_auth_registry as auth
         for provider_id, variable in [('github', 'GH_TOKEN'), ('doctl', 'DIGITALOCEAN_ACCESS_TOKEN')]:
             provider = auth.by_id(provider_id)
             with patch.object(rb, '_exists', return_value=False), patch.dict('os.environ', {variable: 'SENTINEL_TOKEN_63'}), \
@@ -143,9 +143,9 @@ class ReadinessTests(unittest.TestCase):
                 probe.assert_called_once_with(provider)
 
     def test_the_foundation_answer_is_asked_once(self):
-        import ce_machine_update, ce_kit
-        with patch.object(ce_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.26.0'}), \
-             patch.object(ce_machine_update, 'missing_components', return_value=dict(self.EMPTY)) as asked:
+        import om_machine_update, om_kit
+        with patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.26.0'}), \
+             patch.object(om_machine_update, 'missing_components', return_value=dict(self.EMPTY)) as asked:
             seen = {}
             rb.foundation('dev', seen)
             rb.readiness('dev', seen or None)
@@ -153,8 +153,8 @@ class ReadinessTests(unittest.TestCase):
 
 
 class NextCommandTests(unittest.TestCase):
-    def test_every_ce_dev_next_step_is_a_real_command(self):
-        text = (ROOT / 'kit/lib/ce_rebuild.py').read_text()
+    def test_every_om_next_step_is_a_real_command(self):
+        text = (ROOT / 'kit/lib/om_rebuild.py').read_text()
         commands = set(re.findall(r"'(?:sudo )?omctl ([a-z][^']*)'", text))
         commands |= {c.rstrip() for c in re.findall(r"'(?:sudo )?omctl ([a-z][a-z -]+) ' \+", text)}
         self.assertTrue(commands)

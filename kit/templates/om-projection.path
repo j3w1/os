@@ -1,0 +1,13 @@
+[Unit]
+Description=OS status projection wake trigger (durable pending latch and explicit refresh)
+Requisite=om-monitor.timer
+After=om-monitor.timer
+PartOf=om-monitor.timer
+
+[Path]
+PathExists=/run/om-admin/om/wake.pending
+PathExists=/run/om-admin/om-refresh/refresh.req
+Unit=om-projection.service
+
+[Install]
+WantedBy=timers.target

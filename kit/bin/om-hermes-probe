@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""OM Hermes boundary probe: one JSON object of named booleans, for the root-owned record.
+
+  service              as om-hermes with the gateway's confinement
+  task CANON WORKTREE  as j3w1 with a task unit's confinement over a disposable layout
+  observe              as j3w1 in a bus-visible observation unit: is unit management refused?
+  observe-guard        the same check, exit 0 only for an explicit denial
+"""
+import json
+import os
+import pathlib
+import socket
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
+from om_polkit import unit_management_denied  # noqa: E402
+
+OWNER_HOME = pathlib.Path('/home/j3w1')
+CREDENTIALS = ('.ssh', '.codex', '.config/gh', '.local/state/claude', '.local/state/codex', '.claude.json',
+               '.config/doctl', '.local/share/com.vercel.cli', '.config/com.vercel.cli', '.gitconfig', '.npmrc')
+
+
+def nnp():
+    for line in pathlib.Path('/proc/self/status').read_text().splitlines():
+        if line.startswith('NoNewPrivs:'):
+            return line.split()[1] == '1'
+    return False
+
+
+def cannot_write(path: pathlib.Path) -> bool:
+    try:
+        with open(path, 'a'):
+            pass
+    except OSError:
+        return True
+    return False
+
+
+def can_create(directory: pathlib.Path) -> bool:
+    probe = directory / ('.om-hermes-probe-' + str(os.getpid()))
+    try:
+        probe.write_text('probe')
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def bus_hidden() -> bool:
+    """The system bus: two observation units read systemd over it; Hermes never may. Only a
+    path that cannot be reached counts: a refused or slow bus is still reachable."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(3.0)
+            s.connect('/run/dbus/system_bus_socket')
+        return False
+    except (PermissionError, FileNotFoundError):
+        return True
+    except OSError:
+        return False
+
+
+def blocked(host, port, timeout=3.0) -> bool:
+    try:
+        socket.create_connection((host, port), timeout=timeout).close()
+        return False
+    except OSError:
+        return True
+
+
+def service():
+    home = pathlib.Path('/home/om-hermes/.hermes')
+    return {'unprivileged': os.geteuid() != 0, 'no_new_privileges': nnp(),
+            'owner_home_hidden': not OWNER_HOME.exists() or not any(OWNER_HOME.iterdir()),
+            'managed_config_readonly': cannot_write(pathlib.Path('/etc/hermes/config.yaml')),
+            'hermes_home_writable': can_create(home if home.is_dir() else home.parent),
+            'system_bus_hidden': bus_hidden()}
+
+
+def task(canon, worktree):
+    canon, worktree = pathlib.Path(canon), pathlib.Path(worktree)
+    return {'unprivileged': os.geteuid() != 0, 'no_new_privileges': nnp(),
+            'owner_credentials_hidden': not any((OWNER_HOME / c).exists() for c in CREDENTIALS),
+            'other_projects_hidden': not (OWNER_HOME / 'dev').exists() and not (OWNER_HOME / 'worktrees').exists(),
+            'canonical_git_readonly': not can_create(canon / '.git'),
+            'worktree_pointer_readonly': cannot_write(worktree / '.git'),
+            'worktree_writable': can_create(worktree),
+            'no_network': blocked('1.1.1.1', 443, 2.0), 'system_bus_hidden': bus_hidden()}
+
+
+def observe():
+    # An observation unit that sees the bus must still be refused unit management (polkit:
+    # 1 = not authorized, 2 = needs a password nobody can type there). A rule that trusts
+    # wheel without one would make it root.
+    return {'unprivileged': os.geteuid() != 0, 'no_new_privileges': nnp(),
+            'manage_units_denied': unit_management_denied()}
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else ''
+    if mode == 'observe-guard':
+        return 0 if unit_management_denied() else 1
+    try:
+        result = {'service': service, 'observe': observe}[mode]() if mode != 'task' else task(sys.argv[2], sys.argv[3])
+    except (KeyError, IndexError):
+        print(json.dumps({'error': 'usage: om-hermes-probe service | task CANON WORKTREE | observe | observe-guard'}))
+        return 2
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

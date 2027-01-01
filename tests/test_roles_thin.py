@@ -1,4 +1,4 @@
-"""Tests for lean standing-role lifecycle `ce_roles_thin.py` (R4, FB-9, R1-R5)."""
+"""Tests for lean standing-role lifecycle `om_roles_thin.py` (R4, FB-9, R1-R5)."""
 from __future__ import annotations
 
 import support  # noqa: F401
@@ -20,14 +20,14 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
-import ce_admin as adm  # noqa: E402
-import ce_admin_store as st  # noqa: E402
-import ce_hermes_broker as broker  # noqa: E402
-import ce_lead_asks as asks  # noqa: E402
-import ce_lead_mail as mail  # noqa: E402
-import ce_roles_thin as rt  # noqa: E402
-import ce_telegram_results as tr  # noqa: E402
-from ce_owner_requests import Refused  # noqa: E402
+import om_admin as adm  # noqa: E402
+import om_admin_store as st  # noqa: E402
+import om_hermes_broker as broker  # noqa: E402
+import om_lead_asks as asks  # noqa: E402
+import om_lead_mail as mail  # noqa: E402
+import om_roles_thin as rt  # noqa: E402
+import om_telegram_results as tr  # noqa: E402
+from om_owner_requests import Refused  # noqa: E402
 from fake_telegram import render  # noqa: E402
 from test_seat_report import CoordinatorRegistry, OrcaRuns, _start_real_role  # noqa: E402
 
@@ -179,7 +179,7 @@ class LeadMailTests(unittest.TestCase):
         self.assertEqual(self.messages[0]['read'], 0)
 
     def test_out_of_scope_events_and_ambiguous_binding_never_peek(self):
-        self.assertEqual(self.hook(env=dict(self.env, CE_DEV_OWNER_SESSION='1')), '')
+        self.assertEqual(self.hook(env=dict(self.env, OM_OWNER_SESSION='1')), '')
         self.assertEqual(self.hook(cwd='/another/project'), '')
         self.assertEqual(self.hook(agent_id=None), '')
         self.assertEqual(self.hook(env=dict(self.env, ORCA_TERMINAL_HANDLE='term_worker')), '')
@@ -238,7 +238,7 @@ class LeadMailTests(unittest.TestCase):
             dict(id='msg_2', sender='term_other', issue=1077, state='open', sent=now - 500,
                  delivered=now - 140, read=True),
         ]
-        folder = mail.core.HOME / '.cache/ce-dev/lead-mail/run_lead'
+        folder = mail.core.HOME / '.cache/om/lead-mail/run_lead'
         folder.mkdir(mode=0o700, parents=True)
         (folder / 'asks.json').write_text(json.dumps({'shown': {'msg_1': now - 100}}))
 
@@ -289,7 +289,7 @@ class LeadMailTests(unittest.TestCase):
 
     def test_only_dev_claude_lead_gets_preview_launch_settings(self):
         lead = dict(self.binding, role='lead', project='os', status_nonce='a' * 32,
-                    branch='orca/ce-lead', requested_route=rt.ROUTES['lead'])
+                    branch='os/lead', requested_route=rt.ROUTES['lead'])
         settings = rt.provider_launch_projection(lead)['settings']
         self.assertEqual(settings['hooks'], mail.hook_settings())
         self.assertIn('statusLine', settings)
@@ -335,7 +335,7 @@ class LeadMailTests(unittest.TestCase):
                 dict(recent, id='oq-other', source={'answer_run': 'run_other'}),
                 dict(recent, id='oq-earlier', created_at=now - 55), recent]
         with (patch.object(mail, 'role_binding', side_effect=lambda records: dict(self.binding)),
-              patch('ce_owner_requests.Requests') as requests):
+              patch('om_owner_requests.Requests') as requests):
             requests.return_value._rows.return_value = rows
             peek = rt.status_internal(admin, dict(req, view='mail-peek'), {})
             requests.assert_not_called()
@@ -415,7 +415,7 @@ class LeadMailTests(unittest.TestCase):
             current_time[0] = now + 3601
             self.assertEqual(self.hook(), '')
 
-        log_lines = (mail.core.HOME / '.cache/ce-dev/lead-mail/hook.log').read_text().splitlines()
+        log_lines = (mail.core.HOME / '.cache/om/lead-mail/hook.log').read_text().splitlines()
         self.assertEqual(len(log_lines), 3)
         self.assertIn('event=PostToolBatch reason=not_running', log_lines[0])
         self.assertIn('event=PostToolBatch reason=boot_mismatch', log_lines[1])
@@ -446,7 +446,7 @@ class LeadMailTests(unittest.TestCase):
         self.assertAlmostEqual(health['ratio'], 0.2)
         self.assertEqual(health['dominant_reason'], 'run_generation_mismatch')
         self.assertTrue(health['degraded'])
-        log_lines = (mail.core.HOME / '.cache/ce-dev/lead-mail/hook.log').read_text().splitlines()
+        log_lines = (mail.core.HOME / '.cache/om/lead-mail/hook.log').read_text().splitlines()
         self.assertEqual(len(log_lines), 1)
         self.assertIn('reason=run_generation_mismatch', log_lines[0])
 
@@ -475,7 +475,7 @@ class LeadMailTests(unittest.TestCase):
         self.assertTrue(health['degraded'])
 
     def test_malformed_or_old_telemetry_repairs_without_failing_hook(self):
-        folder = mail.core.HOME / '.cache/ce-dev/lead-mail'
+        folder = mail.core.HOME / '.cache/om/lead-mail'
         folder.mkdir(mode=0o700, parents=True)
         for bad in (
             {'buckets': {'1': {'batches': 1, 'peeks': 0, 'reasons': ['not_a_dict']}}, 'last_logged': ['bad']},
@@ -565,11 +565,11 @@ class LeadMailTests(unittest.TestCase):
                 self.orca.side_effect = self.native
                 setup_fn()
                 self.assertEqual(invoke_fn(), '')
-                log_text = (mail.core.HOME / '.cache/ce-dev/lead-mail/hook.log').read_text()
+                log_text = (mail.core.HOME / '.cache/om/lead-mail/hook.log').read_text()
                 self.assertIn(f'reason={expected}', log_text)
         # Also verify socket_error from _binding(with_reason=True) when exchange raises OSError.
         patch.stopall()
-        with patch('ce_telegram_relay.exchange', side_effect=OSError('down')):
+        with patch('om_telegram_relay.exchange', side_effect=OSError('down')):
             self.assertEqual(mail._binding(with_reason=True), (None, 'socket_error'))
 
 
@@ -729,7 +729,7 @@ class LeadAsksTests(unittest.TestCase):
         # Root callers (such as Monitor) read the same complete inventory through Native.orca.
         root_reply = json.loads(fake_inventory(terminals=[asleep_tab]).stdout)
         with patch.object(asks.os, 'geteuid', return_value=0), \
-                patch('ce_admin_fam_pod.Native') as native_cls:
+                patch('om_admin_fam_pod.Native') as native_cls:
             native_cls.return_value.orca.return_value = root_reply
             by_id = {row['id']: row['state'] for row in asks.read('run_lead', 'run_director', db=db_path)}
             self.assertEqual(by_id, {'gone_open': 'settled', 'gone_held': 'settled',
@@ -846,7 +846,7 @@ class RolesThinCarryForwardTests(unittest.TestCase):
             'role': 'lead',
             'project': 'os',
             'worktree': '/home/j3w1/worktrees/os/lead',
-            'branch': 'orca/ce-lead',
+            'branch': 'os/lead',
             'title': 'Lead',
             'advisor_enabled': True,
             'requested_route': {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'medium'},
@@ -880,8 +880,8 @@ class RolesThinCarryForwardTests(unittest.TestCase):
         self.assertNotIn('advisorModel', json.loads(override_argv[override_argv.index('--settings') + 1]))
 
     def test_pes874_autocompact_330k_scoped_to_director_dev_and_pod_leads_on_claude(self):
-        import ce_admin_fam_pod as fam_pod
-        import ce_orca_proc as orca_proc
+        import om_admin_fam_pod as fam_pod
+        import om_orca_proc as orca_proc
 
         self.assertEqual(rt.CLAUDE_AUTOCOMPACT_WINDOW, '330k')
         self.assertIn('--autocompact', orca_proc.PROVIDER_FLAGS['claude'])
@@ -889,7 +889,7 @@ class RolesThinCarryForwardTests(unittest.TestCase):
         self.assertNotIn('--autocompact', orca_proc.PROVIDER_FLAGS['hermes'])
 
         base = {
-            'branch': 'orca/ce-lead',
+            'branch': 'os/lead',
             'title': 'Lead',
             'provider_session': '11111111-1111-1111-1111-111111111111',
             'status_nonce': 'a' * 32,
@@ -952,7 +952,7 @@ class RolesThinCarryForwardTests(unittest.TestCase):
         self.assertNotIn('--autocompact', coord_spec['argv'])
 
     def test_orca_proc_provider_flags_allow_claude_autocompact_only(self):
-        import ce_orca_proc as orca_proc
+        import om_orca_proc as orca_proc
 
         session = '11111111-1111-1111-1111-111111111111'
         with tempfile.TemporaryDirectory() as temporary:
@@ -1014,7 +1014,7 @@ class RolesThinCarryForwardTests(unittest.TestCase):
                 codex_ok = [str(fake_claude), '--model', 'gpt-6.2-sol', 'resume', session]
                 codex_bad = [str(fake_claude), '--model', 'gpt-6.2-sol', '--autocompact', '330k',
                              'resume', session]
-                with patch('ce_coordinator_launch.codex_runtime_paths', return_value=(fake_claude, fake_claude)):
+                with patch('om_coordinator_launch.codex_runtime_paths', return_value=(fake_claude, fake_claude)):
                     (pdir / 'cmdline').write_bytes(os.fsencode('\0'.join(codex_ok) + '\0'))
                     found_codex = orca_proc.Native.process(
                         {'agent': 'codex', 'handle': 'term_autocompact', 'worktree': str(worktree)},
@@ -1034,25 +1034,25 @@ class RolesThinCarryForwardTests(unittest.TestCase):
         cfg = json.loads(dir_claude[dir_claude.index('--mcp-config') + 1])
         self.assertEqual(cfg, {'mcpServers': {}})
         disallowed = dir_claude[dir_claude.index('--disallowed-tools') + 1]
-        self.assertIn('mcp__ce-browser', disallowed)
-        self.assertEqual(disallowed, 'mcp__ce-browser')
+        self.assertIn('mcp__om-browser', disallowed)
+        self.assertEqual(disallowed, 'mcp__om-browser')
 
         dir_codex = rt.role_mcp_flags('director', 'codex')
         self.assertEqual(dir_codex, [
-            '--config', 'mcp_servers.ce-browser.enabled=false',
+            '--config', 'mcp_servers.om-browser.enabled=false',
         ])
 
         lead_claude = rt.role_mcp_flags('lead', 'claude')
         self.assertIn(rt.EMPTY_CLAUDE_MCP_CONFIG, lead_claude)
-        self.assertNotIn('CE_BROWSER_LAZY_TOOLS', ' '.join(lead_claude))
+        self.assertNotIn('OM_BROWSER_LAZY_TOOLS', ' '.join(lead_claude))
         lead_codex = rt.role_mcp_flags('lead', 'codex')
         self.assertEqual(lead_codex, [
-            '--config', 'mcp_servers.ce-browser.enabled=false',
+            '--config', 'mcp_servers.om-browser.enabled=false',
         ])
 
         no_mcp = rt.role_mcp_flags('director', 'claude', mcp=False)
         self.assertIn(rt.EMPTY_CLAUDE_MCP_CONFIG, no_mcp)
-        self.assertNotIn('CE_BROWSER_LAZY_TOOLS', ' '.join(no_mcp))
+        self.assertNotIn('OM_BROWSER_LAZY_TOOLS', ' '.join(no_mcp))
 
     def test_orca_pane_identity_proves_live_pane_and_refuses_mismatches_and_duplicates(self):
         session = '6e839a47-8a72-46ba-bedc-9fe639edee25'
@@ -1182,7 +1182,7 @@ class RolesThinCarryForwardTests(unittest.TestCase):
             rt.orca_pane_identity(read, terminal)
         self.assertEqual('agent_mismatch', err.exception.reason)
 
-    def test_ce_seat_browser_policy_and_claude_fences(self):
+    def test_om_seat_browser_policy_and_claude_fences(self):
         off = ('none', ())
         expected = {
             'director': (off, True),
@@ -1196,26 +1196,26 @@ class RolesThinCarryForwardTests(unittest.TestCase):
         for role, (main, strict) in expected.items():
             with self.subTest(role=role):
                 policy = rt.ROLE_BROWSER_POLICY[role]
-                self.assertEqual(policy['servers'].get('ce-browser', off), main)
-                self.assertEqual(policy['servers'], {} if main == off else {'ce-browser': main})
-                self.assertEqual(rt.browser_server_env(role, 'ce-browser'), {'CE_BROWSER_SCOPE': main[0]})
+                self.assertEqual(policy['servers'].get('om-browser', off), main)
+                self.assertEqual(policy['servers'], {} if main == off else {'om-browser': main})
+                self.assertEqual(rt.browser_server_env(role, 'om-browser'), {'OM_BROWSER_SCOPE': main[0]})
                 self.assertEqual(rt.role_browser_env(role),
-                                 {'CE_BROWSER_SCOPE': main[0], 'CE_BROWSER_ROLE': role.capitalize()})
+                                 {'OM_BROWSER_SCOPE': main[0], 'OM_BROWSER_ROLE': role.capitalize()})
                 self.assertEqual('--strict-mcp-config' in rt.role_mcp_flags(role, 'claude'), strict)
         self.assertEqual(rt.ROLE_BROWSER_POLICY['analyst']['claude_fences'], ('--settings',))
 
     def test_lazy_tools_for_full_access_and_scope_refusal_for_restricted_seats(self):
         from importlib import machinery, util
-        from ce_browser_ctl import policy as browser_policy
+        from om_browser_ctl import policy as browser_policy
 
-        adapter_path = support.ROOT / 'kit/bin/ce-browser-mcp'
-        loader = machinery.SourceFileLoader('ce_browser_mcp_roles_regression', str(adapter_path))
+        adapter_path = support.ROOT / 'kit/bin/om-browser-mcp'
+        loader = machinery.SourceFileLoader('om_browser_mcp_roles_regression', str(adapter_path))
         spec = util.spec_from_loader(loader.name, loader)
         mcp = util.module_from_spec(spec)
         loader.exec_module(mcp)
 
         full_tools = (
-            [dict(tool) for tool in browser_policy.CE_TOOLS]
+            [dict(tool) for tool in browser_policy.OM_TOOLS]
             + [dict(browser_policy.PHONE_TOOL)]
             + [{'name': name} for name in sorted(browser_policy.ENGINE_TOOLS)]
         )
@@ -1225,17 +1225,17 @@ class RolesThinCarryForwardTests(unittest.TestCase):
                 adapter = mcp.Adapter(path='/dev/null', environ=env, instance=mcp.instances.MAIN)
             return [tool['name'] for tool in adapter._filter_tools_list(full_tools)]
 
-        self.assertEqual(filter_names({'CE_BROWSER_SCOPE': 'none', 'CE_BROWSER_LAZY_TOOLS': '0'}), [])
+        self.assertEqual(filter_names({'OM_BROWSER_SCOPE': 'none', 'OM_BROWSER_LAZY_TOOLS': '0'}), [])
 
         for seat in ('hermes', 'owner'):
-            for server in ('ce-browser',):
+            for server in ('om-browser',):
                 env = rt.browser_server_env(seat, server)
-                self.assertEqual(env, {'CE_BROWSER_SCOPE': 'full'})
+                self.assertEqual(env, {'OM_BROWSER_SCOPE': 'full'})
                 self.assertEqual(filter_names(env), ['browser_status', 'browser_guide', 'browser_activate_tools'])
         for seat in ('lead', 'coordinator', 'analyst', 'director'):
-            server = 'ce-browser'
+            server = 'om-browser'
             env = rt.browser_server_env(seat, server)
-            self.assertEqual(env, {'CE_BROWSER_SCOPE': 'none'})
+            self.assertEqual(env, {'OM_BROWSER_SCOPE': 'none'})
             self.assertEqual(filter_names(env), [])
 
     def test_director_and_lead_launch_with_strict_empty_config_even_with_user_servers(self):
@@ -1245,10 +1245,10 @@ class RolesThinCarryForwardTests(unittest.TestCase):
             for role in ('director', 'lead'):
                 flags = rt.role_mcp_flags(role, 'claude')
                 self.assertEqual(flags, ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
-                                         '--disallowed-tools', 'mcp__ce-browser'])
+                                         '--disallowed-tools', 'mcp__om-browser'])
                 self.assertIn('foreign', json.loads(user.read_text())['mcpServers'])
                 self.assertEqual(rt.role_mcp_flags(role, 'codex'),
-                                 ['--config', 'mcp_servers.ce-browser.enabled=false'])
+                                 ['--config', 'mcp_servers.om-browser.enabled=false'])
 
     def test_r3_antigravity_standing_roles_refused_fail_closed(self):
         for role, project in (('director', 'os'), ('lead', 'os')):
@@ -1256,7 +1256,7 @@ class RolesThinCarryForwardTests(unittest.TestCase):
                 'role': role,
                 'project': project,
                 'worktree': f'/home/j3w1/worktrees/{project}/{role}',
-                'branch': rt.DIRECTOR_BRANCH if role == 'director' else 'orca/ce-lead',
+                'branch': rt.DIRECTOR_BRANCH if role == 'director' else 'os/lead',
                 'title': 'Director' if role == 'director' else 'Lead',
                 'requested_route': {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'high'},
             }
@@ -1334,7 +1334,7 @@ class RolesThinLifecycleTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_release_census_holds_during_direct_first_launch(self):
-        from ce_admin_callers import release_seat_admission
+        from om_admin_callers import release_seat_admission
 
         native = FakeNative(live=False)
         reports = []
@@ -1379,7 +1379,7 @@ class RolesThinLifecycleTests(unittest.TestCase):
         self.assertEqual(native.creates, 1)
 
     def test_direct_first_launch_reconcile_requires_workspace_and_session_absence(self):
-        from ce_admin_callers import release_seat_admission
+        from om_admin_callers import release_seat_admission
 
         native = FakeNative(live=False, fail_run_bind=True)
         orca = native.orca
@@ -1536,7 +1536,7 @@ class RolesThinLifecycleTests(unittest.TestCase):
             self.assertNotIn('--resume', args)
 
     def test_direct_first_launch_recovers_missing_and_cross_boot_pane_receipts(self):
-        from ce_admin_callers import release_seat_admission
+        from om_admin_callers import release_seat_admission
 
         old_boot = '11111111-1111-4111-8111-111111111111'
         new_boot = '22222222-2222-4222-8222-222222222222'
@@ -1947,7 +1947,7 @@ class RolesThinLifecycleTests(unittest.TestCase):
             native = FakeNative('demo-radio', live=False)
             refused = rt.lifecycle('start', 'lead', 'demo-radio', store=self.store, native=native)
             self.assertEqual((refused['ok'], refused['code']), (False, 'role_worktree_missing'))
-            self.assertIn('omctl tasks add demo-radio lead origin/main --branch orca/ce-lead apply', refused['message'])
+            self.assertIn('omctl tasks add demo-radio lead origin/main --branch os/demo-radio-lead apply', refused['message'])
             self.assertEqual(native.calls, [])
             self.assertIsNone(records.get('lead', 'demo-radio', include_unstarted=True))
             parked = dict(rt.placement('lead', 'demo-radio'), state='parked', host='local', run='run_radio-1',
@@ -2695,14 +2695,14 @@ class RolesThinLifecycleTests(unittest.TestCase):
                 self.assertTrue(settled['failure']['message'])
 
     def test_reestablish_admin_front_records_role_pane_conflict_and_other_role_problem(self):
-        import ce_admin
-        import ce_admin_cli as acli
+        import om_admin
+        import om_admin_cli as acli
         home = pathlib.Path(self.tmp.name) / 'home'
         self.enterContext(patch.object(rt.c, 'HOME', home))
-        self.enterContext(patch.object(ce_admin, 'POLICY', home / 'admin.json'))
+        self.enterContext(patch.object(om_admin, 'POLICY', home / 'admin.json'))
         self.store = st.Store(self.store.root, self.store.root / 'anchor' / 'instance')
         self.store.init()
-        admin = ce_admin.Admin(self.store, registered=('os',))
+        admin = om_admin.Admin(self.store, registered=('os',))
         native = FakeNative(project='os')
         started = rt.lifecycle('start', 'lead', 'os', store=self.store, native=native)
         retired = rt.lifecycle('retire', 'lead', 'os', store=self.store, native=native)
@@ -2836,8 +2836,8 @@ class RolesThinLifecycleTests(unittest.TestCase):
         self.assertEqual(title_calls(pod_native), (['Lead │ pod · opus/med'], ['Lead │ pod · opus/med']))
         create = next(w for w, write in pod_native.calls if write and w[:2] == ('terminal', 'create'))
         command = create[create.index('--command') + 1]
-        self.assertIn('CE_BROWSER_SCOPE=none', command)
-        self.assertIn('CE_BROWSER_ROLE=Lead', command)
+        self.assertIn('OM_BROWSER_SCOPE=none', command)
+        self.assertIn('OM_BROWSER_ROLE=Lead', command)
 
         meta_native = RealNaming(project='demo-app', live=False)
         meta_start = rt.lifecycle('start', 'lead', 'demo-app', store=self.store, native=meta_native)
@@ -3513,7 +3513,7 @@ class RoleRebindTests(unittest.TestCase):
         self.assertTrue(mail.launch_has_hooks(argv))
 
     def test_exact_reopen_rebinds_real_incarnation_and_passes_result_caller_check(self):
-        from ce_admin_callers import CallerFlow, _role_sender, _native_check, recipient_binding
+        from om_admin_callers import CallerFlow, _role_sender, _native_check, recipient_binding
 
         result = self.reconcile(expected_scope_exception=False)
         self.assertEqual(result['code'], 'reconciled_rebound')
@@ -3535,7 +3535,7 @@ class RoleRebindTests(unittest.TestCase):
         target = _role_sender(flow, {'sender': sender}, peer)
         self.assertEqual((target['run'], target['terminal']), (self.old['run'], self.pane['handle']))
         _native_check(admin, recipient_binding(admin, target, flow=flow), flow=flow, sender=sender, peer=peer)
-        with patch('ce_admin_callers.CallerFlow', return_value=flow):
+        with patch('om_admin_callers.CallerFlow', return_value=flow):
             result = tr.work_internal(admin, {'v': 1, 'op': 'work.result', 'sender': sender,
                                                'id': 'tg-723', 'text': 'Reconcile passed.'},
                                       {'kind': 'orca-question'}, peer=peer)
@@ -3560,7 +3560,7 @@ class RoleRebindTests(unittest.TestCase):
                           '--effort', route['effort'], '--settings', '{}', *rt.role_mcp_flags('lead', 'claude')]
 
     def test_reopened_lead_passes_typed_operation_caller_binding(self):
-        from ce_admin_callers import CallerFlow, operation_internal
+        from om_admin_callers import CallerFlow, operation_internal
 
         self.configure_reopened_lead()
         self.pane['paneKey'] = None
@@ -3577,7 +3577,7 @@ class RoleRebindTests(unittest.TestCase):
                    'args': {'op': 'op-0123456789ab', 'outcome': 'failed', 'evidence': 'Fixture operation failed.'},
                    'client_ref': 'lead-reopened', 'authority': {'card': 'Fixture settlement.'}}
         who = {'kind': 'orca-question'}
-        with patch('ce_admin_callers.propose_card', return_value={'fixture': True}) as propose:
+        with patch('om_admin_callers.propose_card', return_value={'fixture': True}) as propose:
             with self.assertRaisesRegex(Refused, 'not a verified current role terminal'):
                 operation_internal(admin, request, who, peer=peer, flow=flow)
             propose.assert_not_called()
@@ -3893,11 +3893,11 @@ class RoleRebindTests(unittest.TestCase):
         base_disallowed = self.arguments[dis_idx]
         exact = rt.EMPTY_CLAUDE_MCP_CONFIG
         self.assertEqual(self.arguments[mcp_idx], exact)
-        self.assertEqual(base_disallowed, 'mcp__ce-browser')
+        self.assertEqual(base_disallowed, 'mcp__om-browser')
         bad_configs = [
             '{}', '{"mcpServers":null}', '{"mcpServers":[]}', '{"mcpServers":{},"extra":true}',
-            '{"mcpServers":{"foreign":{}}}', '{"mcpServers":{"ce-browser":{}}}',
-            '{"mcpServers":{"ce-browser":{"env":{"CE_BROWSER_SCOPE":"full"}}}}',
+            '{"mcpServers":{"foreign":{}}}', '{"mcpServers":{"om-browser":{}}}',
+            '{"mcpServers":{"om-browser":{"env":{"OM_BROWSER_SCOPE":"full"}}}}',
         ]
         for candidate in bad_configs:
             with self.subTest(cfg=candidate):
@@ -3906,7 +3906,7 @@ class RoleRebindTests(unittest.TestCase):
                 self.assert_held('rebind_launch_unverified')
 
         self.arguments[mcp_idx] = exact
-        for weakened in ('mcp__other', 'mcp__ce-browser__browser_click', 'mcp__ce-browser,mcp__extra'):
+        for weakened in ('mcp__other', 'mcp__om-browser__browser_click', 'mcp__om-browser,mcp__extra'):
             with self.subTest(weakened=weakened):
                 self.arguments[dis_idx] = weakened
                 self.assert_held('rebind_launch_unverified')
@@ -3984,19 +3984,19 @@ class RoleRebindTests(unittest.TestCase):
         })
         self.pane = dict(self.pane, worktreePath=place['worktree'])
         self.panes = [self.pane]
-        for cfg in ('{"mcpServers":{"foreign":{}}}', '{"mcpServers":{"ce-browser":{}}}'):
+        for cfg in ('{"mcpServers":{"foreign":{}}}', '{"mcpServers":{"om-browser":{}}}'):
             with self.subTest(claude_cfg=cfg):
                 self.arguments = ['/path/claude', '--resume', self.session,
                                   '--model', self.route['model'], '--effort', self.route['effort'],
                                   '--settings', '{}', '--strict-mcp-config',
                                   '--mcp-config', cfg,
-                                  '--disallowed-tools', 'mcp__ce-browser']
+                                  '--disallowed-tools', 'mcp__om-browser']
                 self.assert_held('rebind_launch_unverified')
 
         self.configure_codex_restore()
         self.arguments = ['/path/codex', '--no-daemon', '-c', 'model_reasoning_effort="medium"',
                           *rt.role_mcp_flags('lead', 'codex'),
-                          '--config', 'mcp_servers.ce-browser.env.CE_BROWSER_LAZY_TOOLS="0"',
+                          '--config', 'mcp_servers.om-browser.env.OM_BROWSER_LAZY_TOOLS="0"',
                           'resume', self.session]
         self.assert_held('rebind_launch_unverified')
 
@@ -4067,24 +4067,24 @@ class RoleRebindTests(unittest.TestCase):
 
     def test_codex_mcp_override_cannot_bind_run(self):
         self.configure_codex_restore()
-        self.arguments += ['-c', 'mcp_servers.ce-browser.enabled=true']
+        self.arguments += ['-c', 'mcp_servers.om-browser.enabled=true']
         self.assert_held('rebind_launch_unverified')
 
     def test_director_codex_rebind_accepts_only_the_disabled_browser(self):
         self.configure_codex_restore()
         flags = rt.role_mcp_flags('director', 'codex')
-        self.assertEqual(flags, ['--config', 'mcp_servers.ce-browser.enabled=false'])
+        self.assertEqual(flags, ['--config', 'mcp_servers.om-browser.enabled=false'])
 
         base = ['/path/codex', '--no-daemon', '-c', 'model_reasoning_effort="medium"']
         bad_flag_sets = [
-            [], ['--config', 'mcp_servers.ce-browser.enabled=true'],
-            ['--config', 'mcp_servers.ce-browser.enabled="false"'],
-            ['--config', 'mcp_servers.ce-browser.enabled=0'],
+            [], ['--config', 'mcp_servers.om-browser.enabled=true'],
+            ['--config', 'mcp_servers.om-browser.enabled="false"'],
+            ['--config', 'mcp_servers.om-browser.enabled=0'],
             [*flags, *flags],
-            [*flags, '--config', 'mcp_servers.ce-browser.enabled=true'],
-            [*flags, '--config', 'mcp_servers.ce-browser.env.CE_BROWSER_LAZY_TOOLS="0"'],
-            [*flags, '--config', 'mcp_servers.ce-browser.env.CE_BROWSER_SCOPE="full"'],
-            [*flags, '--config', 'mcp_servers.ce-browser.enabled_tools=["browser_click"]'],
+            [*flags, '--config', 'mcp_servers.om-browser.enabled=true'],
+            [*flags, '--config', 'mcp_servers.om-browser.env.OM_BROWSER_LAZY_TOOLS="0"'],
+            [*flags, '--config', 'mcp_servers.om-browser.env.OM_BROWSER_SCOPE="full"'],
+            [*flags, '--config', 'mcp_servers.om-browser.enabled_tools=["browser_click"]'],
             [*flags, '--config', 'mcp_servers.foreign.enabled=true'],
         ]
         for candidate in bad_flag_sets:
@@ -4204,17 +4204,17 @@ class ReopenedProviderTests(unittest.TestCase):
         path = self.proc / str(pid)
         path.mkdir()
         (path / 'stat').write_text(f'{pid} (name) S {parent} {pid} {pid} {tty} {pid}' + ' 0' * 13 + ' 550')
-        (path / 'cgroup').write_text('0::/ce.slice/ce-workloads.slice/orca-serve.service\n')
+        (path / 'cgroup').write_text('0::/om.slice/om-workloads.slice/orca-serve.service\n')
         (path / 'cwd').symlink_to(self.cwd, target_is_directory=True)
         (path / 'exe').symlink_to(self.claude)
         (path / 'cmdline').write_bytes(b'\0'.join(os.fsencode(arg) for arg in self.args) + b'\0')
         (path / 'environ').write_bytes(b'ORCA_TERMINAL_HANDLE=term_reopened\0ORCA_PANE_KEY=tab-real:leaf-real\0'
-                                      b'CE_BROWSER_SCOPE=none\0')
+                                      b'OM_BROWSER_SCOPE=none\0')
         return path
 
     def prove(self, *, allow_missing_scope=False):
         with (patch.object(rt, 'agent_executable', return_value=str(self.claude)),
-              patch.object(rt, 'orca_service_group_before', return_value=(100, '/ce.slice/ce-workloads.slice/orca-serve.service')),
+              patch.object(rt, 'orca_service_group_before', return_value=(100, '/om.slice/om-workloads.slice/orca-serve.service')),
               patch.object(rt.c, 'uidgid', return_value=(os.geteuid(), os.getegid()))):
             return rt._reopened_provider(self.pane, role=self.role, allow_missing_scope=allow_missing_scope,
                                          proc=self.proc)
@@ -4224,12 +4224,12 @@ class ReopenedProviderTests(unittest.TestCase):
 
     def test_reopened_scope_none_lead_may_omit_scope(self):
         environ = self.proc / '200' / 'environ'
-        pane_keys = environ.read_bytes().removesuffix(b'CE_BROWSER_SCOPE=none\0')
+        pane_keys = environ.read_bytes().removesuffix(b'OM_BROWSER_SCOPE=none\0')
         environ.write_bytes(pane_keys)
         self.assertEqual(self.prove(allow_missing_scope=True), ({'pid': 200, 'start_ticks': '550'}, self.args))
-        for suffix in (b'CE_BROWSER_SCOPE=\0', b'CE_BROWSER_SCOPE=full\0', b'CE_DEV_OWNER_SESSION=1\0',
-                       b'CE_BROWSER_SCOPE=none\0CE_BROWSER_SCOPE=none\0',
-                       b'CE_DEV_OWNER_SESSION=0\0CE_DEV_OWNER_SESSION=0\0'):
+        for suffix in (b'OM_BROWSER_SCOPE=\0', b'OM_BROWSER_SCOPE=full\0', b'OM_OWNER_SESSION=1\0',
+                       b'OM_BROWSER_SCOPE=none\0OM_BROWSER_SCOPE=none\0',
+                       b'OM_OWNER_SESSION=0\0OM_OWNER_SESSION=0\0'):
             with self.subTest(suffix=suffix):
                 environ.write_bytes(pane_keys + suffix)
                 with self.assertRaises(rt.RoleProblem) as error:
@@ -4237,7 +4237,7 @@ class ReopenedProviderTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, 'rebind_launch_unverified')
     def test_scope_bearing_roles_cannot_omit_scope(self):
         environ = self.proc / '200' / 'environ'
-        pane_keys = environ.read_bytes().removesuffix(b'CE_BROWSER_SCOPE=none\0')
+        pane_keys = environ.read_bytes().removesuffix(b'OM_BROWSER_SCOPE=none\0')
         environ.write_bytes(pane_keys)
         for role in ('director', 'hermes'):
             with self.subTest(role=role):
@@ -4254,10 +4254,10 @@ class ReopenedProviderTests(unittest.TestCase):
 
     def test_browser_scope_and_owner_session_must_prove_standing_launch(self):
         environ = self.proc / '200' / 'environ'
-        pane_keys = environ.read_bytes().removesuffix(b'CE_BROWSER_SCOPE=none\0')
-        for suffix in (b'', b'CE_BROWSER_SCOPE=full\0', b'CE_BROWSER_SCOPE=none\0CE_BROWSER_SCOPE=none\0',
-                       b'CE_BROWSER_SCOPE=none\0CE_DEV_OWNER_SESSION=1\0',
-                       b'CE_BROWSER_SCOPE=none\0CE_DEV_OWNER_SESSION=0\0CE_DEV_OWNER_SESSION=0\0'):
+        pane_keys = environ.read_bytes().removesuffix(b'OM_BROWSER_SCOPE=none\0')
+        for suffix in (b'', b'OM_BROWSER_SCOPE=full\0', b'OM_BROWSER_SCOPE=none\0OM_BROWSER_SCOPE=none\0',
+                       b'OM_BROWSER_SCOPE=none\0OM_OWNER_SESSION=1\0',
+                       b'OM_BROWSER_SCOPE=none\0OM_OWNER_SESSION=0\0OM_OWNER_SESSION=0\0'):
             with self.subTest(suffix=suffix):
                 environ.write_bytes(pane_keys + suffix)
                 with self.assertRaises(rt.RoleProblem) as error:
@@ -4298,7 +4298,7 @@ class ReopenedProviderTests(unittest.TestCase):
     def test_copied_pane_keys_outside_orca_ancestry_refuse(self):
         cg_path = self.proc / '200' / 'cgroup'
         for bad in ('0::/user.slice/session-1.scope\n',
-                    '0::/ce.slice/ce-workloads.slice/orca-serve.service/child\n',
+                    '0::/om.slice/om-workloads.slice/orca-serve.service/child\n',
                     None):
             with self.subTest(bad=bad):
                 if bad is None:
@@ -4321,8 +4321,8 @@ class TelegramResultsEndToEndTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_r4_end_to_end_work_result_to_pending_results_to_receipt_via_real_role_sender(self):
-        """N1/R4: exercise real ce_admin_callers._role_sender for BOTH Director ('director') and Lead ('lead')."""
-        import ce_admin_callers as callers
+        """N1/R4: exercise real om_admin_callers._role_sender for BOTH Director ('director') and Lead ('lead')."""
+        import om_admin_callers as callers
 
         peer = types.SimpleNamespace(check=lambda: None)
         who = {'kind': 'orca-question'}
@@ -4373,7 +4373,7 @@ class TelegramResultsEndToEndTests(unittest.TestCase):
                                           'id': 'tg-1', 'text': 'hi'}, {'kind': 'relay'}, peer=peer)
 
         # Exercise REAL _role_sender (with fake Native only): non-role stranger refused; Director & Lead accepted
-        with patch('ce_admin_callers.CallerFlow', return_value=self.admin._caller_flow):
+        with patch('om_admin_callers.CallerFlow', return_value=self.admin._caller_flow):
             with self.assertRaises(Refused):
                 tr.work_internal(self.admin, {'v': 1, 'op': 'work.result', 'sender': {'handle': 'term_stranger', 'pane': 'tab-s:leaf-s'},
                                               'id': 'tg-1', 'text': 'hi'}, who, peer=peer)
@@ -4470,7 +4470,7 @@ class TelegramResultsEndToEndTests(unittest.TestCase):
         self.assertEqual(list(inbox.iterdir()), [])
 
     def test_write_status_file_preserves_default_off_behavior_and_runs_optional_rollback_under_held_lock(self):
-        import ce_core as c
+        import om_core as c
         import fcntl
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -4827,7 +4827,7 @@ class LeadParentTests(unittest.TestCase):
         self.dir_row = director
         inventory = [{'path': self.lead, 'host_id': 'local', 'is_main': False, 'is_archived': False,
                       'parent_worktree_id': None}]
-        with patch('ce_admin_fam_pod.worktree_inventory_snapshot', return_value=(inventory, 'runtime', None)):
+        with patch('om_admin_fam_pod.worktree_inventory_snapshot', return_value=(inventory, 'runtime', None)):
             self.assertEqual(rt.repair_missing_sidebar_parents(self.store, native=native),
                              ['pod lead parent set to ★ Director.'])
             self.assertEqual(rt.repair_missing_sidebar_parents(self.store, native=native), [])
@@ -4851,9 +4851,9 @@ class LeadParentTests(unittest.TestCase):
         adapter.apply_missing_parent.return_value = 'set'
         leads = [{'role': 'lead', 'project': 'os', 'worktree': lead}]
         with (patch.object(rt.RoleRecords, 'inspect_rows', return_value={'rows': leads}),
-              patch('ce_admin_fam_pod.worktree_inventory_snapshot',
+              patch('om_admin_fam_pod.worktree_inventory_snapshot',
                     return_value=([child, dict(child, path=other)], 'runtime', None)),
-              patch('ce_start_ready._read_state_records_readonly', return_value=[receipt])):
+              patch('om_start_ready._read_state_records_readonly', return_value=[receipt])):
             self.assertEqual(rt.repair_missing_sidebar_parents(self.store, native=adapter),
                              ['Sidebar placement parent set to os lead.'])
             adapter.apply_missing_parent.assert_called_once_with(
@@ -4966,7 +4966,7 @@ class DevLeadPlaceTests(unittest.TestCase):
         leads = [{'role': 'lead', 'project': 'os', 'worktree': self.lead}]
         with (patch.object(rt.RoleRecords, 'inspect_rows', return_value={'rows': leads}),
               patch.object(rt.c, 'ORCA_ROOT', self.orca_root),
-              patch('ce_admin_fam_pod.worktree_inventory_snapshot',
+              patch('om_admin_fam_pod.worktree_inventory_snapshot',
                     side_effect=lambda native: (copy.deepcopy(self.rows) if trees else None, 'rt-1', None))):
             return rt.repair_missing_sidebar_parents(self.store, native=adapter)
 
@@ -5024,7 +5024,7 @@ class DevLeadPlaceTests(unittest.TestCase):
         import socket
         import threading
 
-        import ce_orca_names as names
+        import om_orca_names as names
         home, token = pathlib.Path(self.tmp.name) / 'h', 'private-token-1353'
         folder = home / '.config/orca'
         folder.mkdir(parents=True)
@@ -5056,7 +5056,7 @@ class DevLeadPlaceTests(unittest.TestCase):
                                                         **replies[len(received) - 1]}) + '\n').encode())
         threading.Thread(target=serve, daemon=True).start()
         read_text = pathlib.Path.read_text
-        cgroup = '0::/ce.slice/ce-workloads.slice/orca-serve.service\n'
+        cgroup = '0::/om.slice/om-workloads.slice/orca-serve.service\n'
         lead = self.REPO + '::' + str(home / 'worktrees/os/lead')
 
         def run(worktree, order='1798106376325', what='dev-lead-place'):
@@ -5127,7 +5127,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         (path / 'stat').write_text(
             f'{pid} (proc) {state} {parent} {grp} {sess} {tty} {fg}' + ' 0' * 11 + f' {threads} 0 {start_ticks}'
         )
-        (path / 'cgroup').write_text('0::/ce.slice/ce-workloads.slice/orca-serve.service\n')
+        (path / 'cgroup').write_text('0::/om.slice/om-workloads.slice/orca-serve.service\n')
         (path / 'cwd').symlink_to(cwd or self.place['worktree'], target_is_directory=True)
         (path / 'exe').symlink_to(exe)
         (path / 'cmdline').write_bytes(b'\0'.join(os.fsencode(arg) for arg in cmdline) + b'\0')
@@ -5172,7 +5172,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         if pane_key is not None:
             env.append(f'ORCA_PANE_KEY={pane_key}')
         if scope is not None:
-            env.append(f'CE_BROWSER_SCOPE={scope}')
+            env.append(f'OM_BROWSER_SCOPE={scope}')
         env.extend(extra)
         return env
 
@@ -5195,7 +5195,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         return (
             patch.object(rt.st, 'boot_id', return_value=self.BOOT),
             patch.object(rt, 'agent_executable', return_value=str(self.claude)),
-            patch.object(rt, 'orca_service_group_before', return_value=(100, '/ce.slice/ce-workloads.slice/orca-serve.service')),
+            patch.object(rt, 'orca_service_group_before', return_value=(100, '/om.slice/om-workloads.slice/orca-serve.service')),
             patch.object(rt.c, 'uidgid', return_value=(os.geteuid(), os.getegid())),
             patch.object(rt, '_inspect_live_role_pane', side_effect=inspect_with_proc),
             patch.object(rt, '_prove_session_absent', side_effect=absent_with_proc),
@@ -5902,7 +5902,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 {'tty': 42}, {'ORCA_TERMINAL_HANDLE': native.new['handle']},
             )))
             stack.enter_context(patch.object(rt.os, 'getcwd', return_value=self.place['worktree']))
-            with self.assertLogs('ce_roles_thin', level='WARNING') as logs:
+            with self.assertLogs('om_roles_thin', level='WARNING') as logs:
                 updated = rt._adopt_this_tab(self.records, native, 'director', 'os', proc=self.proc)
         self.assertEqual(updated['terminal'], native.new['handle'])
         self.assertEqual(native.run['coordinator_handle'], 'term_foreign')
@@ -5924,7 +5924,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         with (patch.object(rt.st, 'boot_id', return_value=self.BOOT),
               patch.object(rt, 'agent_executable', return_value=str(self.claude)),
               patch.object(rt.c, 'uidgid', return_value=(os.geteuid(), os.getegid()))):
-            with self.assertLogs('ce_roles_thin', level='WARNING') as logs:
+            with self.assertLogs('om_roles_thin', level='WARNING') as logs:
                 result = rt._reconcile_reopened(self.records, native, self.record, self.place, proc=self.proc)
         self.assertTrue(result['ok'], result)
         self.assertEqual(result['record']['provider_process'], {'pid': 222, 'start_ticks': '550'})
@@ -5945,8 +5945,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(held.exception.conflict, 'pid=unknown field=inventory cause=timeout')
 
     def test_director_report_counts_bundled_search_and_shared_pod_run_once(self):
-        import ce_seat_report as report
-        from ce_admin_fam_pod import Native
+        import om_seat_report as report
+        from om_admin_fam_pod import Native
         from test_seat_report import MockTransport, _pod_row, _run_reply, _term
 
         run, pid = 'run_b22a26203390', 2715419
@@ -5975,7 +5975,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         python.parent.mkdir()
         python.touch()
         self.add_proc(pid + 4, pid, exe=python, session=pid, environ=[], cmdline=[
-            'python3', '-I', '/usr/local/lib/ce-dev/bin/ce-browser-mcp', '--instance', 'main',
+            'python3', '-I', '/usr/local/lib/om/bin/om-browser-mcp', '--instance', 'main',
         ])
 
         def seat_report():
@@ -6099,10 +6099,10 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             self.assertEqual(held.exception.code, 'role_session_live_elsewhere')
 
     def test_claude_lead_census_distinguishes_other_tabs_from_role_claims(self):
-        from ce_admin_callers import operation_internal, release_seat_admission
-        import ce_coordinator_launch as launch
-        import ce_orca_names
-        from ce_owner_requests import Refused
+        from om_admin_callers import operation_internal, release_seat_admission
+        import om_coordinator_launch as launch
+        import om_orca_names
+        from om_owner_requests import Refused
 
         self.records.change('director', None, lambda row: row.update(state='parked'))
         place = rt.placement('lead', 'os')
@@ -6138,7 +6138,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             for host_patch in self.host_patches():
                 stack.enter_context(host_patch)
             stack.enter_context(patch.object(launch, 'codex_runtime_paths', return_value=(codex, codex)))
-            native_read = stack.enter_context(patch.object(ce_orca_names, 'orca', return_value=panes))
+            native_read = stack.enter_context(patch.object(om_orca_names, 'orca', return_value=panes))
             stack.enter_context(patch.object(rt, 'process_stat', side_effect=lambda pid, *, proc=self.proc,
                                             **kwargs: process_stat(pid, proc=proc, **kwargs)))
             stack.enter_context(patch.object(rt, 'descendant', side_effect=lambda pid, ancestor, *, proc=self.proc:
@@ -6214,7 +6214,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             self.assertEqual(result['code'], 'role_process_duplicate', result)
 
     def test_release_census_accepts_installer_from_lead_and_keeps_other_claims(self):
-        from ce_admin_callers import release_seat_admission
+        from om_admin_callers import release_seat_admission
 
         place = rt.placement('lead', 'os')
         route = rt.default_route('lead', 'os')
@@ -6301,7 +6301,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             for context in self.host_patches():
                 stack.enter_context(context)
-            stack.enter_context(patch('ce_owner_requests.output_pipe_identity', side_effect=pipe_identity))
+            stack.enter_context(patch('om_owner_requests.output_pipe_identity', side_effect=pipe_identity))
             observed = rt.standing_role_process(self.record, proc=self.proc, installer_process=installer)
             self.assertEqual(observed['process'], {'pid': 222, 'start_ticks': '550'})
             filter_proof = rt._installer_output_filter
@@ -6454,7 +6454,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             for context in self.host_patches():
                 stack.enter_context(context)
             stack.enter_context(patch.object(pathlib.Path, 'stat', fixture_stat))
-            stack.enter_context(patch('ce_owner_requests.output_pipe_identity', side_effect=pipe_identity))
+            stack.enter_context(patch('om_owner_requests.output_pipe_identity', side_effect=pipe_identity))
             self.assertEqual(rt.standing_role_process(record, proc=self.proc, installer_process=installer)['process'],
                              process)
             with self.assertRaises(rt.RoleProblem):
@@ -6509,7 +6509,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                                 return [1, fake[0]]
                         return pipe_identity(path, writable=writable)
 
-                    with patch('ce_owner_requests.output_pipe_identity', side_effect=changing_descriptor):
+                    with patch('om_owner_requests.output_pipe_identity', side_effect=changing_descriptor):
                         with self.assertRaises(rt.RoleProblem) as held:
                             rt.standing_role_process(record, proc=self.proc, installer_process=installer)
                     self.assertEqual(held.exception.conflict.split()[0], 'pid=228')
@@ -6671,7 +6671,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                             self.assertTrue(held.exception.conflict.endswith('cause=' + cause))
 
     def test_release_preserves_the_provider_pin_when_census_cannot_read_live_argv(self):
-        from ce_admin_callers import release_seat_admission
+        from om_admin_callers import release_seat_admission
 
         process = {'pid': 222, 'start_ticks': '550'}
         record = self.records.change('director', None, lambda row: row.update(provider_process=process))
@@ -6724,7 +6724,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(held.exception.conflict, 'pid=226 comm=unknown unit=orca-serve.service field=argv cause=unreadable')
 
     def test_census_exit_proof_rejects_pid_reuse_during_task_listing(self):
-        from ce_admin_fam_pod import LauncherScan
+        from om_admin_fam_pod import LauncherScan
 
         process = self.add_proc(226, 100, exe=self.shell_bin, cmdline=[], environ=[], state='Z')
         raw = (process / 'stat').read_text()
@@ -6794,7 +6794,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(held.exception.conflict, 'pid=225 exe=claude')
 
     def test_348_unreadable_owner_process_refusal_names_comm_and_unit_within_broker_limit(self):
-        import ce_hermes_broker as broker
+        import om_hermes_broker as broker
 
         self.add_fenced_role(self.record, 222, RunWriterNative(self.record).old)
         denied = self.add_proc(231, 1, exe=self.shell_bin, cmdline=['sandbox'], environ=[], tty=0)
@@ -6843,7 +6843,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertIsNotNone(rt.STANDING_CENSUS_DETAIL.fullmatch('pid=231 field=cwd cause=permission_denied'))
         self.assertEqual(rt.STANDING_CENSUS_TIMEOUT, 'pid=unknown field=inventory cause=timeout')
 
-        # Longest possible 128-byte line passes through ce_hermes_broker (triggers second look and preserves conflict)
+        # Longest possible 128-byte line passes through om_hermes_broker (triggers second look and preserves conflict)
         max_detail = 'pid=9999999999 comm=123456789012345 unit=12345678901234567890 field=inventory cause=permission_denied'
         max_stdout = f'rebind_process_unverified {max_detail}\n'.encode('ascii')
         self.assertEqual(len(max_stdout), 128)
@@ -6868,7 +6868,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             self.assertEqual(br.exception.conflict, max_detail)
 
     def test_348_diagnostic_deadline_keeps_census_detail_and_outer_timeout(self):
-        import ce_admin_fam_pod as pod_fam
+        import om_admin_fam_pod as pod_fam
 
         denied = self.add_proc(231, 1, exe=self.shell_bin, cmdline=['helper'], environ=[], tty=0)
         (denied / 'comm').write_text('helper\n')
@@ -6921,7 +6921,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                     self.assertEqual(now, budget.deadline)
 
     def test_348_refusal_drops_names_when_process_disappears_or_pid_is_reused_during_read(self):
-        from ce_admin_fam_pod import LauncherScan
+        from om_admin_fam_pod import LauncherScan
 
         denied = self.add_proc(231, 1, exe=self.shell_bin, cmdline=['helper'], environ=[], tty=0)
         original = (denied / 'stat').read_text()
@@ -7042,7 +7042,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
 
     def test_lead_reconcile_uses_bounded_observer_when_restricted_census_cannot_read_cwd(self):
         import fcntl
-        import ce_hermes_broker as broker
+        import om_hermes_broker as broker
 
         place = rt.placement('lead', 'pod')
         route = rt.default_route('lead', 'pod')
@@ -7091,7 +7091,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(self.records.get('lead', 'pod'), result['record'])
 
     def test_lead_reconcile_holds_bounded_timeout_and_keeps_cleanup_unknown(self):
-        import ce_hermes_broker as broker
+        import om_hermes_broker as broker
 
         for timeout_at, cleanup_unknown in ((1, False), (2, False), (1, True)):
             with self.subTest(timeout_at=timeout_at, cleanup_unknown=cleanup_unknown):
@@ -7113,7 +7113,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 def observe(*args, **kwargs):
                     if owner.call_count == timeout_at:
                         if cleanup_unknown:
-                            raise broker.ReadCleanupUnknown('ce-fixture')
+                            raise broker.ReadCleanupUnknown('om-fixture')
                         raise subprocess.TimeoutExpired('fixture bounded observer', 1)
                     return 0, json.dumps(reply).encode(), b''
 
@@ -7133,7 +7133,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 self.assertEqual(owner.call_count, timeout_at)
 
     def test_pending_lead_resume_recovery_uses_bounded_observer(self):
-        import ce_hermes_broker as broker
+        import om_hermes_broker as broker
 
         record, place = self._make_lead_record_923(state='parked')
         native = RunWriterNative(record)
@@ -7285,7 +7285,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(proof['process']['pid'], 222)
 
     def test_standing_census_passes_unreadable_cwd_only_for_verified_user_manager_processes(self):
-        import ce_hermes_broker as broker
+        import om_hermes_broker as broker
 
         self.add_fenced_role(self.record, 222, RunWriterNative(self.record).old)
         manager = self.add_proc(230, 1, exe=self.shell_bin, cmdline=['/usr/lib/systemd/systemd', '--user'],
@@ -7440,7 +7440,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                                  r'^pid=241 comm=sshd-session unit=[A-Za-z0-9._-]{1,20} field=cwd cause=permission_denied$')
 
     def test_standing_role_process_honors_bounded_scan_seconds_without_weakening_process_cap(self):
-        import ce_admin_fam_pod as pod_fam
+        import om_admin_fam_pod as pod_fam
 
         self.add_fenced_role(self.record, 222, RunWriterNative(self.record).old)
         seen_budgets = []
@@ -7549,7 +7549,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                          r'^pid=228 comm=unknown unit=[A-Za-z0-9._-]{1,20} field=environ cause=permission_denied$')
 
     def test_standing_callers_recheck_a_dead_leader_with_live_threads(self):
-        import ce_admin_callers as callers
+        import om_admin_callers as callers
 
         for role, pid in (('director', 222), ('lead', 232)):
             with self.subTest(role=role):
@@ -7574,7 +7574,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                     stack.enter_context(patch.object(rt, 'descendant',
                         side_effect=lambda child, parent, **_: descendant(child, parent, proc=self.proc)))
                     with (patch.object(rt.time, 'sleep') as defer,
-                          self.assertLogs('ce_admin_callers', level='WARNING') as journal,
+                          self.assertLogs('om_admin_callers', level='WARNING') as journal,
                           self.assertRaises(Refused) as held):
                         callers._role_sender(flow, request, peer)
                     self.assertEqual(defer.call_count, rt._STANDING_CENSUS_RETRIES)
@@ -7637,7 +7637,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                                  ('rebind_process_unverified', 'pid=250 field=threads cause=live_threads'))
 
     def test_a_real_ending_process_still_shows_what_it_carries(self):
-        from ce_admin_fam_pod import LauncherScan
+        from om_admin_fam_pod import LauncherScan
 
         code = ('import ctypes, threading, time\nthreading.Thread(target=time.sleep, args=(30,)).start()\n'
                 'ctypes.CDLL(None).pthread_exit(None)')
@@ -8024,7 +8024,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             ('cr_uid_spoof', 284, 1, foreign_cg,
              f'Name:\t\rUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'
              f'Uid:\t{owner_uid}\t{owner_uid}\t{owner_uid}\t{owner_uid}\n'.encode()),
-            ('reparented_in_seat_cgroup', 285, 1, '0::/ce.slice/ce-workloads.slice/orca-serve.service\n',
+            ('reparented_in_seat_cgroup', 285, 1, '0::/om.slice/om-workloads.slice/orca-serve.service\n',
              f'Name:\thelper\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'.encode()),
             ('reparented_in_owner_slice', 286, 1, f'0::/user.slice/user-{owner_uid}.slice/session-1.scope\n',
              f'Name:\thelper\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'.encode()),
@@ -8247,7 +8247,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             self.assertIsNone(rt.standing_role_process(self.record, proc=self.proc))
 
     def test_result_accepts_same_seat_tool_shell_session_paths(self):
-        import ce_admin_callers as callers
+        import om_admin_callers as callers
 
         record = self.records.change('director', None, lambda row: row.update(
             provider_process={'pid': 222, 'start_ticks': '550'}))
@@ -8298,7 +8298,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
 
     def test_first_fenced_launch_can_call_from_a_peer_without_pane_key(self):
         import shlex
-        from ce_admin_callers import CallerFlow, _role_sender
+        from om_admin_callers import CallerFlow, _role_sender
 
         store = st.Store(self.root / 'first-store', self.root / 'first-anchor' / 'instance')
         store.init()
@@ -8316,14 +8316,14 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             flow = CallerFlow(types.SimpleNamespace(store=store, registered=[]), native=native)
             peer = types.SimpleNamespace(pid=223, check=Mock())
             with (patch.object(rt, 'descendant', side_effect=lambda pid, parent: (pid, parent) == (223, 222)),
-                  self.assertLogs('ce_admin_callers', level='WARNING') as logs):
+                  self.assertLogs('om_admin_callers', level='WARNING') as logs):
                 caller = _role_sender(flow, {'sender': {'handle': record['terminal'], 'pane': None}}, peer)
             self.assertEqual(caller['terminal'], record['terminal'])
             self.assertIn('paneKey missing', ' '.join(logs.output))
 
     def test_first_lead_admission_skips_an_unsettled_director(self):
         import shlex
-        from ce_admin_callers import CallerFlow, _role_sender
+        from om_admin_callers import CallerFlow, _role_sender
 
         class RefusingClose(FakeNative):
             def orca(self, *words, write=False, timeout=30):
@@ -8358,7 +8358,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             flow = CallerFlow(types.SimpleNamespace(store=store, registered=['pod']), native=native)
             peer = types.SimpleNamespace(pid=223, check=Mock())
             with (patch.object(rt, 'descendant', side_effect=lambda pid, parent: (pid, parent) == (223, 222)),
-                  self.assertLogs('ce_admin_callers', level='WARNING')):
+                  self.assertLogs('om_admin_callers', level='WARNING')):
                 caller = _role_sender(flow, {'sender': {'handle': handle, 'pane': None}}, peer)
         self.assertEqual((caller['role'], caller['terminal']), ('lead', handle))
 
@@ -8432,7 +8432,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertIsNone(recovered['record']['pending'])
         self.assertEqual(native.mutations(), [])
 
-    def test_new_codex_role_proves_its_ce_dev_launch_without_orca_layout(self):
+    def test_new_codex_role_proves_its_om_launch_without_orca_layout(self):
         import shlex
 
         codex = self.root / 'codex'
@@ -8440,7 +8440,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
         record = dict(self.record, requested_route=route, effective_route=route, session_reuse={'mode': 'started'})
         with (patch.object(rt, 'agent_executable', side_effect=lambda agent: str(codex if agent == 'codex' else self.claude)),
-              patch('ce_coordinator_launch.codex_runtime_paths', return_value=(codex, codex)),
+              patch('om_coordinator_launch.codex_runtime_paths', return_value=(codex, codex)),
               patch.object(rt.st, 'boot_id', return_value=self.BOOT),
               patch.object(rt.c, 'uidgid', return_value=(os.geteuid(), os.getegid()))):
             command = shlex.split(rt._role_launch_command(record))
@@ -8449,7 +8449,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             proved = rt.standing_role_process(record, proc=self.proc)
             self.assertEqual(proved['process'], {'pid': 226, 'start_ticks': '550'})
             self.assertIsNone(proved['pane_key'])
-            (proc / 'environ').write_bytes(b'CE_BROWSER_SCOPE=none\0')
+            (proc / 'environ').write_bytes(b'OM_BROWSER_SCOPE=none\0')
             with self.assertRaisesRegex(rt.RoleProblem, 'adopt-this-tab'):
                 rt.standing_role_process(record, proc=self.proc)
 
@@ -8465,7 +8465,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         native.panes[native.new['handle']] = native.new
         native.run['coordinator_handle'] = None
         with (patch.object(rt, 'agent_executable', side_effect=lambda agent: str(codex if agent == 'codex' else self.claude)),
-              patch('ce_coordinator_launch.codex_runtime_paths', return_value=(codex, codex)),
+              patch('om_coordinator_launch.codex_runtime_paths', return_value=(codex, codex)),
               patch.object(rt.st, 'boot_id', return_value=self.BOOT),
               patch.object(rt.c, 'uidgid', return_value=(os.geteuid(), os.getegid()))):
             self.add_proc(227, 100, exe=codex, cmdline=rt.provider_argv(record),
@@ -8589,9 +8589,9 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 else:
                     argv = shlex.split(rt._director_relaunch_command(self.records, native, proc=self.proc))
                     self.assertEqual(argv[:2], ['exec', '/usr/bin/env'])
-                    self.assertIn('CE_DEV_OWNER_SESSION', argv)
-                    self.assertIn('CE_BROWSER_ROLE=Director', argv)
-                    self.assertIn('CE_BROWSER_SCOPE=none', argv)
+                    self.assertIn('OM_OWNER_SESSION', argv)
+                    self.assertIn('OM_BROWSER_ROLE=Director', argv)
+                    self.assertIn('OM_BROWSER_SCOPE=none', argv)
                     self.assertIn('ORCA_TERMINAL_HANDLE=' + pane['handle'], argv)
                     self.assertEqual(argv[argv.index('--resume') + 1], self.SESSION)
                     self.assertEqual(argv[argv.index('--autocompact') + 1], rt.CLAUDE_AUTOCOMPACT_WINDOW)
@@ -8749,7 +8749,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(native.mutations(), [])
 
     def test_director_relaunch_run_reads_use_recorded_orca_reply_shapes(self):
-        from ce_admin_fam_pod import Native as PodNative
+        from om_admin_fam_pod import Native as PodNative
 
         native = RunWriterNative(self.record)
         native.run.update(coordinator_handle=native.new['handle'], consumer_generation=10, coordinator_pane_key=None)
@@ -8957,7 +8957,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                                                       ('orchestration', 'run-use')])
                 create = next(words for words, write in native.calls if write and words[:2] == ('terminal', 'create'))
                 cmd = shlex.split(create[create.index('--command') + 1])
-                self.assertIn('CE_BROWSER_SCOPE=none', cmd)
+                self.assertIn('OM_BROWSER_SCOPE=none', cmd)
                 self.assertIn('--strict-mcp-config', cmd)
                 self.assertIn('--mcp-config', cmd)
                 self.assertIn('--disallowed-tools', cmd)
@@ -8995,7 +8995,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         env = self.pane_env(handle=handle, pane_key='tab-restored:leaf-restored', scope=None)
         provider = self.add_proc(201, 100, exe=self.claude, cmdline=rt.provider_argv(dict(self.record, session_reuse={
                                      'mode': 'resumed', 'session': '99999999-2222-4333-8444-555555555555'})),
-                                 environ=[*env, 'CE_BROWSER_SCOPE=none'], tty=42, foreground=201)
+                                 environ=[*env, 'OM_BROWSER_SCOPE=none'], tty=42, foreground=201)
         reopened_provider = rt._reopened_provider
 
         def inspect(pane, **checks):
@@ -9187,7 +9187,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
     def test_bare_unfenced_claude_resume_refuses_and_reports_without_writes(self):
         self.add_proc(200, 100, exe=self.shell_bin, cmdline=['-zsh'], environ=self.pane_env(scope=None),
                       tty=42, group=200, session=200, foreground=201, children=b'201')
-        # Bare `claude --resume <session>` without OS fences or CE_BROWSER_SCOPE.
+        # Bare `claude --resume <session>` without OS fences or OM_BROWSER_SCOPE.
         self.add_proc(201, 200, exe=self.claude, cmdline=[str(self.claude), '--resume', self.SESSION],
                       environ=self.pane_env(scope=None), tty=42, group=201, session=200, foreground=201)
         for action in ('resume', 'bring-back'):
@@ -9199,7 +9199,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 self.assertEqual(native.mutations(), [])
                 self.assertEqual(self.records.get('director'), self.record)
 
-        # Even with inherited CE_BROWSER_SCOPE=none, missing MCP/settings flags still refuses.
+        # Even with inherited OM_BROWSER_SCOPE=none, missing MCP/settings flags still refuses.
         (self.proc / '201' / 'environ').write_bytes(b'\0'.join(os.fsencode(w) for w in self.pane_env(scope='none')) + b'\0')
         for action in ('resume', 'bring-back'):
             with self.subTest(action=action, variant='with_scope_no_mcp_flags'):
@@ -9616,7 +9616,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
 
     def test_boot_presentation_writes_ask_for_their_authority_again(self):
         """#1178 a9.11: a stop after a launch, or before an already running role is named, leaves Orca's names alone."""
-        from ce_admin import Refusal
+        from om_admin import Refusal
 
         stopped = []
 
@@ -9772,7 +9772,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
     def test_owner_reconcile_pending_director_reestablish_accepts_only_writer_argvs(self):
         foreign_flags = [
             '--strict-mcp-config', '--mcp-config', '{"mcpServers":{"foreign":{}}}',
-            '--disallowed-tools', 'mcp__ce-browser',
+            '--disallowed-tools', 'mcp__om-browser',
         ]
         writer_flags = rt.role_mcp_flags('director', 'claude')
         self.assertNotEqual(foreign_flags, writer_flags)
@@ -10096,11 +10096,11 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
 
             # c5: After adoption, _role_sender verifies both the Director and the lead.
             from types import SimpleNamespace
-            import ce_admin_callers as callers
+            import om_admin_callers as callers
             fake_admin = SimpleNamespace(store=self.store, registered=['os'])
             fake_peer = SimpleNamespace(check=lambda: None, pid=303)
             dir_flow = callers.CallerFlow(fake_admin, roles=self.records, native=dir_native)
-            with patch('ce_owner_requests.verify_sender',
+            with patch('om_owner_requests.verify_sender',
                        return_value={'handle': 'term_dirnew', 'worktreePath': self.place['worktree']}):
                 verified_dir = callers._role_sender(
                     dir_flow, {'sender': {'handle': 'term_dirnew', 'pane': dir_pk}}, fake_peer)
@@ -10109,7 +10109,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
 
             fake_peer.pid = 302
             lead_flow = callers.CallerFlow(fake_admin, roles=self.records, native=native)
-            with patch('ce_owner_requests.verify_sender',
+            with patch('om_owner_requests.verify_sender',
                        return_value={'handle': 'term_a6a3ee2b', 'worktreePath': place['worktree']}):
                 verified_lead = callers._role_sender(
                     lead_flow, {'sender': {'handle': 'term_a6a3ee2b', 'pane': pane_key}}, fake_peer)
@@ -10246,9 +10246,9 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             self.records.change('lead', 'os', lambda row: (row.clear(), row.update(rec)))
             self.assertEqual(native_old_gen.mutations(), [])
 
-            # 2) CE_DEV_OWNER_SESSION=1 on cross-runtime unfenced pane must still be refused!
+            # 2) OM_OWNER_SESSION=1 on cross-runtime unfenced pane must still be refused!
             (prov / 'environ').write_bytes(b'\0'.join(
-                os.fsencode(w) for w in [*env, 'CE_DEV_OWNER_SESSION=1']) + b'\0')
+                os.fsencode(w) for w in [*env, 'OM_OWNER_SESSION=1']) + b'\0')
             native_owner, _ = self._restored_native_923(rec, new_handle='term_oldgen', holder='term_oldgen', generation=7)
             res_owner = rt._reconcile_reopened(self.records, native_owner, rec, place)
             self.assertEqual(res_owner['code'], 'rebind_launch_unverified')
@@ -10437,7 +10437,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(native.mutations(), [('terminal', 'create'), ('orchestration', 'run-use')])
         create = next(words for words, write in native.calls if write and words[:2] == ('terminal', 'create'))
         cmd = shlex.split(create[create.index('--command') + 1])
-        self.assertIn('CE_BROWSER_SCOPE=none', cmd)
+        self.assertIn('OM_BROWSER_SCOPE=none', cmd)
         self.assertIn('--strict-mcp-config', cmd)
         self.assertIn('--mcp-config', cmd)
         self.assertIn('--settings', cmd)
@@ -10894,7 +10894,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(native.mutations(), [('terminal', 'create'), ('orchestration', 'run-create')])
         create_call = next(w for w, write in native.calls if write and w[:2] == ('terminal', 'create'))
         cmd = shlex.split(create_call[create_call.index('--command') + 1])
-        self.assertIn('CE_BROWSER_SCOPE=none', cmd)
+        self.assertIn('OM_BROWSER_SCOPE=none', cmd)
         self.assertIn('--strict-mcp-config', cmd)
         self.assertIn('--mcp-config', cmd)
         self.assertIn('--settings', cmd)
@@ -11392,7 +11392,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             'orphaned': False,
             'worktreeId': 'repo::' + place['worktree'],
             'worktreePath': place['worktree'],
-            'branch': 'refs/heads/orca/ce-lead',
+            'branch': 'refs/heads/os/lead',
             'tabId': '6361dd51-43ba-4e3c-830e-a9b32e716a44',
             'leafId': '495cb026-a53e-438e-b211-497ee43ae465',
             'connected': False,
@@ -11914,7 +11914,7 @@ class StandingRoleReadback1165Tests(unittest.TestCase):
     def test_director_without_its_catalog_is_held_even_when_associated(self):
         record = self.role()
         self.registry.register(self.RUN, self.HANDLE)
-        argv = [word.replace('mcp__ce-browser', 'mcp__other') for word in rt.provider_argv(record)]
+        argv = [word.replace('mcp__om-browser', 'mcp__other') for word in rt.provider_argv(record)]
         _, item = self.recover(record, self.native(record), observed=self.observed(record, argv=argv))
         self.assertEqual((item['status'], item['code'], item['fenced'], item['associated']),
                          ('held', 'director_catalog_unverified', False, True))
@@ -11946,7 +11946,7 @@ class StandingRoleReadback1165Tests(unittest.TestCase):
 
     def test_owner_observation_without_a_terminal_handle_is_held_not_an_error(self):
         """#1178 a2.1: the broker accepts an observation with only `process` and `pane_key`."""
-        import ce_hermes_broker as broker
+        import om_hermes_broker as broker
 
         record = self.role('lead', 'pod')
         self.registry.register(self.RUN, self.HANDLE)
@@ -12002,7 +12002,7 @@ class StandingRoleReadback1165Tests(unittest.TestCase):
             self.assertEqual((item['status'], item['code'], item['associated']), ('back', 'reconciled_rebound', True))
 
     def test_lead_readback_uses_the_owner_observation_when_this_service_may_not_read_the_process(self):
-        import ce_hermes_broker as broker
+        import om_hermes_broker as broker
 
         record = self.role('lead', 'pod')
         self.registry.register(self.RUN, self.HANDLE)
@@ -12227,7 +12227,7 @@ class RetainedRunReassociation1165Tests(unittest.TestCase):
                          ('held', 'rebind_run_handles_unverified', []))
 
     def test_the_process_the_record_and_the_authority_are_checked_again_at_the_effect(self):
-        from ce_admin import Refusal
+        from om_admin import Refusal
 
         def replaced():
             self.observed = dict(self.observed, process={'pid': 913, 'start_ticks': '13'})
@@ -12310,7 +12310,7 @@ class RetainedRunReassociation1165Tests(unittest.TestCase):
 
     def test_every_sidebar_write_asks_for_its_authority_again(self):
         """#1165 a4.7: a stop between the parent and the name leaves the name alone and keeps the adoption."""
-        from ce_admin import Refusal
+        from om_admin import Refusal
 
         writes, allowed = [], [None]
 
@@ -12596,9 +12596,9 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                 self.assertEqual(rt.placement('lead', project)['parent'], expected)
 
     def test_lead_start_reconcile_sweep_presentation_worktree_and_projects_check_use_project_director(self):
-        import ce_cleanup_state as cs
-        import ce_project_contract as contract
-        import ce_worktree as wt
+        import om_cleanup_state as cs
+        import om_project_contract as contract
+        import om_worktree as wt
 
         self._make_linked_worktree(self.acme_dir, 'orca/ce-director')
         self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
@@ -12619,7 +12619,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             self.assertEqual(res['code'], 'started')
             self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
 
-            # ce_cleanup_state.presentation_records uses the same answer
+            # om_cleanup_state.presentation_records uses the same answer
             with patch.object(cs.c, 'config', return_value={'repos': self.repos}):
                 pres = cs.presentation_records('acme', store=self.store)['records']
             lead_rec = next(r for r in pres if r.get('role') == 'lead')
@@ -12627,7 +12627,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
 
             # omctl tasks add (standing_lead=True) uses lead_parent('acme')
             with (patch.object(wt, 'caller_context', return_value='owner shell'),
-                  patch('ce_orca_names.validate_parent',
+                  patch('om_orca_names.validate_parent',
                         side_effect=lambda proj, sel, expected_path=None: 'id:' + expected_path) as vp):
                 parent_sel, _ = wt.default_parent('acme', standing_lead=True)
             self.assertEqual(parent_sel, 'id:' + str(self.acme_dir))
@@ -12636,7 +12636,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             # New tasks of acme still sit under acme/lead
             with (patch.object(wt, 'caller_context', return_value='owner shell'),
                   patch.object(wt, 'project_lead', return_value=str(self.acme_lead)),
-                  patch('ce_orca_names.validate_parent',
+                  patch('om_orca_names.validate_parent',
                         side_effect=lambda proj, sel, expected_path=None: 'id:' + expected_path)):
                 task_parent, _ = wt.default_parent('acme', standing_lead=False)
             self.assertEqual(task_parent, 'id:' + str(self.acme_lead))
@@ -12649,7 +12649,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                 {'path': str(self.acme_lead), 'host_id': 'local', 'is_main': False,
                  'is_archived': False, 'parent_worktree_id': None},
             ]
-            with patch('ce_admin_fam_pod.worktree_inventory_snapshot', return_value=(inv, 'runtime', None)):
+            with patch('om_admin_fam_pod.worktree_inventory_snapshot', return_value=(inv, 'runtime', None)):
                 repaired = rt.repair_missing_sidebar_parents(self.store, native=native)
             self.assertEqual(repaired, ['acme lead parent set to acme Director.'])
             self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
@@ -12777,7 +12777,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             self.assertIn('The worktree has another Orca parent', err.getvalue())
 
     def test_dead_parent_counts_as_missing_and_unapplied_placement_warns_in_reconcile(self):
-        import ce_admin_fam_pod as fam
+        import om_admin_fam_pod as fam
 
         self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
         rows = {
@@ -13079,7 +13079,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             self.assertTrue(any('lead acme' in w for w in rec_proj_race.get('warnings') or []), rec_proj_race.get('warnings'))
 
     def test_doubtful_or_unprotected_project_director_is_reported_and_lead_is_not_moved(self):
-        import ce_project_contract as contract
+        import om_project_contract as contract
 
         self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
         self._set_parent(self.acme_lead_row, self.global_dir_row)
@@ -13133,7 +13133,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                 {'path': str(self.acme_dir), 'host_id': 'local', 'is_main': False, 'is_archived': False, 'parent_worktree_id': None},
                 {'path': str(self.acme_lead), 'host_id': 'local', 'is_main': False, 'is_archived': False, 'parent_worktree_id': None},
             ]
-            with (patch('ce_admin_fam_pod.worktree_inventory_snapshot', return_value=(inv, 'runtime', None)),
+            with (patch('om_admin_fam_pod.worktree_inventory_snapshot', return_value=(inv, 'runtime', None)),
                   patch('sys.stderr', new_callable=io.StringIO)):
                 self.assertEqual(rt.repair_missing_sidebar_parents(self.store, native=native), [])
             self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
@@ -13164,13 +13164,13 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             self.assertIsNone(rel_info['problem'])
             self.assertEqual(rel_info['path'], str(self.acme_dir))
 
-            # Case 7 (a2.2): ce_worktree.default_parent(..., standing_lead=True) fails closed on outage/stale row
+            # Case 7 (a2.2): om_worktree.default_parent(..., standing_lead=True) fails closed on outage/stale row
             # and falls back to os/director only on typed selector_not_found
-            import ce_orca_names as names
-            import ce_worktree as wt
+            import om_orca_names as names
+            import om_worktree as wt
             shutil.rmtree(self.acme_dir)
             with (patch.object(wt, 'caller_context', return_value='owner shell'),
-                  patch('ce_orca_names.validate_parent',
+                  patch('om_orca_names.validate_parent',
                         side_effect=lambda proj, sel, expected_path=None: 'id:' + expected_path)):
                 with self.assertRaises(ValueError):
                     wt.default_parent('acme', standing_lead=True,
@@ -13190,12 +13190,12 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                 self.assertEqual(sel_ok, 'id:' + str(self.global_dir))
 
     def test_roles_mail_routes_rights_and_orca_guide_sentence(self):
-        import ce_coordinator_launch as launch
+        import om_coordinator_launch as launch
 
         self._make_linked_worktree(self.acme_dir, 'orca/ce-director')
         with self._cfg_patch()[0], self._cfg_patch()[1]:
             place = rt.placement('lead', 'acme')
-            self.assertEqual((place['role'], place['project'], place['branch']), ('lead', 'acme', 'orca/ce-lead'))
+            self.assertEqual((place['role'], place['project'], place['branch']), ('lead', 'acme', 'os/acme-lead'))
             self.assertEqual(rt.default_route('lead', 'acme'), rt.SMALL_REPO_LEAD_ROUTE)
             # _verify_standing_parent still proves the lead regardless of sidebar parent
             fake_rows = [{'role': 'lead', 'project': 'acme', 'worktree': str(self.acme_lead),

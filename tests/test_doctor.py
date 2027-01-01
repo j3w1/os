@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 import support
 from support import ROOT, BUS_REFUSAL, SUDO_NNP
-import ce_core as c
-import ce_preflight as pre
+import om_core as c
+import om_preflight as pre
 
 
 class InspectionTests(unittest.TestCase):
@@ -21,13 +21,13 @@ class InspectionTests(unittest.TestCase):
     def test_real_answers_still_grade(self):
         self.assertTrue(c.inspectable(0,'active'));self.assertTrue(c.inspectable(3,'inactive'));self.assertTrue(c.inspectable(1,'invalid option'))
     def test_doctor_has_no_synthetic_violations(self):
-        text=(ROOT/'kit/lib/ce_doctor.py').read_text()
+        text=(ROOT/'kit/lib/om_doctor.py').read_text()
         self.assertNotIn('Effective SSH inspection failed',text);self.assertNotIn('CE table unavailable',text)
     def test_preflight_refusal_not_a_pass(self):
         # A bus refusal must never satisfy "service is not running" style checks.
         buf=io.StringIO()
         with patch.object(pre,'capture',return_value=(1,BUS_REFUSAL)),patch.object(pre,'query',return_value={'healthy':True}), \
-             patch('ce_context.inspect',return_value={'mode':'CE CODING SANDBOX','local_privilege_note':'NNP set'}), \
+             patch('om_context.inspect',return_value={'mode':'CE CODING SANDBOX','local_privilege_note':'NNP set'}), \
              contextlib.redirect_stdout(buf):
             rc=pre.main(['dev','--json'])
         rows={x['check']:x['status'] for x in json.loads(buf.getvalue())['checks']}
@@ -41,18 +41,18 @@ class OwnerProbeTests(unittest.TestCase):
 
     def test_owner_tools_logins_and_the_edge_are_probed_as_the_owner(self):
         import re
-        import ce_doctor as d
+        import om_doctor as d
         self.assertIn('agy', d.TOOLS)
         self.assertEqual(d.OWNER_TOOLS['agy'], 'agy')
-        text = (ROOT / 'kit/lib/ce_doctor.py').read_text()
+        text = (ROOT / 'kit/lib/om_doctor.py').read_text()
         self.assertIn("rc,o=capture(owner([exe,'version' if cmd=='doctl' else '--version']),timeout=15)", text)
         self.assertIn('for row in auth_rows(): add(*row)', text)
         self.assertIn('edge_summary(lambda op, params: edge_call(op, params, argv=owner(EDGE_SSH)))', text)
         self.assertFalse(re.search(r'capture\((?:\[cmd|cmd,|EDGE_SSH)', text), 'a bare owner probe is back')
 
     def test_auth_rows_use_every_registry_row_and_normalized_states(self):
-        import ce_auth_registry as auth
-        import ce_doctor as d
+        import om_auth_registry as auth
+        import om_doctor as d
         states = (auth.AUTHENTICATED, auth.NOT_TESTED, auth.NA, auth.UNREACHABLE, auth.TOKEN_INVALID,
                   auth.MISSING, auth.BLOCKED, auth.POLICY_DENIED, auth.WRONG_IDENTITY, auth.REAUTH_REQUIRED)
         rows = [auth.row(p, auth.Status(p.id, state)) for p, state in zip(auth.PROVIDERS, states)]
@@ -63,14 +63,14 @@ class OwnerProbeTests(unittest.TestCase):
         self.assertEqual([r[0] for r in result], ['PASS', 'NOT_TESTED', 'NOT_TESTED'] + ['WARN'] * (len(rows) - 3))
 
     def test_main_auth_json_includes_registry_rows(self):
-        import ce_auth_registry as auth
+        import om_auth_registry as auth
         rc, report = self.host_report()
         rows = [r for r in report['checks'] if r['check'].startswith('auth:')]
         self.assertEqual([r['check'] for r in rows], ['auth:' + p.id for p in auth.PROVIDERS])
         self.assertIn(rc, (0, 1, 2))  # unrelated machine checks are mocked, not acceptance evidence
         checks = {r['check'] for r in report['checks']}
         self.assertIn('browser-profile', checks)  # host check carries the OM Browser rows
-        import ce_doctor as d
+        import om_doctor as d
         with patch.object(d, 'edge_call', side_effect=ValueError('Gateway outcome unknown.')):
             _, edge_report = self.host_report(extra_args=['--edge'])
         edge_row = {r['check']: r for r in edge_report['checks']}['edge:reachable']
@@ -108,8 +108,8 @@ class OwnerProbeTests(unittest.TestCase):
         self.assertEqual(checks['tailscale-role']['level'], 'FAIL')
 
     def host_report(self, out=None, extra_args=()):
-        import ce_auth_registry as auth
-        import ce_doctor as d
+        import om_auth_registry as auth
+        import om_doctor as d
         fixture = json.loads((ROOT / 'tests/fixtures/auth_check.json').read_text())['data']
         common = dict(capture=lambda argv, **kwargs: (out or {}).get(tuple(argv), (1, '')),
                       privileged=list, deferred_rows=lambda: [],
@@ -118,19 +118,19 @@ class OwnerProbeTests(unittest.TestCase):
                       records=lambda *a: [])
         with patch.multiple(d, **common), patch.object(auth, 'check', return_value=fixture), \
              patch.object(c, 'INSTALLED', ROOT / 'kit'), \
-             patch('ce_toolchain.observe', return_value={'state': 'unknown', 'reason': 'mocked'}), \
-             patch('ce_tailnet.firewall', return_value={'status': 'NOT_TESTED', 'detail': 'mocked'}), \
-             patch('ce_tailnet.listener', return_value={'status': 'NOT_TESTED', 'detail': 'mocked'}), \
-             patch('ce_orca.status', return_value={'service': {}, 'errors': [], 'context': None, 'inspected': False,
+             patch('om_toolchain.observe', return_value={'state': 'unknown', 'reason': 'mocked'}), \
+             patch('om_tailnet.firewall', return_value={'status': 'NOT_TESTED', 'detail': 'mocked'}), \
+             patch('om_tailnet.listener', return_value={'status': 'NOT_TESTED', 'detail': 'mocked'}), \
+             patch('om_orca.status', return_value={'service': {}, 'errors': [], 'context': None, 'inspected': False,
                                                     'pending_activation': None, 'detail': 'mocked', 'scope': 'mocked'}), \
-             patch('ce_projects.audit', return_value=[]), patch('ce_hermes.doctor_rows', return_value=[]), \
-             patch('ce_browser.doctor_rows', return_value=[{'level': 'INFO', 'check': 'browser-profile', 'detail': 'mocked'}]), \
+             patch('om_projects.audit', return_value=[]), patch('om_hermes.doctor_rows', return_value=[]), \
+             patch('om_browser.doctor_rows', return_value=[{'level': 'INFO', 'check': 'browser-profile', 'detail': 'mocked'}]), \
              contextlib.redirect_stdout(io.StringIO()) as output:
             rc = d.main(['--json', '--auth', *extra_args])
         return rc, json.loads(output.getvalue())
 
     def test_under_sudo_that_means_the_owner_account_path_home_and_directory(self):
-        import ce_doctor as d
+        import om_doctor as d
         with patch('os.geteuid', return_value=0):
             argv = d.owner(['pnpm', '--version'])
         i = argv.index('/usr/bin/setpriv')
@@ -151,8 +151,8 @@ class ObservationToolTests(unittest.TestCase):
     directories sandboxed workers can write; host check does not run them there."""
 
     def test_a_restricted_context_reads_owner_tools_and_runs_only_root_owned_ones(self):
-        import ce_doctor as d
-        import ce_toolchain as tc
+        import om_doctor as d
+        import om_toolchain as tc
         ran = []
         found = {'claude': tc.seen('2.1.283', 'metadata'), 'codex': tc.missing('absent'),
                  'pnpm': tc.unknown('not inspectable here: PermissionError')}
@@ -166,8 +166,8 @@ class ObservationToolTests(unittest.TestCase):
         self.assertEqual((rows['tool:codex'][0], rows['tool:pnpm'][0]), ('FAIL', 'NOT_TESTED'))
 
     def test_an_owner_context_runs_each_tool_by_its_own_path(self):
-        import ce_doctor as d
-        import ce_toolchain as tc
+        import om_doctor as d
+        import om_toolchain as tc
         ran = []
         with patch.object(d, 'capture', side_effect=lambda argv, **kw: ran.append(argv) or ((0, 'v1') if 'pnpm' in argv[-2] else (127, ''))):
             rows = dict((r[1], r[0]) for r in d.tool_rows(False))
@@ -178,10 +178,10 @@ class ObservationToolTests(unittest.TestCase):
         self.assertFalse([e for e in exes if '/' not in e], 'nothing is found through PATH')
 
     def test_the_observation_is_recognised_by_its_own_cgroup(self):
-        import ce_doctor as d
+        import om_doctor as d
         with tempfile.TemporaryDirectory() as t:
             cg = pathlib.Path(t) / 'cgroup'
-            cg.write_text('0::/ce.slice/ce-workloads.slice/ce-hermes-observe-0123456789ab.service\n')
+            cg.write_text('0::/om.slice/om-workloads.slice/om-hermes-observe-0123456789ab.service\n')
             self.assertTrue(d.hermes_observation(cg))
             cg.write_text('0::/user.slice/user-1000.slice/session-4.scope\n')
             self.assertFalse(d.hermes_observation(cg))
@@ -192,11 +192,11 @@ class OrcaReleaseAgreementTests(unittest.TestCase):
     """Mocked. A marker file is not evidence about the executable that actually runs."""
 
     def test_pin_is_normalised_and_readable(self):
-        import ce_doctor as d
+        import om_doctor as d
         self.assertTrue(str(d.orca_pin()).startswith('v'))
 
     def test_pin_matches_the_shipped_toolchain(self):
-        import ce_doctor as d
+        import om_doctor as d
         pin=json.loads((ROOT/'kit/templates/toolchain.json').read_text())['orca']
         self.assertEqual(d.orca_pin(),pin)
 
@@ -223,7 +223,7 @@ class NodeReleaseAgreementTests(unittest.TestCase):
 
     def test_tmp_reports_space_and_file_slots_in_the_owner_report_and_the_monitor(self):
         # #1281: /tmp (a tmpfs) ran out of file slots while it still had space.
-        import ce_doctor as d
+        import om_doctor as d
         usage = lambda used: SimpleNamespace(used=used, total=100, free=100 - used)
         slots = lambda used: SimpleNamespace(f_files=1000, f_ffree=1000 - used)
         for monitor in (False, True):
@@ -241,7 +241,7 @@ class NodeReleaseAgreementTests(unittest.TestCase):
 
     def test_an_out_of_memory_kill_in_any_slice_is_reported(self):
         # Dec 24: the kernel killed a browser page; only the workload slice was counted, and that said 0.
-        import ce_doctor as d
+        import om_doctor as d
         for kills, level in ((0, 'PASS'), (1, 'WARN')):
             for monitor in (False, True):
                 with self.subTest(kills=kills, monitor=monitor), self.mocked_host() as _, \
@@ -252,13 +252,13 @@ class NodeReleaseAgreementTests(unittest.TestCase):
 
     def test_a_browser_warns_before_its_memory_is_full(self):
         # Dec 24: at 6 GiB the kernel braked the whole slice, no agent could connect to close a tab, and nothing had warned.
-        import ce_doctor as d
+        import om_doctor as d
         gib = 2**30
         for current, cache, high, level in ((4.5, 0, 6, 'WARN'), (4.4, 0, 6, 'PASS'), (6.4, 0.2, 6, 'WARN'),
                                             (5.9, 2, 6, 'PASS'), (6.4, 0, None, 'PASS'), (6.4, None, 6, 'NOT_TESTED')):
             for monitor in (False, True):
                 with self.subTest(current=current, cache=cache, high=high, monitor=monitor), self.mocked_host() as _:
-                    group = d.pathlib.Path('/sys/fs/cgroup/ce.slice/ce-browser.slice')
+                    group = d.pathlib.Path('/sys/fs/cgroup/om.slice/om-browser.slice')
                     group.mkdir(parents=True)
                     (group / 'memory.current').write_text(f'{int(current * gib)}\n')
                     (group / 'memory.high').write_text('max\n' if high is None else f'{high * gib}\n')
@@ -270,7 +270,7 @@ class NodeReleaseAgreementTests(unittest.TestCase):
                     self.assertEqual('stalls' in row['detail'], level == 'WARN')
 
     def test_claude_scratch_on_disk_warns_above_its_size(self):
-        import ce_doctor as d
+        import om_doctor as d
         limit = d.CLAUDE_SCRATCH_WARN_GIB * 2**30
         for size, level in ((0, 'PASS'), (limit, 'PASS'), (limit + 2**30, 'WARN')):
             with self.subTest(size=size), self.mocked_host(), patch.object(d, 'claude_scratch_bytes', return_value=size):
@@ -289,7 +289,7 @@ class NodeReleaseAgreementTests(unittest.TestCase):
     @contextlib.contextmanager
     def mocked_host(self, pin=None, node_version='26.13.1'):
         """Every probe of the host check answered by a fixture; yields the two mocked `capture` calls."""
-        import ce_doctor as d
+        import om_doctor as d
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
             kit = pathlib.Path(directory)
             (kit / 'templates').mkdir()
@@ -305,7 +305,7 @@ class NodeReleaseAgreementTests(unittest.TestCase):
 
             enter = stack.enter_context
             enter(patch.object(c, 'INSTALLED', kit))
-            enter(patch.object(d, '__file__', str(kit / 'lib/ce_doctor.py')))
+            enter(patch.object(d, '__file__', str(kit / 'lib/om_doctor.py')))
             enter(patch.object(d, 'pathlib', SimpleNamespace(Path=fixture_path)))
             enter(patch.object(d, 'ORCA_ROOT', kit / 'orca'))
             for name, value in {
@@ -315,22 +315,22 @@ class NodeReleaseAgreementTests(unittest.TestCase):
             }.items():
                 enter(patch.object(d, name, return_value=value))
             for name, value in {
-                'ce_toolchain._restricted': False, 'ce_network.query': {'healthy': True},
-                'ce_tailnet.firewall': {'status': 'NOT_TESTED', 'detail': 'mocked'},
-                'ce_tailnet.listener': {'status': 'NOT_TESTED', 'detail': 'mocked'},
-                'ce_orca.status': {'inspected': False, 'detail': 'mocked', 'scope': 'mocked'},
-                'ce_projects.audit': [], 'ce_hermes.doctor_rows': [],
-                'ce_browser.doctor_rows': [],
+                'om_toolchain._restricted': False, 'om_network.query': {'healthy': True},
+                'om_tailnet.firewall': {'status': 'NOT_TESTED', 'detail': 'mocked'},
+                'om_tailnet.listener': {'status': 'NOT_TESTED', 'detail': 'mocked'},
+                'om_orca.status': {'inspected': False, 'detail': 'mocked', 'scope': 'mocked'},
+                'om_projects.audit': [], 'om_hermes.doctor_rows': [],
+                'om_browser.doctor_rows': [],
                 'shutil.disk_usage': SimpleNamespace(used=1, total=2, free=1),
                 'os.statvfs': SimpleNamespace(f_files=2, f_ffree=1),
             }.items():
                 enter(patch(name, return_value=value))
             capture = enter(patch.object(d, 'capture', return_value=(1, '')))
-            node = enter(patch('ce_toolchain.capture', return_value=(0, 'v' + node_version)))
+            node = enter(patch('om_toolchain.capture', return_value=(0, 'v' + node_version)))
             yield capture, node
 
     def report(self, pin, node_version):
-        import ce_doctor as d
+        import om_doctor as d
         with self.mocked_host(pin, node_version) as (capture, node), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             d.main(['--json'])
@@ -347,7 +347,7 @@ class ReadingTests(unittest.TestCase):
         return [{'level': level, 'check': check, 'detail': 'd'} for level, check in levels_checks]
 
     def test_categories_and_remedies_follow_the_row_and_the_caller(self):
-        import ce_doctor as d
+        import om_doctor as d
         rows = self.rows(('FAIL', 'install'), ('NOT_TESTED', 'standalone-agent-boundary'), ('INFO', 'reboot-pending'),
                          ('INFO', 'tool-pins'), ('NOT_TESTED', 'sshd-policy'), ('NOT_TESTED', 'tool:codex'),
                          ('PASS', 'identity'), ('WARN', 'pressure:cpu'))
@@ -371,7 +371,7 @@ class ReadingTests(unittest.TestCase):
                                            'items': {'fault': 2, 'coverage': 3, 'deferred': 2, 'ok': 1}})
 
     def test_an_old_oom_kill_stops_warning_once_a_baseline_is_a_day_old(self):
-        import ce_doctor as d
+        import om_doctor as d
         with tempfile.TemporaryDirectory() as t:
             base = pathlib.Path(t) / 'baseline.json'
             level, _, text = d.oom_row({'oom_kill': '2'}, 1000.0, 'boot-1', False, base)
@@ -391,26 +391,26 @@ class ReadingTests(unittest.TestCase):
 
     def test_root_runs_root_only_probes_directly_because_sudo_refuses_under_no_new_privileges(self):
         # dev.host.check runs the host check as root in a NoNewPrivileges unit, where sudo -n always refuses.
-        import ce_doctor as d
+        import om_doctor as d
         with patch('os.geteuid', return_value=0):
             self.assertEqual(d.privileged(['sshd', '-T']), ['sshd', '-T'])
         with patch('os.geteuid', return_value=1000):
             self.assertEqual(d.privileged(['sshd', '-T']), ['sudo', '-n', 'sshd', '-T'])
-        source = (ROOT / 'kit/lib/ce_doctor.py').read_text()
+        source = (ROOT / 'kit/lib/om_doctor.py').read_text()
         self.assertNotIn("capture(['sudo','-n'", source)
 
     def test_pending_decisions_are_information(self):
-        import ce_doctor as d
-        import ce_machine_update as mu
+        import om_doctor as d
+        import om_machine_update as mu
         state = {'pending': True, 'pins': []}
-        with patch('ce_core.reboot_pending', return_value=True), patch.object(mu, 'candidate_state', return_value=state), \
+        with patch('om_core.reboot_pending', return_value=True), patch.object(mu, 'candidate_state', return_value=state), \
                 patch.object(mu, 'describe_candidate', return_value='pod 0.6.6 -> 0.7.1'):
             rows = d.deferred_rows()
         self.assertEqual([(r[0], r[1]) for r in rows], [('INFO', 'reboot-pending'), ('INFO', 'tool-pins')])
         self.assertIn('pod 0.6.6 -> 0.7.1', rows[1][2])
 
     def test_the_owner_view_shows_what_needs_attention_with_its_next_step(self):
-        import ce_doctor as d
+        import om_doctor as d
         rows = self.rows(('PASS', 'identity'), ('FAIL', 'install'), ('INFO', 'reboot-pending'), ('NOT_TESTED', 'sshd-policy'))
         for r in rows:
             r['category'] = d.category(r)
@@ -426,19 +426,19 @@ class ReadingTests(unittest.TestCase):
         self.assertIn('PASS identity: d', d.render(result, details=True))
 
     def test_memcg_oom_kills_name_service_and_close_after_quiet_period_while_host_oom_stays_strict(self):
-        import ce_doctor as d
+        import om_doctor as d
         # Real kernel oom-kill lines from Sat Dec 26 04:34 China time (Dec 25 14:02 & 14:05 EST).
         journal_lines = '\n'.join([
             r'1798225360.075926 forge kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),'
-            r'cpuset=system-ce\x2dgov\x2dcredential.slice,mems_allowed=0,'
-            r'oom_memcg=/system.slice/system-ce\x2dgov\x2dcredential.slice/'
-            r'ce-gov-credential@166-89715-641808_13219333-0.service,'
-            r'task_memcg=/system.slice/system-ce\x2dgov\x2dcredential.slice/'
-            r'ce-gov-credential@166-89715-641808_13219333-0.service,task=python3,pid=641810,uid=0',
+            r'cpuset=system-om\x2dgov\x2dcredential.slice,mems_allowed=0,'
+            r'oom_memcg=/system.slice/system-om\x2dgov\x2dcredential.slice/'
+            r'om-gov-credential@166-89715-641808_13219333-0.service,'
+            r'task_memcg=/system.slice/system-om\x2dgov\x2dcredential.slice/'
+            r'om-gov-credential@166-89715-641808_13219333-0.service,task=python3,pid=641810,uid=0',
             r'1798225514.442709 forge kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),'
-            r'cpuset=ce-credmem-cold1.service,mems_allowed=0,'
-            r'oom_memcg=/system.slice/ce-credmem-cold1.service,'
-            r'task_memcg=/system.slice/ce-credmem-cold1.service,task=python3,pid=697505,uid=0',
+            r'cpuset=om-credmem-cold1.service,mems_allowed=0,'
+            r'oom_memcg=/system.slice/om-credmem-cold1.service,'
+            r'task_memcg=/system.slice/om-credmem-cold1.service,task=python3,pid=697505,uid=0',
         ])
         parsed = d.parse_kernel_oom_kills(journal_lines)
         self.assertEqual(len(parsed), 2)
@@ -451,8 +451,8 @@ class ReadingTests(unittest.TestCase):
             level, check, text = d.oom_row({'oom_kill': '2'}, 1798225514.0 + 300, 'boot-1', False, base,
                                            kernel_kills=parsed)
             self.assertEqual((level, check), ('WARN', 'workload-oom-events'))
-            self.assertIn('ce-credmem-cold1.service', text)
-            self.assertIn('ce-gov-credential@.service', text)
+            self.assertIn('om-credmem-cold1.service', text)
+            self.assertIn('om-gov-credential@.service', text)
 
             # At 04:34 China time (~89 minutes after the last service-limit kill, past quiet period): PASS.
             level, _, text = d.oom_row({'oom_kill': '2'}, 1798230840.0, 'boot-1', False, base,

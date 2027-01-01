@@ -9,16 +9,16 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
-import ce_admin as adm
-import ce_admin_capabilities as caps
-import ce_admin_fam_owner as fam
-import ce_admin_families as families
-import ce_secrets as secrets
-import ce_vault_api as api
+import om_admin as adm
+import om_admin_capabilities as caps
+import om_admin_fam_owner as fam
+import om_admin_families as families
+import om_secrets as secrets
+import om_vault_api as api
 from test_admin_capabilities_pm import Case, PROMPT, NOW, TELEGRAM
 from test_telegram_relay import AuthCase
 
-TARGET = 'example:dev:/ce-fixtures/EXAMPLE'
+TARGET = 'example:dev:/om-fixtures/EXAMPLE'
 ITEM = 'v1111111111111111'
 
 
@@ -55,7 +55,7 @@ class VaultBroker:
                       'domains': [{'domain': 'example', 'writable': True, 'environments': [
                           {'environment': 'dev', 'complete': True, 'reserved_hidden': 1,
                            'folders': [{'path': '/empty', 'keys': 0, 'addressable': True, 'ops': ['create']}],
-                           'keys': [{'target': TARGET, 'target_ref': api.target_ref(TARGET), 'path': '/ce-fixtures',
+                           'keys': [{'target': TARGET, 'target_ref': api.target_ref(TARGET), 'path': '/om-fixtures',
                                      'key': 'EXAMPLE', 'id': 'fixture-id', 'version': 1, 'addressable': True,
                                      'aliases': 'unmapped', 'ops': ['set', 'delete']}]}]}],
                       'excluded': [{'domain': 'owner-recovery', 'reason': 'excluded'}], 'unresolved': [],
@@ -85,7 +85,7 @@ class VaultCase(Case):
     def setUp(self):
         super().setUp()
         self.broker = VaultBroker()
-        # Existing ce_secrets gains the new codes in W1; this isolated track uses their shared contract.
+        # Existing om_secrets gains the new codes in W1; this isolated track uses their shared contract.
         self.codes = patch.object(secrets, 'CODES', secrets.CODES | api.CODES)
         self.codes.start()
         self.addCleanup(self.codes.stop)
@@ -225,7 +225,7 @@ class InputTests(VaultCase):
     def test_sealed_input_bounds_and_invalid_bytes_are_definite_and_never_logged(self):
         for raw in (b'\xffP@ss-4-sentinel', b'P@ss-4-sentinel\x00', b''):
             op_id = self.enrol()['op']['id']
-            out = self.deliver(op_id, fd=__import__('ce_delivery').sealed(raw))
+            out = self.deliver(op_id, fd=__import__('om_delivery').sealed(raw))
             if raw:
                 self.assertEqual(out['outcome'], 'refused')
             else:
@@ -243,7 +243,7 @@ class InputTests(VaultCase):
         for end in ('expired', 'cancelled', 'stop'):
             op_id = self.enrol()['op']['id']
             if end == 'stop':
-                self.admin.stop('telegram-owner', '/ce_stop')
+                self.admin.stop('telegram-owner', '/os_stop')
             else:
                 self.admin.internal({'v': 1, 'op': 'pm.input.closed', 'request_id': op_id, 'state': end}, self.RELAY)
             self.assertEqual(self.deliver(op_id)['error'], 'state')

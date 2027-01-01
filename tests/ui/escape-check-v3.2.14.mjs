@@ -95,7 +95,7 @@ function probe({ calls, extra = [], map, HOSTILE }) {
   return out;
 }
 
-// v3.2.3 (item 10): every check runs through the site's own sink, CESite.nodes (kit/browser/ui/static/ce-site.js:321–325 at
+// v3.2.3 (item 10): every check runs through the site's own sink, CESite.nodes (kit/browser/ui/static/om-site.js:321–325 at
 // 2ef922f), byte for byte: one argument, a <template>, holder.content. The deck carries the same lines.
 export const SITE_NODES = `    nodes(markup) {
       const holder = document.createElement('template');

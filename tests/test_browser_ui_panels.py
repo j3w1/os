@@ -36,8 +36,8 @@ globalThis.document = { querySelector: (s) => (s.startsWith('meta') ? { content:
 globalThis.window = globalThis; globalThis.location = { pathname: '/', search: '', hash: '' };
 globalThis.addEventListener = () => {}; globalThis.navigator = {};
 (async () => {
-  const pw = await import(pathToFileURL(path.join(process.env.UI, 'static', 'ce-passwords.js')));
-  const files = await import(pathToFileURL(path.join(process.env.UI, 'static', 'ce-files.js')));
+  const pw = await import(pathToFileURL(path.join(process.env.UI, 'static', 'om-passwords.js')));
+  const files = await import(pathToFileURL(path.join(process.env.UI, 'static', 'om-files.js')));
   const input = JSON.parse(process.env.CASES);
   const out = {};
   out.siteName = input.hosts.map((h) => pw.siteName(h));
@@ -97,7 +97,7 @@ class PanelLogicTests(unittest.TestCase):
                           {'name': 'running', 'state': 'in_progress'}, {'name': 'mid', 'completed_at': '2026-11-19T08:05:00Z'},
                           {'name': 'unknown'}],
         }
-        with tempfile.TemporaryDirectory(prefix='ce-ui-panels-') as d:
+        with tempfile.TemporaryDirectory(prefix='om-ui-panels-') as d:
             script = pathlib.Path(d) / 'logic.js'
             script.write_text(LOGIC)
             p = subprocess.run([NODE, str(script)], capture_output=True, text=True, timeout=60, cwd=d,
@@ -118,7 +118,7 @@ class PanelLogicTests(unittest.TestCase):
             ['co', 'co.uk'], ['', '']])
 
     def test_the_suffix_table_is_small_and_built_in(self):
-        text = (UI / 'static' / 'ce-passwords.js').read_text()
+        text = (UI / 'static' / 'om-passwords.js').read_text()
         for suffix in ('co.uk', 'com.pe', 'com.cn', 'com.au', 'co.jp', 'com.br', 'com.mx', 'co.nz', 'org.uk'):
             self.assertIn("'" + suffix + "'", text)
         self.assertNotRegex(text, r'publicsuffix|public_suffix_list', 'the Public Suffix List is not vendored')
@@ -175,30 +175,30 @@ class PanelSheetTests(unittest.TestCase):
             self.assertIn(rule, block)
 
     def test_the_drawers_open_as_panels_with_their_controls(self):
-        browser_js = (UI / 'static' / 'ce-browser.js').read_text()
+        browser_js = (UI / 'static' / 'om-browser.js').read_text()
         self.assertFalse((UI / 'pages' / 'index.html').exists(), 'legacy index.html is retired')
         for needle in ('id="pw-q"', 'id="pw-context"', 'id="pw-quick"', 'id="pw-needs"',
                        '/passwords/sign-ins', '/passwords/to-save', '/passwords/certificates',
                        '/passwords/vault', 'id="files-root"', 'data-drawer-close'):
-            self.assertIn(needle, browser_js, f'ce-browser.js: {needle}')
+            self.assertIn(needle, browser_js, f'om-browser.js: {needle}')
         for removed in ('id="pw-legacy"', 'id="pw-legacy-open"', 'id="pm-panel"', 'id="passwords-root"'):
             self.assertNotIn(removed, browser_js, 'cramped embedded legacy mode is removed from the drawer')
         fragment = (UI / 'pages' / 'renovation' / 'files.html').read_text()
-        self.assertIn('data-ce-mount="files"', fragment)
-        script = (UI / 'static' / 'ce-files.js').read_text()
+        self.assertIn('data-om-mount="files"', fragment)
+        script = (UI / 'static' / 'om-files.js').read_text()
         self.assertNotIn("id: 'send'", script, 'files upload as soon as they are picked')
         self.assertIn("id: 'pick', type: 'file'", script)
         self.assertIn("id: 'downloads'", script)
 
     def test_the_upload_button_opens_the_file_picker_and_marks_a_drop_target(self):
-        script = (UI / 'static' / 'ce-files.js').read_text()
+        script = (UI / 'static' / 'om-files.js').read_text()
         self.assertIn("el('button', { id: 'files-drop', type: 'button'", script)
         self.assertIn('onclick: () => choose.click()', script)
         self.assertIn("picker.setAttribute('data-drop-target', '')", script)
-        self.assertIn('.files-view [data-drop-target]', (UI / 'static' / 'ce-secondary.css').read_text())
+        self.assertIn('.files-view [data-drop-target]', (UI / 'static' / 'om-secondary.css').read_text())
 
     def test_no_table_element_loses_its_role(self):
-        script = (UI / 'static' / 'ce-files.js').read_text()
+        script = (UI / 'static' / 'om-files.js').read_text()
         for role in ('table', 'rowgroup', 'row', 'cell'):
             self.assertIn("role: '" + role + "'", script)
 
@@ -238,7 +238,7 @@ PANELS_DRIVER = r"""
     if (p === '/api/fill') { filled.push(body); return { ok: true, result: { filled: ['username', 'password'] } }; }
     if (p === '/api/pm/value') { values.push(body); return { ok: true, field: body.field, value: 'fixture-secret', entry: null, default: true }; }
     if (p === '/api/pm/code') { codes.push(body); const left = 30 - Math.floor(pageNow() / 1000) % 30; return { ok: true, code: codes.length > 1 && left > 20 ? '105277' : '482913', remaining: left, period: 30 }; }
-    if (p === '/api/files') return { ok: true, downloads, free_bytes: 1e10, folder: '/home/j3w1/Downloads/ce-browser' };
+    if (p === '/api/files') return { ok: true, downloads, free_bytes: 1e10, folder: '/home/j3w1/Downloads/om-browser' };
     if (p === '/api/pm/offers') return { ok: true, offers: [] };
     if (p === '/api/pm/cert/tabs') return { ok: true, tabs: [] };
     return answer(p, body);
@@ -495,12 +495,12 @@ PANELS_DRIVER = r"""
       return base(p, body);
     };
     const init = () => {
-      // The intervals ce-passwords.js keeps running, by the stack that started them.
+      // The intervals om-passwords.js keeps running, by the stack that started them.
       const running = new Set(), start = window.setInterval, stop = window.clearInterval;
       window.__pwIntervals = () => running.size;
       window.setInterval = function (fn, ms, ...rest) {
         const id = start.call(window, fn, ms, ...rest);
-        if (String(new Error().stack).includes('ce-passwords.js')) running.add(id);
+        if (String(new Error().stack).includes('om-passwords.js')) running.add(id);
         return id;
       };
       window.clearInterval = function (id) { running.delete(id); return stop.call(window, id); };
@@ -831,8 +831,8 @@ class PanelChromiumTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from test_browser_ui_layout import LAYOUT_FIXTURES, CHROMIUM, stage_chromium_pages
-        import ce_browser_instances as instances
-        with tempfile.TemporaryDirectory(prefix='ce-ui-panels-') as d:
+        import om_browser_instances as instances
+        with tempfile.TemporaryDirectory(prefix='om-ui-panels-') as d:
             instance = instances.get(cls.instance)
             cls.framebuffer = (1600, 1000)
             pages = pathlib.Path(d) / 'pages'
@@ -843,8 +843,8 @@ class PanelChromiumTests(unittest.TestCase):
                    'UI_ORIGIN': 'https://' + instance.private_name,
                    'FRAME_WIDTH': str(cls.framebuffer[0]), 'FRAME_HEIGHT': str(cls.framebuffer[1]),
                    'BEHAVIOUR': '1' if cls.behaviour else '0'}
-            if os.environ.get('CE_BROWSER_UI_SCREENSHOTS'):
-                env['CE_BROWSER_UI_SCREENSHOTS'] = os.path.join(os.environ['CE_BROWSER_UI_SCREENSHOTS'], cls.instance)
+            if os.environ.get('OM_BROWSER_UI_SCREENSHOTS'):
+                env['OM_BROWSER_UI_SCREENSHOTS'] = os.path.join(os.environ['OM_BROWSER_UI_SCREENSHOTS'], cls.instance)
             p = subprocess.run(['node', str(pathlib.Path(d) / 'driver.js')], capture_output=True, text=True, timeout=300,
                                cwd=d, env=env)
         if p.returncode != 0:
@@ -994,7 +994,7 @@ class PanelChromiumTests(unittest.TestCase):
             with self.subTest(width=name):
                 self.assertEqual(view['uploads'], 1)
                 self.assertIn('order-photos.zip', view['uploadLine'])
-                self.assertEqual(view['copiedPath'], '/home/j3w1/Downloads/ce-browser/invoice-NC-2026-11-19-final.pdf')
+                self.assertEqual(view['copiedPath'], '/home/j3w1/Downloads/om-browser/invoice-NC-2026-11-19-final.pdf')
                 self.assertEqual(view['save'], '/files/download/invoice-NC-2026-11-19-final.pdf')
 
 
@@ -1005,7 +1005,7 @@ class PanelChromiumTests(unittest.TestCase):
                 self.assertEqual(view['errors'], [])
                 self.assertEqual(view['layout']['wide'], [])
                 self.assertEqual(view['rows'], 4)
-                self.assertEqual(view['folder'], '/home/j3w1/Downloads/ce-browser')
+                self.assertEqual(view['folder'], '/home/j3w1/Downloads/om-browser')
                 self.assertEqual(view['free'].strip(), '· 9.3 GiB free')
                 self.assertTrue(view['refresh'], 'the page keeps its Refresh button')
                 self.assertTrue(view['reread'], 'Refresh reads the list again')

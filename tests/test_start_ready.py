@@ -17,11 +17,11 @@ from unittest.mock import MagicMock, patch
 
 import support  # noqa: F401
 from support import ROOT
-import ce_pod_reads as pod_reads
-import ce_priority as priority
-import ce_start_ready as start_ready
-from ce_dev import cli, completion, registry
-from ce_dev.registry import DEV
+import om_pod_reads as pod_reads
+import om_priority as priority
+import om_start_ready as start_ready
+from omctl import cli, completion, registry
+from omctl.registry import DEV
 
 REPO = 'j3w1/os'
 REPO_KEY = pod_reads.key(REPO)
@@ -61,7 +61,7 @@ class PriorityQueueTests(unittest.TestCase):
         self.assertNotIn('title', queue['rows'][1])
         queue['rows'].append({'work': '#9', 'priority': 'later'})
         driver = """
-            import {renderPriorityQueue} from './kit/browser/ui/static/ce-work-read.js';
+            import {renderPriorityQueue} from './kit/browser/ui/static/om-work-read.js';
             const esc = text => text.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
             console.log(renderPriorityQueue(JSON.parse(process.argv[2]), {esc}));
         """
@@ -391,11 +391,11 @@ class PriorityWatchInventoryTests(unittest.TestCase):
     def test_bounded_inventory_and_ageing_refusals(self):
         import time
 
-        import ce_coordinator_launch as launch
-        import ce_core as core
-        import ce_quota_handoff as quota
-        import ce_resume_stopped as resume
-        import ce_roles_thin as roles
+        import om_coordinator_launch as launch
+        import om_core as core
+        import om_quota_handoff as quota
+        import om_resume_stopped as resume
+        import om_roles_thin as roles
 
         now = 1_800_000_000
         for count, scenario in ((1, 'drift'), (37, 'drift'), (1, 'unbound terminal'), (1, 'quota stop'),
@@ -1054,7 +1054,7 @@ def _pod_config(*, paused: list[str] | None = None, soft_drained: list[str] | No
                 role_holds: object = _UNSET,
                 max_active_workers: int | None = 24,
                 max_by_role: dict[str, int] | None = None) -> dict:
-    import ce_quota_handoff as qh
+    import om_quota_handoff as qh
 
     cfg: dict = {
         'path': str(qh.POD_CONFIG_DEFAULT),
@@ -1124,7 +1124,7 @@ def _healthy_quota_snap(
     agy_gemini_5h_used: int = 10,
     claude_used: int = 30,
 ) -> dict:
-    import ce_orca_quota as oq
+    import om_orca_quota as oq
 
     ms = int(now * 1000)
     reset_week = int((now + 86400 * 3) * 1000)
@@ -1334,7 +1334,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res['slots']['free_build_slots'], 16)
         self.assertIn(
             ['omctl', 'tasks', 'add', 'os', 'issue-896', 'main',
-             '--branch-prefix', 'orca', '--display-name', '#896 Start ready issues', 'apply'],
+             '--branch', 'om/start-ready-issues', '--display-name', '#896 Start ready issues', 'apply'],
             calls,
         )
         launcher.assert_called_once_with(
@@ -1366,7 +1366,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(receipt['route'], result['route'])
 
     def test_deep_label_selects_harder_tier_and_complex_label_no_longer_does(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         self.assertEqual(roles.COORDINATOR_COMPLEX_LABEL, 'deep')
         self.assertEqual(roles.coordinator_issue_tier({'labels': [{'name': 'deep'}]}), 'complex')
@@ -1398,8 +1398,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         launcher.assert_not_called()
 
     def test_fresh_start_ready_checks_the_cited_job_before_reserving(self):
-        import ce_core as c
-        import ce_coordinator_launch as launch
+        import om_core as c
+        import om_coordinator_launch as launch
 
         brief = self.root / 'evidence/os/analysts/renewal/JOBS.md'
         brief.parent.mkdir(parents=True)
@@ -1450,16 +1450,16 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertTrue(res['ok'])
         self.assertIn(
             ['omctl', 'tasks', 'add', 'os', 'issue-950', 'main',
-             '--branch-prefix', 'orca', '--display-name', '#950 Telegram routing without a model', 'apply'],
+             '--branch', 'om/telegram-routing-without-a-model', '--display-name', '#950 Telegram routing without a model', 'apply'],
             calls,
         )
 
         # Watch's _add_watch_worktree also forwards display_name to metadata.created.
         with patch.object(start_ready, 'watch_lead_worktree', return_value='/home/j3w1/worktrees/os/lead'), \
-                patch('ce_orca_names.validate_parent', return_value='id:lead-wt'), \
-                patch('ce_worktree.plan', return_value=['git', 'worktree', 'add']), \
-                patch('ce_worktree.execute_checked'), \
-                patch('ce_orca_names.created') as created_mock:
+                patch('om_orca_names.validate_parent', return_value='id:lead-wt'), \
+                patch('om_worktree.plan', return_value=['git', 'worktree', 'add']), \
+                patch('om_worktree.execute_checked'), \
+                patch('om_orca_names.created') as created_mock:
             start_ready._add_watch_worktree(
                 'issue-950',
                 self.worktrees_root / 'os' / 'issue-950',
@@ -1473,11 +1473,11 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         )
 
     def test_start_ready_refuses_overlap_before_reservation_and_creation(self):
-        from ce_work_overlap import TaskPaths
+        from om_work_overlap import TaskPaths
 
         issue = {**_gh_issue(950, 'Shared paths', ['ready']), 'body': 'Touches: kit/lib/shared.py'}
         env, calls, launcher = self._build_env(gh_issues=[issue])
-        with patch('ce_work_overlap.open_task_paths', return_value=[
+        with patch('om_work_overlap.open_task_paths', return_value=[
             TaskPaths('other-949', 949, frozenset({'kit/lib/shared.py'})),
         ]):
             code, result = start_ready.run_start_issue(950, env=env)
@@ -1511,7 +1511,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
 
     def test_a_job_left_out_still_counts_in_the_overlap_and_dependency_checks(self):
         """Review a2.1 of #1304: a stuck job is no candidate, but its paths stay known."""
-        from ce_work_overlap import TaskPaths, declared_paths
+        from om_work_overlap import TaskPaths, declared_paths
 
         shared = 'Touches: kit/lib/x.py'
         stuck = dict(_gh_issue(945, 'Stuck job', ['ready']), body=shared)
@@ -1522,14 +1522,14 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             return [TaskPaths('issue-945', 945, paths)] if paths else []
 
         env, _, _ = self._build_env(gh_issues=[stuck, dict(first, body=shared), other])
-        with patch('ce_work_overlap.open_task_paths', side_effect=tasks):
+        with patch('om_work_overlap.open_task_paths', side_effect=tasks):
             chosen, _ = start_ready._watch_start_offer(
                 start_ready._list_open_github_issues(env), {}, [], {}, env, self.lead_run,
                 skip=['issue-945'])
         self.assertEqual(chosen['number'], 970)
 
     def test_prepared_watch_start_ignores_its_worktree_and_skips_drift_or_pause(self):
-        from ce_work_overlap import TaskPaths
+        from om_work_overlap import TaskPaths
 
         issue = dict(_gh_issue(950, 'Prepared issue', ['ready', 'priority:now']), body='Touches: kit/lib/x.py')
         fresh = _gh_issue(951, 'Independent issue', ['ready'])
@@ -1542,7 +1542,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         path.write_text(json.dumps(dict(record, source='watch', prepared=True, terminal=binding)))
         env, _, _ = self._build_env(gh_issues=[issue, fresh], live_terminals=[live])
         own = TaskPaths('issue-950', 950, frozenset({'kit/lib/x.py'}), 'a' * 40)
-        with patch('ce_work_overlap.open_task_paths', return_value=[own]):
+        with patch('om_work_overlap.open_task_paths', return_value=[own]):
             code, result = start_ready.prepare_watch_start(self.lead_run, env=env)
             self.assertEqual((code, result.get('state'), result.get('issue')), (0, 'prepared', 950))
             other, _, _ = self._build_env(gh_issues=[issue, fresh], live_terminals=[live],
@@ -1622,7 +1622,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             self.assertEqual(start_ready.prepare_watch_start(self.lead_run, env=env, seen=['term_left'])[1].get('issue'), 896)
 
     def test_a_tab_that_opens_in_the_folder_watch_just_made_does_not_lose_the_issue(self):
-        import ce_coordinator_launch as launch
+        import om_coordinator_launch as launch
 
         path, tabs = self.worktrees_root / 'os' / 'issue-896', []
         refused = launch.Refused('coordinator_tabs_unseen', detail='Tabs: term_fresh')
@@ -1650,7 +1650,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                     (self.state_dir / 'os' / 'issue-896.json').unlink()
 
     def test_watch_starts_ready_issue_on_first_pass_after_its_dependency_closes(self):
-        import ce_monitor as monitor
+        import om_monitor as monitor
 
         issue = _gh_issue(950, 'Wait for dependency', ['ready'])
         dependency = {'number': 949, 'state': 'OPEN'}
@@ -1681,7 +1681,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
               patch.object(start_ready, 'watch_lead_worktree', return_value=str(path.parent / 'lead')),
               patch.object(watch, '_dev_os_lead_run', return_value=self.lead_run),
               patch.object(watch, '_watch_ready_unit', side_effect=owner_unit) as unit,
-              patch('ce_coordinator_launch._verify_coordinator_replacement', return_value=(receipt, None))):
+              patch('om_coordinator_launch._verify_coordinator_replacement', return_value=(receipt, None))):
             self.assertEqual(watch._watch_start_ready(8), {'ok': True, 'state': 'none'})
             unit.assert_called_once()
             add.assert_not_called()
@@ -1692,7 +1692,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertTrue(launcher.call_args.kwargs['prepare_only'])
 
     def test_closed_blocker_can_start_while_open_and_unreadable_blockers_refuse(self):
-        import ce_worktree
+        import om_worktree
 
         closed_issue = _gh_issue(951, 'Closed blocker can start', ['ready'])
         closed_issue['blockedBy'] = {'totalCount': 1, 'nodes': [{'number': 950, 'state': 'CLOSED'}]}
@@ -1712,17 +1712,17 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(excluded[954], 'issue dependencies unavailable')
 
         # Worktree creation (`omctl tasks add`) applies the same rule: closed allows, open/unreadable refuse.
-        with patch('ce_priority.read_issue', return_value=closed_issue):
-            ce_worktree._check_issue_overlap('os', 'issue-951')
+        with patch('om_priority.read_issue', return_value=closed_issue):
+            om_worktree._check_issue_overlap('os', 'issue-951')
         for bad_row, expected in (
             (open_issue, 'blocked on #950'),
             (truncated_issue, 'issue dependencies unavailable'),
             (bad_state_issue, 'issue dependencies unavailable'),
             ({**closed_issue, 'blockedBy': 'corrupt'}, 'issue dependencies unavailable'),
         ):
-            with self.subTest(expected=expected), patch('ce_priority.read_issue', return_value=bad_row):
+            with self.subTest(expected=expected), patch('om_priority.read_issue', return_value=bad_row):
                 with self.assertRaisesRegex(ValueError, expected):
-                    ce_worktree._check_issue_overlap('os', f"issue-{bad_row['number']}")
+                    om_worktree._check_issue_overlap('os', f"issue-{bad_row['number']}")
 
     def test_watch_prepares_the_oldest_issue_at_the_highest_level(self):
         issues = [
@@ -1741,7 +1741,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             gh_issues=[_gh_issue(896, 'Urgent new issue', ['ready', 'priority:now'])],
             pod_objectives=[_pod_row('issue-897')],
         )
-        with patch('ce_resume_stopped.watch_restart_candidate', return_value=({'priority': 'now'}, None)) as compare:
+        with patch('om_resume_stopped.watch_restart_candidate', return_value=({'priority': 'now'}, None)) as compare:
             self.assertEqual(start_ready.prepare_watch_start(self.lead_run, env=env),
                              (0, {'ok': True, 'state': 'none'}))
         compare.assert_called_once()
@@ -1758,7 +1758,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             {'at': 1_797_000_000.0, 'source': 'sweep', 'terminal': 'term_s1'},
             {'at': 1_797_000_300.0, 'source': 'sweep', 'terminal': 'term_s2'},
         ]}
-        with patch('ce_resume_stopped.watch_restart_candidate', return_value=({'priority': 'now'}, None)) as compare:
+        with patch('om_resume_stopped.watch_restart_candidate', return_value=({'priority': 'now'}, None)) as compare:
             self.assertEqual(
                 start_ready.prepare_watch_start(self.lead_run, env=env, external_handoff_hops=ext_hops),
                 (0, {'ok': True, 'state': 'none'}),
@@ -1768,7 +1768,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
 
     def test_1090_dry_run_lists_terminals_for_watch_restart_reservation_after_pod_drop(self):
         """#1090 a3.1: dry-run loads Orca terminal inventory when an unsubmitted Watch restart exists after Pod drop."""
-        import ce_resume_stopped as rs
+        import om_resume_stopped as rs
 
         wt = str(self.worktrees_root / 'os' / 'issue-897')
         binding = {
@@ -1848,8 +1848,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertIsNone(selection['excluded'][0]['position'])
 
     def test_submit_watch_start_rechecks_wait_and_hold_labels_before_prompt(self):
-        import ce_coordinator_launch as launch
-        import ce_roles_thin as roles
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles
 
         worktree = str(self.worktrees_root / 'os' / 'issue-896')
         binding = dict(handle='term_coord-896', incarnationId='inc_896', worktreeId='child_id',
@@ -1880,8 +1880,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertFalse(json.loads(path.read_text()).get('prompt_attempted'))
 
     def test_prepared_standard_start_loses_priority_and_cannot_submit_after_tier_drift(self):
-        import ce_coordinator_launch as launch
-        import ce_roles_thin as roles
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles
 
         path = self._write_record(896, state='unknown')
         record = json.loads(path.read_text())
@@ -1912,8 +1912,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 self.assertFalse(json.loads(path.read_text()).get('prompt_attempted'))
 
     def test_submit_watch_start_rechecks_labels_right_before_the_prompt(self):
-        import ce_coordinator_launch as launch
-        import ce_roles_thin as roles
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles
 
         worktree = str(self.worktrees_root / 'os' / 'issue-896')
         binding = dict(handle='term_coord-896', incarnationId='inc_896', worktreeId='child_id',
@@ -1955,9 +1955,9 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertFalse(json.loads(path.read_text()).get('prompt_attempted'))
 
     def test_prepared_complex_sol_receipt_survives_the_route_change(self):
-        import ce_coordinator_launch as launch
-        import ce_core as c
-        import ce_roles_thin as roles
+        import om_coordinator_launch as launch
+        import om_core as c
+        import om_roles_thin as roles
 
         worktree = self.worktrees_root / 'os' / 'issue-896'
         binding = dict(handle='term_legacy-tier-receipt', incarnationId='inc_legacy', worktreeId='child_id',
@@ -2030,8 +2030,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             self.assertFalse(real_path.exists())
 
     def test_watch_submission_pins_receipt_and_retains_an_ambiguous_send(self):
-        import ce_coordinator_launch as launch
-        import ce_roles_thin as roles
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles
 
         worktree = str(self.worktrees_root / 'os' / 'issue-896')
         binding = dict(handle='term_coord-896', incarnationId='inc_896', worktreeId='child_id',
@@ -2103,8 +2103,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text())['state'], 'launched')
 
     def test_submit_watch_start_agy_dismisses_notice_and_requires_turn_started_962(self):
-        import ce_coordinator_launch as launch
-        import ce_roles_thin as roles
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles
 
         worktree = str(self.worktrees_root / 'os' / 'issue-962')
         binding = dict(handle='term_coord-962', incarnationId='inc_962', worktreeId='child_id',
@@ -2187,7 +2187,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertTrue(rec_fail['prompt_attempted'])
 
     def test_a_route_refusal_without_a_detail_still_says_why(self):
-        import ce_coordinator_launch as launch
+        import om_coordinator_launch as launch
 
         for code, words in (('coordinator_quota_unreadable', launch.REFUSAL_HINTS['coordinator_quota_unreadable']),
                             ('a_code_without_a_hint', 'a_code_without_a_hint')):
@@ -2237,7 +2237,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 launcher.assert_not_called()
 
     def test_watch_owner_unit_resolves_pod_and_orca_without_exposing_mutating_commands(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         env = start_ready.StartReadyEnv(watch_reservation=True)
         with patch.object(start_ready.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as run:
@@ -2478,8 +2478,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
 
     def test_a_helper_with_a_raw_tab_name_is_no_coordinator(self):
         """Orca 1.4.322 shows `[objective:aN] …` until Pod names the tab; the rows name neither worker nor task."""
-        import ce_coordinator_launch as launch
-        import ce_resume_stopped as stopped
+        import om_coordinator_launch as launch
+        import om_resume_stopped as stopped
 
         folder = str(self.worktrees_root / 'os' / 'issue-896')
         for title, worker in (('[issue-1362:a7] review-deep · gemini-4-neon/high · Short review', True),
@@ -3151,7 +3151,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
 
     def test_memory_kernel_counters_reject_bad_units_and_require_finite_slice_current(self):
         meminfo = self.root / 'meminfo'
-        workload = self.root / 'ce-workloads.slice'
+        workload = self.root / 'om-workloads.slice'
         workload.mkdir()
         (workload / 'memory.high').write_text('6442450944\n')
         meminfo.write_text('MemAvailable: 12345 MB\n')
@@ -3167,7 +3167,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
     def test_memory_headroom_subtracts_reclaimable_file_cache_keeps_shmem_and_fails_closed(self):
         gib = start_ready.admission.GIB
         meminfo = self.root / 'meminfo'
-        workload = self.root / 'ce-workloads.slice'
+        workload = self.root / 'om-workloads.slice'
         workload.mkdir()
         meminfo.write_text(f'MemAvailable: {30 * 1024 * 1024} kB\n')
         (workload / 'memory.high').write_text(f'{56 * gib}\n')
@@ -3584,8 +3584,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         launcher.assert_called_once()
 
     def test_unknown_record_real_receipt_verification_and_mismatches(self):
-        import ce_coordinator_launch as launch
-        import ce_roles_thin as roles
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles
 
         wt = str(self.worktrees_root / 'os' / 'issue-935')
         self._write_record(935, state='unknown', handle='term_935', inc='inc_935')
@@ -3880,7 +3880,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             gh_issues=[_gh_issue(896, 'Urgent new issue', ['ready', 'priority:now'])],
             pod_objectives=[_pod_row('issue-897')],
         )
-        with patch('ce_resume_stopped.watch_restart_candidate', return_value=({'priority': 'now'}, None)):
+        with patch('om_resume_stopped.watch_restart_candidate', return_value=({'priority': 'now'}, None)):
             code, res = start_ready.prepare_watch_start(self.lead_run, env=env_restart, include_queue_state=True)
         self.assertEqual(code, 0)
         self.assertEqual(res['queue_state'], 'restart')
@@ -4079,8 +4079,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(counters['weeks'][wk]['never_started']['by_reason'].get('pod_implement_held'), 1)
 
     def test_a5_13_never_started_counts_from_filtered_offer_and_prep_or_submit_failures_once_per_sweep(self):
-        import ce_coordinator_launch as launch
-        import ce_roles_thin as roles
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles
 
         ts = 1_796_788_800.0
         wk = start_ready.admission.china_iso_week(ts)
@@ -4162,9 +4162,9 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(c3_after['weeks'][wk]['never_started']['by_reason'].get('prompt_not_taken'), 1)
 
     def test_a7_9_watch_start_finalizes_once_on_host_receipt_and_context_failures_before_submit(self):
-        import ce_coordinator_launch as launch
-        import ce_monitor as monitor
-        import ce_roles_thin as roles
+        import om_coordinator_launch as launch
+        import om_monitor as monitor
+        import om_roles_thin as roles
 
         ts = 1_796_788_800.0
         wk = start_ready.admission.china_iso_week(ts)
@@ -4298,14 +4298,14 @@ class StartReadyGuardedExecTests(unittest.TestCase):
     def test_a1_3_overlap_git_unavailable_propagates_to_unresolved_never_proved_empty(self):
         ts = 1_796_788_800.0
         issue_fresh = _gh_issue(960, 'Fresh with touches', ['ready'])
-        issue_fresh['body'] = 'Touches: kit/lib/ce_monitor.py\n'
+        issue_fresh['body'] = 'Touches: kit/lib/om_monitor.py\n'
 
         # 1. Fresh ready issue when open_task_paths raises git failure -> unavailable / overlap_check_unavailable.
         env_fresh, _, _ = self._build_env(
             gh_issues=[issue_fresh], quota_snapshot=_healthy_quota_snap(now=ts),
         )
         env_fresh.now = ts
-        with patch('ce_work_overlap.open_task_paths', side_effect=OSError('git worktree list failed')):
+        with patch('om_work_overlap.open_task_paths', side_effect=OSError('git worktree list failed')):
             code_p, res_p = start_ready.prepare_watch_start(self.lead_run, env=env_fresh, include_queue_state=True)
         self.assertEqual((code_p, res_p['state'], res_p['queue_state']), (0, 'none', 'unavailable'))
         self.assertEqual(res_p['reason'], 'overlap_check_unavailable')
@@ -4324,7 +4324,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             gh_issues=[issue_fresh], live_terminals=[live], quota_snapshot=_healthy_quota_snap(now=ts + 60),
         )
         env_prep.now = ts + 60
-        with patch('ce_work_overlap.open_task_paths', side_effect=ValueError('git status failed')):
+        with patch('om_work_overlap.open_task_paths', side_effect=ValueError('git status failed')):
             code_pp, res_pp = start_ready.prepare_watch_start(self.lead_run, env=env_prep, include_queue_state=True)
         self.assertEqual((code_pp, res_pp['state'], res_pp['queue_state']), (0, 'none', 'unavailable'))
         self.assertEqual(res_pp['reason'], 'overlap_check_unavailable')
@@ -4368,7 +4368,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res_u['reason'], 'priority_unavailable')
 
     def test_held_start_lock_dates_prepare_submit_and_finalization_without_launch(self):
-        import ce_monitor as monitor
+        import om_monitor as monitor
 
         env, _, launcher = self._build_env()
         env.now = 1_797_177_610.0
@@ -4394,7 +4394,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertFalse((self.state_dir / start_ready.admission.WEEKLY_COUNTERS).exists())
 
     def test_window_replies_keep_weekly_error_time_before_prepare_or_submit_can_enter(self):
-        import ce_monitor as monitor
+        import om_monitor as monitor
 
         env, _, launcher = self._build_env()
         env.now = 1_797_177_610.0
@@ -4440,7 +4440,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         launcher.assert_not_called()
 
     def test_owner_weekly_failure_time_survives_prepare_refusal_finalize_and_submit(self):
-        import ce_monitor as monitor
+        import om_monitor as monitor
 
         monday = 1_797_177_610.0
         path = self.worktrees_root / 'os' / 'issue-896'
@@ -4478,16 +4478,16 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         wire = printed.call_args.args[0].encode()
         native = MagicMock()
         native.call.return_value = (0, wire, b'')
-        with (patch.object(monitor.c, 'HOME', self.root), patch('ce_admin_fam_pod.pod_state_env', return_value={}),
-              patch('ce_pod_reads.pod_objectives_home', return_value=pathlib.Path('/home/test/pod'))):
+        with (patch.object(monitor.c, 'HOME', self.root), patch('om_admin_fam_pod.pod_state_env', return_value={}),
+              patch('om_pod_reads.pod_objectives_home', return_value=pathlib.Path('/home/test/pod'))):
             parsed = monitor.Monitor(store=MagicMock())._watch_ready_unit(
                 monitor.WATCH_READY_START_CODE, self.lead_run, timeout=30, native=native)
         self.assertEqual(parsed['weekly_error_at'], monday)
         self.assertEqual(parsed['unseen'], refused['unseen'])
 
     def test_a1_9_weekly_counter_write_oserror_surfaced_without_faking_ok_or_replaying_submit(self):
-        import ce_coordinator_launch as launch
-        import ce_roles_thin as roles
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles
 
         ts = 1_796_788_800.0
         real_write = start_ready._write_state_json
@@ -4639,9 +4639,9 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertTrue(any(r['candidate'] == 970 and r['active'] is True for r in j), j)
 
     def test_a2_5_empty_claude_quota_holds_a_prepared_claude_pane_and_one_percent_does_not(self):
-        import ce_coordinator_launch as launch
-        import ce_orca_quota as oq
-        import ce_roles_thin as roles
+        import om_coordinator_launch as launch
+        import om_orca_quota as oq
+        import om_roles_thin as roles
 
         ts = 1_796_788_800.0
         wt_971 = self.worktrees_root / 'os' / 'issue-971'
@@ -4740,7 +4740,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                     quota_snapshot=_healthy_quota_snap(now=ts),
                 )
                 env.now = ts
-                with patch('ce_resume_stopped.watch_restart_candidate', return_value=({'priority': 'now'}, None)), \
+                with patch('om_resume_stopped.watch_restart_candidate', return_value=({'priority': 'now'}, None)), \
                         patch.object(start_ready, '_write_state_json', side_effect=fail_weekly):
                     code, res = start_ready.prepare_watch_start(
                         self.lead_run, env=env, include_queue_state=include_qs,
@@ -4750,7 +4750,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 self.assertEqual(res.get('weekly_error'), 'OSError')
 
     def test_1147_start_ready_refuses_reserved_role_worktree_or_branch(self):
-        import ce_coordinator_launch as launch
+        import om_coordinator_launch as launch
 
         env, _, _ = self._build_env(
             gh_issues=[_gh_issue(1148, 'Reserved branch refusal', ['ready'])],
@@ -4766,7 +4766,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(saved['state'], 'failed_no_effect')
 
     def test_1304_an_old_tab_that_stopped_the_start_is_named_and_owes_nothing(self):
-        import ce_coordinator_launch as launch
+        import om_coordinator_launch as launch
 
         for number, code in ((1149, 'coordinator_old_tab_open'), (1150, 'terminal_inventory_unavailable')):
             with self.subTest(code=code):
@@ -4929,7 +4929,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
         }
 
     def _watch_fixture(self, *, project: str = 'os', lead_run: str | None = None):
-        import ce_monitor as mon
+        import om_monitor as mon
 
         store = mon.st.Store(self.root / f'admin-{project}')
         store.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -5029,7 +5029,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
               patch.object(start_ready, '_add_watch_worktree', side_effect=lambda *_, **__: path_wt.mkdir(parents=True)),
               patch.object(start_ready, 'watch_lead_worktree', return_value=str(path_wt.parent / 'lead')),
               patch.object(monitor, '_watch_ready_unit', side_effect=owner_unit),
-              patch('ce_coordinator_launch._verify_coordinator_replacement', return_value=(receipt, None))):
+              patch('om_coordinator_launch._verify_coordinator_replacement', return_value=(receipt, None))):
             res = monitor._watch_start_ready(8)
 
         self.assertEqual(res, started)
@@ -5181,7 +5181,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
               patch.object(start_ready, '_add_watch_worktree', side_effect=lambda *_, **__: wt_24.mkdir(parents=True)),
               patch.object(start_ready, 'watch_lead_worktree', return_value=str(wt_24.parent / 'lead')),
               patch.object(monitor, '_watch_ready_unit', side_effect=owner_unit),
-              patch('ce_coordinator_launch._verify_coordinator_replacement', return_value=(receipt, None))):
+              patch('om_coordinator_launch._verify_coordinator_replacement', return_value=(receipt, None))):
             res_w = monitor._watch_start_ready(8)
             self.assertEqual(res_w, {'ok': True, 'issue': 24, 'state': 'started'})
             sent = mails()
@@ -5400,7 +5400,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
         with (patch.object(mon.c, 'HOME', self.root),
               patch.object(start_ready, 'watch_lead_worktree', return_value=str(wt_60.parent / 'lead')),
               patch.object(monitor, '_watch_ready_unit', side_effect=submit_fail_unit),
-              patch('ce_coordinator_launch._verify_coordinator_replacement', return_value=(receipt_60, None))):
+              patch('om_coordinator_launch._verify_coordinator_replacement', return_value=(receipt_60, None))):
             sub1 = monitor._watch_start_ready(8)
             self.assertEqual((sub1['ok'], sub1['code']), (False, 'start_ready_state_unreadable'))
             self.assertEqual(len(mails()), 1)
@@ -5416,7 +5416,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
               patch.object(start_ready, 'watch_lead_worktree', return_value=str(wt_60.parent / 'lead')),
               patch.object(monitor, '_watch_ready_unit',
                            side_effect=[dict(prepared_60), {'ok': True, 'issue': 60, 'state': 'started'}]),
-              patch('ce_coordinator_launch._verify_coordinator_replacement', return_value=(receipt_60, None))):
+              patch('om_coordinator_launch._verify_coordinator_replacement', return_value=(receipt_60, None))):
             self.assertEqual(monitor._watch_start_ready(8), {'ok': True, 'issue': 60, 'state': 'started'})
             self.assertNotIn('start_ready_active', mon.watch_change(store, lambda w: dict(w), self.now))
 

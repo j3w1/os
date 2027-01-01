@@ -9,12 +9,12 @@ from unittest.mock import patch
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
 from support import ROOT, WorkspaceHome
-import ce_project_contract as contract
-import ce_projects as w
-import ce_worktree
-import ce_orca as orca
-import ce_core as c
-from ce_dev import model
+import om_project_contract as contract
+import om_projects as w
+import om_worktree
+import om_orca as orca
+import om_core as c
+from omctl import model
 
 
 def ids(findings):
@@ -146,13 +146,13 @@ class MatrixTests(unittest.TestCase):
 
     def test_retired_project_dropin_is_reported_and_its_repair_is_not_blocked(self):
         self.ws.dropins.mkdir(exist_ok=True)
-        (self.ws.dropins/'50-ce-projects.conf').write_text('[Service]\nReadWritePaths=/home/j3w1/dev/demo\n')
+        (self.ws.dropins/'50-om-projects.conf').write_text('[Service]\nReadWritePaths=/home/j3w1/dev/demo\n')
         findings=self.inspect()
         self.assertEqual(by_id(findings,'orca-invariant-policy')[0].status,'FAIL')
         self.assertEqual(contract.blockers(findings,contract.POLICY_RECONCILE),[])
 
     def test_invariant_dropin_drift_is_a_failure_that_blocks_activation(self):
-        (self.ws.dropins / '10-ce-security.conf').write_text('[Service]\nNoNewPrivileges=no\n')
+        (self.ws.dropins / '10-om-security.conf').write_text('[Service]\nNoNewPrivileges=no\n')
         f = self.inspect()
         row = by_id(f, 'orca-invariant-policy')[0]
         self.assertEqual(row.status, 'FAIL')
@@ -213,21 +213,21 @@ class GuardTests(unittest.TestCase):
 
     def worktree_main(self, argv, findings):
         commands = []
-        with patch.object(ce_worktree, 'require_host'), patch('os.geteuid', return_value=1000), \
+        with patch.object(om_worktree, 'require_host'), patch('os.geteuid', return_value=1000), \
              patch('pwd.getpwuid', return_value=type('U', (), {'pw_name': 'j3w1'})()), \
-             patch.object(ce_worktree, 'config', return_value={'repos': ['demo']}), \
-             patch.object(ce_worktree, 'run', side_effect=lambda cmd, **k: commands.append(list(cmd))), \
-             patch.object(ce_worktree, 'capture', return_value=(0, '')), \
-             patch.object(ce_worktree, 'caller_context', return_value='owner shell'), \
-             patch.object(ce_worktree, 'project_lead', return_value='/home/j3w1/worktrees/demo/lead'), \
-             patch('ce_orca_names.validate_parent', return_value='id:wt-lead'), \
-             patch('ce_orca_names.created', return_value={'ok': True}), \
+             patch.object(om_worktree, 'config', return_value={'repos': ['demo']}), \
+             patch.object(om_worktree, 'run', side_effect=lambda cmd, **k: commands.append(list(cmd))), \
+             patch.object(om_worktree, 'capture', return_value=(0, '')), \
+             patch.object(om_worktree, 'caller_context', return_value='owner shell'), \
+             patch.object(om_worktree, 'project_lead', return_value='/home/j3w1/worktrees/demo/lead'), \
+             patch('om_orca_names.validate_parent', return_value='id:wt-lead'), \
+             patch('om_orca_names.created', return_value={'ok': True}), \
              patch.object(contract, 'inspect', return_value=findings), \
              tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
             home = pathlib.Path(d); (home / 'dev' / 'demo').mkdir(parents=True); (home / 'worktrees' / 'demo').mkdir(parents=True)
-            with patch.object(ce_worktree, 'HOME', home):
+            with patch.object(om_worktree, 'HOME', home):
                 try:
-                    ce_worktree.main(argv)
+                    om_worktree.main(argv)
                 except model.Refused as e:
                     return e, commands
         return None, commands
@@ -257,7 +257,7 @@ class GuardTests(unittest.TestCase):
         self.assertIsNone(err)
 
     def test_worktree_add_proceeds_when_only_policy_drifts(self):
-        drift = [contract.finding('orca-workspace-policy', 'DRIFT', 'x', '50-ce-projects.conf')]
+        drift = [contract.finding('orca-workspace-policy', 'DRIFT', 'x', '50-om-projects.conf')]
         err, commands = self.worktree_main(['add', 'demo', 'task', 'apply'], drift)
         self.assertIsNone(err); self.assertTrue(any('worktree' in c_ for c_ in commands))
 
@@ -282,7 +282,7 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(ins.call_args.kwargs, {'dropins': w.DROPINS})
 
     def test_policy_reconcile_is_allowed_while_workspace_policy_drifts(self):
-        drift = [contract.finding('orca-workspace-policy', 'DRIFT', 'x', '50-ce-projects.conf')]
+        drift = [contract.finding('orca-workspace-policy', 'DRIFT', 'x', '50-om-projects.conf')]
         with patch.object(contract, 'inspect', return_value=drift):
             orca._guard('workspace_policy_reconcile'); orca._guard('workspace_policy_generation')
             with self.assertRaises(model.Refused):
@@ -302,8 +302,8 @@ class GuardTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_activation_is_blocked_by_broken_invariant_policy_not_by_workspace_drift(self):
-        bad = [contract.finding('orca-invariant-policy', 'FAIL', 'x', '10-ce-security.conf')]
-        drift = [contract.finding('orca-workspace-policy', 'DRIFT', 'x', '50-ce-projects.conf')]
+        bad = [contract.finding('orca-invariant-policy', 'FAIL', 'x', '10-om-security.conf')]
+        drift = [contract.finding('orca-workspace-policy', 'DRIFT', 'x', '50-om-projects.conf')]
         with patch.object(contract, 'inspect', return_value=bad):
             with self.assertRaises(model.Refused):
                 orca._guard('orca_activation')
@@ -350,7 +350,7 @@ class RendererTests(unittest.TestCase):
         self.assertEqual(set(d['findings'][0]), {'id', 'domain', 'status', 'detail', 'subject', 'blocks', 'repairable_by'})
 
     def test_render_groups_by_domain_and_names_blocked_operations(self):
-        (self.ws.dropins / '50-ce-projects.conf').write_text('x')
+        (self.ws.dropins / '50-om-projects.conf').write_text('x')
         text = contract.render(contract.inspect(**self.ws.kwargs()))
         self.assertIn('HOME / PROJECT LAYOUT', text); self.assertIn('ORCA PROJECT POLICY', text)
         self.assertIn('Runtime policy: FAIL', text); self.assertIn('Layout:         PASS', text)
@@ -434,8 +434,8 @@ class OrcaGenerationTests(unittest.TestCase):
         # absent temporary file so nothing touches the host's marker.
         pending = pathlib.Path(self.t.name) / 'pending.json'
         with patch.object(orca, 'PENDING', pending), patch.object(orca, 'pending', return_value=None), \
-             patch('ce_orca_window._service', return_value={'ActiveState': 'inactive', 'MainPID': '0', 'ControlGroup': ''}), \
-             patch('ce_orca_window._write_once'), \
+             patch('om_orca_window._service', return_value={'ActiveState': 'inactive', 'MainPID': '0', 'ControlGroup': ''}), \
+             patch('om_orca_window._write_once'), \
              patch.object(orca, 'lifecycle_guard'), \
              patch.object(orca, 'status', return_value={'inspected': True, 'errors': []}), \
              patch.object(orca, 'run'), patch.object(orca, 'latest_ready', return_value={}), \
@@ -450,7 +450,7 @@ class OrcaGenerationTests(unittest.TestCase):
 
     def test_activate_now_refuses_an_unreadable_marker_before_any_unit_command(self):
         # The original placeholder marker, read by the real reader: unreadable is unknown, never 'nothing pending'.
-        import ce_orca_window
+        import om_orca_window
         pending = pathlib.Path(self.t.name) / 'pending.json'; pending.write_text('{}')
         with patch.object(orca, 'PENDING', pending), patch.object(orca, 'lifecycle_guard'), \
              patch.object(orca, 'status', return_value={'inspected': True, 'errors': []}), \
@@ -459,7 +459,7 @@ class OrcaGenerationTests(unittest.TestCase):
              patch.object(orca, '_service_facts', return_value=self.facts(inv='live')), \
              patch.object(orca, 'disk_generation', return_value='g9'), \
              patch('pathlib.Path.read_text', return_value='boot\n'), \
-             contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ce_orca_window.Unknown):
+             contextlib.redirect_stdout(io.StringIO()), self.assertRaises(om_orca_window.Unknown):
             orca.activate_now('restart')
         run.assert_not_called()
         self.assertFalse(self.rec.exists(), 'no generation record without an activation')
@@ -489,11 +489,11 @@ class ActivationFindingTests(unittest.TestCase):
         self.assertEqual(contract.activation_findings({}, {'state': 'DRIFT', 'running': {}}), [], 'the file comparison already reports drift')
 
     def test_a_failed_live_inspection_is_not_tested(self):
-        with patch.dict(sys.modules, {'ce_orca': None}):
+        with patch.dict(sys.modules, {'om_orca': None}):
             f = contract.activation_findings({})[0]
         self.assertEqual(f.status, 'NOT_TESTED')
 
-    def test_the_live_state_comes_from_ce_orca_when_not_supplied(self):
+    def test_the_live_state_comes_from_om_orca_when_not_supplied(self):
         ws = WorkspaceHome()
         try:
             kw = ws.kwargs(); kw.pop('policy')
@@ -534,7 +534,7 @@ class DoctorRendererTests(unittest.TestCase):
         self.assertEqual(self.doctor()[0], 2)
 
     def test_retired_orca_restrictions_are_runtime_attention(self):
-        (self.ws.dropins / '50-ce-projects.conf').write_text('x')
+        (self.ws.dropins / '50-om-projects.conf').write_text('x')
         code, out = self.doctor()
         self.assertEqual(code, 1); self.assertIn('Runtime policy: FAIL', out); self.assertIn('Layout:         PASS', out)
 
@@ -548,12 +548,12 @@ class DoctorRendererTests(unittest.TestCase):
     def test_the_doctor_has_no_private_pending_activation_rule(self):
         """The contract supplies the activation row and the doctor never reads
         orca-pending.json itself, so one place decides what pending means."""
-        src = (ROOT / 'kit/lib/ce_doctor.py').read_text()
+        src = (ROOT / 'kit/lib/om_doctor.py').read_text()
         self.assertNotIn('orca-pending.json', src); self.assertNotIn('orca-pending-activation', src)
-        self.assertIn('ce_projects.audit(', src)
+        self.assertIn('om_projects.audit(', src)
 
     def test_the_audit_timer_unit_treats_drift_as_success(self):
-        unit = (ROOT / 'kit/templates/ce-project-audit.service').read_text()
+        unit = (ROOT / 'kit/templates/om-project-audit.service').read_text()
         self.assertIn('SuccessExitStatus=1', unit)
 
 
@@ -989,17 +989,17 @@ class ToolStateLayoutTests(unittest.TestCase):
         self.assert_warn(self.home / CODEX_CACHE, 'is a symbolic link')
 
     def test_a_checkout_in_the_retired_task_location_names_the_storage_contract(self):
-        root = self.home / '.local/state/ce-dev/tasks/project.example.com/verify-clean/x/tree'
+        root = self.home / '.local/state/om/tasks/project.example.com/verify-clean/x/tree'
         root.mkdir(parents=True)
         self.git(root, 'init', '-q')
         f = self.assert_warn(root, 'retired task location')
-        self.assertIn('~/.cache/ce-dev/tasks/REPO/TASK', f.detail)
+        self.assertIn('~/.cache/om/tasks/REPO/TASK', f.detail)
         self.assertIn('~/archive/REPO', f.detail, 'review F5: the whole storage contract')
         self.assertIn('never move it to silence this check', f.detail)
 
     def test_the_retired_location_matches_the_installer(self):
-        import ce_install
-        self.assertEqual(contract.RETIRED_TASKS, ce_install.RETIRED_PROFILE)
+        import om_install
+        self.assertEqual(contract.RETIRED_TASKS, om_install.RETIRED_PROFILE)
 
     @unittest.skipIf(os.geteuid() == 0, 'root reads anything')
     def test_unreadable_metadata_is_an_observation_error_not_a_clean_result(self):
@@ -1040,7 +1040,7 @@ class ToolStateLayoutTests(unittest.TestCase):
             (root / 'plugins/demo' / ('f%04d.json' % i)).write_text('{}\n')
         script = ('import resource, sys, pathlib; sys.path.insert(0, %r); '
                   'resource.setrlimit(resource.RLIMIT_NOFILE, (24, 24)); '
-                  'import ce_project_contract as c; '
+                  'import om_project_contract as c; '
                   'print(" ".join(sorted(f.status for f in c.tool_state_git(pathlib.Path(%r)))))'
                   % (str(ROOT / 'kit/lib'), str(self.home)))
         done = subprocess.run([sys.executable, '-I', '-c', script], capture_output=True, text=True, timeout=120)
@@ -1057,9 +1057,9 @@ class ToolStateLayoutTests(unittest.TestCase):
         self.assertNotIn('git-in-tool-state', {v[0] for v in contract.baseline(findings)['violations']})
 
     def test_the_doctor_counts_recognised_caches_as_information_and_gives_warnings_a_next_step(self):
-        import ce_doctor
-        self.assertEqual(ce_doctor.category({'check': 'git-in-tool-state', 'level': 'INFO'}), 'info')
-        self.assertIsNotNone(ce_doctor.remedy({'check': 'git-in-tool-state', 'level': 'WARN'}, False))
+        import om_doctor
+        self.assertEqual(om_doctor.category({'check': 'git-in-tool-state', 'level': 'INFO'}), 'info')
+        self.assertIsNotNone(om_doctor.remedy({'check': 'git-in-tool-state', 'level': 'WARN'}, False))
 
 
 class SidebarAdvisoryTests(unittest.TestCase):
@@ -1145,7 +1145,7 @@ class SidebarAdvisoryTests(unittest.TestCase):
         self.assertEqual(contract.blockers([contract.finding('sidebar', contract.WARN, 'x')], contract.WORKTREE_MUTATION), [])
 
     def test_named_placement_checks_task_lab_and_pod_child(self):
-        from ce_pod_reads import Row
+        from om_pod_reads import Row
 
         task = self.tree('pod', 'task', 'Task #1032')
         child = self.tree('pod', 'builder', 'Build #1032', parent=task['worktreeId'])
@@ -1178,7 +1178,7 @@ class SidebarAdvisoryTests(unittest.TestCase):
         self.assertIn('Lab', found[3].detail)
 
     def test_released_workers_shared_runs_and_repo_row_parent_follow_lead_hierarchy(self):
-        from ce_pod_reads import Row
+        from om_pod_reads import Row
 
         director = self.tree('os', 'director', '★ Director', parent=None)
         theme_repo = {
@@ -1382,14 +1382,14 @@ class SidebarSeatBindingTests(unittest.TestCase):
                 {'handle': 'term_worker', 'title': 'build-fast · sol/med · 590:a1 Fix', 'worktreePath': self.LEAD}]
 
     def test_projects_check_reports_a_lead_whose_title_hides_its_role(self):
-        import ce_coordinator_launch as launch
+        import om_coordinator_launch as launch
         lead_row = {'role': 'lead', 'project': 'pod', 'worktree': self.LEAD, 'terminal': 'term_lead', 'state': 'running'}
         for title in ('Lead│opus/med', 'My Pod work'):
             read = self.inventory([self.tree('pod', 'lead', '◆ Lead · pod')], self.tabs(title))
             out = io.StringIO()
             with self.subTest(title=title), patch.object(contract, 'inspect', return_value=[]), \
                     patch.object(contract, '_sidebar_workers', return_value=({}, True)), \
-                    patch('ce_orca_names.orca', side_effect=lambda *argv, **kw: read(*argv)), \
+                    patch('om_orca_names.orca', side_effect=lambda *argv, **kw: read(*argv)), \
                     patch.object(launch, '_read_standing_roles', side_effect=lambda project: [lead_row]), \
                     patch.object(launch, 'read_coordinator_launch', return_value=None), \
                     patch.object(c, 'HOME', self.HOME), patch.object(c, 'config', return_value=self.CFG), \
@@ -1401,7 +1401,7 @@ class SidebarSeatBindingTests(unittest.TestCase):
                 self.assertIn('breaks the tab format', rows[0]['detail'])
 
     def test_bound_seats_reads_records_and_direct_receipts_and_says_what_it_could_not_read(self):
-        import ce_coordinator_launch as launch
+        import om_coordinator_launch as launch
         tabs = [{'handle': 'term_lead'}, {'handle': 'term_direct'}, {'handle': 'term_shell'}, {'handle': 'term_twice'}]
         records = {'pod': [{'role': 'lead', 'terminal': 'term_lead'}, {'role': 'coordinator', 'terminal': 'term_twice'},
                            {'role': 'lead', 'terminal': 'term_twice'}, {'role': 'relay', 'terminal': 'term_shell'}]}
@@ -1458,7 +1458,7 @@ class SidebarLiveTabTitleFormatTests(unittest.TestCase):
         return row
 
     def _run_projects_check(self, read, *, standing_roles=(), inspect_findings=()):
-        import ce_coordinator_launch as launch
+        import om_coordinator_launch as launch
         calls = []
 
         def tracked(*argv, **kw):
@@ -1468,7 +1468,7 @@ class SidebarLiveTabTitleFormatTests(unittest.TestCase):
         out = io.StringIO()
         with patch.object(contract, 'inspect', return_value=list(inspect_findings)), \
                 patch.object(contract, '_sidebar_workers', return_value=({}, True)), \
-                patch('ce_orca_names.orca', side_effect=tracked), \
+                patch('om_orca_names.orca', side_effect=tracked), \
                 patch.object(launch, '_read_standing_roles', return_value=list(standing_roles)), \
                 patch.object(launch, 'read_coordinator_launch', return_value=None), \
                 patch.object(c, 'HOME', self.HOME), patch.object(c, 'config', return_value=self.CFG), \

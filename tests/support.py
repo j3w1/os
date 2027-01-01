@@ -5,7 +5,7 @@ file needs, and enforces the suite's one hard rule: a mocked test never learns
 anything from this machine. On import it makes `pwd.getpwnam(OWNER)` raise, the way
 it does on a CI runner that has no such account, so a test that forgot to patch
 the owner fails here and not only in CI. Real-machine tests are marked with
-celive.requires_live and run only with CE_LIVE_TESTS=1, which lifts the guard.
+celive.requires_live and run only with OM_LIVE_TESTS=1, which lifts the guard.
 """
 import atexit
 import contextlib
@@ -33,8 +33,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT / 'kit/lib') not in sys.path:
     sys.path.insert(0, str(ROOT / 'kit/lib'))
 
-import ce_core as c          # noqa: E402  (needs the path above)
-import ce_policy as p        # noqa: E402
+import om_core as c          # noqa: E402  (needs the path above)
+import om_policy as p        # noqa: E402
 from celive import LIVE      # noqa: E402,F401  (re-exported for tests)
 
 # ---------- the rule: mocked tests never resolve the owner through this machine ----------
@@ -44,7 +44,7 @@ _REAL_GETPWNAM = pwd.getpwnam
 
 #: Accounts a mocked test must never resolve through this machine: the owner, and the CE
 #: Hermes service account, whose presence differs between an installed machine and CI.
-GUARDED_ACCOUNTS = (c.OWNER, 'ce-hermes')
+GUARDED_ACCOUNTS = (c.OWNER, 'om-hermes')
 
 
 def _getpwnam(name):
@@ -56,12 +56,12 @@ def _getpwnam(name):
 if not LIVE:
     pwd.getpwnam = _getpwnam
     # An empty preview registry: a live preview of this host must not reach a mocked sweep (#1355).
-    _PREVIEW_REG = tempfile.TemporaryDirectory(prefix='ce-preview-local-')
+    _PREVIEW_REG = tempfile.TemporaryDirectory(prefix='om-preview-local-')
     atexit.register(_PREVIEW_REG.cleanup)
     c.LOCAL_REG = pathlib.Path(_PREVIEW_REG.name)
-    _EDGE_PREVIEW_LOCK_DIR = tempfile.TemporaryDirectory(prefix='ce-preview-edge-lock-')
+    _EDGE_PREVIEW_LOCK_DIR = tempfile.TemporaryDirectory(prefix='om-preview-edge-lock-')
     atexit.register(_EDGE_PREVIEW_LOCK_DIR.cleanup)
-    EDGE_PREVIEW_LOCK = pathlib.Path(_EDGE_PREVIEW_LOCK_DIR.name) / 'ce-preview-edge.lock'
+    EDGE_PREVIEW_LOCK = pathlib.Path(_EDGE_PREVIEW_LOCK_DIR.name) / 'om-preview-edge.lock'
     EDGE_PREVIEW_LOCK_UIDS = (0, os.geteuid())
 
 
@@ -95,7 +95,7 @@ if not LIVE:
 # Mocked tests may use their own private Unix sockets, never CE's installed broker endpoints.
 _REAL_SOCKET_CONNECT = socket.socket.connect
 _REAL_SOCKET_CONNECT_EX = socket.socket.connect_ex
-LIVE_BROKER_SOCKETS = frozenset(('/run/ce-secrets/broker.sock', '/run/ce-secrets/relay.sock'))
+LIVE_BROKER_SOCKETS = frozenset(('/run/om-secrets/broker.sock', '/run/om-secrets/relay.sock'))
 
 
 def _reject_live_broker(address):
@@ -139,16 +139,16 @@ if not LIVE:
 
 # The same rule for the OM Hermes administrator mode (#62): its state file and the installed gateway
 # unit are this machine's. A mocked test starts from neither (no activation) unless it says otherwise.
-import ce_hermes_paths as _hp            # noqa: E402
+import om_hermes_paths as _hp            # noqa: E402
 
 if not LIVE:
-    _hp.ADMIN_STATE = pathlib.Path('/nonexistent/ce-test-machine/admin-mode.json')
-    _hp.INSTALLED_UNIT = pathlib.Path('/nonexistent/ce-test-machine/ce-hermes.service')
+    _hp.ADMIN_STATE = pathlib.Path('/nonexistent/om-test-machine/admin-mode.json')
+    _hp.INSTALLED_UNIT = pathlib.Path('/nonexistent/om-test-machine/om-hermes.service')
     # Whether this machine waits for a reboot is its own; a mocked test is told nothing (None).
-    c.MODULES = pathlib.Path('/nonexistent/ce-test-machine/modules')
+    c.MODULES = pathlib.Path('/nonexistent/om-test-machine/modules')
     # Mocked Watch and monitor tests never read the live host Orca orchestration.db (#1182).
     _HOST_ORCA_DB_PATH = str((c.HOME / '.config' / 'orca' / 'orchestration.db').resolve())
-    c.ORCA_DB = pathlib.Path('/nonexistent/ce-test-machine/orchestration.db')
+    c.ORCA_DB = pathlib.Path('/nonexistent/om-test-machine/orchestration.db')
     _REAL_SQLITE_CONNECT = sqlite3.connect
 
     def _guarded_sqlite_connect(database, *args, **kwargs):
@@ -173,17 +173,17 @@ if not LIVE:
     sqlite3.connect = _guarded_sqlite_connect
 
 # The same rule for the Orca window records (#224): a mocked test reads neither this machine's systemd, Orca
-# nor admin store, and writes no window into it, unless it patches ce_orca_window's seams itself.
-import ce_orca_window as _ow             # noqa: E402
-import ce_orca_proc as _op               # noqa: E402
+# nor admin store, and writes no window into it, unless it patches om_orca_window's seams itself.
+import om_orca_window as _ow             # noqa: E402
+import om_orca_proc as _op               # noqa: E402
 
 
 def _window_unpatched(*_args, **_kwargs):
-    raise AssertionError('a mocked test reached the Orca window capture (patch ce_orca_window)')
+    raise AssertionError('a mocked test reached the Orca window capture (patch om_orca_window)')
 
 
 def _proc_unpatched(*_args, **_kwargs):
-    raise AssertionError('a mocked test reached the Orca process reader (patch ce_orca_proc)')
+    raise AssertionError('a mocked test reached the Orca process reader (patch om_orca_proc)')
 
 
 #: The real readers, for a test that points them at its own temporary /proc and cgroup tree.
@@ -191,27 +191,27 @@ WINDOW_SEAMS = {name: getattr(_ow, name) for name in ('_service', '_orca', '_def
 PROC_SEAMS = {name: getattr(_op, name) for name in ('_service', '_processes', '_start')}
 
 if not LIVE:
-    _ow.ROOT = pathlib.Path('/nonexistent/ce-test-machine/orca-windows')
+    _ow.ROOT = pathlib.Path('/nonexistent/om-test-machine/orca-windows')
     _ow._service = _ow._orca = _ow._default_store = _ow._processes = _ow._start = _window_unpatched
     _op._service = _op._processes = _op._start = _proc_unpatched
 
 # And for Orca's saved profile (#1304), which the dead-tab proof reads through a child of the owner.
-import ce_orca_status_prune as _saved_profile  # noqa: E402
+import om_orca_status_prune as _saved_profile  # noqa: E402
 
 
 def _profile_unpatched(*_args, **_kwargs):
-    raise AssertionError('a mocked test reached the saved Orca profile (patch ce_orca_status_prune._as_owner)')
+    raise AssertionError('a mocked test reached the saved Orca profile (patch om_orca_status_prune._as_owner)')
 
 
 SAVED_PROFILE_SEAM = _saved_profile._as_owner
 if not LIVE:
     _saved_profile._as_owner = _profile_unpatched
 
-# The same rule for the Orca pending-activation marker (#349): /var/lib/ce-dev/orca-pending.json is this machine's.
-# A mocked test never reads, stages or clears it; a test that needs a marker patches ce_orca.PENDING to its own
-# temporary path (or patches ce_orca.pending). The stand-in keeps the host path's name for messages and refuses
+# The same rule for the Orca pending-activation marker (#349): /var/lib/om/orca-pending.json is this machine's.
+# A mocked test never reads, stages or clears it; a test that needs a marker patches om_orca.PENDING to its own
+# temporary path (or patches om_orca.pending). The stand-in keeps the host path's name for messages and refuses
 # every file operation, which all pass through os.fspath.
-import ce_orca as _orca                  # noqa: E402
+import om_orca as _orca                  # noqa: E402
 
 #: The host marker the stand-in names.
 HOST_ORCA_PENDING = _orca.PENDING
@@ -220,10 +220,10 @@ HOST_ORCA_PENDING = _orca.PENDING
 class _HostOrcaPending(type(HOST_ORCA_PENDING)):
     def __fspath__(self):
         raise AssertionError('a mocked test reached the host Orca pending marker ' + str(self)
-                             + ' (patch ce_orca.PENDING to a temporary path)')
+                             + ' (patch om_orca.PENDING to a temporary path)')
 
 
-#: The stand-in a mocked test finds in ce_orca.PENDING.
+#: The stand-in a mocked test finds in om_orca.PENDING.
 ORCA_PENDING_GUARD = _HostOrcaPending(HOST_ORCA_PENDING)
 
 if not LIVE:
@@ -236,11 +236,11 @@ for _name in ('FORCE_COLOR', 'CLICOLOR_FORCE'):
     os.environ.pop(_name, None)
 
 # The same rule for the private browser UI's OM projection, comms, roster, latency and refresh paths:
-# /run/ce-admin/om/* and /run/ce-admin/om-refresh/refresh.req belong to the live host. Every mocked
+# /run/om-admin/om/* and /run/om-admin/om-refresh/refresh.req belong to the live host. Every mocked
 # process starts under its own temporary root, and every unittest.TestCase gets a unique per-test
 # temporary root (while explicit patch.object overrides in projection/comms tests continue to work).
-from ce_browser_ui import server as _ui_server   # noqa: E402
-import ce_stage_d as _stage_d            # noqa: E402
+from om_browser_ui import server as _ui_server   # noqa: E402
+import om_hold as _stage_d            # noqa: E402
 
 OM_SERVER_PATHS = (
     ('OM_PROJECTION_PATH', pathlib.Path('om/om.json')),
@@ -289,7 +289,7 @@ _REAL_TESTCASE_RUN = unittest.TestCase.run
 def _isolated_om_run(test, result=None):
     saved = {name: getattr(_ui_server, name) for name, _ in OM_SERVER_PATHS}
     saved_stage_d = (_stage_d.HOLD_ROOT, _stage_d.CUSTODY_UID, _stage_d.RECORDS_HOME)
-    with tempfile.TemporaryDirectory(prefix='ce-om-test-') as root:
+    with tempfile.TemporaryDirectory(prefix='om-test-') as root:
         root_path = pathlib.Path(root)
         _set_om_paths(root_path)
         _set_stage_d_root(root_path)
@@ -302,7 +302,7 @@ def _isolated_om_run(test, result=None):
 
 
 if not LIVE:
-    _OM_PROC_DIR = tempfile.TemporaryDirectory(prefix='ce-om-proc-')
+    _OM_PROC_DIR = tempfile.TemporaryDirectory(prefix='om-proc-')
     atexit.register(_OM_PROC_DIR.cleanup)
     _proc_root = pathlib.Path(_OM_PROC_DIR.name)
     _set_om_paths(_proc_root)
@@ -392,7 +392,7 @@ def client_ref(req):
 def named(req, who=None):
     """`req` as Hermes sends a change: with a client_ref (its own, or the one derived from the action).
     Reads (class O) and requesters other than Hermes are left as they are."""
-    import ce_admin_capabilities as caps
+    import om_admin_capabilities as caps
     if 'client_ref' in req or (who is not None and who.get('kind') not in ('hermes-gateway', 'hermes-chat')):
         return req
     try:
@@ -495,24 +495,24 @@ class WorkspaceHome:
 
 
 def tool_observations(values):
-    """A ce_toolchain.observe stand-in: each listed tool is present, and was run when execution was
+    """A om_toolchain.observe stand-in: each listed tool is present, and was run when execution was
     asked for; a tool mapped to None, or not listed, is proven absent."""
-    import ce_toolchain as tc
+    import om_toolchain as tc
     return lambda tool, execute=False: (tc.seen(values[tool], 'executable' if execute else 'metadata')
                                         if values.get(tool) is not None else tc.missing(tool + ' is absent'))
 
 
 def tool_metadata(values):
-    """A ce_toolchain._metadata stand-in: `values` maps tool -> the version its files show; a tool
+    """A om_toolchain._metadata stand-in: `values` maps tool -> the version its files show; a tool
     that maps to None, or is not listed, is proven absent."""
-    import ce_toolchain as tc
+    import om_toolchain as tc
     return lambda tool: (tc.seen(values[tool], 'metadata') if values.get(tool) is not None
                          else tc.missing(tool + ' is absent'))
 
 
 def orca_owner_properties():
     """Mocked systemctl show for the reviewed trusted-owner unit."""
-    return dict(User='j3w1', Group='j3w1', Slice='ce-workloads.slice', NoNewPrivileges='no',
+    return dict(User='j3w1', Group='j3w1', Slice='om-workloads.slice', NoNewPrivileges='no',
                 ProtectSystem='no', ProtectHome='no', PrivateTmp='no', PrivatePIDs='no', PrivateDevices='no',
                 ProtectKernelTunables='no', ProtectKernelModules='no', ProtectControlGroups='no',
                 ProtectHostname='no',ProtectClock='no',ProtectKernelLogs='no',PrivateUsers='no',
@@ -525,7 +525,7 @@ def orca_owner_properties():
                     'sys_chroot sys_ptrace sys_pacct sys_admin sys_boot sys_nice sys_resource sys_time '
                     'sys_tty_config mknod lease audit_write audit_control setfcap mac_override mac_admin '
                     'syslog wake_alarm block_suspend audit_read perfmon bpf checkpoint_restore').split()),
-                ExecStartPre='/usr/local/lib/ce-dev/bin/ce-firewall-check dev',
+                ExecStartPre='/usr/local/lib/om/bin/om-firewall-check dev',
                 Restart='on-failure', KillMode='process', TimeoutStopUSec='1min')
 
 
@@ -548,20 +548,20 @@ def orca_full(result, *, runtime='fixture-runtime', request='fixture-request'):
 
 
 #: #403: the retired Hermes Director's recorded route, for fixtures of its stored `director` record and of the
-#: paths that still read one. The product gives `director` no route (ce_roles.ROUTES).
+#: paths that still read one. The product gives `director` no route (om_roles.ROUTES).
 HERMES_DIRECTOR_ROUTE = {'agent': 'hermes', 'provider': 'openai-codex', 'model': 'gpt-6.1-sol', 'effort': 'high'}
 
 
 def role_route(role):
     """A role's route for a fixture record: the retired Hermes Director's is its recorded one (#403)."""
-    import ce_roles_thin as ce_roles
-    return HERMES_DIRECTOR_ROUTE if role == 'director' else ce_roles.ROUTES[role]
+    import om_roles_thin as om_roles
+    return HERMES_DIRECTOR_ROUTE if role == 'director' else om_roles.ROUTES[role]
 
 
 def role_folders(case):
     """A started role finds its reserved folder, whatever this machine has under ~/worktrees (#1343)."""
-    import ce_roles_thin as ce_roles
-    patcher = patch.object(ce_roles, '_role_folder_exists', return_value=True)
+    import om_roles_thin as om_roles
+    patcher = patch.object(om_roles, '_role_folder_exists', return_value=True)
     patcher.start()
     case.addCleanup(patcher.stop)
     return patcher
@@ -574,10 +574,10 @@ def fixture_role(case, route):
     is refused), so the fixture supplies `route` and reads the one Director's guide for it. Only for tests of the
     kept role engine that were written against this role name; no product path does this."""
     from unittest.mock import patch
-    import ce_roles_thin as ce_roles
-    real = ce_roles.guide
-    for fixture in (patch.dict(ce_roles.ROUTES, {'director': dict(route)}),
-                    patch.object(ce_roles, 'guide', side_effect=real)):
+    import om_roles_thin as om_roles
+    real = om_roles.guide
+    for fixture in (patch.dict(om_roles.ROUTES, {'director': dict(route)}),
+                    patch.object(om_roles, 'guide', side_effect=real)):
         fixture.start()
         case.addCleanup(fixture.stop)
 
@@ -674,14 +674,14 @@ def fstype(path: pathlib.Path) -> str | None:
 def real_fs_tempdir(*, prefix: str = 'om-ext4-', require_real: bool = True):
     """Yield a temporary `pathlib.Path` on a non-tmpfs filesystem, always cleaned up on exit.
 
-    Tries the system temp directory first, then the neutral `~/.cache/ce-dev/` cache directory.
+    Tries the system temp directory first, then the neutral `~/.cache/om/` cache directory.
     When `require_real=True` and no writable non-tmpfs directory is available, skips the test
     with a clear message instead of silently falling back to tmpfs.
     """
     tmp: str | None = None
     candidates: list[tuple[pathlib.Path, bool]] = [
         (pathlib.Path(tempfile.gettempdir()), False),
-        (pathlib.Path.home() / '.cache/ce-dev', True),
+        (pathlib.Path.home() / '.cache/om', True),
     ]
     for base, may_create in candidates:
         try:
@@ -745,8 +745,8 @@ def make_om_wal_db(path: pathlib.Path, ctx_id: str, model_name: str) -> None:
 
 
 def init_om_store(root: pathlib.Path, *, release: str):
-    """Initialize an active temporary ce_admin_store.Store under `root`."""
-    import ce_admin_store as st
+    """Initialize an active temporary om_admin_store.Store under `root`."""
+    import om_admin_store as st
 
     store = st.Store(root / 'admin', root / 'anchor')
     store.init()
@@ -758,7 +758,7 @@ def init_om_store(root: pathlib.Path, *, release: str):
 def init_om_workspace(root: pathlib.Path, *, release: str = '5.0.27',
                       registered: tuple[str, ...] = ('forge',)):
     """Initialize a temporary admin store and standard OM/monitor/pod/orca directory layout."""
-    from ce_work import wake
+    from om_work import wake
 
     store = init_om_store(root, release=release)
     mon_dir = root / 'monitor'

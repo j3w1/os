@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""Installed PreCompact and SessionStart hook adapter for the Director <=2 KB state card (FF-2)."""
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
+try:
+    import om_director_card  # noqa: E402
+    sys.exit(om_director_card.hook_main())
+except (KeyboardInterrupt, Exception):
+    sys.exit(0)

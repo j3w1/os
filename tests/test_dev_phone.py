@@ -1,4 +1,4 @@
-"""Mocked lifecycle and derived-image checks for OS Phone."""
+"""Mocked lifecycle and derived-image checks for Phone."""
 import support  # noqa: F401
 
 import asyncio
@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-import ce_dev_phone as phone
+import om_phone as phone
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +24,7 @@ SPEC.loader.exec_module(image)
 
 class UnitTests(unittest.TestCase):
     def test_privileged_runtime_has_a_parent_device_allowlist(self):
-        unit = (ROOT / 'kit/templates/ce-dev-phone.service').read_text().splitlines()
+        unit = (ROOT / 'kit/templates/om-phone.service').read_text().splitlines()
         self.assertIn('DevicePolicy=closed', unit)
         self.assertEqual({line for line in unit if line.startswith('DeviceAllow=')}, {
             'DeviceAllow=char-* m', 'DeviceAllow=block-* m',
@@ -38,24 +38,24 @@ class UnitTests(unittest.TestCase):
                 'loop', 'dm_mod', 'dm_verity', 'dm_bufio', 'reed_solomon', 'tun', 'overlay')})
 
     def test_podman_runtime_paths_are_kept_outside_the_service_runtime_directory(self):
-        entries = (ROOT / 'kit/templates/ce-dev-phone.tmpfiles').read_text().splitlines()
+        entries = (ROOT / 'kit/templates/om-phone.tmpfiles').read_text().splitlines()
         self.assertIn(f'd {phone.PODMAN_RUN} 0700 root root -', entries)
         self.assertFalse(phone.PODMAN_RUN.is_relative_to(phone.RUN))
         self.assertIn(f'--runroot={phone.PODMAN_RUN}/runroot', phone.PODMAN)
         self.assertIn(f'--tmpdir={phone.PODMAN_RUN}/tmp', phone.PODMAN)
 
     def test_only_unix_socket_activates_service_and_clears_failed_trigger(self):
-        socket = (ROOT / 'kit/templates/ce-dev-phone.socket').read_text()
-        service = (ROOT / 'kit/templates/ce-dev-phone.service').read_text()
+        socket = (ROOT / 'kit/templates/om-phone.socket').read_text()
+        service = (ROOT / 'kit/templates/om-phone.service').read_text()
         self.assertEqual([line for line in socket.splitlines() if line.startswith('Listen')],
-                         ['ListenStream=/run/ce-dev-phone-api/adb.sock'])
-        for rule in ('SocketUser=root', 'SocketGroup=ce-dev-phone-client', 'SocketMode=0660', 'DirectoryMode=0750',
+                         ['ListenStream=/run/om-phone-api/adb.sock'])
+        for rule in ('SocketUser=root', 'SocketGroup=om-phone-client', 'SocketMode=0660', 'DirectoryMode=0750',
                      'Accept=no', 'FlushPending=yes', 'WantedBy=sockets.target'):
             self.assertIn(rule, socket.splitlines())
-        tmpfiles = (ROOT / 'kit/templates/ce-dev-phone.tmpfiles').read_text().splitlines()
-        self.assertIn('d /run/ce-dev-phone-api 0750 root ce-dev-phone-client -', tmpfiles)
-        self.assertIn('d /home/ce-dev-phone 0700 root root -', tmpfiles)
-        self.assertIn('d /home/ce-dev-phone/data 0771 1000 1000 -', tmpfiles)
+        tmpfiles = (ROOT / 'kit/templates/om-phone.tmpfiles').read_text().splitlines()
+        self.assertIn('d /run/om-phone-api 0750 root om-phone-client -', tmpfiles)
+        self.assertIn('d /home/om-phone 0700 root root -', tmpfiles)
+        self.assertIn('d /home/om-phone/data 0771 1000 1000 -', tmpfiles)
         self.assertIn('Restart=no', service.splitlines())
         self.assertIn('RuntimeDirectoryMode=0755', service.splitlines())
         self.assertNotIn('[Install]', service)

@@ -1,0 +1,16 @@
+[Unit]
+Description=OM Hermes integration broker (fixed actions, om-hermes callers only)
+
+[Socket]
+ListenStream=/run/om-hermes/broker.sock
+SocketUser=root
+SocketGroup=om-hermes
+SocketMode=0660
+DirectoryMode=0755
+# Every message carries its sender's credentials; the broker pins the connector by pidfd (om_peer).
+PassCredentials=yes
+Accept=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target

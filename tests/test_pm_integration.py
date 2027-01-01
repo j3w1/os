@@ -1,15 +1,15 @@
 """The Password Manager's tracks wired together (PES #149 W7): what the parallel tracks each proved against their own
 fakes, proved again with the real pieces talking to each other.
 
-Real: the CLI (ce_secrets.main -> ce_pm_cli), the broker client (ce_pm_api.call), the broker (ce_secrets_broker's
-receive, handle, answer, failure and run_deferred, as its serve() runs them, and ce_password_manager.serve), the local
-store (ce_pm_store) in a temporary state folder, the engines (ce_pm_csv, ce_pm_sync), the R1 adoption, and the CE
+Real: the CLI (om_secrets.main -> om_pm_cli), the broker client (om_pm_api.call), the broker (om_secrets_broker's
+receive, handle, answer, failure and run_deferred, as its serve() runs them, and om_password_manager.serve), the local
+store (om_pm_store) in a temporary state folder, the engines (om_pm_csv, om_pm_sync), the R1 adoption, and the CE
 Browser controller's broker client, logins, save offers and private-UI facade.
 
 Fake only:
 - the socket: a socketpair carries each request and its answer, with the kernel's own SCM_CREDENTIALS;
 - the kernel facts: each context's /proc status and cgroup and the account database, read by the real
-  ce_secrets_broker.facts, ce_context.classify and ce_pm_api.principal (the CLI asks the same facts);
+  om_secrets_broker.facts, om_context.classify and om_pm_api.principal (the CLI asks the same facts);
 - Infisical: test_password_manager's in-memory FakeInfisical;
 - the Telegram relay's control socket: it records confirm.request with its sealed values, and the test answers as the
   relay principal on the relay socket (pm.confirm, channel telegram);
@@ -37,13 +37,13 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_password_manager as pm
-import ce_pm_api as api
-import ce_pm_cli as cli
-import ce_pm_store as pms
-import ce_secrets as s
-import ce_secrets_broker as b
-from ce_context import classify
+import om_password_manager as pm
+import om_pm_api as api
+import om_pm_cli as cli
+import om_pm_store as pms
+import om_secrets as s
+import om_secrets_broker as b
+from om_context import classify
 from test_password_manager import RFC6238_SEED, FakeClient, FakeInfisical, pm_catalog
 
 PROD, DEV = 'password-manager', 'password-manager-dev'
@@ -69,16 +69,16 @@ EXAMPLE_NAME = 'EXAMPLE_TEST_USER1'
 #: Kernel facts of each context: (cgroup, uid, NoNewPrivileges).
 CONTEXTS = {
     'owner': ('0::/user.slice/user-1000.slice/session-3.scope', 1000, 0),
-    'admin_agent': ('0::/ce.slice/ce-workloads.slice/ce-admin-0123456789ab.service', 1000, 0),
-    'orca_agent': ('0::/ce.slice/ce-workloads.slice/orca-serve.service', 1000, 1),
-    'coding_worker': ('0::/ce.slice/ce-workloads.slice/ce-agent-0123456789ab.service', 1000, 1),
-    'hermes': ('0::/ce.slice/ce-gov.slice/ce-govr-0123456789ab-7.service', 0, 1),
-    'controller': ('0::/ce.slice/ce-browser.slice/ce-browser-controller.service', 1000, 1),
-    'relay': ('0::/system.slice/ce-telegram-relay.service', 965, 1),
-    'browser': ('0::/ce.slice/ce-browser.slice/ce-browser.service', 1000, 1),
-    'ce-hermes': ('0::/system.slice/ce-hermes.service', 1001, 1),
+    'admin_agent': ('0::/om.slice/om-workloads.slice/om-admin-0123456789ab.service', 1000, 0),
+    'orca_agent': ('0::/om.slice/om-workloads.slice/orca-serve.service', 1000, 1),
+    'coding_worker': ('0::/om.slice/om-workloads.slice/om-agent-0123456789ab.service', 1000, 1),
+    'hermes': ('0::/om.slice/om-gov.slice/om-govr-0123456789ab-7.service', 0, 1),
+    'controller': ('0::/om.slice/om-browser.slice/om-browser-controller.service', 1000, 1),
+    'relay': ('0::/system.slice/om-telegram-relay.service', 965, 1),
+    'browser': ('0::/om.slice/om-browser.slice/om-browser.service', 1000, 1),
+    'om-hermes': ('0::/system.slice/om-hermes.service', 1001, 1),
 }
-ACCOUNTS = {'j3w1': 1000, 'ce-telegram': 965, 'ce-hermes': 1001}
+ACCOUNTS = {'j3w1': 1000, 'om-telegram': 965, 'om-hermes': 1001}
 
 
 def b64(text):
@@ -88,7 +88,7 @@ def b64(text):
 # ---------- the fakes: kernel facts, the socket, the relay ----------
 
 class Kernel:
-    """/proc/PID/status and /proc/PID/cgroup of synthetic peers, as ce_secrets_broker.facts reads them (its `pathlib`),
+    """/proc/PID/status and /proc/PID/cgroup of synthetic peers, as om_secrets_broker.facts reads them (its `pathlib`),
     and the account database (its `pwd`). One table for every thread, patched once per test."""
 
     def __init__(self):
@@ -101,11 +101,11 @@ class Kernel:
             self.peers[str(self.pid)] = CONTEXTS[principal]
             return self.pid
 
-    # ce_secrets_broker's pathlib
+    # om_secrets_broker's pathlib
     def Path(self, root):
         return ProcPath(self, (root,))
 
-    # ce_secrets_broker's pwd
+    # om_secrets_broker's pwd
     @staticmethod
     def getpwnam(name):
         if name not in ACCOUNTS:
@@ -131,7 +131,7 @@ class ProcPath:
 
 
 class Connector:
-    """ce_secrets_broker.Peer for a synthetic context: its facts through the real b.facts (and checked again on every
+    """om_secrets_broker.Peer for a synthetic context: its facts through the real b.facts (and checked again on every
     peer.check), and the credentials SCM_CREDENTIALS carries over the test's socketpair (this process's)."""
 
     def __init__(self, kernel, principal, kind):
@@ -191,17 +191,17 @@ class Wiring:
         self.now[0] += seconds
         self.mono[0] += seconds
 
-    # -- the kernel as the CLI asks it (ce_context.inspect) --
+    # -- the kernel as the CLI asks it (om_context.inspect) --
 
     def cli_facts(self, pid=None):
         cgroup, uid, nnp = CONTEXTS[self.who]
         return {'pid': pid, 'mode': classify(cgroup, nnp, uid), 'cgroup': cgroup, 'no_new_privileges': nnp,
                 'euid': os.geteuid()}
 
-    # -- the socket: one connection per request, the broker's side as ce_secrets_broker.serve runs it --
+    # -- the socket: one connection per request, the broker's side as om_secrets_broker.serve runs it --
 
     def exchange(self, payload):
-        """ce_secrets.exchange for the context in self.who."""
+        """om_secrets.exchange for the context in self.who."""
         return self.converse(payload, self.who, b.BROKER)
 
     def converse(self, payload, who, kind):
@@ -238,7 +238,7 @@ class Wiring:
         return b''.join(chunks)
 
     def serve_one(self, conn, who, kind):
-        """ce_secrets_broker.serve after its socket set-up: the peer, receive, handle, answer (or the fixed failure),
+        """om_secrets_broker.serve after its socket set-up: the peer, receive, handle, answer (or the fixed failure),
         then the deferred work once the client has its answer. The instance's own stdin and stdout are the test
         runner's, so release() is the shutdown alone."""
         started = time.monotonic()
@@ -553,7 +553,7 @@ class AgentWrites(Case):
 
     def test_contexts_the_password_manager_serves_nothing_are_refused_before_the_store(self):
         before = self.store().load()['generation']
-        for who in ('browser', 'ce-hermes'):
+        for who in ('browser', 'om-hermes'):
             with self.subTest(who=who):
                 with self.assertRaises(s.Refusal):
                     self.call({'operation': 'pm.tree', 'alias': PROD}, who=who)
@@ -843,7 +843,7 @@ class Sync(Case):
                         self.json_ok('account', 'move', PROD, new, '--to', path, 'apply')
 
     def test_what_sync_wrote_is_adopted_exactly_into_a_fresh_store(self):
-        # ce_pm_sync writes schema-2 ACCOUNT records; the R1 adoption (4.4 discovery and read code) reads them back,
+        # om_pm_sync writes schema-2 ACCOUNT records; the R1 adoption (4.4 discovery and read code) reads them back,
         # ids and exact values kept, marked synced. A rerun changes nothing.
         self.json_ok('sync', 'on', PROD, 'github', 'unifi', '--json', 'apply')
         e2 = self.add_password(PW1, 'GITHUB_COM_DEV1')
@@ -1359,7 +1359,7 @@ class Reads(Case):
         self.scan(value_commands=('get', 'default'))
 
     def test_list_info_and_the_44_verbs_through_the_command_line(self):
-        from ce_dev import cli as devbox
+        from omctl import cli as devbox
 
         def run(*words, who='owner', stdin=b''):
             previous, self.who = self.who, who
@@ -1455,8 +1455,8 @@ class Reads(Case):
 # ======================================================================================================
 
 import test_browser_login as tbl                                 # noqa: E402  (the scripted site and its controller)
-from ce_browser_ctl import facade                                # noqa: E402
-from ce_browser_ctl.control import Refused                       # noqa: E402
+from om_browser_ctl import facade                                # noqa: E402
+from om_browser_ctl.control import Refused                       # noqa: E402
 from test_browser_native_ctl import Host                         # noqa: E402
 
 DEMO = '/web/example/demo/'
@@ -1465,7 +1465,7 @@ APP_PATH = '/web/app-example-test/owner/'
 
 class Controller(Wiring, tbl.Case):
     """test_browser_login's world (the scripted site behind the engine protocol, the controller and its relay) with
-    the controller's real broker client: ce_pm_api.call over the test's socket to the real broker and store."""
+    the controller's real broker client: om_pm_api.call over the test's socket to the real broker and store."""
 
     def setUp(self):
         tbl.Case.setUp(self)
@@ -1486,7 +1486,7 @@ class Controller(Wiring, tbl.Case):
     def world(self, body, tabs=None, listen=False):
         async def go():
             w = tbl.World(tabs)
-            # World.start builds the controller's Broker from this: ce_pm_api.call itself, not the fake vault.
+            # World.start builds the controller's Broker from this: om_pm_api.call itself, not the fake vault.
             w.vault.call = api.call
             await w.start(listen=listen)
             try:

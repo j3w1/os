@@ -1,2 +1,0 @@
-# CE administrator group: the Telegram relay joins it to reach the admission socket. Managed by omctl.
-g ce-admin -

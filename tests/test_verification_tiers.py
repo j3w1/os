@@ -18,9 +18,9 @@ import unittest
 from unittest.mock import patch
 
 from support import ROOT, tool
-import ce_ci_plan as planner
-import ce_inventory
-import ce_install
+import om_ci_plan as planner
+import om_inventory
+import om_install
 
 
 class TierTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class TierTests(unittest.TestCase):
         self.sensitive = planner.installer_inputs()
 
     def test_the_existing_installer_inventory_is_used_without_policy_changes(self):
-        self.assertEqual(self.sensitive, ce_inventory.INSTALL_SENSITIVE)
+        self.assertEqual(self.sensitive, om_inventory.INSTALL_SENSITIVE)
         for path in ('kit/lib/x.py', 'kit/browser/engine/test/x.js', 'install.sh', 'docs/run/ADMIN.md'):
             self.assertEqual(planner.path_tier([path], self.rules, self.sensitive), 'V3', path)
 
@@ -132,15 +132,15 @@ class TierTests(unittest.TestCase):
         support.git(root, 'commit', '-qam', 'guide')
         rules = copy.deepcopy(self.rules)
         rules['always_run'] = ['test_guard']
-        with patch.object(ce_install, 'as_owner', side_effect=lambda words: words), \
-                patch.object(ce_install, 'capture', side_effect=[(0, base), (0, tree)]):
-            record = ce_install.release_document(root)
+        with patch.object(om_install, 'as_owner', side_effect=lambda words: words), \
+                patch.object(om_install, 'capture', side_effect=[(0, base), (0, tree)]):
+            record = om_install.release_document(root)
         self.assertEqual(record['schema_version'], 1)
         self.assertNotIn('schema', record)
         with patch.object(planner, 'protected_bytes', return_value=json.dumps(record).encode()) as read, \
                 patch.object(planner, 'read_rules', return_value=rules):
             result = planner.verification_plan(root, 'unusable-caller-base')
-        read.assert_called_once_with(pathlib.Path('/usr/local/lib/ce-dev/release.json'))
+        read.assert_called_once_with(pathlib.Path('/usr/local/lib/om/release.json'))
         self.assertEqual((result['tier'], result['installed_base']), ('V0', base))
         self.assertIsNone(result['certificate_base'])
         self.assertFalse(result['certificate'])
@@ -629,7 +629,7 @@ class InversionRegressionTests(unittest.TestCase):
         self.assertIn('test_vault_cli', plan['selectors'])
 
     def test_seeded_v1_keeps_the_registered_scanner_and_unrelated_undeclared_module(self):
-        self.write('test_scan', 'from support import ROOT\nimport ce_ci_plan as planner\n'
+        self.write('test_scan', 'from support import ROOT\nimport om_ci_plan as planner\n'
             'class Scan:\n    def test_scan(self): planner.guide_tests(ROOT, ["README.md"])\n')
         self.write('test_added', 'from support import ROOT\nclass Added:\n'
             '    def test_doc(self): (ROOT / "README.md").read_text()\n')

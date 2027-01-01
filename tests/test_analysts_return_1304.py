@@ -10,10 +10,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
-import ce_admin_fam_pod as pod  # noqa: E402
-import ce_coordinator_launch as coord  # noqa: E402
-import ce_roles_thin as roles  # noqa: E402
-import ce_seat_report as report  # noqa: E402
+import om_admin_fam_pod as pod  # noqa: E402
+import om_coordinator_launch as coord  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
+import om_seat_report as report  # noqa: E402
 import test_seat_report as before  # noqa: E402
 from test_seat_report import ANALYST_ROOT, RT1, RT2  # noqa: E402
 from test_seats_return_1304 import asleep  # noqa: E402
@@ -45,7 +45,7 @@ class AnalystDesk(unittest.TestCase):
                         patch.object(coord, 'analyst_pane_matches', return_value=True),
                         patch.object(coord, '_LocalOrcaAdapter', return_value=self.desk),
                         patch.object(roles, '_reopened_provider', return_value=(self.process, self.argv)),
-                        patch('ce_orca_restart._current_claude_session', return_value=self.session)):
+                        patch('om_orca_restart._current_claude_session', return_value=self.session)):
             self.enterContext(context)
 
     def close(self, words):
@@ -155,7 +155,7 @@ class OldAttemptTests(AnalystDesk):
         exiting = dict(terminal=self.rec['terminal'], process=dict(pid=77, start_ticks='42'))
         for name, stage, changes, process, back in (
                 ('launcher gone', 'launching', {}, None, True),
-                ('launcher alive', 'launching', {}, (77, 'ce-coordinator-launch', '--launch-ticket', '7' * 32), False),
+                ('launcher alive', 'launching', {}, (77, 'om-coordinator-launch', '--launch-ticket', '7' * 32), False),
                 ('launcher of the last boot', 'launching', {'boot_id': OTHER_BOOT}, None, True),
                 ('exit done', 'exiting', exiting, None, True),
                 ('still leaving', 'exiting', exiting, (77, 'claude'), False),
@@ -372,7 +372,7 @@ class ClosedSeatTests(AnalystDesk):
 
     def test_only_a_plan_that_says_closed_is_closed(self):
         import os
-        from ce_work.analyst_plans import plan_closed
+        from om_work.analyst_plans import plan_closed
 
         folder = self.base.root / 'evidence/pod/analysts/topic'
         folder.mkdir(parents=True)

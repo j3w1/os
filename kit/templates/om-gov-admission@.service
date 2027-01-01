@@ -1,0 +1,31 @@
+[Unit]
+Description=CE administrator admission request
+CollectMode=inactive-or-failed
+
+[Service]
+Type=simple
+User=root
+# One admission request; authority comes from the pinned peer (om_peer).
+ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-admin-admission
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=300
+LimitCORE=0
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/om/admin /run/om-admin /etc/om/admin
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+# The system bus stays visible: approved work is started as transient executor units.
+InaccessiblePaths=-/run/user -/root -/home/j3w1/.ssh
+UMask=0077

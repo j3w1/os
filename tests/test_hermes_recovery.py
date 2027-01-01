@@ -23,9 +23,9 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT
-import ce_hermes_paths as hp
-import ce_hermes_preserve as pr
-import ce_hermes_state as st
+import om_hermes_paths as hp
+import om_hermes_preserve as pr
+import om_hermes_state as st
 from test_hermes_preserve import NoAdmin, PreserveRepoCase
 
 AGE = bool(shutil.which('age') and shutil.which('age-keygen') and shutil.which('zstd'))
@@ -82,7 +82,7 @@ def messages(n=30):
         session = SESSIONS[i % len(SESSIONS)][0]
         role = ('user', 'assistant', 'tool')[i % 3]
         text = ('Turn ' + str(i) + ': the ' + WORDS[i % len(WORDS)] + str(i) + ' plan, naïve café notes, '
-                'CE-SENTINEL-TRANSCRIPT-' + str(i))
+                'OM-SENTINEL-TRANSCRIPT-' + str(i))
         rows.append((session, role, text, None, 'terminal' if role == 'tool' else None, float(i)))
     return rows
 
@@ -308,7 +308,7 @@ class RecoveryRepoCase(PreserveRepoCase):
         e(patch.object(pr, 'lfs_config', side_effect=lambda repo: [*lfs_config(repo),
             '-c', 'maintenance.autoDetach=false', '-c', 'gc.autoDetach=false']))
         e(patch.object(st, 'seal', side_effect=REAL_SEAL))
-        e(patch.object(st, 'RESTORE_TMP', self.base / 'unit-tmp/ce-hermes-restore'))
+        e(patch.object(st, 'RESTORE_TMP', self.base / 'unit-tmp/om-hermes-restore'))
         (self.base / 'unit-tmp').mkdir()
         if hasattr(type(self), '_published'):
             for name, target in (('remote.git', self.bare), ('hermes', self.home)):
@@ -398,7 +398,7 @@ class PlainTests(RecoveryRepoCase):
     """validate_plain and validate_readable: the decrypted state is exactly what the manifest recorded."""
 
     def apply_with_fixture_capture(self):
-        import ce_hermes_update as upd
+        import om_hermes_update as upd
         branch = self.settings['branch']
         head = pr.remote_head('j3w1/private-state', branch)
         with patch.object(upd, 'management', side_effect=contextlib.nullcontext), \
@@ -522,7 +522,7 @@ class PlainTests(RecoveryRepoCase):
                                 if p.is_file()), objects)
 
     def test_a_pending_snapshot_for_another_recipient_is_kept_without_pushing(self):
-        import ce_hermes_update as upd
+        import om_hermes_update as upd
         # Leave a valid local commit at the exact boundary before upload.
         (self.home / 'sessions/saved/a.json').write_text('{"title": "pending"}')
         with patch.object(pr, 'push', side_effect=pr.Refused('push interrupted')):
@@ -717,10 +717,10 @@ class Store:
         return {'activation': {'release': '3.0.0'} if self.activation else None, 'epoch': 4}
 
     def bump_epoch(self, *, by, reason):
-        import ce_admin_store
+        import om_admin_store
         self.calls.append(('bump', by, reason))
         if self.fail:
-            raise ce_admin_store.StoreError('store lock unavailable')
+            raise om_admin_store.StoreError('store lock unavailable')
         return {'epoch': 5}
 
 
@@ -728,7 +728,7 @@ class EpochTests(unittest.TestCase):
     """§0.2: a restore must void every approval and grant issued against the state it replaces."""
 
     def restore(self, store, effect=0):
-        import ce_hermes_update as upd
+        import om_hermes_update as upd
         order, calls = [], []
         with patch.object(upd, 'management', return_value=contextlib.nullcontext()), \
              patch.object(upd, 'chats', return_value=[]), patch.object(upd, 'running', return_value={'state': 'active'}), \
@@ -905,7 +905,7 @@ class ExportFolderTests(unittest.TestCase):
         pr.stage_import(self.folder, export_doc(self.files), self.clone, self.manifest)
         for rel, data in self.data.items():
             self.assertEqual((self.clone / rel).read_bytes(), data)
-            self.assertEqual(stat.S_IMODE((self.clone / rel).stat().st_mode), 0o644, 'readable by the ce-hermes unit')
+            self.assertEqual(stat.S_IMODE((self.clone / rel).stat().st_mode), 0o644, 'readable by the om-hermes unit')
 
     def test_a_component_that_differs_is_refused_and_nothing_half_copied_stays(self):
         for name, edit in (('other bytes', lambda: (self.folder / 'payload/sessions.tar.zst.age').write_bytes(b'ciphertext 2wo')),
@@ -933,12 +933,12 @@ class ExportFolderTests(unittest.TestCase):
 class ImportTests(RecoveryRepoCase):
     """The whole §0.7 path on fixtures: preserve to the owner's recipient, the owner's export
     re-encrypted to the transport key (what Export-HermesRestore.ps1 does on laptop-1), and the import
-    into an isolated scratch home. The ce-hermes units run in-process; the live home is never
+    into an isolated scratch home. The om-hermes units run in-process; the live home is never
     touched."""
 
     def setUp(self):
         super().setUp()
-        import ce_hermes_update as upd
+        import om_hermes_update as upd
         e = self.stack.enter_context
         e(patch.object(hp, 'STATE', self.base / 'state'))
         e(patch.object(hp, 'DEPLOY_KEY', self.base / 'owner.key'))          # any file: the fixture uses file://
@@ -954,11 +954,11 @@ class ImportTests(RecoveryRepoCase):
         return {rel: digest(p) for p, rel in st.walk(root) if p.is_file() and not p.is_symlink()}
 
     def unit(self, argv, *, env=None, props=None, stdin=None, **kw):
-        """A ce-hermes unit, in-process: the state program sees the home the unit's environment names."""
+        """A om-hermes unit, in-process: the state program sees the home the unit's environment names."""
         self.units.append({'argv': [str(a) for a in argv], 'env': env, 'props': props})
         if str(argv[0]) == '/usr/bin/du':
             return 1, '', ''
-        home = pathlib.Path(env['CE_HERMES_SOURCE']) if env and 'CE_HERMES_SOURCE' in env else self.base / 'no-home-here'
+        home = pathlib.Path(env['OM_HERMES_SOURCE']) if env and 'OM_HERMES_SOURCE' in env else self.base / 'no-home-here'
         out = io.StringIO()
         with patch.object(st, 'HERMES_HOME', home), patch('sys.stdin', io.StringIO(stdin or '')), \
              contextlib.redirect_stdout(out):
@@ -1081,7 +1081,7 @@ class ImportTests(RecoveryRepoCase):
 
     def test_scratch_imports_run_one_at_a_time_and_none_removes_a_marked_copy(self):
         import argparse
-        import ce_hermes_update as upd
+        import om_hermes_update as upd
         a = pr.restore_options(argparse.ArgumentParser()).parse_args(['--import', 'x', '--target', 'scratch'])
         a.revision, held = None, []
         with patch.object(hp, 'LOCK', str(self.base / 'hermes.lock')), \
@@ -1134,8 +1134,8 @@ class ImportTests(RecoveryRepoCase):
         folder = self.workstation_probe(self.prepare(), clone=older)
         identity = pr.transport()['identity']
         seen = []
-        import ce_manage
-        with self.from_older(older), patch.object(ce_manage, 'confirm', side_effect=lambda message, phrase: seen.append(phrase)), \
+        import om_manage
+        with self.from_older(older), patch.object(om_manage, 'confirm', side_effect=lambda message, phrase: seen.append(phrase)), \
              patch.object(pr, 'restore_apply', side_effect=lambda clone, ident, props, rev: seen.append(
                  (ident == identity, (clone / 'manifest.json').is_file(), props, rev)) or 0):
             code, _ = self.run_import(folder, target='live')
@@ -1165,20 +1165,20 @@ class ImportTests(RecoveryRepoCase):
 
 
 class ParserTests(unittest.TestCase):
-    """The restore options, against ce_hermes's own parser with the requested two-line hookup."""
+    """The restore options, against om_hermes's own parser with the requested two-line hookup."""
 
     def parse(self, *words):
         import argparse
-        import ce_hermes
-        from ce_core import take_apply
+        import om_hermes
+        from om_core import take_apply
         argv, do_apply = take_apply(list(words))
-        ap = ce_hermes.parser()
+        ap = om_hermes.parser()
         with contextlib.suppress(argparse.ArgumentError):
-            pr.restore_options(ap)          # until ce_hermes.parser() makes this call itself
+            pr.restore_options(ap)          # until om_hermes.parser() makes this call itself
         return ap.parse_args(argv), do_apply
 
     def dispatch(self, *words):
-        import ce_hermes_update as upd
+        import om_hermes_update as upd
         a, do_apply = self.parse(*words)
         calls = []
         with patch.object(upd, 'management', side_effect=contextlib.nullcontext), \
@@ -1233,9 +1233,9 @@ class ReadBackScriptTests(RecoveryRepoCase):
     prepare_unit, tree, run_import = ImportTests.unit, ImportTests.tree, ImportTests.run_import
 
     def setUp(self):
-        pwsh = os.environ.get('CE_PWSH') or shutil.which('pwsh')
+        pwsh = os.environ.get('OM_PWSH') or shutil.which('pwsh')
         if not pwsh:
-            self.skipTest('pwsh unavailable; the read-back script was not run (set CE_PWSH)')
+            self.skipTest('pwsh unavailable; the read-back script was not run (set OM_PWSH)')
         super().setUp()
         # A second publication: main's tip is not the only backup there.
         (self.home / 'SOUL.md').write_text('the newer persona')
@@ -1244,7 +1244,7 @@ class ReadBackScriptTests(RecoveryRepoCase):
         self.assertNotEqual(self.newest, self.published())
         self.pwsh, self.units, self.calls, self.break_at = pwsh, [], [], {}
         self.options, self.sizes, self.interruptions = [], {}, 0
-        import ce_hermes_update as upd
+        import om_hermes_update as upd
         e = self.stack.enter_context
         e(patch.object(hp, 'STATE', self.base / 'state'))
         e(patch.object(hp, 'DEPLOY_KEY', self.base / 'owner.key'))
@@ -1551,7 +1551,7 @@ class ExportScriptTests(unittest.TestCase):
             with self.subTest(settings=settings), patch.object(hp, 'read_settings', lambda: settings):
                 self.assertIn('-Repository "<your state repository>"', hp.restore_repository_option())
         with patch.object(hp, 'read_settings', side_effect=OSError):
-            self.assertIn('state_repo from /etc/ce-dev/hermes.json', hp.restore_repository_option())
+            self.assertIn('state_repo from /etc/om/hermes.json', hp.restore_repository_option())
         with patch.object(hp, 'read_settings', lambda: {'state_repo': 'j3w1/restore-fixture'}):
             self.assertIn('-Repository j3w1/restore-fixture', hp.restore_repository_option())
 

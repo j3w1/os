@@ -1,4 +1,4 @@
-"""The Password Manager's native-messaging host (ce_browser_native) and its extension (#137, R9 and R13).
+"""The Password Manager's native-messaging host (om_browser_native) and its extension (#137, R9 and R13).
 
 Mocked: Chrome's framing on the host's stdin and stdout, the op and field allowlist (four ops; the ones that
 carried or granted a value are refused here and never reach the controller), the size limits, forwarding to a
@@ -6,13 +6,13 @@ fake controller on a temporary socket, replies that never carry a value, the fix
 that never carries a value. The extension's own node tests run here in parallel file processes,
 each exposed as a separate unittest when node is installed.
 
-Live (CE_LIVE_TESTS=1): Xvfb on a free display, /usr/lib/chromium/chromium with the extension
+Live (OM_LIVE_TESTS=1): Xvfb on a free display, /usr/lib/chromium/chromium with the extension
 (--load-extension) and a scratch profile whose NativeMessagingHosts names the real host (or, run under OM Browser's
 own policy in a mount namespace, a system-level manifest that names it; the extension's pages are then refused), a fake
 controller and fixture sites on 127.0.0.1 and localhost: a login field gets no chooser and no account, code
 running as the extension gets no value through the real host, a failed typed login and a successful one with a
 redirect (offered, reported, then a note to save it in the viewer: no save button), a username-first login and
-a login in a cross-site frame. Nothing of the owner's real browser or profile is touched; CE_LIVE_SCRATCH
+a login in a cross-site frame. Nothing of the owner's real browser or profile is touched; OM_LIVE_SCRATCH
 names a folder to keep its files in.
 """
 import base64
@@ -42,10 +42,10 @@ import http.server  # noqa: E402
 import urllib.parse  # noqa: E402
 from support import ROOT, node_test_points
 from celive import requires_live
-import ce_browser_native as N
+import om_browser_native as N
 from test_browser_engine_suite import node_file_suite, node_file_test, registered_node_files
 
-HOST = ROOT / 'kit/bin/ce-browser-native'
+HOST = ROOT / 'kit/bin/om-browser-native'
 EXTENSION = ROOT / 'kit/browser/extension'
 TEMPLATE = ROOT / 'kit/templates/chromium-native-messaging-host.json'
 EXTENSION_TEST_FILES = ('background.test.js', 'common.test.js', 'content.test.js', 'fields.test.js',
@@ -396,7 +396,7 @@ class AllowlistTests(HostCase):
         self.assertTrue(reply['ok'])
         self.assertEqual(self.controller.ops('native.save_offer')[-1]['password'], 'é' * 2048)
 
-    def test_the_host_starts_only_for_the_ce_extension(self):
+    def test_the_host_starts_only_for_the_om_extension(self):
         self.assertEqual(N.CALLER, 'chrome-extension://' + N.EXTENSION_ID + '/')
         for argv in ([], ['chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/'], ['--parent-window=0']):
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()) as err, \
@@ -533,7 +533,7 @@ class DiagnosticsTests(HostCase):
         env = {'PATH': '/usr/bin:/bin', N.SOCKET_ENV: self.sock, 'PYTHONPATH': '/nonexistent'}
         # An explicit synthetic cgroup resolver, in the child only: the real host no longer trusts a socket env var.
         bootstrap = ('import runpy, sys, types; lib,sock,path=sys.argv[1:]; sys.path.insert(0,lib); '
-                     'import ce_browser_native as n; '
+                     'import om_browser_native as n; '
                      'n.instance_from_self=lambda: n.instances.MAIN; serve=n.serve; '
                      'n.serve=lambda **kw: serve(path=sock); '
                      'sys.argv=[path,n.CALLER]; runpy.run_path(path,run_name="__main__")')
@@ -562,7 +562,7 @@ class ExtensionTests(unittest.TestCase):
         native = json.loads(TEMPLATE.read_text())
         self.assertEqual(native['allowed_origins'], [N.CALLER])
         self.assertEqual(native['name'], N.NAME)
-        self.assertEqual(native['path'], '/usr/local/lib/ce-dev/bin/ce-browser-native')
+        self.assertEqual(native['path'], '/usr/local/lib/om/bin/om-browser-native')
         self.assertEqual(native['type'], 'stdio')
         self.assertIn(N.NAME, (EXTENSION / 'background.js').read_text())
 
@@ -840,8 +840,8 @@ POLICIES = pathlib.Path('/etc/chromium/policies/managed')
 def user_hosts_blocked(folder=POLICIES):
     """Why Chromium's managed policy keeps the live test's user-level native host (its scratch profile's
     NativeMessagingHosts) from starting, or None. OM Browser's policy (NativeMessagingUserLevelHosts false, HOST-2) is
-    staged in /etc/ce-dev/browser-policies and bound read-only onto /etc/chromium/policies/managed inside
-    ce-browser.service only, so that folder is empty on the host and this test runs on dev. A policy put there for every
+    staged in /etc/om/browser-policies and bound read-only onto /etc/chromium/policies/managed inside
+    om-browser.service only, so that folder is empty on the host and this test runs on dev. A policy put there for every
     Chromium would let only the system host start, which talks to the real controller: the test then skips, naming it."""
     try:
         files = sorted(p for p in folder.iterdir() if p.suffix == '.json')
@@ -880,7 +880,7 @@ def system_host_ready(folder=SYSTEM_HOSTS):
             and ('chrome-extension://' + N.EXTENSION_ID + '/') in (manifest.get('allowed_origins') or []))
 
 
-def ce_policy_seen(folder=POLICIES):
+def om_policy_seen(folder=POLICIES):
     """True when OM Browser's policy (its URLBlocklist naming the CE extension) is the managed policy here."""
     for path in sorted(folder.glob('*.json')) if folder.is_dir() else []:
         try:
@@ -893,21 +893,21 @@ def ce_policy_seen(folder=POLICIES):
 
 
 class PolicyTests(unittest.TestCase):
-    def test_a_system_host_manifest_naming_this_tests_host_lets_it_run_under_ce_browsers_policy(self):
+    def test_a_system_host_manifest_naming_this_tests_host_lets_it_run_under_om_browsers_policy(self):
         with tempfile.TemporaryDirectory() as d:
             folder = pathlib.Path(d)
             self.assertFalse(system_host_ready(folder))
             manifest = {'name': N.NAME, 'path': str(HOST), 'type': 'stdio',
                         'allowed_origins': ['chrome-extension://' + N.EXTENSION_ID + '/']}
-            (folder / (N.NAME + '.json')).write_text(json.dumps(dict(manifest, path='/usr/local/lib/ce-dev/bin/ce-browser-native')))
+            (folder / (N.NAME + '.json')).write_text(json.dumps(dict(manifest, path='/usr/local/lib/om/bin/om-browser-native')))
             self.assertFalse(system_host_ready(folder), 'the installed host talks to the real controller')
             (folder / (N.NAME + '.json')).write_text(json.dumps(dict(manifest, allowed_origins=['chrome-extension://x/'])))
             self.assertFalse(system_host_ready(folder))
             (folder / (N.NAME + '.json')).write_text(json.dumps(manifest))
             self.assertTrue(system_host_ready(folder))
-            self.assertFalse(ce_policy_seen(folder))
-            (folder / 'ce-browser.json').write_text((ROOT / 'kit/templates/chromium-policy-ce-browser.json').read_text())
-            self.assertTrue(ce_policy_seen(folder))
+            self.assertFalse(om_policy_seen(folder))
+            (folder / 'om-browser.json').write_text((ROOT / 'kit/templates/chromium-policy-om-browser.json').read_text())
+            self.assertTrue(om_policy_seen(folder))
 
     def test_a_managed_policy_without_user_level_hosts_is_named_as_the_live_tests_skip_reason(self):
         with tempfile.TemporaryDirectory() as d:
@@ -917,12 +917,12 @@ class PolicyTests(unittest.TestCase):
             (folder / 'other.json').write_text(json.dumps({'PasswordManagerEnabled': False}))
             (folder / 'broken.json').write_text('{')
             self.assertIsNone(user_hosts_blocked(folder))
-            (folder / 'ce-browser.json').write_text(json.dumps({'NativeMessagingUserLevelHosts': False}))
+            (folder / 'om-browser.json').write_text(json.dumps({'NativeMessagingUserLevelHosts': False}))
             self.assertIn('NativeMessagingUserLevelHosts false', user_hosts_blocked(folder))
-            (folder / 'ce-browser.json').write_text(json.dumps({'NativeMessagingUserLevelHosts': True,
+            (folder / 'om-browser.json').write_text(json.dumps({'NativeMessagingUserLevelHosts': True,
                                                                 'NativeMessagingBlocklist': ['*']}))
             self.assertIn('NativeMessagingBlocklist', user_hosts_blocked(folder))
-            (folder / 'ce-browser.json').write_text(json.dumps({'NativeMessagingBlocklist': ['*'],
+            (folder / 'om-browser.json').write_text(json.dumps({'NativeMessagingBlocklist': ['*'],
                                                                 'NativeMessagingAllowlist': [N.NAME]}))
             self.assertIsNone(user_hosts_blocked(folder))
 
@@ -953,8 +953,8 @@ class LiveExtensionTests(unittest.TestCase):
         blocked = user_hosts_blocked()
         if blocked and not system_host_ready():
             raise unittest.SkipTest(blocked)
-        keep = os.environ.get('CE_LIVE_SCRATCH')
-        cls.scratch = pathlib.Path(tempfile.mkdtemp(prefix='live-', dir=keep) if keep else tempfile.mkdtemp(prefix='ce-ext-live-'))
+        keep = os.environ.get('OM_LIVE_SCRATCH')
+        cls.scratch = pathlib.Path(tempfile.mkdtemp(prefix='live-', dir=keep) if keep else tempfile.mkdtemp(prefix='om-ext-live-'))
         cls.short = tempfile.mkdtemp(prefix='cebn')          # the socket path must stay under 108 bytes
         cls.procs = []
         cls.sites = Sites()
@@ -1078,7 +1078,7 @@ class LiveExtensionTests(unittest.TestCase):
         cls.controller.close()
         cls.sites.close()
         shutil.rmtree(cls.short, ignore_errors=True)
-        if not os.environ.get('CE_LIVE_SCRATCH'):
+        if not os.environ.get('OM_LIVE_SCRATCH'):
             shutil.rmtree(cls.scratch, ignore_errors=True)
 
     # ----- driving the browser -----
@@ -1151,7 +1151,7 @@ class LiveExtensionTests(unittest.TestCase):
         found = []
 
         def walk(node, inside):
-            if node.get('nodeName') == 'CE-PASSWORD-MANAGER':
+            if node.get('nodeName') == 'OM-PASSWORD-MANAGER':
                 for root in node.get('shadowRoots', []):
                     texts = []
                     collect(root, texts)
@@ -1206,7 +1206,7 @@ class LiveExtensionTests(unittest.TestCase):
         self.assertIn('Chrome/', self.version)
 
     def test_managed_policy_blocks_the_workboard_and_redirects(self):
-        if not ce_policy_seen():
+        if not om_policy_seen():
             self.skipTest('run with the candidate OM Browser policy mounted')
         port = self.sites.servers['A'].server_port
         blocked = 'net::ERR_BLOCKED_BY_ADMINISTRATOR'
@@ -1229,7 +1229,7 @@ class LiveExtensionTests(unittest.TestCase):
         chrome://serviceworker-internals are refused, while every other step here still runs. Each address gets a tab of
         its own: in this harness, Chromium 154's browser process ended when one tab went from two refused extension pages
         to the refused worker list (fix8-host-report.md)."""
-        policy = ce_policy_seen()
+        policy = om_policy_seen()
         for url in ('chrome-extension://' + self.ext_id + '/popup.html', 'chrome-extension://' + self.ext_id + '/manifest.json',
                     'chrome://serviceworker-internals'):
             target = self.pipe.send('Target.createTarget', {'url': 'about:blank'})['targetId']
@@ -1243,8 +1243,8 @@ class LiveExtensionTests(unittest.TestCase):
             elif url.endswith('/popup.html'):
                 self.assertTrue(error, 'there is no popup page')
         self.assertNotIn('default_popup', json.loads((EXTENSION / 'manifest.json').read_text())['action'])
-        if os.environ.get('CE_LIVE_REPORT'):
-            pathlib.Path(os.environ['CE_LIVE_REPORT'] + '.policy').write_text(json.dumps({'ce_policy': policy}))
+        if os.environ.get('OM_LIVE_REPORT'):
+            pathlib.Path(os.environ['OM_LIVE_REPORT'] + '.policy').write_text(json.dumps({'om_policy': policy}))
 
     def step_no_chooser(self):
         c = self.controller
@@ -1301,8 +1301,8 @@ class LiveExtensionTests(unittest.TestCase):
         self.assertEqual(set(replies[6]), {'ok', 'controller_version', 'owner_has_control', 'epoch', 'id'})
         self.assertNotIn(sentinel, got)
         self.assertEqual([r['op'] for r in c.ops()[before:]], ['native.hello'], 'only the hello reached the controller')
-        if os.environ.get('CE_LIVE_REPORT'):
-            pathlib.Path(os.environ['CE_LIVE_REPORT']).write_text(json.dumps({
+        if os.environ.get('OM_LIVE_REPORT'):
+            pathlib.Path(os.environ['OM_LIVE_REPORT']).write_text(json.dumps({
                 'chromium': self.version, 'display': ':%d' % self.display,
                 'refused_by_the_host': {asks[i - 1]['op']: replies[i]['code'] for i in range(1, 6)},
                 'hello_reply_fields': sorted(replies[6]), 'reached_the_controller': [r['op'] for r in c.ops()[before:]]}))

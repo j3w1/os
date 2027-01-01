@@ -15,10 +15,10 @@ import struct
 import sys
 
 #: What a computer with OS has and a hosted test machine has not.
-INSTALLED = ('/usr/local/lib/ce-dev', '/etc/ce-dev', '/var/lib/ce-dev', '/var/lib/ce-dev-stage-d')
+INSTALLED = ('/usr/local/lib/om', '/etc/om', '/var/lib/om', '/var/lib/om-hold')
 
 #: Set by tools/run-tests.py for everything it starts after hide_installed().
-HIDDEN_ENV = 'CE_TEST_INSTALLED_HIDDEN'
+HIDDEN_ENV = 'OM_TEST_INSTALLED_HIDDEN'
 
 EXECUTE, WRITE_FILE, READ_FILE = 1 << 0, 1 << 1, 1 << 2
 REMOVE_DIR, REMOVE_FILE, MAKE_DIR, MAKE_REG, MAKE_SOCK, MAKE_FIFO, MAKE_SYM = (1 << n for n in (4, 5, 7, 8, 9, 10, 12))

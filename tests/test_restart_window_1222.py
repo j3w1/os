@@ -8,10 +8,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
-import ce_admin_store as st
-import ce_core as core
-import ce_orca_restart as restart
-import ce_orca_resume as resume
+import om_admin_store as st
+import om_core as core
+import om_orca_restart as restart
+import om_orca_resume as resume
 
 
 def _sanitized_a2_terminals():
@@ -125,8 +125,8 @@ class AdoptPtyObserverTests(unittest.TestCase):
 
     def test_providers_observes_claude_launched_through_sudo_use_pty_chain(self):
         home, proc, claude_bin, sudo_bin, term, processes, stats, session = self._build_sudo_pty_fixture()
-        with (patch('ce_roles_thin.agent_executable', return_value=str(claude_bin)),
-              patch('ce_roles_thin.status_directory', side_effect=lambda p, **kw: os.open(p, os.O_RDONLY | os.O_DIRECTORY)),
+        with (patch('om_roles_thin.agent_executable', return_value=str(claude_bin)),
+              patch('om_roles_thin.status_directory', side_effect=lambda p, **kw: os.open(p, os.O_RDONLY | os.O_DIRECTORY)),
               patch.object(restart, 'SUDO_BIN', sudo_bin),
               patch.object(restart.c, 'HOME', home),
               patch.object(restart.c, 'uidgid', return_value=(os.getuid(), os.getgid())),
@@ -148,7 +148,7 @@ class AdoptPtyObserverTests(unittest.TestCase):
         for name, overrides in cases:
             with self.subTest(case=name):
                 home, proc, claude_bin, sudo_bin, term, processes, stats, _ = self._build_sudo_pty_fixture(**overrides)
-                with (patch('ce_roles_thin.agent_executable', return_value=str(claude_bin)),
+                with (patch('om_roles_thin.agent_executable', return_value=str(claude_bin)),
                       patch.object(restart, 'SUDO_BIN', sudo_bin),
                       patch.object(restart.c, 'HOME', home),
                       patch.object(restart.c, 'uidgid', return_value=(os.getuid(), os.getgid())),
@@ -167,8 +167,8 @@ class AdoptPtyObserverTests(unittest.TestCase):
                     return dict(stats[81], start_ticks='999')
             return stats[pid]
 
-        with (patch('ce_roles_thin.agent_executable', return_value=str(claude_bin)),
-              patch('ce_roles_thin.status_directory', side_effect=lambda p, **kw: os.open(p, os.O_RDONLY | os.O_DIRECTORY)),
+        with (patch('om_roles_thin.agent_executable', return_value=str(claude_bin)),
+              patch('om_roles_thin.status_directory', side_effect=lambda p, **kw: os.open(p, os.O_RDONLY | os.O_DIRECTORY)),
               patch.object(restart, 'SUDO_BIN', sudo_bin),
               patch.object(restart.c, 'HOME', home),
               patch.object(restart.c, 'uidgid', return_value=(os.getuid(), os.getgid())),
@@ -180,8 +180,8 @@ class AdoptPtyObserverTests(unittest.TestCase):
         """Regression for a1.1: direct child of root-tty sudo on another tty must be rejected."""
         home, proc, claude_bin, sudo_bin, term, processes, stats, _ = self._build_sudo_pty_fixture()
         stats[82]['parent'] = 80  # skip inner sudo (81)
-        with (patch('ce_roles_thin.agent_executable', return_value=str(claude_bin)),
-              patch('ce_roles_thin.status_directory', side_effect=lambda p, **kw: os.open(p, os.O_RDONLY | os.O_DIRECTORY)),
+        with (patch('om_roles_thin.agent_executable', return_value=str(claude_bin)),
+              patch('om_roles_thin.status_directory', side_effect=lambda p, **kw: os.open(p, os.O_RDONLY | os.O_DIRECTORY)),
               patch.object(restart, 'SUDO_BIN', sudo_bin),
               patch.object(restart.c, 'HOME', home),
               patch.object(restart.c, 'uidgid', return_value=(os.getuid(), os.getgid())),
@@ -200,7 +200,7 @@ class AdoptPtyObserverTests(unittest.TestCase):
             exe.symlink_to(other_bin)
             return session
 
-        with (patch('ce_roles_thin.agent_executable', return_value=str(claude_bin)),
+        with (patch('om_roles_thin.agent_executable', return_value=str(claude_bin)),
               patch.object(restart, '_current_claude_session', side_effect=mutate_exe_during_session),
               patch.object(restart, 'SUDO_BIN', sudo_bin),
               patch.object(restart.c, 'HOME', home),
@@ -218,7 +218,7 @@ class CaptureDiagnosticsTests(unittest.TestCase):
 
             # Case 1: nothing to seal
             diag = {}
-            with patch('ce_coordinator_launch.sealed_coordinator_evidence', return_value={}):
+            with patch('om_coordinator_launch.sealed_coordinator_evidence', return_value={}):
                 result = resume.capture_coordinators(native, diagnostics=diag)
             self.assertEqual(result, {})
             self.assertEqual(diag['coordinators']['status'], 'empty')
@@ -226,7 +226,7 @@ class CaptureDiagnosticsTests(unittest.TestCase):
 
             # Case 3: exception during capture is recorded, not silently swallowed
             diag3 = {}
-            with patch('ce_coordinator_launch.sealed_coordinator_evidence', side_effect=ValueError('bad coord')):
+            with patch('om_coordinator_launch.sealed_coordinator_evidence', side_effect=ValueError('bad coord')):
                 result3 = resume.capture_coordinators(native, diagnostics=diag3)
             self.assertEqual(result3, {})
             self.assertEqual(diag3['coordinators']['status'], 'error')
@@ -250,7 +250,7 @@ class CaptureDiagnosticsTests(unittest.TestCase):
     def test_capture_diagnostics_records_coordinator_inventory_failure(self):
         """Regression for a1.3: coordinator inventory failures are recorded explicitly."""
         import types
-        import ce_coordinator_launch as cl
+        import om_coordinator_launch as cl
 
         with tempfile.TemporaryDirectory() as tmp:
             native = Mock()
@@ -262,8 +262,8 @@ class CaptureDiagnosticsTests(unittest.TestCase):
             fake_guard = Mock()
             fake_guard.pod_objectives.return_value = [fake_obj]
             diag_coord = {}
-            with (patch('ce_seat_report._NativeGuard', return_value=fake_guard),
-                  patch('ce_admin_fam_pod.terminal_inventory_snapshot', return_value=(None, None, None))):
+            with (patch('om_seat_report._NativeGuard', return_value=fake_guard),
+                  patch('om_admin_fam_pod.terminal_inventory_snapshot', return_value=(None, None, None))):
                 found = cl.sealed_coordinator_evidence(native, diagnostics=diag_coord)
             self.assertEqual(found, {})
             self.assertEqual(diag_coord['status'], 'empty')
@@ -277,7 +277,7 @@ class CaptureDiagnosticsTests(unittest.TestCase):
             )
             fake_guard.pod_objectives.return_value = [unreadable_obj]
             diag_unreadable = {}
-            with patch('ce_seat_report._NativeGuard', return_value=fake_guard):
+            with patch('om_seat_report._NativeGuard', return_value=fake_guard):
                 self.assertEqual(cl.sealed_coordinator_evidence(native, diagnostics=diag_unreadable), {})
             self.assertEqual(diag_unreadable['status'], 'empty')
             self.assertEqual(diag_unreadable['reason'], 'objectives_unreadable')
@@ -290,13 +290,13 @@ class CaptureDiagnosticsTests(unittest.TestCase):
                 'worktreePath': '/home/j3w1/worktrees/os/issue-999',
             }]}}
             diag_loop = {}
-            with (patch('ce_seat_report._NativeGuard', return_value=fake_guard),
-                  patch('ce_admin_fam_pod.terminal_inventory_snapshot', return_value=([], 'rt-1', None)),
-                  patch('ce_seat_report._active_workers_by_handle', return_value=({'by_handle': {}}, None)),
+            with (patch('om_seat_report._NativeGuard', return_value=fake_guard),
+                  patch('om_admin_fam_pod.terminal_inventory_snapshot', return_value=([], 'rt-1', None)),
+                  patch('om_seat_report._active_workers_by_handle', return_value=({'by_handle': {}}, None)),
                   patch.object(cl, '_normalize_coordinator_worktree',
                                return_value=pathlib.Path('/home/j3w1/worktrees/os/issue-999')),
                   patch.object(cl, 'reserved_role_worktree_reason', return_value=None),
-                  patch('ce_seat_report._read_run', side_effect=ValueError('run_unreadable'))):
+                  patch('om_seat_report._read_run', side_effect=ValueError('run_unreadable'))):
                 self.assertEqual(cl.sealed_coordinator_evidence(native, diagnostics=diag_loop), {})
             self.assertEqual(diag_loop['status'], 'empty')
             self.assertEqual(diag_loop['reason'], 'no_coordinators_verified')
@@ -306,28 +306,28 @@ class CaptureDiagnosticsTests(unittest.TestCase):
             })
 
     def test_capture_diagnostics_scope_avoids_extra_step_kwargs_and_persists_diagnostics(self):
-        import ce_orca_window
+        import om_orca_window
 
         seen = {}
         diag = {'leads': {'status': 'empty', 'reason': 'no_eligible_leads'}}
 
         def fake_step(auth, kind, op, effect):
-            seen['diag'] = ce_orca_window._CAPTURE_DIAGNOSTICS.get()
+            seen['diag'] = om_orca_window._CAPTURE_DIAGNOSTICS.get()
             return {'id': 'win-122200000002'}
 
-        with (patch.object(ce_orca_window, 'step', side_effect=fake_step),
-              patch.object(ce_orca_window, '_default_store', return_value=Mock()),
-              patch('ce_admin_fam_pod.Native', return_value=Mock()),
-              patch('ce_orca_resume.capture_coordinators', side_effect=lambda n, *, diagnostics=None: (diagnostics.update(diag) or {}) if diagnostics is not None else {})):
-            out = ce_orca_window.host_update_step(
+        with (patch.object(om_orca_window, 'step', side_effect=fake_step),
+              patch.object(om_orca_window, '_default_store', return_value=Mock()),
+              patch('om_admin_fam_pod.Native', return_value=Mock()),
+              patch('om_orca_resume.capture_coordinators', side_effect=lambda n, *, diagnostics=None: (diagnostics.update(diag) or {}) if diagnostics is not None else {})):
+            out = om_orca_window.host_update_step(
                 {'kind': 'owner_drained', 'command': 'host update apply', 'owner_shell': True},
                 'restart', 'eff-1',
             )
         self.assertEqual(out, {'id': 'win-122200000002'})
         self.assertEqual(seen['diag'], diag)
-        self.assertIsNone(ce_orca_window._CAPTURE_DIAGNOSTICS.get())
+        self.assertIsNone(om_orca_window._CAPTURE_DIAGNOSTICS.get())
 
-        # Also exercise the real begin() -> ce_orca_resume.capture() handoff via capture_diagnostics_scope
+        # Also exercise the real begin() -> om_orca_resume.capture() handoff via capture_diagnostics_scope
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             service = {'ActiveState': 'active', 'InvocationID': 'a' * 32,
@@ -336,12 +336,12 @@ class CaptureDiagnosticsTests(unittest.TestCase):
                 'down': False, 'runtime': 'rt-scope', 'live_handles': ['term_lead-1'],
                 'processes': {'50': 1}, 'invocation': 'a' * 32, 'control_group': '/orca-serve.service',
             }
-            with (patch.object(ce_orca_window, '_service', return_value=service),
-                  patch.object(ce_orca_window, '_boot_id', return_value='boot-1'),
-                  patch.object(ce_orca_window, '_write_once'),
-                  patch('ce_orca_resume.capture') as cap_mock,
-                  ce_orca_window.capture_diagnostics_scope(diag)):
-                handle = ce_orca_window.begin(
+            with (patch.object(om_orca_window, '_service', return_value=service),
+                  patch.object(om_orca_window, '_boot_id', return_value='boot-1'),
+                  patch.object(om_orca_window, '_write_once'),
+                  patch('om_orca_resume.capture') as cap_mock,
+                  om_orca_window.capture_diagnostics_scope(diag)):
+                handle = om_orca_window.begin(
                     operation='op-1', effect='eff-1', kind='restart',
                     authorization={'epoch': 1}, root=root, snapshot=snapshot,
                 )
@@ -352,7 +352,7 @@ class CaptureDiagnosticsTests(unittest.TestCase):
 
 class RestartReportF1Tests(unittest.TestCase):
     def test_a2_disconnected_inventory_flags_owed_roles_and_never_says_none_observed_when_zero_checked(self):
-        import ce_orca_maintenance as om
+        import om_orca_maintenance as om
         # Disconnected inventory: 0 seats proved back; Director + os lead + pod lead are owed; parked ignored.
         summary = {
             'ok': False,
@@ -376,7 +376,7 @@ class RestartReportF1Tests(unittest.TestCase):
         self.assertNotIn('parked-repo', text)
 
     def test_a3_partial_observation_counts_skipped_and_lists_only_unobserved_owed_roles(self):
-        import ce_orca_maintenance as om
+        import om_orca_maintenance as om
         # Partial inventory read: Director proved back, os lead unobserved and inventory incomplete.
         summary = {
             'ok': False,
@@ -399,7 +399,7 @@ class RestartReportF1Tests(unittest.TestCase):
         self.assertNotIn('terminal_list_incomplete', text)
 
     def test_c1_reboot_inventory_reports_disconnected_and_unobserved_leads(self):
-        import ce_orca_maintenance as om
+        import om_orca_maintenance as om
         # Post-reboot inventory: 1 connected claude (unproved), 5 disconnected claude, 10 disconnected shells.
         summary = {
             'ok': False,
@@ -423,7 +423,7 @@ class RestartReportF1Tests(unittest.TestCase):
 
 class AnalystLostRunTests(unittest.TestCase):
     def test_retained_run_distinguishes_authoritative_absence_from_an_outage(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         gone = {'ok': False, 'outage': False, 'code': 'run_not_found',
                 '_meta': {'runtimeId': 'rt-now'}}
@@ -447,8 +447,8 @@ class AnalystLostRunTests(unittest.TestCase):
                 )
 
     def test_boot_report_does_not_offer_session_resume_for_a_missing_run(self):
-        import ce_coordinator_launch as launch
-        import ce_roles_thin as roles
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles
 
         record = {
             'workspace_instance_id': 'inst-analyst', 'studied_repo': 'os',
@@ -469,7 +469,7 @@ class AnalystLostRunTests(unittest.TestCase):
               patch.object(resume, 'reconcile_manifest_entries', return_value={'ok': True, 'updated': 0}),
               patch.object(launch, 'scan_folder_analyst_records', return_value={'ok': True, 'records': [record]}),
               patch.object(launch, 'relink_restored_analysts', return_value={'ok': False, 'items': [item]}),
-              patch('ce_orca_maintenance._seat_recovery_notice', return_value={'state': 'sent'})):
+              patch('om_orca_maintenance._seat_recovery_notice', return_value={'state': 'sent'})):
             outcome = resume.resume_boot_owed(
                 store, native=adapter, manifest_root=root / 'manifests',
                 use_management_lock=False,
@@ -496,7 +496,7 @@ class Piece3BootAndTimingTests(unittest.TestCase):
 
     def test_a5_2_unready_manifest_defers_instead_of_noop_or_already_ran(self):
         """Regression for a5.2: captured manifest before ready is persisted defers as manifest_ready_pending."""
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -525,7 +525,7 @@ class Piece3BootAndTimingTests(unittest.TestCase):
 
     def test_a5_3_and_a5_4_ready_manifest_bypasses_finished_receipt_and_recovers_same_boot_director(self):
         """Regression for a5.3 & a5.4: finished boot receipt + ready same-boot manifest recovers captured Director."""
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -567,10 +567,10 @@ class Piece3BootAndTimingTests(unittest.TestCase):
                       patch.object(rt.RoleRecords, 'get', return_value=dict(dir_row, terminal='term_dir-new', orca_runtime='rt-new')),
                       patch.object(resume, '_check_boot_effect_fence', return_value=1),
                       patch.object(rt, 'recover_standing_roles', side_effect=fake_recover),
-                      patch('ce_coordinator_launch.scan_folder_analyst_records', return_value={'ok': True, 'records': [], 'errors': []}),
-                      patch('ce_coordinator_launch.relink_restored_analysts', return_value={'ok': True, 'items': [], 'errors': []}),
+                      patch('om_coordinator_launch.scan_folder_analyst_records', return_value={'ok': True, 'records': [], 'errors': []}),
+                      patch('om_coordinator_launch.relink_restored_analysts', return_value={'ok': True, 'items': [], 'errors': []}),
                       patch.object(resume, 'reconcile_manifest_entries', return_value={'ok': True, 'updated': 1}),
-                      patch('ce_orca_maintenance._seat_recovery_notice', return_value={'state': 'sent'})):
+                      patch('om_orca_maintenance._seat_recovery_notice', return_value={'state': 'sent'})):
                     out = resume.resume_boot_owed(
                         store, native=adapter, manifest_root=manifests,
                         use_management_lock=False,
@@ -583,7 +583,7 @@ class Piece3BootAndTimingTests(unittest.TestCase):
 
     def test_a5_6_adopt_rebinds_run_via_reassociate_run_and_refuses_when_destination_holds_other_run(self):
         """Regression for a5.6: adopt reuses reassociate_run (never detaching another Run on destination)."""
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -692,7 +692,7 @@ class Piece3BootAndTimingTests(unittest.TestCase):
 
     def test_a11_3_and_a11_4_corrupt_manifest_defers_and_proof_only_does_not_skip_new_window(self):
         """Regression for a11.3 & a11.4: corrupt manifest defers; proof-only receipt does not skip new ready window."""
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -739,10 +739,10 @@ class Piece3BootAndTimingTests(unittest.TestCase):
                       'role': 'director', 'project': 'os', 'status': 'back',
                       'associated': True, 'fenced': True, 'code': 'fenced_in_place', 'handle': 'term_dir-new',
                   }]}) as recover_same,
-                  patch('ce_coordinator_launch.scan_folder_analyst_records', return_value={'ok': True, 'records': [], 'errors': []}),
-                  patch('ce_coordinator_launch.relink_restored_analysts', return_value={'ok': True, 'items': [], 'errors': []}),
+                  patch('om_coordinator_launch.scan_folder_analyst_records', return_value={'ok': True, 'records': [], 'errors': []}),
+                  patch('om_coordinator_launch.relink_restored_analysts', return_value={'ok': True, 'items': [], 'errors': []}),
                   patch.object(resume, 'reconcile_manifest_entries', return_value={'ok': True, 'updated': 0}),
-                  patch('ce_orca_maintenance._seat_recovery_notice', return_value={'state': 'sent'})):
+                  patch('om_orca_maintenance._seat_recovery_notice', return_value={'state': 'sent'})):
                 store.update_state = lambda fn: fn(state_box)
                 resume.resume_boot_owed(
                     store, native=Mock(), manifest_root=manifests,
@@ -784,10 +784,10 @@ class Piece3BootAndTimingTests(unittest.TestCase):
                   patch.object(resume, '_manifests', return_value=[shared_manifest]),
                   patch.object(resume, '_check_boot_effect_fence', return_value=1),
                   patch.object(rt, 'recover_standing_roles', side_effect=fake_recover_shared),
-                  patch('ce_coordinator_launch.scan_folder_analyst_records', return_value={'ok': True, 'records': [], 'errors': []}),
-                  patch('ce_coordinator_launch.relink_restored_analysts', return_value={'ok': True, 'items': [], 'errors': []}),
+                  patch('om_coordinator_launch.scan_folder_analyst_records', return_value={'ok': True, 'records': [], 'errors': []}),
+                  patch('om_coordinator_launch.relink_restored_analysts', return_value={'ok': True, 'items': [], 'errors': []}),
                   patch.object(resume, 'reconcile_manifest_entries', return_value={'ok': True, 'updated': 0}),
-                  patch('ce_orca_maintenance._seat_recovery_notice', return_value={'state': 'sent'})):
+                  patch('om_orca_maintenance._seat_recovery_notice', return_value={'state': 'sent'})):
                 store.update_state = lambda fn: fn(state_box)
                 resume.resume_boot_owed(
                     store, native=Mock(), manifest_root=manifests,
@@ -809,9 +809,9 @@ class Piece3BootAndTimingTests(unittest.TestCase):
                   patch.object(rt.RoleRecords, 'rows', return_value=[dir_row_14]),
                   patch.object(resume, '_manifests', side_effect=fail_under_lock),
                   patch.object(resume, '_check_boot_effect_fence', return_value=1),
-                  patch('ce_coordinator_launch.scan_folder_analyst_records', return_value={'ok': True, 'records': [], 'issues': []}),
-                  patch('ce_coordinator_launch.recover_restored_coordinators', return_value={'ok': True, 'items': [], 'errors': []}),
-                  patch('ce_coordinator_launch.relink_restored_analysts', return_value={'ok': True, 'items': [], 'errors': []}),
+                  patch('om_coordinator_launch.scan_folder_analyst_records', return_value={'ok': True, 'records': [], 'issues': []}),
+                  patch('om_coordinator_launch.recover_restored_coordinators', return_value={'ok': True, 'items': [], 'errors': []}),
+                  patch('om_coordinator_launch.relink_restored_analysts', return_value={'ok': True, 'items': [], 'errors': []}),
                   patch.object(rt, 'recover_standing_roles', return_value={'items': []}) as recovered):
                 out_lock = resume.resume_boot_owed(
                     store, native=Mock(), manifest_root=manifests,
@@ -822,7 +822,7 @@ class Piece3BootAndTimingTests(unittest.TestCase):
 
     def test_a12_1_and_a12_2_adopt_uncertain_readback_and_real_reassociate_process_exit_race(self):
         """Regression for a12.1 & a12.2: no extra run-show after reassociate, distinct uncertain warning, and post-read process exit aborts run-use."""
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -875,7 +875,7 @@ class Piece3BootAndTimingTests(unittest.TestCase):
                                return_value={'process': {'pid': 222, 'start_ticks': '550'}}),
                   patch.object(roles, 'reassociate_run',
                                side_effect=roles.RoleProblem('unknown', 'run_use_unverified', 'Run use was sent, but not read back.')),
-                  self.assertLogs('ce_roles_thin', level='WARNING') as logs):
+                  self.assertLogs('om_roles_thin', level='WARNING') as logs):
                 roles._adopt_this_tab(records, adapter, 'director', 'os')
             joined = ' '.join(logs.output)
             self.assertIn('Run use was sent, but not read back.', joined)
@@ -918,7 +918,7 @@ class Piece3BootAndTimingTests(unittest.TestCase):
 
     def test_a12_3_fence_in_place_holds_if_woken_pane_substituted_before_exit(self):
         """Regression for a12.3: if a woken lazy pane is substituted before _fence_pane, hold with zero /exit."""
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         wt = '/home/j3w1/worktrees/os/lead'
         lazy_pane = {
@@ -955,7 +955,7 @@ class Piece3BootAndTimingTests(unittest.TestCase):
               patch.object(roles, 'writes_checked', return_value=adapter),
               patch.object(roles, 'live_terminal', return_value=woken_pane),
               patch.object(roles, '_fence_pane') as fence_pane,
-              patch('ce_orca_resume.check_no_restored_role_session'),       # Orca's list of agents is readable.
+              patch('om_orca_resume.check_no_restored_role_session'),       # Orca's list of agents is readable.
               patch.object(roles, '_reopened_provider', side_effect=AssertionError('unexpected provider check'))):
             for change, replacement in (
                 ('layout', substituted_pane),

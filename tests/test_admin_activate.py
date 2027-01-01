@@ -1,4 +1,4 @@
-"""Setup's bring-up of the CE administrator (ce_admin_activate), with every effect faked: the order of
+"""Setup's bring-up of the CE administrator (om_admin_activate), with every effect faked: the order of
 the phases, the token's move to the relay's custody, setup recorded in the store, monitoring turned on,
 rollback in reverse on any failure, resuming an interrupted bring-up, taking it down, and rotating
 the bot token afterwards. Nothing is typed by the owner beyond `host admin setup apply`."""
@@ -10,11 +10,11 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_admin as adm
-import ce_admin_activate as act
-import ce_admin_capabilities as caps
-import ce_admin_store as st
-import ce_hermes_paths as hp
+import om_admin as adm
+import om_admin_activate as act
+import om_admin_capabilities as caps
+import om_admin_store as st
+import om_hermes_paths as hp
 import test_admin as admin_tests
 
 BOT = '123456789:' + 'B' * 35
@@ -25,10 +25,10 @@ RELEASE = {'version': '4.0.0', 'source_commit': 'c' * 40}
 
 class HermesModeLockTests(unittest.TestCase):
     def test_activation_and_deactivation_render_inside_hermes_management(self):
-        import ce_hermes
-        import ce_hermes_update as update
-        import ce_install
-        import ce_manage
+        import om_hermes
+        import om_hermes_update as update
+        import om_install
+        import om_manage
 
         with tempfile.TemporaryDirectory() as tmp:
             state = pathlib.Path(tmp) / 'admin.json'
@@ -40,11 +40,11 @@ class HermesModeLockTests(unittest.TestCase):
                       patch.object(hp, 'ADMIN_STATE', state), patch.object(hp, 'validate_admin_state'),
                       patch.object(hp, 'service_props', return_value=[]),
                       patch.object(update, 'as_hermes', return_value=(0, '', '')),
-                      patch.object(ce_install, 'hermes_documents', return_value={unit: 'unit'}),
-                      patch.object(ce_manage, 'managed_write', side_effect=locked),
-                      patch.object(ce_hermes, 'ensure_settings', return_value={}),
-                      patch.object(ce_hermes, 'write_managed', side_effect=locked),
-                      patch.object(ce_hermes, 'prepare_protection'), patch.object(act.c, 'run')):
+                      patch.object(om_install, 'hermes_documents', return_value={unit: 'unit'}),
+                      patch.object(om_manage, 'managed_write', side_effect=locked),
+                      patch.object(om_hermes, 'ensure_settings', return_value={}),
+                      patch.object(om_hermes, 'write_managed', side_effect=locked),
+                      patch.object(om_hermes, 'prepare_protection'), patch.object(act.c, 'run')):
                     act.HermesSide().set_mode(mode)
                     self.assertEqual(state.exists(), mode is not None)
 
@@ -164,9 +164,9 @@ class ActivateTests(Case):
         self.assertEqual((self.store.state().get('monitoring') or {}).get('state'), 'active')
         self.assertIn('setup ', self.store.state()['monitoring']['by'])
         (notice,) = self.notices
-        for words in ('/ce_stop', 'From your SSH session, run sudo omctl host admin resume apply'):
+        for words in ('/os_stop', 'From your SSH session, run sudo omctl host admin resume apply'):
             self.assertIn(words, notice)
-        for retired in ('approval', 'rotate', 'ACTIVATE', '/ce_resume'):
+        for retired in ('approval', 'rotate', 'ACTIVATE', '/om_resume'):
             self.assertNotIn(retired, notice)
 
     def test_the_store_records_setup_and_the_administrator_is_then_ready(self):
@@ -208,7 +208,7 @@ class ActivateTests(Case):
         self.assertEqual(self.store.state()['epoch'], state['epoch'])
 
     def test_missing_prerequisites_are_named_and_nothing_runs(self):
-        self.act.hermes.chats = lambda: ['ce-hermes-chat-1.service']
+        self.act.hermes.chats = lambda: ['om-hermes-chat-1.service']
         self.act.hermes.settings = lambda: {'telegram_enabled': False}
         with self.assertRaises(act.ActivationError) as e:
             self.act.activate(by='owner-ssh')
@@ -220,7 +220,7 @@ class ActivateTests(Case):
         self.assertIsNone(self.store.state()['setup'])
 
     def test_no_gate_review_or_policy_item_is_a_prerequisite_any_more(self):
-        # The owner binding and the policy are setup's own items (ce_admin_setup), written before the
+        # The owner binding and the policy are setup's own items (om_admin_setup), written before the
         # bring-up runs; there is nothing for the owner to type or file here.
         self.assertFalse(adm.POLICY.exists())
         self.assertEqual(self.act.missing(), [])
@@ -256,14 +256,14 @@ class ActivateTests(Case):
         self.assertEqual(j['phases']['boundary-probe']['state'], 'failed')
 
     def test_a_failure_after_the_record_takes_setup_back_and_stops_what_was_admitted_since(self):
-        import ce_monitor
+        import om_monitor
         admitted = {}
 
         def monitoring_fails(store, by):
             # Work admitted in the moment setup was recorded: it must not outlive the rollback.
             admitted['planned'], admitted['running'] = self.op('planned'), self.op('running')
             raise RuntimeError('synthetic monitor failure')
-        with patch.object(ce_monitor, 'enable', side_effect=monitoring_fails):
+        with patch.object(om_monitor, 'enable', side_effect=monitoring_fails):
             with self.assertRaises(act.ActivationError) as e:
                 self.act.activate(by='owner-ssh')
         self.assertIn('monitoring', str(e.exception))
@@ -407,34 +407,34 @@ class PhaseTests(unittest.TestCase):
         self.assertEqual(act.PHASES[-2:], ('record', 'monitoring'))       # setup is recorded only after the probe
 
     def test_setup_is_the_bring_ups_one_entry_point(self):
-        import ce_admin_cli
-        import ce_admin_setup
-        self.assertNotIn('activate', ce_admin_cli.ACTIONS)
-        self.assertNotIn('deactivate', ce_admin_cli.ACTIONS)
-        self.assertIn('setup', ce_admin_cli.ACTIONS)
+        import om_admin_cli
+        import om_admin_setup
+        self.assertNotIn('activate', om_admin_cli.ACTIONS)
+        self.assertNotIn('deactivate', om_admin_cli.ACTIONS)
+        self.assertIn('setup', om_admin_cli.ACTIONS)
         activation = Mock()
         activation.activate.return_value = {'set_up': True}
-        with patch.object(act, 'Activation', return_value=activation), patch.object(ce_admin_setup, 'store'):
-            self.assertEqual(ce_admin_setup.bring_up('owner-ssh session 7'), {'set_up': True})
+        with patch.object(act, 'Activation', return_value=activation), patch.object(om_admin_setup, 'store'):
+            self.assertEqual(om_admin_setup.bring_up('owner-ssh session 7'), {'set_up': True})
         activation.activate.assert_called_once_with(by='owner-ssh session 7')
         activation.activate.side_effect = act.ActivationError('Setup stopped at relay-start: synthetic.')
-        with patch.object(act, 'Activation', return_value=activation), patch.object(ce_admin_setup, 'store'):
+        with patch.object(act, 'Activation', return_value=activation), patch.object(om_admin_setup, 'store'):
             with self.assertRaisesRegex(ValueError, 'relay-start'):
-                ce_admin_setup.bring_up('owner-ssh')
+                om_admin_setup.bring_up('owner-ssh')
 
 
 class TelegramCommandTests(unittest.TestCase):
     def test_in_relay_mode_storing_a_token_is_the_rotation_and_never_touches_hermes(self):
-        import ce_hermes
+        import om_hermes
         with patch.object(hp, 'read_admin_state', return_value=act.relay_mode_state()), \
                 patch('getpass.getpass', return_value=NEW_BOT), \
                 patch.object(act, 'rotate', return_value={'custody': 'relay-only-unexposed'}) as rotate, \
-                patch.object(ce_hermes, 'store_token', side_effect=AssertionError('Hermes got the bot token')), \
-                patch.object(ce_hermes, 'echo'):
-            self.assertEqual(ce_hermes.telegram(True), 0)
+                patch.object(om_hermes, 'store_token', side_effect=AssertionError('Hermes got the bot token')), \
+                patch.object(om_hermes, 'echo'):
+            self.assertEqual(om_hermes.telegram(True), 0)
             rotate.assert_called_once_with(NEW_BOT)
             rotate.reset_mock()
-            self.assertEqual(ce_hermes.telegram(False), 0)
+            self.assertEqual(om_hermes.telegram(False), 0)
             rotate.assert_not_called()
 
 

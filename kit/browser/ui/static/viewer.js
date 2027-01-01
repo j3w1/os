@@ -2,7 +2,7 @@
 // panel (panel.js).
 //
 // What the page does with control is only presentation: while the owner does not hold control, the
-// server drops every input message before it reaches the desktop (docs/site/BROWSER-UI.md), whatever this
+// server drops every input message before it reaches the desktop (docs/browser/BROWSER-UI.md), whatever this
 // page or a modified copy of it sends.
 
 import RFB from '../novnc/core/rfb.js';
@@ -21,9 +21,9 @@ const viewerRoot = document;
 const api = (method, path, body, signal) => request(method, path, body, signal, viewerRoot);
 const banner = text => showBanner(text, viewerRoot);
 const $ = id => document.getElementById(id);
-// #334: a page reloaded once because its session expired carries the exact fragment #ce-reauth. It is read here and
+// #334: a page reloaded once because its session expired carries the exact fragment #om-reauth. It is read here and
 // removed at once (bookmarks and copies never carry it); such a page never reloads by itself again.
-const reauthed = location.hash === '#ce-reauth';
+const reauthed = location.hash === '#om-reauth';
 if (reauthed) {
     try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* the fragment stays */ }
 }
@@ -54,7 +54,7 @@ function optional(name, start, fallback) {
     try { return start(); } catch (e) { startupFailed(name, e); return fallback; }
 }
 const instanceTitle = document.title;
-const desktopName = document.querySelector('meta[name="ce-desktop-name"]')?.content;
+const desktopName = document.querySelector('meta[name="om-desktop-name"]')?.content;
 const screen = $('screen');
 const screenMsg = $('screen-msg');
 const kitPage = $('viewer-bar')?.dataset?.viewerKit !== undefined;   // data-viewer-kit: the renovation Browser page
@@ -262,7 +262,7 @@ function sessionExpired() {
     sessionGone = true;
     clearTimeout(retryTimer);
     if (!reauthed && viewerRoot.isConnected !== false) {
-        location.replace(location.pathname + location.search + '#ce-reauth');
+        location.replace(location.pathname + location.search + '#om-reauth');
         return;
     }
     hideConnectionChip();
@@ -424,7 +424,7 @@ function connect({ manual = false } = {}) {
 //
 // Taking control, connecting or reconnecting with the same host window keeps the desktop's current size. While you
 // hold control on Browser, an intentional host window resize or rotation asks the desktop for the screen's own size:
-// at least 500 px wide, at most 2560x1440, the limits the proxy clamps to (ce_browser_ui/rfb.py), so a clamped answer
+// at least 500 px wide, at most 2560x1440, the limits the proxy clamps to (om_browser_ui/rfb.py), so a clamped answer
 // is never asked again. Fit then shows it at 1:1 when it fits. Watching, Stop agents and the Phone view never
 // resize; the agents get 1600x1000 back from the controller when they get control. A resize or rotation asks once the
 // window held still for RESIZE_SETTLE_MS, so dragging a window does not thrash the desktop.
@@ -627,7 +627,7 @@ function confirmInputEpoch(epoch) {
 
 // ---------- status ----------
 //
-// The controller's status (ce_browser_ctl: Controller.status): control {mode, epoch, epoch_reason, mode_since,
+// The controller's status (om_browser_ctl: Controller.status): control {mode, epoch, epoch_reason, mode_since,
 // mode_by, lease {principal, label, purpose, since}, credential_flow}, engine {state, detail, blocking_pages},
 // browser {version, pages, open_dialogs}, key_store {backend, detail}, auth_waits [...], downloads {tracked,
 // in_progress} and, when the engine is blocked, attention. Mode `agents`: agents act under the lease; `owner`:
@@ -1373,8 +1373,8 @@ async function openDrawer(name, { restore = false } = {}) {
     if (!mounts.has(name)) {
         if (name === 'files') { root.textContent = 'Loading…'; }
         const mount = name === 'passwords'
-            ? import('./ce-passwords.js').then(module => module.startPasswords(root, { embedded: true })).then(manager => { passwordManager = manager; })
-            : import('./ce-files.js').then(module => module.startFiles(root, { embedded: true })).then(manager => { filesManager = manager; });
+            ? import('./om-passwords.js').then(module => module.startPasswords(root, { embedded: true })).then(manager => { passwordManager = manager; })
+            : import('./om-files.js').then(module => module.startFiles(root, { embedded: true })).then(manager => { filesManager = manager; });
         mounts.set(name, mount);
     }
     try {
@@ -1465,7 +1465,7 @@ function hideKeyboard() {
 // ---------- the clipboard ----------
 //
 // While the owner holds control the device's clipboard and the desktop's follow each other, through the RFB
-// clipboard messages the server forwards only then (docs/site/BROWSER-UI.md). A copy on the desktop is written to the
+// clipboard messages the server forwards only then (docs/browser/BROWSER-UI.md). A copy on the desktop is written to the
 // device's clipboard: navigator.clipboard.writeText needs this page focused, in its secure context. A paste on the
 // viewer (Ctrl+V, Cmd+V, Shift+Insert, or Paste in the touch keyboard's field) first gives the desktop the device's
 // text, then presses Ctrl+V there. noVNC would send the paste keys at once and cancel the browser's paste, so the page

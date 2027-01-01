@@ -40,9 +40,9 @@ class WindowsSSHTests(unittest.TestCase):
         self.assertEqual(client.count('Write-ClientCandidate $Candidate $Proposed'), 2)
 
     def test_powershell_behavior_with_real_ssh_config_evaluation(self):
-        pwsh = os.environ.get('CE_PWSH') or shutil.which('pwsh')
+        pwsh = os.environ.get('OM_PWSH') or shutil.which('pwsh')
         if not pwsh:
-            self.skipTest('pwsh unavailable; Windows SSH behavior not executed (set CE_PWSH)')
+            self.skipTest('pwsh unavailable; Windows SSH behavior not executed (set OM_PWSH)')
         if not shutil.which('ssh'):
             self.skipTest('OpenSSH client unavailable for offline ssh -G checks')
         result = subprocess.run([pwsh, '-NoProfile', '-File',

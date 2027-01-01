@@ -15,7 +15,7 @@ import argparse, importlib.util, json, os, pathlib, re, stat, subprocess, sys, t
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'kit/lib'))
 
-INSTALLED = pathlib.Path('/usr/local/lib/ce-dev')
+INSTALLED = pathlib.Path('/usr/local/lib/om')
 # ---------- what changed, and which tests read it ----------
 
 def changed(base: str, head: str) -> list[str] | None:
@@ -52,12 +52,12 @@ def trusted_classifier():
             os.close(fd)
 
     installed_identity = INSTALLED.stat()
-    source = INSTALLED / 'lib/ce_ci_plan.py'
+    source = INSTALLED / 'lib/om_ci_plan.py'
     raw = protected(source)
     # The module's defaults point at these installed files. Validate their placement before code runs.
     protected(INSTALLED / 'templates/verification-rules.json')
-    protected(INSTALLED / 'lib/ce_inventory.py')
-    module = types.ModuleType('ce_installed_ci_plan')
+    protected(INSTALLED / 'lib/om_inventory.py')
+    module = types.ModuleType('om_installed_ci_plan')
     module.__file__ = str(source)
     exec(compile(raw, str(source), 'exec'), module.__dict__)
     module._installed_identity = (installed_identity.st_dev, installed_identity.st_ino)
@@ -106,7 +106,7 @@ def plan(base='origin/main', head='HEAD') -> dict:
 
 def release_focus(base, head, mode):
     """Preview modules for a committed branch comparison from this local checkout."""
-    spec = importlib.util.spec_from_file_location('ce_ci_plan', ROOT / 'kit/lib/ce_ci_plan.py')
+    spec = importlib.util.spec_from_file_location('om_ci_plan', ROOT / 'kit/lib/om_ci_plan.py')
     classifier = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(classifier)
     base, head = classifier.commit(ROOT, base), classifier.commit(ROOT, head)

@@ -12,18 +12,18 @@ from unittest.mock import AsyncMock, Mock, call, patch
 
 import support  # noqa: F401
 
-import ce_ws
-from ce_browser_ctl import Config
-from ce_browser_ctl.control import Refused, Session
-from ce_browser_ctl.fold import DISPLAY_QUERY, FoldPhone, FoldSpec
-from ce_browser_ctl.fold_rfb import FENCE, PIXEL_FORMAT, TIGHT, CompressedWire
-from ce_browser_ctl.fold_vnc import FoldPaint, FoldVnc
-from ce_browser_ctl.phone import Phone, PhoneRoutes
-from ce_browser_ctl.phone_view import PHONE_ACTIONS, PhoneView, api_phone
-from ce_browser_ctl import phone_stream
-from ce_browser_ctl.phone_stream import rectangle
-from ce_browser_ui import web
-from ce_browser_ui.server import API, App
+import om_ws
+from om_browser_ctl import Config
+from om_browser_ctl.control import Refused, Session
+from om_browser_ctl.fold import DISPLAY_QUERY, FoldPhone, FoldSpec
+from om_browser_ctl.fold_rfb import FENCE, PIXEL_FORMAT, TIGHT, CompressedWire
+from om_browser_ctl.fold_vnc import FoldPaint, FoldVnc
+from om_browser_ctl.phone import Phone, PhoneRoutes
+from om_browser_ctl.phone_view import PHONE_ACTIONS, PhoneView, api_phone
+from om_browser_ctl import phone_stream
+from om_browser_ctl.phone_stream import rectangle
+from om_browser_ui import web
+from om_browser_ui.server import API, App
 from test_browser_fold import adb_admit, display_listing, display_row
 from test_browser_ui import Harness
 
@@ -912,7 +912,7 @@ class PhoneViewTests(unittest.IsolatedAsyncioTestCase):
 
                 deadline = 0.025
                 hook = patch.object(target, method, side_effect=wait_capture)
-                with hook, patch('ce_browser_ctl.phone_view.FRAME_TIMEOUT', deadline):
+                with hook, patch('om_browser_ctl.phone_view.FRAME_TIMEOUT', deadline):
                     request = asyncio.create_task(self.view.request({'action': 'frame', 'phone': name}))
                     self.addCleanup(request.cancel)
                     await asyncio.wait_for(entered.wait(), 1)
@@ -2387,7 +2387,7 @@ class PhoneViewHTTPTests(Harness):
             finally:
                 release_idle_order.set()
             self.assertIsNone(await asyncio.wait_for(ws4.recv(), 2))
-            self.assertEqual(ws4.close_code, ce_ws.GOING_AWAY)
+            self.assertEqual(ws4.close_code, om_ws.GOING_AWAY)
             self.assertEqual(ws4.state.close_reason, 'phone stream idle')
             vnc.stream_sample = AsyncMock(side_effect=lambda *_args: asyncio.Future())
             ws_status5, ws5 = await self.websocket(path, cookie=cookie_a)
@@ -2438,7 +2438,7 @@ class PhoneSocketDeadlineTests(Harness):
         first_frame = await self.frame(cookie, csrf, request, refresh=True)
         closing = asyncio.Event()
         finish_close = asyncio.Event()
-        shut = ce_ws.AsyncConnection._shut
+        shut = om_ws.AsyncConnection._shut
 
         async def slow_first_server_close(ws):
             if not ws.state.client and not closing.is_set():
@@ -2446,14 +2446,14 @@ class PhoneSocketDeadlineTests(Harness):
                 await finish_close.wait()
             await shut(ws)
 
-        with patch.object(ce_ws.AsyncConnection, '_shut', slow_first_server_close):
+        with patch.object(om_ws.AsyncConnection, '_shut', slow_first_server_close):
             try:
                 with patch.object(phone_stream, 'QUIET_TIMEOUT', 0.75):
                     first = await self.open_stream(path, cookie)
                     await self.receive_picture(first, first_frame)
                     await first.send(struct.pack('>BB4H', 3, 1, 0, 0, 360, 640))
                     self.assertIsNone(await asyncio.wait_for(first.recv(), 2))
-                    self.assertEqual(first.close_code, ce_ws.GOING_AWAY)
+                    self.assertEqual(first.close_code, om_ws.GOING_AWAY)
                     self.assertEqual(first.state.close_reason, 'phone stream idle')
                     await asyncio.wait_for(closing.wait(), 1)
                 second = await self.open_stream(path, cookie)
@@ -2474,7 +2474,7 @@ class PhoneSocketDeadlineTests(Harness):
             await ws.send(struct.pack('>BB4H', 3, 1, 0, 0, 360, 640))
             clock.return_value += self.sessions.idle
             self.assertIsNone(await asyncio.wait_for(ws.recv(), 2))
-            self.assertEqual(ws.close_code, ce_ws.POLICY)
+            self.assertEqual(ws.close_code, om_ws.POLICY)
             self.assertEqual(ws.state.close_reason, 'session idle expired')
             self.assertEqual((await self.websocket(path, cookie=cookie))[0], 403)
 
@@ -5132,7 +5132,7 @@ class PhoneProducerLifecycleTests(Harness):
             hold_stage = 'screencap'
             stage_entered.clear()
             release_stage.clear()
-            with patch('ce_browser_ctl.phone_view.FRAME_TIMEOUT', 0.02):
+            with patch('om_browser_ctl.phone_view.FRAME_TIMEOUT', 0.02):
                 s_to, _, b_to = await post({'phone': fold.name, 'view': tab_b, 'lifetime': 10,
                                             'action': 'frame', 'refresh': True})
             release_stage.set()

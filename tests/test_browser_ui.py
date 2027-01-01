@@ -1,4 +1,4 @@
-"""OM Browser's private UI (ce_browser_ui), mocked: the real server on a Unix socket in a temporary folder, a
+"""OM Browser's private UI (om_browser_ui), mocked: the real server on a Unix socket in a temporary folder, a
 fake controller facade, a fake TigerVNC speaking RFB 3.8, and raw HTTP and WebSocket clients.
 
 What must hold: only peer uid 0 and the configured owner login are served; pages, API calls and WebSockets
@@ -34,14 +34,14 @@ from unittest.mock import Mock, patch
 
 import support  # noqa: F401  (kit/lib on the path)
 from support import ROOT
-import ce_ws
-import ce_browser_ui
-from ce_browser_ui import rfb, server, settings as ui_settings, web
-import ce_browser_instances as instances
+import om_ws
+import om_browser_ui
+from om_browser_ui import rfb, server, settings as ui_settings, web
+import om_browser_instances as instances
 import zlib
-from ce_browser_ctl.control import Control, Session
-from ce_browser_ctl.facade import UiFacade
-from ce_browser_ctl.peers import Principal
+from om_browser_ctl.control import Control, Session
+from om_browser_ctl.facade import UiFacade
+from om_browser_ctl.peers import Principal
 
 LOGIN = 'owner@example.com'
 HOST = 'dev.example.ts.net'
@@ -58,7 +58,7 @@ SETTINGS = {'schema_version': 1, 'owner_login': LOGIN, 'origin': ORIGIN, 'port':
             'refused_peers': {'ce-edge': ['100.64.0.16']}}
 SERVER_INIT = struct.pack('>HH', 1024, 768) + bytes(16) + struct.pack('>I', 4) + b'ce47'
 UI = ROOT / 'kit' / 'browser' / 'ui'
-#: The Passwords page's ids (ce_pm_store's forms), a proposal's old password and its nonce (which never reaches a page).
+#: The Passwords page's ids (om_pm_store's forms), a proposal's old password and its nonce (which never reaches a page).
 ACCOUNT_ID = '6c1e1c1e-0000-4000-8000-000000000001'
 ENTRY_OLD, ENTRY_NEW = 'e000000000000001a', 'e000000000000002b'
 PROPOSAL_ID, ITEM_ID = 'p00000000000000a1', 'r00000000000000b2'
@@ -115,7 +115,7 @@ class FakeFacade:
         self.pm_calls = []
 
     async def status(self):
-        """The controller's status shape (ce_browser_ctl.server.Controller.status), with value-shaped keys added."""
+        """The controller's status shape (om_browser_ctl.server.Controller.status), with value-shaped keys added."""
         return {'controller': {'version': '1', 'since': '2026-10-14T09:00:00+00:00', 'pid': 4242},
                 'browser': {'version': '154.0.8037.97', 'pages': 2, 'open_dialogs': [], 'value': SENTINEL},
                 'engine': {'state': 'connected', 'detail': '', 'blocking_pages': []},
@@ -187,7 +187,7 @@ class FakeFacade:
                 count += 1
                 self.first_chunk.set()
         except Exception:
-            # As the controller's facade does (ce_browser_ctl.facade): the body ended early, nothing is kept, and the
+            # As the controller's facade does (om_browser_ctl.facade): the body ended early, nothing is kept, and the
             # refusal is `partial`.
             self.uploads.append(('interrupted', filename, len(data)))
             raise Coded('partial') from None
@@ -238,7 +238,7 @@ class FakeFacade:
             raise Coded('absent')
         return {'value': SENTINEL}
 
-    # The viewer's Password Manager panel (ce_browser_ctl.facade: native.owner_offers, owner_confirm, fill.OwnerFill), with
+    # The viewer's Password Manager panel (om_browser_ctl.facade: native.owner_offers, owner_confirm, fill.OwnerFill), with
     # value-shaped keys the server must drop.
     async def pm_offers(self):
         return {'offers': [{'offer_id': 'O1', 'frame_origin': 'https://example.com', 'username': 'demo', 'state': 'open',
@@ -281,7 +281,7 @@ class FakeFacade:
         return {'action': request['action'], 'account': request['account'], 'verified': True,
                 'values_emitted': False, 'version': 4, 'value_b64': request.get('value_b64')}
 
-    # The Passwords page (PES #149 R18): ce_browser_ctl.facade's answers, each with value-shaped keys the server must
+    # The Passwords page (PES #149 R18): om_browser_ctl.facade's answers, each with value-shaped keys the server must
     # drop, except the value and proposal answers, which carry exactly their values.
     async def pm_search(self, query):
         self.pm_calls.append(('pm_search', query))
@@ -320,10 +320,10 @@ class FakeFacade:
                 'value': SENTINEL}} if i != 1 else {'code': 'rate_limited'})} for i, a in enumerate(accounts)]}
 
     async def pm_import(self, mode, chunks, preview_sha256):
-        import ce_pm_api
+        import om_pm_api
         data, count = bytearray(), 0
         async for chunk in chunks:
-            if len(data) + len(chunk) > ce_pm_api.MAX_CSV:
+            if len(data) + len(chunk) > om_pm_api.MAX_CSV:
                 raise Coded('too_large')
             data += chunk
             count += 1
@@ -440,7 +440,7 @@ def request_bytes(method, path, *, login=LOGIN, host=HOST, cookie=None, csrf=Non
     if cookie:
         lines.append('Cookie: ' + cookie)
     if csrf:
-        lines.append('X-CE-CSRF: ' + csrf)
+        lines.append('X-OM-CSRF: ' + csrf)
     if origin:
         lines.append('Origin: ' + origin)
     if content_type:
@@ -473,7 +473,7 @@ class Harness(unittest.IsolatedAsyncioTestCase):
     persist_sessions = False
 
     async def asyncSetUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='ce-ui-'))
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='om-ui-'))
         self.addCleanup(lambda: __import__('shutil').rmtree(self.tmp, ignore_errors=True))
         self.downloads = self.tmp / 'Downloads'
         self.downloads.mkdir()
@@ -485,7 +485,7 @@ class Harness(unittest.IsolatedAsyncioTestCase):
         self.peer.start()
         self.enterContext(support.isolate_om_projection(self.tmp))
         self.log = LogCapture()
-        logger = logging.getLogger('ce_browser_ui')
+        logger = logging.getLogger('om_browser_ui')
         logger.addHandler(self.log)
         logger.setLevel(logging.DEBUG)
         self.addCleanup(logger.removeHandler, self.log)
@@ -497,7 +497,7 @@ class Harness(unittest.IsolatedAsyncioTestCase):
         listener.bind(str(self.sock_path))
         listener.listen(16)
         listener.setblocking(False)
-        self.task = asyncio.ensure_future(ce_browser_ui.serve(
+        self.task = asyncio.ensure_future(om_browser_ui.serve(
             listener, self.facade, self.settings, transport=self.transport, downloads=self.downloads,
             connect_vnc=lambda: rfb.open_vnc(str(self.vnc.path)), local_addresses=lambda: [],
             whois=lambda client: self.fake_whois(client),
@@ -552,7 +552,7 @@ class Harness(unittest.IsolatedAsyncioTestCase):
             'GET', '/browser' if getattr(self, 'instance', instances.MAIN) == instances.MAIN else '/')
         self.assertEqual(status, 200)
         cookie = headers['set-cookie'][0].split(';')[0]
-        csrf = re.search(rb'name="ce-csrf" content="([^"]+)"', body).group(1).decode()
+        csrf = re.search(rb'name="om-csrf" content="([^"]+)"', body).group(1).decode()
         return cookie, csrf
 
     async def api(self, method, path, doc=None, *, cookie, csrf, origin=ORIGIN, **kw):
@@ -573,7 +573,7 @@ class Harness(unittest.IsolatedAsyncioTestCase):
 
     async def websocket(self, path, *, cookie, origin=ORIGIN, host=HOST, login=LOGIN, forwarded_for=PEER):
         reader, writer = await asyncio.open_unix_connection(str(self.sock_path))
-        request, key = ce_ws.client_request(path, host)
+        request, key = om_ws.client_request(path, host)
         extra = ('X-Forwarded-For: ' + forwarded_for + '\r\nTailscale-User-Login: ' + login + '\r\nOrigin: ' + origin
                  + '\r\nCookie: ' + cookie + '\r\n')
         writer.write(request[:-2] + extra.encode() + b'\r\n')
@@ -583,8 +583,8 @@ class Harness(unittest.IsolatedAsyncioTestCase):
         if status != 101:
             writer.close()
             return status, None
-        ce_ws.check_response(head, key)
-        ws = ce_ws.AsyncConnection(reader, writer, client=True)
+        om_ws.check_response(head, key)
+        ws = om_ws.AsyncConnection(reader, writer, client=True)
         self.sockets.append(ws)
         return 101, ws
 
@@ -614,14 +614,14 @@ class InstanceUiTests(unittest.IsolatedAsyncioTestCase):
         title = 'OM Browser'
         self.assertIn('<title>' + title + '</title>', text)
         self.assertNotIn('{{', text)
-        routes_match = re.search(r'data-ce-routes="([^"]+)"', text)
+        routes_match = re.search(r'data-om-routes="([^"]+)"', text)
         self.assertIsNotNone(routes_match)
         routes = json.loads(unescape(routes_match.group(1)))
         self.assertEqual(routes['Work'], '/')
         self.assertEqual(routes['Browser'], '/browser')
         self.assertEqual(routes['Phone'], '/phone')
         main = assets.page(server.BROWSER_PAGE, 'fixture-csrf', LOGIN).decode()
-        main_alone = json.loads(unescape(re.search(r'data-ce-routes="([^"]+)"', main).group(1)))
+        main_alone = json.loads(unescape(re.search(r'data-om-routes="([^"]+)"', main).group(1)))
         self.assertEqual(set(main_alone), {'Work', 'Browser', 'Phone'})
         self.assertIn('<title>OM Browser</title>', main)
         self.assertNotIn('/rehearsal', server.PAGES)
@@ -633,12 +633,12 @@ class InstanceUiTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((UI / 'static' / 'boot.js').exists())
         self.assertNotIn('index.html', assets.pages)
         browser = assets.page(server.BROWSER_PAGE, 'fixture-csrf', LOGIN, instance=instances.MAIN).decode()
-        self.assertIn('data-ce-mount="browser"', browser)
-        self.assertIn(f'<script type="module" src="{assets.prefix}app/ce-browser.js"></script>', browser)
+        self.assertIn('data-om-mount="browser"', browser)
+        self.assertIn(f'<script type="module" src="{assets.prefix}app/om-browser.js"></script>', browser)
         phone = assets.page(server.PHONE_PAGE, 'fixture-csrf', LOGIN, instance=instances.MAIN).decode()
-        self.assertIn('data-ce-mount="phone"', phone)
-        self.assertIn(f'<link rel="stylesheet" href="{assets.prefix}app/ce-phone.css">', phone)
-        self.assertIn(f'<script type="module" src="{assets.prefix}app/ce-phone.js"></script>', phone)
+        self.assertIn('data-om-mount="phone"', phone)
+        self.assertIn(f'<link rel="stylesheet" href="{assets.prefix}app/om-phone.css">', phone)
+        self.assertIn(f'<script type="module" src="{assets.prefix}app/om-phone.js"></script>', phone)
         script = (UI / 'static' / 'viewer.js').read_text()
         for retired in ("import('./phone-view.js')", 'mountPhoneView'):
             self.assertNotIn(retired, script)
@@ -676,7 +676,7 @@ class OneFrameTests(unittest.TestCase):
                 with self.subTest(instance=instance.name, page=name):
                     text = self.render(name, instance)
                     self.assertNotIn('{{', text)
-                    match = re.search(r'data-ce-place="([^"]+)" data-ce-routes="([^"]+)"', text)
+                    match = re.search(r'data-om-place="([^"]+)" data-om-routes="([^"]+)"', text)
                     self.assertIsNotNone(match)
                     self.assertEqual(match[1], place)
                     routes = json.loads(unescape(match[2]))
@@ -757,13 +757,13 @@ class OneFrameHttpTests(Harness):
     async def test_dashboard_uses_the_template_and_legacy_home_paths_return_not_found(self):
         status, headers, body = await self.call('GET', '/')
         self.assertEqual(status, 200)
-        self.assertIn(b'data-ce-mount="dashboard"', body)
+        self.assertIn(b'data-om-mount="dashboard"', body)
         self.assertNotIn(b'id="om-board"', body)
         head = body.split(b'</head>', 1)[0]
         self.assertEqual(re.findall(rb'<link rel="stylesheet" href="[^"]+/app/([^"]+)">', head),
-                         [b'ce-font.css', b'ce-ui.css', b'ce-dashboard.css'])
+                         [b'om-font.css', b'om-ui.css', b'om-dashboard.css'])
         self.assertEqual(re.findall(rb'<script(?: type="module")? src="[^"]+/app/([^"]+)"></script>', body),
-                         [b'ce-ui.js', b'ce-site.js', b'ce-dashboard.js'])
+                         [b'om-ui.js', b'om-site.js', b'om-dashboard.js'])
         self.assertNotIn(b'<style', body)
         self.assertIn("script-src 'self';", headers['content-security-policy'][0])
         for path in ('/work', '/work/work', '/om', '/om/work', '/work/unknown', '/om/unknown'):
@@ -801,9 +801,9 @@ class OneFrameHttpTests(Harness):
             self.assertFalse(any(prefix.startswith(route + '/') for prefix in reserved_prefixes), route)
         # Every reserved main-origin path keeps its own handler and never falls through to Workboard.
         cookie, _ = await self.session()
-        for path, marker in (('/browser', b'data-ce-mount="browser"'), *((path, b'data-ce-mount="phone"') for path in server.PHONE_ROUTES),
-                             ('/files', b'data-ce-mount="files"'),
-                             *((path, b'data-ce-mount="passwords"') for path in server.PASSWORDS_ROUTES)):
+        for path, marker in (('/browser', b'data-om-mount="browser"'), *((path, b'data-om-mount="phone"') for path in server.PHONE_ROUTES),
+                             ('/files', b'data-om-mount="files"'),
+                             *((path, b'data-om-mount="passwords"') for path in server.PASSWORDS_ROUTES)):
             status, _, body = await self.call('GET', path, cookie=cookie)
             self.assertEqual(status, 200, path)
             self.assertIn(marker, body, path)
@@ -816,7 +816,7 @@ class OneFrameHttpTests(Harness):
         req = web.Request('GET', '/agents', {}, b'')
         req.origin = ui_settings.UNIFIED_MAIN_ORIGIN
         self.assertEqual(await main_app.route(req, writer, main_cfg, LOGIN), 200)
-        self.assertIn(b'data-ce-mount="agents-page"', writer.write.call_args.args[0])
+        self.assertIn(b'data-om-mount="agents-page"', writer.write.call_args.args[0])
         self.assertNotIn(b'id="om-board"', writer.write.call_args.args[0])
     async def test_main_viewer_probe_moves_to_browser(self):
         nonce = 'a' * 32
@@ -839,7 +839,7 @@ class OneFrameHttpTests(Harness):
         status, headers, body = await self.call('GET', '/oldpage')
         self.assertEqual(status, 404)
         self.assertIn(b'There is no page at <code class="notfound-path">/oldpage</code>', body)
-        self.assertIn(b'data-ce-place="browser"', body)
+        self.assertIn(b'data-om-place="browser"', body)
         self.assertNotIn('set-cookie', headers)
         for path, extra in (('/oldpage', (('Sec-Fetch-Dest', 'image'),)), ('/oldpage', (('Sec-Fetch-Site', 'cross-site'),)),
                             ('/api/nothing', ())):
@@ -851,7 +851,7 @@ class OneFrameHttpTests(Harness):
         self.assertNotIn(b'shell-bar', body)
 
     async def test_browser_base_place_menu_styles(self):
-        secondary_css = (support.ROOT / 'kit/browser/ui/static/ce-secondary.css').read_text(encoding='utf-8')
+        secondary_css = (support.ROOT / 'kit/browser/ui/static/om-secondary.css').read_text(encoding='utf-8')
         base_menu = re.search(r'(?m)^\s*\.utb-nav\[data-place-menu\]\s*\{([^}]*)\}', secondary_css)
         self.assertIsNotNone(base_menu)
         self.assertIn('top: 100%;', base_menu.group(1))
@@ -918,7 +918,7 @@ class ViewerSelfOriginTests(Harness):
     notice = b"You're viewing this from the device itself; open it from your computer."
 
     def make_facade(self):
-        from ce_browser_ctl.fold import FoldSpec
+        from om_browser_ctl.fold import FoldSpec
 
         facade = super().make_facade()
         fold = FoldSpec('100.64.0.4', 5900, ACCOUNT_ID)
@@ -996,7 +996,7 @@ class ViewerSelfOriginTests(Harness):
                 return server.tailscale_whois(client)
 
         self.fake_whois = whois
-        marker = b'<meta name="ce-self-viewer" content="/phone /phone/device">'
+        marker = b'<meta name="om-self-viewer" content="/phone /phone/device">'
         for path in ('/', '/browser'):
             status, _, body = await self.call('GET', path, forwarded_for=self.fold_ipv6)
             self.assertEqual(status, 200)
@@ -1011,10 +1011,10 @@ class ViewerSelfOriginTests(Harness):
             status, headers, body = await self.call('GET', path, headers=[('User-Agent', 'phone Android')])
             self.assertEqual(status, 200)
             self.assertIn('set-cookie', headers)
-            self.assertIn(b'name="ce-csrf"', body)
+            self.assertIn(b'name="om-csrf"', body)
         status, _, body = await self.call('GET', '/phone/dev-phone', forwarded_for=self.fold_ip)
         self.assertEqual(status, 200)
-        self.assertIn(b'data-ce-mount="phone"', body)
+        self.assertIn(b'data-om-mount="phone"', body)
         self.assertIn(marker, body)
         for options in ({'login': 'someone@example.com'}, {'host': 'wrong.test'}, {'origin': 'https://wrong.test'}):
             status, _, body = await self.call('GET', '/phone', forwarded_for=self.fold_ip, **options)
@@ -1073,7 +1073,7 @@ class UnconfiguredTests(Harness):
 
 class SettingsFileTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='ce-ui-settings-'))
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='om-ui-settings-'))
         self.addCleanup(lambda: __import__('shutil').rmtree(self.tmp, ignore_errors=True))
         self.path = self.tmp / 'browser-ui.json'
         patcher = patch.object(ui_settings, 'OWNER_UID', os.getuid())
@@ -1145,7 +1145,7 @@ class SessionTests(Harness):
         for part in ('Path=/', 'Secure', 'HttpOnly', 'SameSite=Lax'):
             self.assertIn(part, cookie)
         self.assertNotIn('Domain', cookie)
-        self.assertRegex(body, rb'<meta name="ce-csrf" content="[A-Za-z0-9_-]{40,}">')
+        self.assertRegex(body, rb'<meta name="om-csrf" content="[A-Za-z0-9_-]{40,}">')
 
     async def test_the_session_is_reused_and_bound_to_the_login(self):
         cookie, csrf = await self.session()
@@ -1265,7 +1265,7 @@ class SessionTests(Harness):
             text = path.read_text()
             with self.subTest(path.name):
                 self.assertNotRegex(text, r'[?&](?:token|csrf|session|value)=')
-                if path == UI / 'static' / 'ce-site.js':
+                if path == UI / 'static' / 'om-site.js':
                     text = self.without_audited_template_sink(text)
                 for sink in banned:
                     self.assertNotIn(sink, text)
@@ -1276,12 +1276,12 @@ class SessionTests(Harness):
 
     def test_files_page_and_script_use_none_of_the_six_banned_html_sinks(self):
         banned = ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'createContextualFragment', 'DOMParser', 'document.write')
-        for path in (UI / 'pages' / 'renovation' / 'files.html', UI / 'static' / 'ce-files.js'):
+        for path in (UI / 'pages' / 'renovation' / 'files.html', UI / 'static' / 'om-files.js'):
             text = path.read_text()
             for sink in banned:
                 with self.subTest(file=path.name, sink=sink):
                     self.assertNotIn(sink, text)
-        files_js = (UI / 'static' / 'ce-files.js').read_text()
+        files_js = (UI / 'static' / 'om-files.js').read_text()
         self.assertRegex(files_js, r"el\('h3',\s*\{\s*id:\s*'evidence-preview-title'")
         self.assertRegex(files_js, r"el\('pre',\s*\{\s*id:\s*'evidence-preview-body'")
         self.assertNotRegex(files_js, r'\b(?:title|body|summaryEl)\.textContent\s*=')
@@ -1300,7 +1300,7 @@ class SessionTests(Harness):
         return text.replace(audited_export, audited_export.replace('holder.innerHTML = markup;', ''), 1)
 
     def test_template_sink_exception_belongs_to_the_exported_method(self):
-        source = (UI / 'static' / 'ce-site.js').read_text()
+        source = (UI / 'static' / 'om-site.js').read_text()
         body = source.split('    nodes(markup) {\n', 1)[1].split('    },\n', 1)[0]
         relocated = source.replace(body, '      return null;\n', 1)
         relocated = relocated.replace(
@@ -1421,9 +1421,9 @@ class HeaderTests(Harness):
     async def test_phone_sheets_block_in_the_head_and_viewer_documents_keep_their_own_sheets(self):
         """Phone uses the common template with blocking sheets and the same self-only style policy."""
         prefix = server.Assets().prefix
-        for path, sheets in (('/browser', ['ce-font.css', 'ce-ui.css', 'ce-secondary.css', 'ce-browser.css']),
-                             ('/agents', ['ce-font.css', 'ce-ui.css', 'ce-agents.css']),
-                             *((path, ['ce-font.css', 'ce-ui.css', 'ce-secondary.css', 'ce-phone.css'])
+        for path, sheets in (('/browser', ['om-font.css', 'om-ui.css', 'om-secondary.css', 'om-browser.css']),
+                             ('/agents', ['om-font.css', 'om-ui.css', 'om-agents.css']),
+                             *((path, ['om-font.css', 'om-ui.css', 'om-secondary.css', 'om-phone.css'])
                                for path in server.PHONE_ROUTES)):
             with self.subTest(path=path):
                 status, headers, body = await self.call('GET', path)
@@ -1434,19 +1434,19 @@ class HeaderTests(Harness):
                 self.assertNotIn(b'<link rel="stylesheet"', body.split(b'</head>', 1)[1])
                 self.assertNotIn(b'rel="preload"', body)
                 if path not in server.PHONE_ROUTES:
-                    self.assertNotIn(b'ce-phone.css', body)
+                    self.assertNotIn(b'om-phone.css', body)
                 self.assertNotIn(b'<style', body)
                 policy = [part.strip() for part in headers['content-security-policy'][0].split(';')]
                 self.assertIn("style-src 'self'", policy)
                 self.assertEqual(headers['cache-control'], ['no-store'])
-        for file in ('ce-phone.css', 'theme.css', 'ui.css'):
+        for file in ('om-phone.css', 'theme.css', 'ui.css'):
             with self.subTest(file=file):
                 status, headers, _ = await self.call('GET', prefix + 'app/' + file)
                 self.assertEqual((status, headers['cache-control']), (200, ['private, max-age=31536000, immutable']))
 
     async def test_versioned_scripts_and_styles_offer_gzip_and_identity(self):
         prefix = server.Assets().prefix
-        for file in ('ce-agents.js', 'ce-ui.css'):
+        for file in ('om-page-agents.js', 'om-ui.css'):
             target = prefix + 'app/' + file
             with self.subTest(file=file):
                 status, plain_headers, plain = await self.call('GET', target, headers=[('Accept-Encoding', 'gzip;q=0')])
@@ -1849,7 +1849,7 @@ class SessionLimitTests(unittest.TestCase):
             sessions = web.Sessions(limit=1, state=path)
             value, _ = sessions.create(LOGIN, ORIGIN)
             before = path.read_bytes()
-            with patch.object(web, '_write_private_json', side_effect=OSError), self.assertLogs('ce_browser_ui', 'WARNING'):
+            with patch.object(web, '_write_private_json', side_effect=OSError), self.assertLogs('om_browser_ui', 'WARNING'):
                 with self.assertRaises(web.HTTPError) as failure:
                     sessions.create(LOGIN, ORIGIN)
             self.assertEqual(failure.exception.status, 503)
@@ -1865,7 +1865,7 @@ class SessionLimitTests(unittest.TestCase):
             value, _ = sessions.create(LOGIN, ORIGIN)
             request = self.request(value)
             clock.return_value += 11
-            with patch.object(web, '_write_private_json', side_effect=OSError), self.assertLogs('ce_browser_ui', 'WARNING'):
+            with patch.object(web, '_write_private_json', side_effect=OSError), self.assertLogs('om_browser_ui', 'WARNING'):
                 for active in (sessions, web.Sessions(idle=10, state=path)):
                     with self.assertRaises(web.HTTPError) as failed:
                         active.find(request, LOGIN, ORIGIN)
@@ -2077,7 +2077,7 @@ class ViewerSocketExpiryTests(Harness):
 
     async def assert_socket_end(self, ws, reason):
         self.assertIsNone(await asyncio.wait_for(ws.recv(), 2))
-        self.assertEqual(ws.close_code, ce_ws.POLICY)
+        self.assertEqual(ws.close_code, om_ws.POLICY)
         self.assertEqual(ws.state.close_reason, reason)
 
     async def test_quiet_desktop_status_and_presence_close_when_the_session_goes_idle(self):
@@ -2384,7 +2384,7 @@ class ProxyTests(Harness):
         self.facade.control = True
         await v.ws.send(bytes([7]) + b'smuggled-bytes')
         self.assertIsNone(await asyncio.wait_for(v.ws.recv(), 5))
-        self.assertEqual(v.ws.close_code, ce_ws.POLICY)
+        self.assertEqual(v.ws.close_code, om_ws.POLICY)
         await other.ws.send(key_event() + fb_request(0))
         await self.until(self.vnc.clients[1], fb_request(0))
         self.assertNotIn(b'smuggled', bytes(self.vnc.clients[0]['received']))
@@ -2408,7 +2408,7 @@ class ProxyTests(Harness):
         status, ws = await self.websocket('/ws/vnc', cookie=cookie)
         self.assertEqual(status, 101)
         self.assertIsNone(await asyncio.wait_for(ws.recv(), 5))
-        self.assertEqual(ws.close_code, ce_ws.INTERNAL)
+        self.assertEqual(ws.close_code, om_ws.INTERNAL)
         self.vnc.server = await asyncio.start_unix_server(self.vnc.handle, path=str(self.vnc.path))
 
 
@@ -2721,7 +2721,7 @@ class UploadTests(Harness):
     async def upload_raw(self, cookie, csrf, name, body, *, close_after=None, headers=()):
         reader, writer = await asyncio.open_unix_connection(str(self.sock_path))
         head = request_bytes('POST', '/api/files/upload', cookie=cookie, csrf=csrf, origin=ORIGIN, length=False,
-                             headers=[('Content-Length', str(len(body))), ('X-CE-Filename', name),
+                             headers=[('Content-Length', str(len(body))), ('X-OM-Filename', name),
                                       ('Content-Type', 'application/octet-stream'), *headers])
         writer.write(head)
         return reader, writer
@@ -2832,12 +2832,12 @@ class UploadTests(Harness):
         cookie, csrf = await self.session()
         body = b'5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n'
         data = request_bytes('POST', '/api/files/upload', cookie=cookie, csrf=csrf, origin=ORIGIN, length=False,
-                             headers=[('Transfer-Encoding', 'chunked'), ('X-CE-Filename', 'c.txt')]) + body
+                             headers=[('Transfer-Encoding', 'chunked'), ('X-OM-Filename', 'c.txt')]) + body
         status, _, raw = await self.raw(data)
         self.assertEqual((status, json.loads(raw)['size']), (200, 11))
         self.assertEqual((self.downloads / 'c.txt').read_bytes(), b'hello world')
         refused = request_bytes('POST', '/api/files/upload', cookie=cookie, origin=ORIGIN, body=b'x',
-                                headers=[('X-CE-Filename', 'n.txt')])
+                                headers=[('X-OM-Filename', 'n.txt')])
         self.assertEqual((await self.raw(refused))[0], 403)
         self.assertFalse((self.downloads / 'n.txt').exists())
 
@@ -2905,14 +2905,14 @@ class DownloadTests(Harness):
 class EvidenceApiTests(Harness):
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        import ce_evidence
-        self.evidence = ce_evidence
+        import om_evidence
+        self.evidence = om_evidence
         self.ev_home = self.tmp / 'ev-home'
         self.ev_root = self.ev_home / 'evidence'
-        self.ev_reports = self.ev_home / '.local/state/ce-dev/reports'
+        self.ev_reports = self.ev_home / '.local/state/om/reports'
         self.ev_root.mkdir(parents=True)
         self.ev_reports.mkdir(parents=True)
-        stub = patch.object(ce_evidence, 'HOME', self.ev_home)
+        stub = patch.object(om_evidence, 'HOME', self.ev_home)
         stub.start()
         self.addCleanup(stub.stop)
 
@@ -2930,7 +2930,7 @@ class EvidenceApiTests(Harness):
         self.write_ev('evidence/fixture-project/fixture-task/report.md', '# Report', mtime=5000)
         status, _, body = await self.call('GET', '/files/evidence/fixture-project/fixture-task/report.md')
         self.assertEqual(status, 200)
-        self.assertIn(b'data-ce-mount="files"', body)
+        self.assertIn(b'data-om-mount="files"', body)
         cookie, csrf = await self.session()
         status, _, raw = await self.call('GET', '/api/evidence', cookie=cookie, csrf=csrf)
         self.assertEqual(status, 200)
@@ -2942,8 +2942,8 @@ class EvidenceApiTests(Harness):
 
     async def test_listing_orders_reports_then_newest_first_with_counts_redacted_labels_and_opaque_handles(self):
         token = 'ghp_' + 'b' * 36
-        self.write_ev('.local/state/ce-dev/reports/older.md', 'old report', mtime=2000)
-        self.write_ev('.local/state/ce-dev/reports/newer.md', 'new report', mtime=3000)
+        self.write_ev('.local/state/om/reports/older.md', 'old report', mtime=2000)
+        self.write_ev('.local/state/om/reports/newer.md', 'new report', mtime=3000)
         self.write_ev('evidence/repo-a/task-1/older.md', 'older ev', mtime=4000)
         self.write_ev('evidence/repo-a/task-1/literal-<tag>&"quote".md', 'markup name', mtime=4500)
         self.write_ev('evidence/repo-a/task-1/newest.md', 'newest ev', mtime=5000)
@@ -2992,7 +2992,7 @@ class EvidenceApiTests(Harness):
                 self.assertEqual((await self.call('GET', bad, cookie=cookie, csrf=csrf))[0], 400)
 
     async def test_redaction_collisions_and_partial_nested_folder_totals_stay_distinct(self):
-        self.write_ev('.local/state/ce-dev/reports/r1.md', 'rep', mtime=1000)
+        self.write_ev('.local/state/om/reports/r1.md', 'rep', mtime=1000)
         self.write_ev('evidence/repo-a/task-1/t1.md', 't1', mtime=5000)
         self.write_ev('evidence/repo-a/task-1/t2.md', 't2', mtime=4800)
         self.write_ev('evidence/repo-a/task-1/t3.md', 't3', mtime=4200)
@@ -3104,7 +3104,7 @@ class EvidenceApiTests(Harness):
         self.assertNotIn(b'do-not-leak-outside', raw)
         self.assertNotIn(str(self.ev_home).encode(), raw)
 
-        # Even if an outside path somehow existed in the handle map, ce_evidence.read_file refuses it.
+        # Even if an outside path somehow existed in the handle map, om_evidence.read_file refuses it.
         direct_app = server.App(self.facade, self.settings, downloads=self.downloads,
                                 local_addresses=lambda: [], whois=lambda client: self.fake_whois(client))
         injected = 'f' * 32
@@ -3430,14 +3430,14 @@ VALUE_ANSWERS = ('/api/pm/value', '/api/pm/proposal')
 
 
 class PasswordsPageMatrixTests(Harness):
-    """Every endpoint the Passwords page added passes the same checks the existing ones do: the session, X-CE-CSRF,
+    """Every endpoint the Passwords page added passes the same checks the existing ones do: the session, X-OM-CSRF,
     the exact Origin for a POST, Sec-Fetch-Site, and the identity checks that refuse Orca and Hermes on dev (this
     machine's addresses) and ce-edge; a refused request never reaches the facade."""
 
     async def send(self, method, path, doc, **kw):
         if path == '/api/pm/import':
             kw.setdefault('headers', [])
-            kw['headers'] = list(kw['headers']) + [('X-CE-Import', 'preview')]
+            kw['headers'] = list(kw['headers']) + [('X-OM-Import', 'preview')]
             return await self.call(method, path, body=b'name,url,username,password\n', content_type='text/csv', **kw)
         body = json.dumps(doc).encode() if doc is not None else b''
         return await self.call(method, path, body=body, content_type='application/json' if doc is not None else None,
@@ -3682,7 +3682,7 @@ class PasswordsPageMatrixTests(Harness):
              'history': [{'id': ENTRY_OLD, 'last_login': login, 'login_retry': retry}]}])
 
     async def test_dev_retry_http_acknowledgement_has_no_folder_or_revision(self):
-        from ce_browser_ctl import facade
+        from om_browser_ctl import facade
 
         ui = object.__new__(facade.UiFacade)
         dev_id = '6c1e1c1e-0000-4000-8000-000000000002'
@@ -3725,15 +3725,15 @@ class PasswordsPageMatrixTests(Harness):
 
 class ImportTests(Harness):
     """CSV import from the Passwords page (R3): the file is the request body, streamed to the controller and never
-    written to a file by the server; bounded by ce_pm_api.MAX_CSV; preview, then apply of exactly that file."""
+    written to a file by the server; bounded by om_pm_api.MAX_CSV; preview, then apply of exactly that file."""
 
     persist_sessions = True
 
     async def send(self, cookie, csrf, body, *, mode='preview', digest=None, chunked=False, length=None,
                    content_type='text/csv'):
-        headers = [('X-CE-Import', mode)] if mode is not None else []
+        headers = [('X-OM-Import', mode)] if mode is not None else []
         if digest is not None:
-            headers.append(('X-CE-Preview-SHA256', digest))
+            headers.append(('X-OM-Preview-SHA256', digest))
         if chunked:
             headers.append(('Transfer-Encoding', 'chunked'))
             framed = b''.join(b'%x\r\n' % len(body[i:i + 65536]) + body[i:i + 65536] + b'\r\n'
@@ -3784,12 +3784,12 @@ class ImportTests(Harness):
         self.assertEqual(self.facade.pm_calls[0][:3] + self.facade.pm_calls[0][4:5], ('pm_import', 'apply', body, digest))
 
     async def test_a_file_over_the_limit_is_refused_and_the_rest_never_read(self):
-        import ce_pm_api
+        import om_pm_api
         cookie, csrf = await self.session()
-        status, _, raw = await self.send(cookie, csrf, b'x' * 16, length=ce_pm_api.MAX_CSV + 1)
+        status, _, raw = await self.send(cookie, csrf, b'x' * 16, length=om_pm_api.MAX_CSV + 1)
         self.assertEqual((status, json.loads(raw)), (413, {'ok': False, 'code': 'too_large'}))
         self.assertEqual(self.facade.pm_calls, [], 'refused by its announced length, before the controller')
-        status, _, raw = await self.send(cookie, csrf, b'y' * (ce_pm_api.MAX_CSV + 70000), chunked=True)
+        status, _, raw = await self.send(cookie, csrf, b'y' * (om_pm_api.MAX_CSV + 70000), chunked=True)
         self.assertEqual((status, json.loads(raw)), (413, {'ok': False, 'code': 'too_large'}))
         self.assertEqual(self.facade.pm_calls, [], 'the controller stopped reading at the limit')
 
@@ -3921,7 +3921,7 @@ class VendorTests(unittest.TestCase):
 
     def test_every_module_import_resolves_to_a_vendored_file(self):
         pattern = re.compile(r'''(?:^|\n)\s*(?:import|export)\s[^;]*?from\s+['"]([^'"]+)['"]|(?:^|\n)\s*import\s+['"]([^'"]+)['"]''')
-        roots = [UI / 'static' / name for name in ('viewer.js', 'ce-files.js', 'ce-passwords.js')]
+        roots = [UI / 'static' / name for name in ('viewer.js', 'om-files.js', 'om-passwords.js')]
         seen, todo = set(), list(roots)
         mapping = {UI / 'novnc': self.NOVNC}
         while todo:
@@ -4230,7 +4230,7 @@ class ViewerClipboardTests(unittest.TestCase):
         log = self.run_page('copy')
         self.assertIn(('device-write', 'from the desktop'), log)
         self.assertIn(('panel', ''), log)                     # no element of the page holds the copied text
-        for rel in ('static/ce-browser.js', 'pages/renovation/browser.html'):
+        for rel in ('static/om-browser.js', 'pages/renovation/browser.html'):
             page = (UI / rel).read_text()
             for gone in ('clip-text', 'clip-toggle', 'clip-panel', 'clip-send'):
                 self.assertNotIn(gone, page, rel)
@@ -4433,7 +4433,7 @@ globalThis.__answer = async call => {
     : { ok: true, result: { filled: ['username', 'password'] } };
   return { ok: true };
 };
-const { startPasswords } = await import('./static/ce-passwords.js');
+const { startPasswords } = await import('./static/om-passwords.js');
 const drawer = await startPasswords($('passwords-drawer'), { embedded: true });
 await drawer.resume(); await sleep(20);
 const fill = () => click(find('Fill Demo into the tab', $('pw-quick')));
@@ -4455,7 +4455,7 @@ globalThis.__answer = async call => {
   }] };
   return { ok: true, result: { outcome: 'updated' } };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 await click(find('Update Demo', $('offers-list')));
 await click(find('Save as new account', $('offers-list')));
 await click(find('Dismiss', $('offers-list')));
@@ -4477,7 +4477,7 @@ globalThis.__answer = async call => {
         why: 'window_timeout', account: { label: 'NAS backup' } } };
   return { ok: true };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 const box = $('cert-tabs');
 const shown = text(box);
 const acceptNames = box.querySelectorAll('button').filter(button => text(button) === 'Accept this certificate');
@@ -4518,7 +4518,7 @@ globalThis.__answer = async call => {
   }
   return { ok: true };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 const box = $('certificates-list');
 await click(document.querySelector('[data-pw-tab="certs"]'));
 const shown = text(box);
@@ -4547,7 +4547,7 @@ globalThis.__answer = async call => {
   }
   return { ok: true };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 const box = $('offers-list');
 const update = () => click(find('Update Demo', box));
 await update();
@@ -4753,17 +4753,17 @@ class BootScriptTests(unittest.TestCase):
         async def check():
             phone_html = await render(instances.MAIN, main_cfg, ui_settings.UNIFIED_MAIN_ORIGIN,
                                       '/phone/dev-phone', server.PHONE_PAGE)
-            self.assertIn('app/ce-phone.js"></script>', phone_html)
-            self.assertIn('app/ce-site.js"></script>', phone_html)
+            self.assertIn('app/om-phone.js"></script>', phone_html)
+            self.assertIn('app/om-site.js"></script>', phone_html)
             browser_html = await render(instances.MAIN, main_cfg, ui_settings.UNIFIED_MAIN_ORIGIN, '/browser', server.BROWSER_PAGE)
-            self.assertIn('app/ce-browser.js"></script>', browser_html)
+            self.assertIn('app/om-browser.js"></script>', browser_html)
             dashboard = await render(instances.MAIN, main_cfg, ui_settings.UNIFIED_MAIN_ORIGIN, '/', server.DASHBOARD_PAGE)
-            self.assertIn('app/ce-site.js', dashboard)
-            self.assertIn('app/ce-dashboard.js', dashboard)
+            self.assertIn('app/om-site.js', dashboard)
+            self.assertIn('app/om-dashboard.js', dashboard)
             self.assertNotIn('app/site-navigation.js', dashboard)
             agents = await render(instances.MAIN, main_cfg, ui_settings.UNIFIED_MAIN_ORIGIN, '/agents', server.AGENTS_PAGE)
-            self.assertIn('app/ce-site.js', agents)
-            self.assertIn('app/ce-agents.js', agents)
+            self.assertIn('app/om-site.js', agents)
+            self.assertIn('app/om-page-agents.js', agents)
         asyncio.run(check())
 
 
@@ -4820,7 +4820,7 @@ console.log(JSON.stringify({ failed, log: globalThis.__log, rfb: !!globalThis.__
 class ViewerStartupTests(unittest.TestCase):
     """viewer.js starts the desktop and the status stream first; a failing optional setup is reported and shown but
     stops nothing; a /ws socket that never opened probes the session once, and a 403 there reloads once with the exact
-    #ce-reauth marker, or (on a marked page) shows 'Session expired - Reload' without reloading again."""
+    #om-reauth marker, or (on a marked page) shows 'Session expired - Reload' without reloading again."""
 
     def run_viewer(self, scenario, hash_='', stubs=None):
         with tempfile.TemporaryDirectory() as d:
@@ -4850,7 +4850,7 @@ history.pushState = (_, __, path) => globalThis.__note(['history', path]);
 window.location = location;
 window.history = history;
 const querySelector = document.querySelector;
-document.querySelector = selector => selector === 'meta[name="ce-self-viewer"]' && scenario === 'fold'
+document.querySelector = selector => selector === 'meta[name="om-self-viewer"]' && scenario === 'fold'
     ? { content: '/phone /phone/device' } : querySelector(selector);
 """, 1).replace(
             "const settle = ", "listeners.get('phone-open:click')();\nconst settle = ", 1)
@@ -4902,10 +4902,10 @@ document.querySelector = selector => selector === 'meta[name="ce-self-viewer"]' 
                 out = self.run_viewer(scenario)
                 after = out['log'][out['log'].index(('mark',)):]
                 self.assertEqual(after.count(('api', 'GET', '/api/status', None)), 1, 'one probe for the failed attempt')
-                self.assertEqual([e for e in out['log'] if e[0] in ('replace', 'reload')], [('replace', '/#ce-reauth')])
+                self.assertEqual([e for e in out['log'] if e[0] in ('replace', 'reload')], [('replace', '/#om-reauth')])
 
     def test_a_marked_page_on_a_403_shows_session_expired_and_never_reloads(self):
-        out = self.run_viewer('stale-vnc', '#ce-reauth')
+        out = self.run_viewer('stale-vnc', '#om-reauth')
         self.assertIn(('replaceState', '/'), out['log'], 'the marker is removed at once')
         self.assertEqual([e for e in out['log'] if e[0] in ('replace', 'reload')], [])
         self.assertEqual((out['screen'], out['screenHidden']), ('Session expired - Reload', False))
@@ -4917,7 +4917,7 @@ document.querySelector = selector => selector === 'meta[name="ce-self-viewer"]' 
         self.assertEqual(out['screen'], 'The desktop is not reachable. Retrying…')
 
     def test_only_the_exact_marker_is_special(self):
-        for other in ('#ce-reauth-x', '#ce-reauth#waits', '#CE-REAUTH', '#waits'):
+        for other in ('#om-reauth-x', '#om-reauth#waits', '#OM-REAUTH', '#waits'):
             with self.subTest(fragment=other):
                 self.assertEqual([e for e in self.run_viewer('plain', other)['log']
                                   if e[0] in ('replace', 'replaceState')], [])
@@ -4954,9 +4954,9 @@ class ViewerViewModeTests(unittest.TestCase):
     reach the desktop. Panning a clipped desktop is not available yet (#344)."""
 
     def label(self):
-        script = (UI / 'static' / 'ce-browser.js').read_text()
+        script = (UI / 'static' / 'om-browser.js').read_text()
         found = re.search(r"menuItem\('scale-toggle', 'zoom', '([^']+)', '', 'scale-label'\)", script)
-        self.assertIsNotNone(found, 'ce-browser.js has the scale toggle')
+        self.assertIsNotNone(found, 'om-browser.js has the scale toggle')
         return found.group(1)
 
     def run_steps(self, steps):
@@ -5004,7 +5004,7 @@ class ViewerViewModeTests(unittest.TestCase):
     def test_both_instances_serve_the_same_viewer_and_the_same_starting_label(self):
         assets = server.Assets()
         for inst, page_name, adapter in (
-                (instances.MAIN, server.BROWSER_PAGE, 'ce-browser.js'),):
+                (instances.MAIN, server.BROWSER_PAGE, 'om-browser.js'),):
             with self.subTest(instance=inst.name):
                 text = assets.page(page_name, 'csrf', 'login', instance=inst).decode()
                 self.assertIn(f'<script type="module" src="{assets.prefix}app/{adapter}"></script>', text)
@@ -5065,7 +5065,7 @@ globalThis.__answer = (call) => {
   if (call.path === '/api/pm/cert/tabs') return { ok: true, tabs: [] };
   return { ok: true };
 };
-await import('./static/ce-passwords.js'); await sleep(30);
+await import('./static/om-passwords.js'); await sleep(30);
 await click(find(base.label)); await sleep(20);
 const retryButtons = (slot) => $(slot).querySelectorAll('button').filter((b) => b.textContent === 'Allow one retry');
 const badges = (slot, text) => $(slot).querySelectorAll('.badge').map((n) => n.textContent).filter((t) => t === text);
@@ -5091,7 +5091,7 @@ done({ beforeCount, afterAllowCount, afterAllowBadges, afterConsumedBadges, devB
             p = subprocess.run(['node', str(root / 'run.mjs'), json.dumps(acct), json.dumps(dev)],
                                capture_output=True, text=True,
                                timeout=60, cwd=d, env={'PATH': os.environ.get('PATH', '/usr/bin'), 'HOME': d,
-                                                       'CE_PAGE': json.dumps(tree_of('renovation/passwords.html'))})
+                                                       'OM_PAGE': json.dumps(tree_of('renovation/passwords.html'))})
         self.assertEqual(p.returncode, 0, p.stderr[-2000:])
         out = json.loads(p.stdout.strip().splitlines()[-1])
         self.assertEqual(out['beforeCount'], 2, 'only the two failed entries offer Allow one retry')
@@ -5113,9 +5113,9 @@ class MainBrowserUnchangedTests(unittest.TestCase):
         """Pin /browser on main: template assets plus VNC connect, presence, zoom, and take-over in viewer.js."""
         assets = server.Assets()
         browser_html = assets.page(server.BROWSER_PAGE, 'csrf-token', LOGIN, instance=instances.MAIN).decode()
-        self.assertIn('data-ce-mount="browser"', browser_html)
-        self.assertIn(f'<link rel="stylesheet" href="{assets.prefix}app/ce-ui.css">', browser_html)
-        self.assertIn(f'<script type="module" src="{assets.prefix}app/ce-browser.js"></script>', browser_html)
+        self.assertIn('data-om-mount="browser"', browser_html)
+        self.assertIn(f'<link rel="stylesheet" href="{assets.prefix}app/om-ui.css">', browser_html)
+        self.assertIn(f'<script type="module" src="{assets.prefix}app/om-browser.js"></script>', browser_html)
 
         run_script = r"""
 globalThis.setInterval = () => 1;
@@ -5160,7 +5160,7 @@ globalThis.__element = (name) => {
 const elements = new Map();
 const byId = (id) => { if (!elements.has(id)) elements.set(id, globalThis.__element(id)); return elements.get(id); };
 const browserRoot = globalThis.__element('browser-root');
-browserRoot.querySelector = (q) => (q === '[data-ce-mount="browser"]' ? browserRoot : null);
+browserRoot.querySelector = (q) => (q === '[data-om-mount="browser"]' ? browserRoot : null);
 byId('viewer-bar').dataset.viewerKit = '';
 byId('phone-view').hidden = true;
 const topbarStatus = globalThis.__element('utb-status');
@@ -5176,7 +5176,7 @@ globalThis.document = {
     const prev = listeners.get(key);
     listeners.set(key, prev ? (e) => { prev(e); if (!e?.stopped) fn(e); } : fn);
   },
-  querySelector: (q) => (q === '[data-ce-mount="browser"]' ? browserRoot : null),
+  querySelector: (q) => (q === '[data-om-mount="browser"]' ? browserRoot : null),
   querySelectorAll: () => [],
 };
 globalThis.window = {

@@ -8,8 +8,8 @@ import struct
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_secrets as s
-import ce_secrets_broker as b
+import om_secrets as s
+import om_secrets_broker as b
 from test_secrets import catalog
 
 
@@ -131,11 +131,11 @@ import tempfile
 import time
 import types
 
-import ce_pm_api as api
-import ce_password_manager as pm
+import om_pm_api as api
+import om_password_manager as pm
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-UIDS = {'j3w1': 1000, 'ce-telegram': 965}
+UIDS = {'j3w1': 1000, 'om-telegram': 965}
 
 
 def _getpwnam(name):
@@ -208,33 +208,33 @@ class PasswordManagerTransport(unittest.TestCase):
 
 class PasswordManagerPeers(unittest.TestCase):
     def test_root_steps_are_served_only_from_their_own_place(self):
-        root_step = '0::/ce.slice/ce-gov.slice/ce-govr-0123456789ab-3.service'
+        root_step = '0::/om.slice/om-gov.slice/om-govr-0123456789ab-3.service'
         got = facts(root_step, 0, 1)
         self.assertEqual((got['mode'], api.principal(got['mode'], got['cgroup'])), (api.MODE_ROOT_STEP, api.HERMES))
-        for cgroup, uid, nnp in ((root_step, 0, 0), ('0::/ce.slice/ce-gov.slice/ce-govx-0123456789ab-3.service', 0, 1),
-                                 ('0::/system.slice/ce-govr-0123456789ab-3.service/x', 0, 1),
+        for cgroup, uid, nnp in ((root_step, 0, 0), ('0::/om.slice/om-gov.slice/om-govx-0123456789ab-3.service', 0, 1),
+                                 ('0::/system.slice/om-govr-0123456789ab-3.service/x', 0, 1),
                                  ('0::/user.slice/user-0.slice/session-2.scope', 0, 0), ('0::/init.scope', 0, 0),
-                                 ('0::/system.slice/ce-hermes-broker@1.service', 0, 0), (root_step, 1000, 1)):
+                                 ('0::/system.slice/om-hermes-broker@1.service', 0, 0), (root_step, 1000, 1)):
             with self.subTest(cgroup=cgroup, uid=uid, nnp=nnp), self.assertRaises(s.Refusal):
                 facts(cgroup, uid, nnp)
 
     def test_the_relay_socket_serves_the_relay_unit_alone(self):
-        relay = '0::/system.slice/ce-telegram-relay.service'
+        relay = '0::/system.slice/om-telegram-relay.service'
         got = facts(relay, 965, 1, b.RELAY)
         self.assertEqual(api.principal(got['mode'], got['cgroup']), api.RELAY)
         for cgroup, uid, nnp in ((relay, 965, 0), (relay, 1000, 1), (relay, 0, 1),
-                                 ('0::/system.slice/ce-telegram-relay.service.d/x.service', 965, 1),
-                                 ('0::/user.slice/user-965.slice/ce-telegram-relay.service', 965, 1),
-                                 ('0::/ce.slice/ce-workloads.slice/orca-serve.service', 1000, 1),
+                                 ('0::/system.slice/om-telegram-relay.service.d/x.service', 965, 1),
+                                 ('0::/user.slice/user-965.slice/om-telegram-relay.service', 965, 1),
+                                 ('0::/om.slice/om-workloads.slice/orca-serve.service', 1000, 1),
                                  ('0::/user.slice/user-1000.slice/session-3.scope', 1000, 0),
-                                 ('0::/ce.slice/ce-gov.slice/ce-govr-0123456789ab-3.service', 0, 1)):
+                                 ('0::/om.slice/om-gov.slice/om-govr-0123456789ab-3.service', 0, 1)):
             with self.subTest(cgroup=cgroup, uid=uid), self.assertRaises((s.Refusal, KeyError)):
                 facts(cgroup, uid, nnp, b.RELAY)
         with self.assertRaises(s.Refusal):
             facts(relay, 965, 1)                               # never on the broker socket
 
     def test_the_relay_socket_serves_telegram_confirmations_only(self):
-        relay = Mock(kind=b.RELAY, initial=facts('0::/system.slice/ce-telegram-relay.service', 965, 1, b.RELAY))
+        relay = Mock(kind=b.RELAY, initial=facts('0::/system.slice/om-telegram-relay.service', 965, 1, b.RELAY))
         relay.check = Mock()
         confirm = {'operation': 'pm.confirm', 'alias': 'password-manager', 'proposal': 'p' + '0' * 16,
                    'decision': 'confirm', 'channel': 'telegram',
@@ -259,22 +259,22 @@ class PasswordManagerPeers(unittest.TestCase):
                     self.assertEqual(b.handle(confirm, relay, []), {'ok': True, 'result': {'state': 'declined'}})
                 context = served.call_args.args[2]
                 self.assertEqual(context, {'principal': 'relay', 'mode': api.MODE_RELAY,
-                                           'unit': 'ce-telegram-relay.service', 'socket': b.RELAY})
+                                           'unit': 'om-telegram-relay.service', 'socket': b.RELAY})
 
     def test_the_controller_says_whom_it_acts_for_and_no_one_else_can(self):
-        controller = facts('0::/ce.slice/ce-browser.slice/ce-browser-controller.service', 1000, 1)
+        controller = facts('0::/om.slice/om-browser.slice/om-browser-controller.service', 1000, 1)
         peer = Mock(kind=b.BROKER, initial=controller)
         self.assertEqual(b.principal_of({'on_behalf': 'owner_ui'}, peer), api.OWNER_UI)
         self.assertEqual(b.principal_of({'on_behalf': 'orca_agent'}, peer), api.CONTROLLER)
         self.assertEqual(b.principal_of({}, peer), api.CONTROLLER)
         self.assertIsNone(b.principal_of({'on_behalf': ['owner_ui']}, peer))
-        orca = Mock(kind=b.BROKER, initial=facts('0::/ce.slice/ce-workloads.slice/orca-serve.service', 1000, 1))
+        orca = Mock(kind=b.BROKER, initial=facts('0::/om.slice/om-workloads.slice/orca-serve.service', 1000, 1))
         self.assertEqual(b.principal_of({'on_behalf': 'owner_ui'}, orca), api.ORCA_AGENT)
 
     def test_unit_of_names_the_unit_or_session(self):
         for cgroup, unit in (('0::/user.slice/user-1000.slice/session-3.scope', 'session-3.scope'),
-                             ('0::/ce.slice/ce-workloads.slice/orca-serve.service/app.scope', 'orca-serve.service'),
-                             ('0::/ce.slice/ce-gov.slice/ce-govr-0123456789ab-3.service', 'ce-govr-0123456789ab-3.service'),
+                             ('0::/om.slice/om-workloads.slice/orca-serve.service/app.scope', 'orca-serve.service'),
+                             ('0::/om.slice/om-gov.slice/om-govr-0123456789ab-3.service', 'om-govr-0123456789ab-3.service'),
                              ('0::/', None), (None, None)):
             self.assertEqual(b.unit_of(cgroup), unit)
 
@@ -388,11 +388,11 @@ class BrokerProcess(unittest.TestCase):
         self.assertEqual(expired, ['ran'], 'a step out of time stops; the next still gets its chance to record')
 
     def test_the_entry_modes(self):
-        entry = (ROOT / 'kit/bin/ce-secrets-broker').read_text()
+        entry = (ROOT / 'kit/bin/om-secrets-broker').read_text()
         for mode, target in (('', 'serve'), ('relay', 'serve'), ('adopt', 'adopt')):
             with self.subTest(mode=mode):
                 self.assertIn(target, entry)
-        script = ROOT / 'kit/bin/ce-secrets-broker'
+        script = ROOT / 'kit/bin/om-secrets-broker'
         for argv in (['extra'], ['relay', 'x'], ['--relay']):
             with self.subTest(argv=argv):
                 result = subprocess.run([sys.executable, '-I', str(script), *argv], capture_output=True, timeout=30)
@@ -427,10 +427,10 @@ class Units(unittest.TestCase):
                'PrivateTmp=yes', 'PrivateDevices=yes', 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6',
                'RestrictSUIDSGID=yes', 'RestrictNamespaces=yes', 'LockPersonality=yes', 'LimitCORE=0', 'UMask=0077',
                'InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root', 'MemoryMax=128M',
-               'StateDirectory=ce-secrets-broker', 'StateDirectoryMode=0700')
+               'StateDirectory=om-secrets-broker', 'StateDirectoryMode=0700')
 
     def test_every_broker_program_unit_keeps_the_sandbox(self):
-        for name in ('ce-secrets-broker@.service', 'ce-secrets-relay@.service', 'ce-pm-adopt.service'):
+        for name in ('om-secrets-broker@.service', 'om-secrets-relay@.service', 'om-pm-adopt.service'):
             text = self.unit(name)
             for line in self.SANDBOX:
                 with self.subTest(unit=name, line=line):
@@ -438,36 +438,36 @@ class Units(unittest.TestCase):
             # R12 c (PES #149 PR B): the request unit alone may write OM Browser's managed-policy folder, for the one
             # certificate window file; the relay and adoption units write nothing outside the state folder.
             writable = [line for line in text.splitlines() if line.startswith('ReadWritePaths')]
-            self.assertEqual(writable, ['ReadWritePaths=-/etc/ce-dev/browser-policies']
-                             if name == 'ce-secrets-broker@.service' else [])
+            self.assertEqual(writable, ['ReadWritePaths=-/etc/om/browser-policies']
+                             if name == 'om-secrets-broker@.service' else [])
             self.assertNotIn('AmbientCapabilities', text)
-        self.assertIn('\nExecStart=/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-secrets-broker\n',
-                      self.unit('ce-secrets-broker@.service'))
-        self.assertIn('\nExecStart=/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-secrets-broker relay\n',
-                      self.unit('ce-secrets-relay@.service'))
-        adopt = self.unit('ce-pm-adopt.service')
-        self.assertIn('\nExecStart=/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-secrets-broker adopt\n', adopt)
+        self.assertIn('\nExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-secrets-broker\n',
+                      self.unit('om-secrets-broker@.service'))
+        self.assertIn('\nExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-secrets-broker relay\n',
+                      self.unit('om-secrets-relay@.service'))
+        adopt = self.unit('om-pm-adopt.service')
+        self.assertIn('\nExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-secrets-broker adopt\n', adopt)
         self.assertIn('\nType=oneshot\n', adopt)
         self.assertIn('\nStandardError=null\n', adopt)
         self.assertNotIn('[Install]', adopt, 'adoption runs only when started')
 
     def test_only_the_broker_reaches_the_relay_and_only_by_group(self):
-        broker = self.unit('ce-secrets-broker@.service')
-        self.assertIn('\nSupplementaryGroups=ce-admin ce-browser-auth\n', broker)
+        broker = self.unit('om-secrets-broker@.service')
+        self.assertIn('\nSupplementaryGroups=om-admin om-browser-auth\n', broker)
         self.assertIn('\nCapabilityBoundingSet=\n', broker)
-        for name in ('ce-secrets-relay@.service', 'ce-pm-adopt.service'):
+        for name in ('om-secrets-relay@.service', 'om-pm-adopt.service'):
             self.assertNotIn('SupplementaryGroups', self.unit(name))
-        relay = self.unit('ce-telegram-relay.service')
-        self.assertIn('RuntimeDirectoryMode=0710', relay)            # the folder: 0710, group ce-browser-auth
-        self.assertIn('group ce-admin', relay)                       # the control socket: 0660 to ce-admin
+        relay = self.unit('om-telegram-relay.service')
+        self.assertIn('RuntimeDirectoryMode=0710', relay)            # the folder: 0710, group om-browser-auth
+        self.assertIn('group om-admin', relay)                       # the control socket: 0660 to om-admin
 
     def test_the_relay_socket_is_root_and_the_relays_group(self):
-        text = self.unit('ce-secrets-relay.socket')
-        for line in ('ListenStream=/run/ce-secrets/relay.sock', 'SocketUser=root', 'SocketGroup=ce-telegram',
+        text = self.unit('om-secrets-relay.socket')
+        for line in ('ListenStream=/run/om-secrets/relay.sock', 'SocketUser=root', 'SocketGroup=om-telegram',
                      'SocketMode=0660', 'PassCredentials=yes', 'Accept=yes'):
             self.assertIn('\n' + line + '\n', text)
-        broker = self.unit('ce-secrets-broker.socket')
-        self.assertIn('\nListenStream=/run/ce-secrets/broker.sock\n', broker)
+        broker = self.unit('om-secrets-broker.socket')
+        self.assertIn('\nListenStream=/run/om-secrets/broker.sock\n', broker)
         self.assertIn('\nSocketGroup=j3w1\n', broker)
 
 

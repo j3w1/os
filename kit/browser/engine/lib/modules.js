@@ -1,6 +1,6 @@
 'use strict';
 // Finds the engine's dependencies. The host installs them outside any worker-writable folder and
-// names that folder with --modules DIR or CE_BROWSER_ENGINE_MODULES; DIR is either the
+// names that folder with --modules DIR or OM_BROWSER_ENGINE_MODULES; DIR is either the
 // node_modules folder itself or the folder `npm ci` ran in. Only for development, when neither is
 // given, the engine's own node_modules is used.
 //
@@ -16,7 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 
-const ENV_NAME = 'CE_BROWSER_ENGINE_MODULES';
+const ENV_NAME = 'OM_BROWSER_ENGINE_MODULES';
 
 function modulesDir(explicit) {
   const given = explicit || process.env[ENV_NAME];
@@ -35,7 +35,7 @@ function loadModules(explicit) {
   const dir = modulesDir(explicit);
   if (!fs.existsSync(path.join(dir, '@playwright', 'mcp', 'package.json')))
     throw Object.assign(new Error(`@playwright/mcp is not installed in ${dir}`), { code: 'modules_missing' });
-  const fromRoot = createRequire(path.join(dir, '..', '.ce-browser-engine.js'));
+  const fromRoot = createRequire(path.join(dir, '..', '.om-browser-engine.js'));
   const mcpEntry = fromRoot.resolve('@playwright/mcp');
   const fromMcp = createRequire(mcpEntry);
   const coreEntry = fromMcp.resolve('playwright-core');

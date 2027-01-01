@@ -27,7 +27,7 @@ shutdown, on losing the controller and on losing the browser it only disconnects
 
 ```bash
 npm ci --ignore-scripts --omit=dev        # in a folder outside the repository; no browser download
-CE_BROWSER_ENGINE_MODULES=/that/folder node engine.js     # or: node engine.js --modules /that/folder
+OM_BROWSER_ENGINE_MODULES=/that/folder node engine.js     # or: node engine.js --modules /that/folder
 ```
 
 The folder may be the `node_modules` folder itself or the folder `npm ci` ran in. Without either,
@@ -245,13 +245,13 @@ The launcher should therefore reset the pipe when its client disconnects, as
 ## Tests
 
 ```bash
-CE_BROWSER_ENGINE_MODULES=/that/folder node --test kit/browser/engine/test                  # mocked
-CE_LIVE_TESTS=1 CE_BROWSER_ENGINE_MODULES=/that/folder node --test kit/browser/engine/test  # + live
+OM_BROWSER_ENGINE_MODULES=/that/folder node --test kit/browser/engine/test                  # mocked
+OM_LIVE_TESTS=1 OM_BROWSER_ENGINE_MODULES=/that/folder node --test kit/browser/engine/test  # + live
 ```
 
 The mocked tests run the engine against a fake browser behind a fake pipe launcher (a WebSocket on
 a Unix socket with one shared root state). The live tests start Xvfb on a free display (never the
 sandbox's `:99`), `test/live/launcher.js` with `/usr/lib/chromium/chromium --remote-debugging-pipe`
 and a scratch profile, and a localhost fixture site, and stop all of them afterwards.
-`CE_LIVE_REPORT=FILE` writes the live observations as JSON; `CE_LIVE_KEEP=1` keeps the scratch
+`OM_LIVE_REPORT=FILE` writes the live observations as JSON; `OM_LIVE_KEEP=1` keeps the scratch
 folder. A passing mocked suite says nothing about a live browser.

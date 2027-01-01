@@ -6,8 +6,8 @@ import json
 import unittest
 
 import support  # noqa: F401
-import ce_report as rp
-from ce_dev import style
+import om_report as rp
+from omctl import style
 
 ESC = '\x1b['
 FAKE_TOKEN = 'ghp_' + 'A' * 36
@@ -22,7 +22,7 @@ def sample(**over):
               action=rp.action('Rotate the bot token: BotFather /revoke, then', 'sudo omctl host hermes telegram apply'),
               refs={'sweep': 'sw-0123abcd', 'incident': 'inc-0123abcd'}, checked_at='2026-10-03T14:00:00+00:00')
     kw.update(over)
-    return rp.build('incident', 'OS Network', **kw)
+    return rp.build('incident', 'Network', **kw)
 
 
 class Tags(HTMLParser):
@@ -67,7 +67,7 @@ class ModelTests(unittest.TestCase):
 
     def test_the_level_is_the_worst_item_and_deliberate_states_never_read_as_failures(self):
         self.assertEqual(sample()['level'], 'WARN')
-        calm = rp.build('readiness', 'OS Network', summary='ok', items=[rp.item('a', 'PASS'), rp.item('b', 'DEFERRED'),
+        calm = rp.build('readiness', 'Network', summary='ok', items=[rp.item('a', 'PASS'), rp.item('b', 'DEFERRED'),
                                                                        rp.item('c', 'INFO')])
         self.assertEqual(rp.HEADLINE[calm['level']], 'Healthy')
         self.assertEqual(rp.worst(['PASS', 'UNKNOWN', 'WARN']), 'WARN')
@@ -140,7 +140,7 @@ class TelegramTests(unittest.TestCase):
 
     def test_the_summary_comes_first(self):
         lines = rp.render_html(sample()).split('\n')
-        self.assertEqual(lines[0], '<b>OS Network · Attention</b>')
+        self.assertEqual(lines[0], '<b>Network · Attention</b>')
         self.assertEqual(lines[1], '1 problem found, 1 still open.')
         text = rp.render_html(sample())
         self.assertLess(text.index('ce-edge'), text.index('Your action'))
@@ -154,7 +154,7 @@ class TelegramTests(unittest.TestCase):
 
     def test_states_stay_visibly_distinct_from_success(self):
         items = [rp.item(level.lower(), level, 'x') for level in rp.LEVELS]
-        text = rp.render_html(rp.build('readiness', 'OS Network', summary='s', items=items))
+        text = rp.render_html(rp.build('readiness', 'Network', summary='s', items=items))
         marks = {level: rp.MARKS[level] for level in rp.LEVELS}
         for level in ('DEFERRED', 'PAUSED', 'MAINTENANCE', 'UNKNOWN', 'WARN', 'FAIL', 'INFO'):
             with self.subTest(level):
@@ -180,7 +180,7 @@ class TelegramTests(unittest.TestCase):
         text = rp.render_html(r)
         self.assertLessEqual(rp.utf16_len(text), rp.TELEGRAM_LIMIT)
         self.assertGreater(len(text.encode('utf-16-le')) // 2, len(text) // 2)
-        self.assertTrue(text.startswith('<b>OS Network · Attention</b>\n'))
+        self.assertTrue(text.startswith('<b>Network · Attention</b>\n'))
         self.assertIn('Your action', text)
         self.assertIn('Checked ', text)
         self.assertTrue(tags_of(text)[1], 'shortening never cuts through a tag')
@@ -210,7 +210,7 @@ class TerminalTests(unittest.TestCase):
         r = sample(model={'text': 'line one\nline two'}, limitations=['edge half not read'])
         text = rp.render_text(r)
         self.assertNotIn(ESC, text)
-        for fact in ('OS Network · Attention', '1 problem found', 'forge', 'ce-edge', 'nginx <config> & "test"',
+        for fact in ('Network · Attention', '1 problem found', 'forge', 'ce-edge', 'nginx <config> & "test"',
                      'DEFERRED', 'Your action:', 'sudo omctl host hermes telegram apply', '> line two',
                      'Limits:', 'Incident inc-0123abcd'):
             with self.subTest(fact):
@@ -220,7 +220,7 @@ class TerminalTests(unittest.TestCase):
         for word in ('DEFERRED', 'PAUSED', 'MAINTENANCE', 'UNKNOWN'):
             self.assertIn(word, style.LEVELS)
         items = [rp.item(level.lower(), level, 'x') for level in rp.LEVELS]
-        r = rp.build('readiness', 'OS Network', summary='s', items=items)
+        r = rp.build('readiness', 'Network', summary='s', items=items)
         styled = rp.render_text(r, self.STYLED)
         self.assertIn(ESC, styled)
         plain_words = rp.render_text(r).split()

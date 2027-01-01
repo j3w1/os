@@ -1,0 +1,36 @@
+[Unit]
+Description=OM Hermes broker request
+CollectMode=inactive-or-failed
+
+[Service]
+Type=simple
+User=root
+# One bounded JSON request from the socket, one answer, a fixed action table. Refusals
+# are answers, so this exits 0 and never fills failed-units.
+ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-hermes-broker
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=1800
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+# Admission (in this process) asks the Telegram relay whether an update was the owner's and sends
+# notices: its control socket is 0660 to om-admin, and this root without CAP_DAC_OVERRIDE needs the group.
+SupplementaryGroups=om-admin
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/om/hermes -/var/lib/om/admin -/run/om-admin
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+# The system bus stays visible: systemd-run --wait --pipe needs it to start and wait for the
+# owner-side units. As root it already reaches PID1 through /run/systemd/private, so the bus
+# adds no authority it lacked.
+InaccessiblePaths=-/run/user -/root -/home/j3w1/.ssh
+UMask=0077

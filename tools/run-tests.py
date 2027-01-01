@@ -9,7 +9,7 @@ listed. Units are balanced across shards by expected time, longest first; each s
 processes, each unit in a process of its own. Every test belongs to exactly one unit and every unit to exactly one
 shard, so the shards together run the whole suite. A unit fails when unittest fails, when it writes no result (a
 crash or an early exit), when a module it was given starts no test, and when its process reached a default native port
-(tests/native_guard.py appends every hit to the unit's own CE_TEST_NATIVE_HITS file, even one the code under test
+(tests/native_guard.py appends every hit to the unit's own OM_TEST_NATIVE_HITS file, even one the code under test
 caught) or ran without that guard armed in a mocked run. The summary reports the guard's hits; any hit fails the run.
 
 Expected times come from tests/local-times.json and then tests/durations.json.
@@ -36,8 +36,8 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolE
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'kit/lib'))
-from ce_delivery_policy import read_policy
-from ce_process_tree import kill_worker_tree, worker_tree
+from om_delivery_policy import read_policy
+from om_process_tree import kill_worker_tree, worker_tree
 
 _POLICY = read_policy()
 TESTS = ROOT / 'tests'
@@ -62,27 +62,27 @@ KEEP_TEST_TIMES = SPLIT_SECONDS / 2
 MAX_SECONDS = 3600.0
 TIMINGS = 'ce-test-timings/v1'
 #: tests/native_guard.py appends each default-native-port hit of a unit's process to the file this names.
-HITS_ENV = 'CE_TEST_NATIVE_HITS'
+HITS_ENV = 'OM_TEST_NATIVE_HITS'
 #: Agent-terminal wrapper directories stripped from test worker PATH so git fixtures resolve /usr/bin/git (#1197).
 WRAPPER_DIRS = (
-    pathlib.Path('/usr/local/lib/ce-dev/orca-terminal'),
+    pathlib.Path('/usr/local/lib/om/orca-terminal'),
     ROOT / 'kit/orca-terminal',
 )
-WORKER_MEMORY_ENV = 'CE_TEST_WORKER_RSS_MIB'
+WORKER_MEMORY_ENV = 'OM_TEST_WORKER_RSS_MIB'
 WORKER_MEMORY_MIB = 8192
 MAX_OVERRIDE_MEMORY_MIB = 16384
-WORKER_DATA_LIMIT_ENV = '_CE_TEST_WORKER_DATA_LIMIT_BYTES'
-WORKER_RSS_CAP_ENV = '_CE_TEST_WORKER_RSS_CAP_BYTES'
-WORKER_LABEL_ENV = '_CE_TEST_WORKER_LABEL'
-WORKER_TIMEOUT_ENV = '_CE_TEST_WORKER_TIMEOUT_SECONDS'
-UNIT_TIMEOUT_ENV = 'CE_TEST_UNIT_TIMEOUT_SECONDS'
+WORKER_DATA_LIMIT_ENV = '_OM_TEST_WORKER_DATA_LIMIT_BYTES'
+WORKER_RSS_CAP_ENV = '_OM_TEST_WORKER_RSS_CAP_BYTES'
+WORKER_LABEL_ENV = '_OM_TEST_WORKER_LABEL'
+WORKER_TIMEOUT_ENV = '_OM_TEST_WORKER_TIMEOUT_SECONDS'
+UNIT_TIMEOUT_ENV = 'OM_TEST_UNIT_TIMEOUT_SECONDS'
 UNIT_TIMEOUT_FLOOR = 300.0
 UNIT_TIMEOUT_MULTIPLIER = 5.0
 WORKER_POLL_SECONDS = 0.1
 _PROGRESS = False
 MIB = 1024 ** 2
 GIB = 1024 ** 3
-LIVE = os.environ.get('CE_LIVE_TESTS') == '1'
+LIVE = os.environ.get('OM_LIVE_TESTS') == '1'
 #: Modules with tests that mount in a namespace of their own. The kernel refuses every mount under Landlock, so
 #: these modules run one after another in a process forked before the guard (hide_installed). native_guard fails a test
 #: of any other module that starts such a namespace, because many of them would only skip.
@@ -319,9 +319,9 @@ def run_worker(code, *args, env=None, label=None, module=None, stats=None):
 
 #: Lists every test id of the modules named in argv, as the loader finds them, as one JSON line.
 LIST = ('import json, os, resource, sys, unittest\n'
-        '_lim = os.environ.pop("_CE_TEST_WORKER_DATA_LIMIT_BYTES", "")\n'
-        '_cap = os.environ.pop("_CE_TEST_WORKER_RSS_CAP_BYTES", "")\n'
-        '_label = os.environ.pop("_CE_TEST_WORKER_LABEL", "worker")\n'
+        '_lim = os.environ.pop("_OM_TEST_WORKER_DATA_LIMIT_BYTES", "")\n'
+        '_cap = os.environ.pop("_OM_TEST_WORKER_RSS_CAP_BYTES", "")\n'
+        '_label = os.environ.pop("_OM_TEST_WORKER_LABEL", "worker")\n'
         'if _lim.isdigit():\n'
         '    _soft, _hard = resource.getrlimit(resource.RLIMIT_DATA)\n'
         '    _target = int(_lim) if _hard == resource.RLIM_INFINITY else min(int(_lim), _hard)\n'
@@ -334,7 +334,7 @@ LIST = ('import json, os, resource, sys, unittest\n'
         '           resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, 0) * 1024\n'
         'if _cap.isdigit() and _rss > int(_cap):\n'
         '    sys.stderr.write(f"\\nmemory cap exceeded: {_label} (peak RSS {_rss / (1024 ** 3):.3f} GiB; "\n'
-        '                     f"CE_TEST_WORKER_RSS_MIB={int(_cap) // (1024 ** 2)} MiB)\\n")\n'
+        '                     f"OM_TEST_WORKER_RSS_MIB={int(_cap) // (1024 ** 2)} MiB)\\n")\n'
         '    sys.exit(1)\n'
         'print(json.dumps(_found))\n')
 
@@ -345,9 +345,9 @@ CHILD = '''\
 import faulthandler, hashlib, json, os, resource, signal, sys, unittest
 if hasattr(signal, 'SIGUSR1'):
     faulthandler.register(signal.SIGUSR1, all_threads=True)
-_lim = os.environ.pop('_CE_TEST_WORKER_DATA_LIMIT_BYTES', '')
-os.environ.pop('_CE_TEST_WORKER_RSS_CAP_BYTES', None)
-os.environ.pop('_CE_TEST_WORKER_LABEL', None)
+_lim = os.environ.pop('_OM_TEST_WORKER_DATA_LIMIT_BYTES', '')
+os.environ.pop('_OM_TEST_WORKER_RSS_CAP_BYTES', None)
+os.environ.pop('_OM_TEST_WORKER_LABEL', None)
 if _lim.isdigit():
     _soft, _hard = resource.getrlimit(resource.RLIMIT_DATA)
     _target = int(_lim) if _hard == resource.RLIM_INFINITY else min(int(_lim), _hard)
@@ -780,7 +780,7 @@ def _run_unit(unit):
     check = unit[3] if len(unit) > 3 else {}
     start = time.monotonic()
     unit_timeout = _unit_timeout(expected)
-    fd, out = tempfile.mkstemp(prefix='ce-unit-', suffix='.json')
+    fd, out = tempfile.mkstemp(prefix='om-unit-', suffix='.json')
     os.close(fd)
     os.unlink(out)
     hits_file = out + '.hits'
@@ -1014,7 +1014,7 @@ def record_local(folder: str) -> dict:
 def lower_priority() -> None:
     """Let other work on this host go first (#1314). The release gate sets its lock's name and keeps its priority."""
     now = os.getpriority(os.PRIO_PROCESS, 0)
-    if now < 15 and not os.environ.get('CE_DEV_FULL_GATE_LOCK'):
+    if now < 15 and not os.environ.get('OM_FULL_GATE_LOCK'):
         os.setpriority(os.PRIO_PROCESS, 0, 15)
 
 
@@ -1129,7 +1129,7 @@ def main(argv=None) -> int:
         for reason, number in sorted(skips.items(), key=lambda row: (-row[1], row[0])):
             print(f'  {number}  {reason}')
     hit_units = [r['label'] for r in results if r.get('guard_hits')]
-    print('Native-port guard: off (CE_LIVE_TESTS=1)' if LIVE else
+    print('Native-port guard: off (OM_LIVE_TESTS=1)' if LIVE else
           f'Native-port guard: {sum(r.get("guard_hits", 0) for r in results)} hits'
           + (' in ' + ', '.join(hit_units) if hit_units else ''))
     by_rss = sorted(results, key=lambda r: (-r.get('peak_rss_mib', 0.0), r['label']))
@@ -1170,7 +1170,7 @@ def main(argv=None) -> int:
                         ids.append(test)
                 if ids:
                     timing.setdefault('diagnostic_tests', {})[r['label']] = ids
-        lock_wait = os.environ.get('CE_DEV_SUITE_LOCK_WAIT_US', '')
+        lock_wait = os.environ.get('OM_SUITE_LOCK_WAIT_US', '')
         if re.fullmatch(r'[0-9]{1,15}', lock_wait):
             timing['suite_lock_wait_seconds'] = int(lock_wait) / 1_000_000
         mix = timing_plan_digest([*early, *pending], results)

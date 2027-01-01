@@ -1,4 +1,4 @@
-"""What kit/lib/ce_redact.py removes from anything the kit persists or prints.
+"""What kit/lib/om_redact.py removes from anything the kit persists or prints.
 
 `RedactionWiringTests` below checks the fleet status surfaces that pass probe
 rows and rendered text through redaction before export.
@@ -7,7 +7,7 @@ import contextlib, io, json, unittest
 from unittest.mock import patch
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
-from ce_redact import credential_literals, sanitize, scrub_json
+from om_redact import credential_literals, sanitize, scrub_json
 
 
 class RedactionTests(unittest.TestCase):
@@ -52,7 +52,7 @@ class RedactionTests(unittest.TestCase):
         self.assertNotIn('SENSITIVE', json.dumps(value))
 
     def test_scrub_json_walks_lists(self):
-        value = scrub_json({'argv': ['ce-orca', 'pair', 'orca://pair?code=abcdef']})
+        value = scrub_json({'argv': ['om-orca', 'pair', 'orca://pair?code=abcdef']})
         self.assertNotIn('abcdef', json.dumps(value))
 
     def test_scrub_json_walks_tuples(self):
@@ -208,7 +208,7 @@ class DetectorCostTests(unittest.TestCase):
 
     def test_userinfo_and_ansi_linear_helpers_match_regex_byte_for_byte(self):
         import random
-        import ce_redact
+        import om_redact
 
         userinfo_cases = (
             'postgresql://user:SENSITIVE@host/db',
@@ -236,8 +236,8 @@ class DetectorCostTests(unittest.TestCase):
         )
         for sample in userinfo_cases:
             with self.subTest(userinfo=sample):
-                expected = ce_redact.USERINFO.sub(r'\1[REDACTED USERINFO]@', sample)
-                self.assertEqual(ce_redact._redact_userinfo(sample), expected)
+                expected = om_redact.USERINFO.sub(r'\1[REDACTED USERINFO]@', sample)
+                self.assertEqual(om_redact._redact_userinfo(sample), expected)
                 self.assertEqual(sanitize(sample)[0], expected)
 
         ansi_cases = (
@@ -252,8 +252,8 @@ class DetectorCostTests(unittest.TestCase):
         )
         for sample in ansi_cases:
             with self.subTest(ansi=repr(sample)):
-                expected = ce_redact.ANSI.sub('', sample)
-                self.assertEqual(ce_redact._strip_ansi(sample), expected)
+                expected = om_redact.ANSI.sub('', sample)
+                self.assertEqual(om_redact._strip_ansi(sample), expected)
                 self.assertEqual(sanitize(sample)[0], expected)
 
         rng = random.Random(787)
@@ -261,16 +261,16 @@ class DetectorCostTests(unittest.TestCase):
         for _ in range(500):
             sample = ''.join(rng.choices(u_alpha, k=rng.randint(1, 32)))
             self.assertEqual(
-                ce_redact._redact_userinfo(sample),
-                ce_redact.USERINFO.sub(r'\1[REDACTED USERINFO]@', sample),
+                om_redact._redact_userinfo(sample),
+                om_redact.USERINFO.sub(r'\1[REDACTED USERINFO]@', sample),
                 repr(sample),
             )
         a_alpha = ['\x1b', '[', ']', '0', '3', 'm', ';', 'a', '\x07', '\\', ' ']
         for _ in range(500):
             sample = ''.join(rng.choices(a_alpha, k=rng.randint(1, 28)))
             self.assertEqual(
-                ce_redact._strip_ansi(sample),
-                ce_redact.ANSI.sub('', sample),
+                om_redact._strip_ansi(sample),
+                om_redact.ANSI.sub('', sample),
                 repr(sample),
             )
 
@@ -319,7 +319,7 @@ class DetectorCostTests(unittest.TestCase):
 
     def test_jwt_linear_helper_matches_regex_byte_for_byte(self):
         import random
-        import ce_redact
+        import om_redact
 
         jwt_cases = (
             # Positive and minimum-length boundaries
@@ -375,11 +375,11 @@ class DetectorCostTests(unittest.TestCase):
         )
         for sample in jwt_cases:
             with self.subTest(jwt=repr(sample)):
-                expected = ce_redact.JWT.sub('[REDACTED JWT]', sample)
-                self.assertEqual(ce_redact._redact_jwt(sample), expected)
-                self.assertEqual(ce_redact._has_jwt(sample), bool(ce_redact.JWT.search(sample)))
+                expected = om_redact.JWT.sub('[REDACTED JWT]', sample)
+                self.assertEqual(om_redact._redact_jwt(sample), expected)
+                self.assertEqual(om_redact._has_jwt(sample), bool(om_redact.JWT.search(sample)))
                 self.assertEqual(sanitize(sample), (expected, int(expected != sample)))
-                self.assertEqual('a JWT' in credential_literals(sample), bool(ce_redact.JWT.search(sample)))
+                self.assertEqual('a JWT' in credential_literals(sample), bool(om_redact.JWT.search(sample)))
 
         rng = random.Random(787)
         j_alpha = [
@@ -388,9 +388,9 @@ class DetectorCostTests(unittest.TestCase):
         ]
         for _ in range(1000):
             sample = ''.join(rng.choices(j_alpha, k=rng.randint(1, 24)))
-            expected = ce_redact.JWT.sub('[REDACTED JWT]', sample)
-            self.assertEqual(ce_redact._redact_jwt(sample), expected, repr(sample))
-            self.assertEqual(ce_redact._has_jwt(sample), bool(ce_redact.JWT.search(sample)), repr(sample))
+            expected = om_redact.JWT.sub('[REDACTED JWT]', sample)
+            self.assertEqual(om_redact._redact_jwt(sample), expected, repr(sample))
+            self.assertEqual(om_redact._has_jwt(sample), bool(om_redact.JWT.search(sample)), repr(sample))
 
 
 class HardeningRegressionTests(unittest.TestCase):
@@ -741,7 +741,7 @@ class RedactionWiringTests(unittest.TestCase):
     TOKEN = 'ghp_' + 'A' * 40
 
     def test_report_json_scrubs_probe_rows(self):
-        from ce_dev import net_machines as machines, net_probes as probes, net_report as report
+        from omctl import net_machines as machines, net_probes as probes, net_report as report
         fleet = machines.fleet()
         ctx = probes.Probe('context', probes.NA, 'owner shell', data={'owner': True})
         leaky = probes.Probe('auth', probes.OK, 'present', rows=[('neon', self.TOKEN)])
@@ -754,7 +754,7 @@ class RedactionWiringTests(unittest.TestCase):
         self.assertIn('auth', buf.getvalue())
 
     def test_report_text_is_redacted(self):
-        from ce_dev import net_machines as machines, net_probes as probes, net_report as report
+        from omctl import net_machines as machines, net_probes as probes, net_report as report
         fleet = machines.fleet()
         ctx = probes.Probe('context', probes.NA, 'owner shell', data={'owner': True})
         text = report.render(fleet, ctx, [{'id': 'dns-unhealthy', 'detail': self.TOKEN}], owner=True)

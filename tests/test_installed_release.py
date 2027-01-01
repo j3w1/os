@@ -12,7 +12,7 @@ import unittest
 
 import support  # noqa: F401 - puts kit/lib on the path
 
-import ce_installed_release as release
+import om_installed_release as release
 
 class InstalledReleaseTests(unittest.TestCase):
     def test_only_a_whole_release_record_is_read(self):

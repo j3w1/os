@@ -10,11 +10,11 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
-import ce_admin_store as st
-import ce_core as c
-import ce_monitor as mon
-from ce_pod_reads import Wait
-from ce_roles_thin import RoleRecords
+import om_admin_store as st
+import om_core as c
+import om_monitor as mon
+from om_pod_reads import Wait
+from om_roles_thin import RoleRecords
 import test_monitor as tm
 
 T0 = tm.T0
@@ -84,11 +84,11 @@ class _StandstillHarness(tm.WatchCase):
             return original(args, **kwargs)
 
         self.enterContext(patch.object(self.orca, 'call', side_effect=call))
-        self.enterContext(patch('ce_core._open_orca_db_ro', side_effect=open_db))
+        self.enterContext(patch('om_core._open_orca_db_ro', side_effect=open_db))
         self.enterContext(patch.object(RoleRecords, 'inspect_rows', side_effect=lambda: {
             'ok': True, 'errors': [], 'rows': list(self.roles)}))
-        self.enterContext(patch('ce_hermes_broker.canonical_origin_repository', side_effect=lambda p: 'j3w1/' + p))
-        self.enterContext(patch('ce_pod_reads.read_all_objective_logs', return_value=(self.logs, [])))
+        self.enterContext(patch('om_hermes_broker.canonical_origin_repository', side_effect=lambda p: 'j3w1/' + p))
+        self.enterContext(patch('om_pod_reads.read_all_objective_logs', return_value=(self.logs, [])))
         self.enterContext(patch.object(mon, '_watch_standstill_logs', side_effect=lambda *a, **k: mon.standstill_logs(6)))
         self.enterContext(patch.object(self.monitor, '_watch_pane_inventory',
                                        side_effect=lambda native: (self.worktrees, list(self.orca.live.values()))))
@@ -224,7 +224,7 @@ class WatchSearchReasonTests(_StandstillHarness):
 
         with (patch.object(st, 'admission_deadline', return_value=base + 100.0),
               patch.object(mon.time, 'monotonic', side_effect=lambda: now_m['t']),
-              patch('ce_hermes_broker.canonical_origin_repository', side_effect=advance_after_gate)):
+              patch('om_hermes_broker.canonical_origin_repository', side_effect=advance_after_gate)):
             self.watch(0)
         self.assertEqual(self.queries, [])
         state = self.record().get('standstill_search', {}).get('fixture')

@@ -2,9 +2,9 @@
 import support
 import unittest
 
-import ce_retention
-from ce_core import os_version_key
-from ce_work import board
+import om_retention
+from om_core import os_version_key
+from om_work import board
 import test_retention
 
 
@@ -43,7 +43,7 @@ class VersionOrderTests(unittest.TestCase):
         old = fixture.release('v0.6.628')
         newer = fixture.release('v5.0.630')
         unknown = fixture.release('v5.0.10000')
-        rows = {row['path']: row for row in ce_retention._orca_rows()}
+        rows = {row['path']: row for row in om_retention._orca_rows()}
         self.assertEqual(rows[str(prior)]['order'], (0, 6, 629))
         self.assertNotIn('order', rows[str(newer)])
         self.assertTrue(rows[str(newer)]['reason'])
