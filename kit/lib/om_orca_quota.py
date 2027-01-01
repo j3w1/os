@@ -22,6 +22,7 @@ import math
 import os
 import pathlib
 import subprocess
+import sys
 import time
 
 import om_admin_store as st
@@ -2038,6 +2039,8 @@ def read_daily_usage(*, now: float | None = None, state_dir: pathlib.Path | str 
 
 def local_pod_config(*, timeout: float = 10.0) -> dict | None:
     """Run one unprivileged local ``pod config --json`` read for pause state."""
+    if os.geteuid() == 0:
+        raise PermissionError('local_pod_config must not run as root.')
     if not _finite_number(timeout) or not AGY_TIMEOUT_MIN_S <= timeout <= AGY_TIMEOUT_MAX_S:
         raise ValueError('local_pod_config timeout must be a finite number in 0.001..60 seconds.')
     try:
@@ -2152,13 +2155,17 @@ def build_quota_report(snapshot: dict | None, holds: dict | None, *, now: float 
             age_s = None
         age_text = _format_age(age_s)
 
-        reading_fresh = not stale and entry_state in ('ok', 'expired')
+        reading_fresh = not stale and (
+            entry_state in ('ok', 'expired')
+            or (entry_state == 'missing' and code == 'window_missing')
+        )
         weekly = _window_summary(entry.get('weekly'), fresh=reading_fresh, now=ts)
         five_hour = _window_summary(entry.get('session'), fresh=reading_fresh, now=ts)
 
+        is_stale = entry_state == 'stale'
         if entry_state == 'ok' and not stale and weekly['status'] == 'ok':
             view_state = 'ok'
-        elif stale and age_s is not None:
+        elif is_stale and age_s is not None:
             view_state = 'stale'
         else:
             view_state = 'UNKNOWN'
@@ -2173,7 +2180,7 @@ def build_quota_report(snapshot: dict | None, holds: dict | None, *, now: float 
         pools_out[pool] = {
             'pool': pool,
             'state': view_state,
-            'stale': stale,
+            'stale': is_stale,
             'code': code,
             'age_s': age_s,
             'age': age_text,
@@ -2220,7 +2227,16 @@ def read_quota_report(*, now: float | None = None, timeout: float = DEFAULT_TIME
     ts = float(snapshot['read_at']) if _epoch_seconds(snapshot.get('read_at')) else (
         time.time() if now is None else float(now)
     )
-    raw_pod = pod_config_reader() if callable(pod_config_reader) else local_pod_config(timeout=pod_timeout)
+    if callable(pod_config_reader):
+        raw_pod = pod_config_reader()
+    elif os.geteuid() != 0:
+        raw_pod = local_pod_config(timeout=pod_timeout)
+    else:
+        try:
+            from om_admin_fam_pod import Native, RELAY_PROJECT
+            raw_pod = Native(RELAY_PROJECT).eligible_routes(timeout=pod_timeout, bounded_read=True)
+        except Exception:
+            raw_pod = None
     holds = qh.parse_pod_config_holds(
         raw_pod,
         expected_path=c.HOME / '.config/pod/config.yaml',
@@ -2238,7 +2254,7 @@ def format_quota_report(report: dict) -> str:
         weekly = p.get('weekly') if isinstance(p.get('weekly'), dict) else {}
         five_hour = p.get('five_hour') if isinstance(p.get('five_hour'), dict) else {}
         age = p.get('age') if isinstance(p.get('age'), str) and p.get('age') else 'UNKNOWN'
-        stale_with_age = bool(p.get('stale')) and age != 'UNKNOWN'
+        stale_with_age = p.get('state') == 'stale' and age != 'UNKNOWN'
 
         if weekly.get('status') == 'ok' and _finite_number(weekly.get('remaining_percent')):
             w_txt = f"{_format_percent(float(weekly['remaining_percent']))} left (resets {weekly.get('reset_china') or 'UNKNOWN'})"
@@ -2265,6 +2281,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument('--json', action='store_true', dest='as_json', help='Emit machine-readable JSON.')
     args = parser.parse_args(argv)
+    try:
+        c.require_owner('omctl agents quota')
+    except ValueError as err:
+        print(str(err), file=sys.stderr)
+        return 3
     report = read_quota_report()
     if args.as_json:
         print(json.dumps(report, indent=2, sort_keys=True))

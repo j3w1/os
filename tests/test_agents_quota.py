@@ -7,7 +7,7 @@ import os
 import pathlib
 import subprocess
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 import support  # noqa: F401 - must precede kit imports
@@ -364,6 +364,7 @@ class TestAgentsQuotaCommand(unittest.TestCase):
                 with (
                     mock.patch.dict(os.environ, extra_env, clear=False),
                     mock.patch.object(os, 'geteuid', return_value=os.getuid() or 1001),
+                    mock.patch.object(oq.c, 'require_owner', return_value=None),
                     mock.patch.object(oq.time, 'time', return_value=NOW),
                     mock.patch.object(oq, 'local_orca_account_list', return_value=_fresh_orca_payload()) as m_orca,
                     mock.patch.object(oq, 'local_pod_config', return_value=_pod_config_payload(paused=['agy-claude'])) as m_pod,
@@ -526,6 +527,93 @@ class TestAgentsQuotaCommand(unittest.TestCase):
             self.assertEqual(report_pod_hang['pools'][pool]['state'], 'ok')
             self.assertIsNone(report_pod_hang['pools'][pool]['paused'])
             self.assertEqual(report_pod_hang['pools'][pool]['pause_state'], 'UNKNOWN')
+
+    def test_root_invocation_refused_in_cli_and_confined_in_report_reader(self):
+        # a1.1: CLI refuses root (exit 3) without running read_quota_report or local_pod_config
+        err_buf = io.StringIO()
+        with (
+            mock.patch.object(os, 'geteuid', return_value=0),
+            mock.patch.object(oq, 'read_quota_report', side_effect=AssertionError('must not read as root')),
+            redirect_stderr(err_buf),
+        ):
+            rc = oq.main([])
+        self.assertEqual(rc, 3)
+        self.assertIn('not root', err_buf.getvalue())
+
+        # a1.1: local_pod_config refuses root directly without spawning pod
+        with (
+            mock.patch.object(os, 'geteuid', return_value=0),
+            mock.patch.object(oq.subprocess, 'run', side_effect=AssertionError('must not exec pod as root')),
+        ):
+            with self.assertRaises(PermissionError):
+                oq.local_pod_config()
+
+        # a1.1: read_quota_report as euid 0 routes Pod reads through Native.eligible_routes, never local_pod_config
+        import om_admin_fam_pod
+
+        fake_native = mock.Mock()
+        fake_native.eligible_routes.return_value = _pod_config_payload(paused=['codex'])
+        with (
+            mock.patch.object(os, 'geteuid', return_value=0),
+            mock.patch.object(oq, '_default_orca_read', return_value=_fresh_orca_payload()),
+            mock.patch.object(oq, 'local_pod_config', side_effect=AssertionError('must not call local_pod_config as root')),
+            mock.patch.object(om_admin_fam_pod, 'Native', return_value=fake_native) as m_native,
+        ):
+            report = oq.read_quota_report(now=NOW)
+        m_native.assert_called_once_with(om_admin_fam_pod.RELAY_PROJECT)
+        fake_native.eligible_routes.assert_called_once_with(
+            timeout=oq.QUOTA_CMD_POD_TIMEOUT_S,
+            bounded_read=True,
+        )
+        self.assertTrue(report['pod_holds_ok'])
+        self.assertTrue(report['pools']['codex']['paused'])
+
+    def test_fresh_provider_error_is_not_misclassified_as_stale(self):
+        # a1.2: a 5s-old provider error (e.g. rate_limited) stays UNKNOWN, not stale
+        payload = _fresh_orca_payload(claude_age_s=5)
+        payload['result']['rateLimits']['claude']['status'] = 'rate_limited'
+        report = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: payload,
+            pod_config_reader=lambda: _pod_config_payload(),
+        )
+        cl = report['pools']['claude-max']
+        self.assertEqual(cl['state'], 'UNKNOWN')
+        self.assertFalse(cl['stale'])
+        self.assertEqual(cl['age'], '5s')
+        self.assertEqual(cl['weekly']['status'], 'UNKNOWN')
+        self.assertIsNone(cl['weekly']['remaining_percent'])
+
+        cl_line = oq.format_quota_report(report).splitlines()[0]
+        self.assertIn('weekly: UNKNOWN', cl_line)
+        self.assertNotIn('(stale)', cl_line)
+        self.assertIn('age: 5s', cl_line)
+
+    def test_fresh_reading_with_missing_weekly_preserves_valid_five_hour_limit(self):
+        # a1.3: weekly missing on a fresh reading must not blank out a valid 5-hour session window
+        payload = _fresh_orca_payload()
+        payload['result']['rateLimits']['claude']['weekly'] = None
+        payload['result']['rateLimits']['codex']['weekly'] = None
+        report = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: payload,
+            pod_config_reader=lambda: _pod_config_payload(),
+        )
+        cl = report['pools']['claude-max']
+        self.assertEqual(cl['weekly']['status'], 'UNKNOWN')
+        self.assertIsNone(cl['weekly']['remaining_percent'])
+        self.assertEqual(cl['five_hour']['status'], 'ok')
+        self.assertEqual(cl['five_hour']['remaining_percent'], 75.0)
+        self.assertEqual(cl['five_hour']['reset_china'], '05:13')
+
+        cx = report['pools']['codex']
+        self.assertEqual(cx['weekly']['status'], 'UNKNOWN')
+        self.assertEqual(cx['five_hour']['status'], 'ok')
+        self.assertEqual(cx['five_hour']['remaining_percent'], 45.0)
+
+        text = oq.format_quota_report(report)
+        self.assertIn('weekly: UNKNOWN  5h: 75% left (resets 05:13)', text.splitlines()[0])
+        self.assertIn('weekly: UNKNOWN  5h: 45% left (resets 05:13)', text.splitlines()[1])
 
     def test_agents_main_guide_directs_quota_reads_to_omctl_agents_quota(self):
         guide = (ROOT / 'kit/templates/AGENTS.md').read_text(encoding='utf-8')
