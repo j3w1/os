@@ -671,12 +671,17 @@ def _settle_job_lane_on_failure(job, *, child_exit=None, reason=None):
                     hold_reason = ('pending_activation_unknown' if matching_tx.pending_activation_unknown
                                    else 'config_drift' if not matching_tx.config_reconciled else 'apply_nonzero')
                     lane.settle_hold(ldata, hold_reason)
+                    _save(job, retry=None,
+                          lane_note=f"Lane settled HOLD ({hold_reason}). Fix the cause and re-run sudo omctl host update apply.")
                 else:
                     settled = lane.evaluate_and_settle(ldata, tx=matching_tx, child_exit=child_exit)
                     if settled.get('recovery') == 'restore_intent_recorded':
                         pending_recover = settled
             else:
-                lane.settle_hold(ldata, reason or 'worker_failed')
+                hold_reason = reason or 'worker_failed'
+                lane.settle_hold(ldata, hold_reason)
+                _save(job, retry=None,
+                      lane_note=f"Lane settled HOLD ({hold_reason}). Fix the cause and re-run sudo omctl host update apply.")
     except Exception as error:
         _save(job, lane_note=f'Lane settlement error: {type(error).__name__}: {error}'[:160])
         return
@@ -735,7 +740,8 @@ def _check_projects(job):
 def _check_capabilities(job):
     import om_release_lane as lane
     from om_owner_requests import SOCKET
-    from om_release import RECORD, RECORD_LIMIT, Transaction, _seat_admission_peer, read_release_receipt, write_sweep_ready
+    from om_release import (RECORD, RECORD_LIMIT, Transaction, _seat_admission_peer,
+                            read_release_receipt, record_rollback_retention, write_sweep_ready)
     from om_telegram_relay import exchange
 
     _save(job, step='tasks operation capabilities')
@@ -762,6 +768,7 @@ def _check_capabilities(job):
                 return 'pass', 'capabilities_admission_ok'
             return 'fail', 'capabilities_admission_failed'
 
+        lane_completed = False
         try:
             tx = Transaction.load()
             rec = lane.load()
@@ -770,6 +777,7 @@ def _check_capabilities(job):
                 if settled.get('recovery') == 'restore_intent_recorded':
                     pending_recover = settled
                 passed = settled.get('status') == 'COMPLETE'
+                lane_completed = passed
                 reason = settled.get('reason') or ''
                 unrelated = (settled.get('record') or {}).get('unrelated_failed_units') or []
                 held = settled.get('status') == 'HOLD'
@@ -795,7 +803,19 @@ def _check_capabilities(job):
             return 1
         if passed and tx is not None:
             tx.seat_admission_peer = None
-            write_sweep_ready(tx)
+            updated_raw = False
+            if lane_completed:
+                record_rollback_retention(tx, core.INSTALLED, core.ROLLBACK, save_tx=False)
+                if tx.rollback_retention is not None:
+                    tx_raw['rollback_retention'] = tx.rollback_retention
+                    updated_raw = True
+            if tx.installed_release_changed and tx_raw.get('install_receipt_at') is None:
+                tx_raw['install_receipt_at'] = tx_raw.get('completed_at') or tx.completed_at
+                tx.install_receipt_at = tx_raw['install_receipt_at']
+                updated_raw = True
+            if updated_raw:
+                core.atomic(RECORD, json.dumps(tx_raw, indent=2) + '\n', 0o644)
+            write_sweep_ready(tx, save_tx=False)
     if pending_recover is not None:
         res = lane.run_pending_recover(pending_recover)
         cmd = res.get('recovery_command') or ''

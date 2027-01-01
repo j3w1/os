@@ -230,12 +230,14 @@ def integrity(root: pathlib.Path | None = None):
     else:
         fail.append('Installed source manifest missing.')
     if INSTALL_FILES.exists():
-        from om_install import RETIRED_DOCKER_DAEMON
-        from omctl.cli import detect_role
+        import socket
+        from om_core import HOSTS
+        host = socket.gethostname().split('.')[0]
+        is_dev = next((r for r, name in HOSTS.items() if name == host), 'dev') == 'dev'
         try:
             for fn, sha in json.loads(INSTALL_FILES.read_text()).items():
                 p = pathlib.Path(fn)
-                if ((fn == RETIRED_DOCKER_DAEMON and detect_role() == 'dev') or not p.is_file()
+                if ((fn == '/etc/docker/daemon.json' and is_dev) or not p.is_file()
                         or hashlib.sha256(p.read_bytes()).hexdigest() != sha):
                     fail.append('Managed configuration changed: ' + fn)
         except PermissionError:

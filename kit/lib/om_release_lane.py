@@ -186,7 +186,9 @@ def rollback_dependencies(base):
         snapshot, restore = record.get('snapshot'), record.get('restore')
         if snapshot is None and restore is None and (
                 (record['status'] == 'COMPLETE' and record.get('restorable') is False)
-                or (record['status'] == 'HOLD' and record.get('reason') == 'stopped_before_exchange')):
+                or (record['status'] == 'HOLD' and (
+                    record.get('reason') == 'stopped_before_exchange'
+                    or record.get('restorable') is False))):
             continue
         if not isinstance(snapshot, str) or snapshot != str(_snapshot(record, base=base)):
             raise Unreadable('unresolved_lane_snapshot')

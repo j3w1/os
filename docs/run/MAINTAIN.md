@@ -1077,8 +1077,9 @@ The accepted limits of this slice are explicit:
   identities across boots; filesystems with unstable device ids are not certified here.
 - Integrity includes managed-configuration drift. A kit restore cannot repair it, and failed
   re-acceptance ends `FAILED restore_failed`.
-- Candidate source damage ends `FAILED recovery_runner_unverified` with the exact prior live
-  but unaccepted and aliases unreconciled, because recovery must not trust damaged candidate code.
+- Prior-copy runner verification failure (missing or corrupted kept prior copy) ends
+  `FAILED recovery_runner_unverified` with the exact prior unaccepted and aliases unreconciled,
+  because recovery must not execute an unverified runner.
 - Any uncertain post-exchange check settles `HOLD` (no automatic return); clear it by fixing the
   underlying cause and re-running `sudo omctl host update apply` on the same installed release (or
   the tagged retry for a specific release), which archives the `HOLD` and re-runs the unified

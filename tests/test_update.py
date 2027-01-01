@@ -2473,6 +2473,104 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                 self.assertIn(installed_cmd, send.call_args.args[3])
                 self.assertNotIn('/var/lib/om/rollback/kit-1/lib/om_release_lane.py', send.call_args.args[3])
 
+    def test_a1_2_check_capabilities_preserves_candidate_fields_and_runs_retention_and_a4_1_persists_hold(self):
+        import io
+        import os
+        import tempfile
+        import om_release_jobs as jobs
+        import om_release_lane as lane
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            tx_path = base / 'tx.json'
+            sweep_path = base / 'sweep.json'
+            rec_path = base / 'release-lane.json'
+            jobs_dir = base / 'jobs'
+            jobs_dir.mkdir()
+            tx_id = '9' * 32
+            commit = 'c' * 40
+            ident = commit + '-' + '9' * 32
+            log_path = jobs_dir / (ident + '.log')
+            log_path.write_text('ok\n')
+
+            # a1.2: unknown candidate field in release-update-status.json survives _check_capabilities()
+            # and record_rollback_retention() runs after detached lane-enabled COMPLETE
+            tx_doc = {
+                'id': tx_id, 'role': 'dev', 'started_at': '2027-01-02T00:00:00+00:00',
+                'completed_at': '2027-01-02T00:00:05+00:00', 'status': 'complete',
+                'to_version': '5.0.2', 'source_commit': commit, 'installed_release_changed': True,
+                'config_reconciled': True, 'pending_activation_unknown': False,
+                'candidate_extra_field': 'keep-me',
+            }
+            tx_path.write_text(json.dumps(tx_doc, indent=2) + '\n')
+            lane_rec = {
+                'schema': 1, 'transaction_id': tx_id, 'owner_job_id': ident,
+                'status': 'FORWARD', 'phase': 'FORWARD', 'highest_attempted_version': '5.0.2',
+                'interrupted': False, 'reason': '', 'restore': None,
+            }
+            job = {
+                'id': ident, 'kind': 'install', 'commit': commit, 'run': 'run_lead',
+                'transaction': tx_id, 'log': str(log_path), 'state': 'running', 'created': 1.0,
+                'retry': 'sudo omctl host update apply --resume-job ' + ident,
+            }
+            retention_calls = []
+
+            def fake_retention(tx_obj, installed_p, rollback_p, *, save_tx=True):
+                retention_calls.append((tx_obj.id, save_tx))
+                tx_obj.rollback_retention = {'removed': [], 'bytes_removed': 0, 'blocked': []}
+
+            with (patch.object(om_release, 'RECORD', tx_path),
+                  patch.object(om_release, 'SWEEP_READY', sweep_path),
+                  patch.object(om_release, 'record_rollback_retention', side_effect=fake_retention),
+                  patch.object(jobs, '_directory', return_value=jobs_dir),
+                  patch.object(jobs, 'management_lock'),
+                  patch.object(jobs, '_completed_transaction', return_value={'id': tx_id, 'status': 'complete', 'source_commit': commit}),
+                  patch.object(jobs, '_seat_admission_peer', return_value={'pid': 1}),
+                  patch.object(lane, 'RECORD', rec_path),
+                  patch.object(lane, 'ROOT_UID', os.getuid()),
+                  patch.object(lane, 'INSTALL_LANE_ENABLED', True),
+                  patch.object(lane, 'evaluate_and_settle', return_value={'status': 'COMPLETE', 'reason': '', 'record': {}}),
+                  patch('om_release.read_release_receipt', side_effect=lambda p, **k: json.loads(pathlib.Path(p).read_text())),
+                  contextlib.redirect_stdout(io.StringIO())):
+                lane.save(lane_rec)
+                self.assertEqual(jobs._check_capabilities(job), 0)
+            self.assertEqual(retention_calls, [(tx_id, False)])
+            saved_tx = json.loads(tx_path.read_text())
+            self.assertEqual(saved_tx.get('candidate_extra_field'), 'keep-me')
+            self.assertEqual(saved_tx.get('install_receipt_at'), '2027-01-02T00:00:05+00:00')
+            self.assertIn('rollback_retention', saved_tx)
+            self.assertTrue(sweep_path.is_file())
+
+            # a4.1: blocking projects check failure with lane enabled immediately persists retry=None
+            # and lane_note so replacing release-lane.json before _finish() never sends stale --resume-job
+            job2 = {
+                'id': ident, 'kind': 'install', 'commit': commit, 'run': 'run_lead',
+                'transaction': tx_id, 'log': str(log_path), 'state': 'running', 'created': 2.0,
+                'step': 'projects check',
+                'retry': 'sudo omctl host update apply --resume-job ' + ident,
+            }
+            with (patch.object(jobs, '_directory', return_value=jobs_dir),
+                  patch.object(jobs, 'management_lock'),
+                  patch.object(lane, 'RECORD', rec_path),
+                  patch.object(lane, 'ROOT_UID', os.getuid()),
+                  patch.object(lane, 'INSTALL_LANE_ENABLED', True)):
+                lane.save(dict(lane_rec))
+                jobs._settle_job_lane_on_failure(job2, child_exit=None, reason='projects check')
+                self.assertIsNone(job2['retry'])
+                self.assertIn('Lane settled HOLD (projects check)', job2['lane_note'])
+                # Simulate another apply archiving/replacing release-lane.json before delayed _finish()
+                lane.save({
+                    'schema': 1, 'transaction_id': '0' * 32, 'owner_job_id': 'other',
+                    'status': 'FORWARD', 'phase': 'FORWARD', 'highest_attempted_version': '5.0.3',
+                    'interrupted': False, 'reason': '', 'restore': None,
+                })
+                job2['state'] = 'failed'
+                with patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm_a41'}) as send:
+                    jobs._finish(job2)
+                body = send.call_args.args[3]
+                self.assertIn('Lane settled HOLD (projects check)', body)
+                self.assertNotIn('--resume-job', body)
+
 
 if __name__ == '__main__':
     unittest.main()
