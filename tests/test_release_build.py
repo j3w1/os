@@ -77,6 +77,61 @@ class SelectGreenCommitTests(unittest.TestCase):
                 self.assertFalse(build_release.is_full_green_run(rest + [dict(jobs[i], conclusion='skipped')]))
                 self.assertFalse(build_release.is_full_green_run(rest + [dict(jobs[i], name='Affected modules')]))
 
+    def test_check_pod_ci_workflow_rejects_removed_skipped_or_partial_pod_job(self):
+        import copy
+
+        self.assertEqual(build_release.check_pod_ci_workflow(ROOT), [])
+        main_wf = yaml.safe_load((ROOT / '.github/workflows/main.yml').read_text(encoding='utf-8'))
+        pr_wf = yaml.safe_load((ROOT / '.github/workflows/pr.yml').read_text(encoding='utf-8'))
+        self.assertEqual(build_release.check_pod_ci_workflow(main_wf=main_wf, pr_wf=pr_wf), [])
+
+        def mutate_main(fn):
+            m = copy.deepcopy(main_wf)
+            fn(m)
+            return build_release.check_pod_ci_workflow(main_wf=m, pr_wf=pr_wf)
+
+        # Removed pod job, wrong name, conditional job, continue-on-error on job.
+        self.assertTrue(mutate_main(lambda m: m['jobs'].pop('pod')))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['pod'].__setitem__('name', 'Other')))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['pod'].__setitem__('if', '${{ !inputs.modules }}')))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['pod'].__setitem__('continue-on-error', True)))
+
+        # Conditional step, continue-on-error on step, missing runner step.
+        self.assertTrue(mutate_main(lambda m: m['jobs']['pod']['steps'][-1].__setitem__('if', 'false')))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['pod']['steps'][-1].__setitem__('continue-on-error', True)))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['pod']['steps'].pop()))
+
+        # Partial invocations or failure-swallowing shell commands must all fail.
+        for bad_cmd in (
+            'python3 -B tests/pod/run_pod_checks.py --suites models --skip-static --skip-smoke',
+            'python3 -B tests/pod/run_pod_checks.py --suites models',
+            'python3 -B tests/pod/run_pod_checks.py --skip-smoke',
+            'python3 -B tests/pod/run_pod_checks.py --skip-static',
+            'python3 -B tests/pod/run_pod_checks.py --jobs 4 || true',
+            'python3 -B tests/pod/run_pod_checks.py --jobs 4; exit 0',
+            'python3 -B tests/pod/run_pod_checks.py --jobs 4\necho ok',
+        ):
+            with self.subTest(bad_cmd=bad_cmd):
+                self.assertTrue(mutate_main(lambda m, c=bad_cmd: m['jobs']['pod']['steps'][-1].__setitem__('run', c)))
+
+        # Removing or weakening the independent static workflow gate must fail.
+        self.assertTrue(mutate_main(lambda m: m['jobs']['static']['steps'].pop()))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['static']['steps'][-1].__setitem__('if', 'false')))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['static']['steps'][-1].__setitem__('continue-on-error', True)))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['static'].__setitem__('if', 'false')))
+
+        # PR workflow weakening checks or verify must fail.
+        for label, mut in (
+            ('checks_if', lambda p: p['jobs']['checks'].__setitem__('if', 'false')),
+            ('checks_continue', lambda p: p['jobs']['checks'].__setitem__('continue-on-error', True)),
+            ('verify_continue', lambda p: p['jobs']['verify'].__setitem__('continue-on-error', True)),
+            ('verify_drops_checks', lambda p: p['jobs']['verify']['needs'].remove('checks')),
+        ):
+            with self.subTest(pr_mutation=label):
+                p = copy.deepcopy(pr_wf)
+                mut(p)
+                self.assertTrue(build_release.check_pod_ci_workflow(main_wf=main_wf, pr_wf=p))
+
     def test_selects_newest_green_main_commit_starting_at_630(self):
         runs = [
             {

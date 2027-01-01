@@ -43,6 +43,8 @@ jobs:
       - &dependencies
         run: python3 -m pip install -r .github/requirements-ci.txt
       - run: bash tests/run.sh static
+      - name: Verify Pod CI workflow gate
+        run: python3 tools/build-release.py check-pod-ci
 
   tests:
     name: &subject >-

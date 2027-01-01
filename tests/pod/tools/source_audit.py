@@ -93,10 +93,13 @@ GUARD_FILES = frozenset({
     "tests/pod/tests/install/test_source_audit.py",
 })
 OS_POD_SUBTREES = ("kit/lib/pod", "tests/pod")
+NON_FIXTURE_EXECUTABLES = frozenset({"tests/pod/fixtures/install.sh"})
 
 
 def _fixture(name: str) -> bool:
     """Sanitized captures live in a `fixtures` directory, or one named `fixtures_*`, anywhere under tests."""
+    if name in NON_FIXTURE_EXECUTABLES:
+        return False
     parts = name.split("/")
     return parts[0] == "tests" and any(part.startswith("fixtures") for part in parts[1:-1])
 
@@ -113,7 +116,8 @@ def _scan(name: str, data: bytes) -> list[str]:
             tables.append(WORDING)
         if name.endswith(".md") and not name.startswith("tests/"):
             tables.append(COUNT_CENTRED)
-        if name.startswith(".github/") or (not name.startswith("tests/") and name.endswith(AUTOMATION_CODE)):
+        if (name.startswith(".github/") or name in NON_FIXTURE_EXECUTABLES
+                or (not name.startswith("tests/") and name.endswith(AUTOMATION_CODE))):
             tables.append(AUTOMATION_STEP)
     findings = []
     for table in tables:

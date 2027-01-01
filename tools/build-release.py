@@ -324,6 +324,144 @@ def is_full_green_run(jobs: list[dict]) -> bool:
     return not expected
 
 
+POD_RUNNER_CMD_RE = re.compile(r'^python3\s+-B\s+tests/pod/run_pod_checks\.py(?:\s+--jobs\s+[1-9]\d*)?$')
+POD_CI_GATE_CMD_RE = re.compile(r'^python3\s+tools/build-release\.py\s+check-pod-ci$')
+
+
+def check_pod_ci_workflow(
+    repo_root: pathlib.Path | None = None,
+    *,
+    main_wf: dict[str, Any] | None = None,
+    pr_wf: dict[str, Any] | None = None,
+) -> list[str]:
+    """Independently verify that Main and PR workflows require unconditional full Pod checks."""
+    import yaml
+
+    root = pathlib.Path(__file__).resolve().parents[1] if repo_root is None else pathlib.Path(repo_root)
+    findings: list[str] = []
+    if main_wf is None:
+        main_path = root / '.github/workflows/main.yml'
+        if not main_path.is_file():
+            return ['missing .github/workflows/main.yml']
+        main_wf = yaml.safe_load(main_path.read_text(encoding='utf-8'))
+    if pr_wf is None:
+        pr_path = root / '.github/workflows/pr.yml'
+        if not pr_path.is_file():
+            return ['missing .github/workflows/pr.yml']
+        pr_wf = yaml.safe_load(pr_path.read_text(encoding='utf-8'))
+
+    if not isinstance(main_wf, dict) or not isinstance(main_wf.get('jobs'), dict):
+        findings.append('main.yml has no jobs mapping')
+    else:
+        pod_job = main_wf['jobs'].get('pod')
+        if not isinstance(pod_job, dict):
+            findings.append('main.yml is missing required `pod` job')
+        else:
+            if pod_job.get('name') != 'Pod checks':
+                findings.append(f"main.yml pod job name must be 'Pod checks' (got {pod_job.get('name')!r})")
+            if 'if' in pod_job:
+                findings.append('main.yml pod job must not have a conditional `if:`')
+            if pod_job.get('continue-on-error'):
+                findings.append('main.yml pod job must not set continue-on-error')
+            steps = pod_job.get('steps')
+            if not isinstance(steps, list) or not steps:
+                findings.append('main.yml pod job has no steps')
+            else:
+                runner_steps = []
+                for idx, step in enumerate(steps):
+                    if not isinstance(step, dict):
+                        findings.append(f'main.yml pod step {idx} is malformed')
+                        continue
+                    if 'if' in step:
+                        findings.append(f'main.yml pod step {idx} must not have a conditional `if:`')
+                    if step.get('continue-on-error'):
+                        findings.append(f'main.yml pod step {idx} must not set continue-on-error')
+                    run_cmd = step.get('run')
+                    if isinstance(run_cmd, str) and 'run_pod_checks.py' in run_cmd:
+                        runner_steps.append(run_cmd)
+                if len(runner_steps) != 1:
+                    findings.append(f'main.yml pod job must invoke run_pod_checks.py exactly once (found {len(runner_steps)})')
+                else:
+                    cmd = runner_steps[0].strip()
+                    if '\n' in cmd or not POD_RUNNER_CMD_RE.fullmatch(cmd):
+                        findings.append(f'main.yml pod runner invocation must be full and unconditional (got {cmd!r})')
+
+        static_job = main_wf['jobs'].get('static')
+        if not isinstance(static_job, dict):
+            findings.append('main.yml is missing required `static` job')
+        else:
+            if 'if' in static_job:
+                findings.append('main.yml static job must not have a conditional `if:`')
+            if static_job.get('continue-on-error'):
+                findings.append('main.yml static job must not set continue-on-error')
+            static_steps = static_job.get('steps') or []
+            if not any(
+                isinstance(s, dict)
+                and 'if' not in s
+                and not s.get('continue-on-error')
+                and isinstance(s.get('run'), str)
+                and '\n' not in s['run'].strip()
+                and POD_CI_GATE_CMD_RE.fullmatch(s['run'].strip())
+                for s in static_steps
+            ):
+                findings.append('main.yml static job must unconditionally run `python3 tools/build-release.py check-pod-ci`')
+
+    if not isinstance(pr_wf, dict) or not isinstance(pr_wf.get('jobs'), dict):
+        findings.append('pr.yml has no jobs mapping')
+    else:
+        checks_job = pr_wf['jobs'].get('checks')
+        if not isinstance(checks_job, dict):
+            findings.append('pr.yml is missing required `checks` job')
+        else:
+            if checks_job.get('uses') != './.github/workflows/main.yml':
+                findings.append('pr.yml checks job must call ./.github/workflows/main.yml')
+            if 'if' in checks_job:
+                findings.append('pr.yml checks job must not have a conditional `if:`')
+            if checks_job.get('continue-on-error'):
+                findings.append('pr.yml checks job must not set continue-on-error')
+        verify_job = pr_wf['jobs'].get('verify')
+        if not isinstance(verify_job, dict) or verify_job.get('name') != 'PR checks passed':
+            findings.append('pr.yml is missing required `PR checks passed` aggregate job')
+        else:
+            if verify_job.get('continue-on-error'):
+                findings.append('pr.yml verify job must not set continue-on-error')
+            needs = verify_job.get('needs')
+            needs_list = [needs] if isinstance(needs, str) else list(needs or ())
+            if 'checks' not in needs_list:
+                findings.append('pr.yml verify job must depend on `checks`')
+            verify_steps = verify_job.get('steps') or []
+            if not any(
+                isinstance(s, dict)
+                and not s.get('continue-on-error')
+                and 'if' not in s
+                and isinstance(s.get('env'), dict)
+                and s['env'].get('CHECKS') == '${{ needs.checks.result }}'
+                and isinstance(s.get('run'), str)
+                and 'test "$CHECKS" = success' in s['run']
+                for s in verify_steps
+            ):
+                findings.append('pr.yml verify job must enforce `test "$CHECKS" = success` without continue-on-error')
+
+    if repo_root is not None or (main_wf is not None and pr_wf is not None):
+        if repo_root is not None:
+            for rel in ('kit/lib/pod/__init__.py', 'tests/pod/run_pod_checks.py'):
+                if not (root / rel).is_file():
+                    findings.append(f'missing required Pod CI path: {rel}')
+    return findings
+
+
+def _cmd_check_pod_ci(args: argparse.Namespace) -> int:
+    root = pathlib.Path(args.repo).resolve() if args.repo else pathlib.Path(__file__).resolve().parents[1]
+    findings = check_pod_ci_workflow(root)
+    if findings:
+        print('FAIL pod-ci: ' + str(len(findings)) + ' issue(s) found.')
+        for line in findings:
+            print('  ' + line)
+        return 1
+    print('PASS pod-ci: unconditional full Pod checks job wired into Main, PR aggregate and Cut.')
+    return 0
+
+
 def select_green_commit(
     *,
     main_commits: list[str],
@@ -4242,6 +4380,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_notes.add_argument('--site-url', default='')
     p_notes.add_argument('--layout-transition', action='store_true')
     p_notes.set_defaults(func=_cmd_render_notes)
+
+    p_pod_ci = sub.add_parser('check-pod-ci', help='Verify unconditional full Pod checks wiring in Main and PR workflows')
+    p_pod_ci.add_argument('--repo', default='')
+    p_pod_ci.set_defaults(func=_cmd_check_pod_ci)
 
     return ap
 

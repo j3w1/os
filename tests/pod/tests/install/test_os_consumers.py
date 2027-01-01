@@ -76,15 +76,30 @@ class RealOsConsumerTests(PodCase):
         self.assertEqual(res.evidence["a1"], r.AssignmentEvidence("positive", "ok"))
         self.assertEqual(res.evidence["a2"], r.AssignmentEvidence("absent", "accepted"))
 
-        # Negative control: missing Pod package must fail import rather than succeeding with sample data.
-        empty_lib = self.tmp / "missing-pod-lib"
-        empty_lib.mkdir()
-        probe = subprocess.run(
-            [sys.executable, "-IB", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import pod", str(empty_lib)],
-            capture_output=True, text=True, timeout=20,
+        # Negative control: running OS's own test_pod_reads formatter test with kit/lib/pod absent must fail
+        # (never falling back to canned sample data).
+        missing_root = self.tmp / "missing-pod-os-root"
+        missing_root.mkdir()
+        probe_code = (
+            "import pathlib, sys, unittest\n"
+            "from unittest.mock import patch\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import support, test_pod_reads\n"
+            "case = test_pod_reads.ObjectiveDeliveryAndUnacceptedTests("
+            "'test_a15_1_pod0237_same_fold_typed_contract_in_memory_formatter_and_pre_typed_distinction')\n"
+            "result = unittest.TestResult()\n"
+            "with patch.object(support, 'ROOT', pathlib.Path(sys.argv[2])):\n"
+            "    case.run(result)\n"
+            "if result.wasSuccessful():\n"
+            "    raise SystemExit('formatter unexpectedly passed with kit/lib/pod missing')\n"
+            "details = '\\n'.join(tb for _, tb in result.failures + result.errors)\n"
+            "assert 'kit/lib/pod is missing' in details, details\n"
         )
-        self.assertNotEqual(probe.returncode, 0)
-        self.assertIn("ModuleNotFoundError", probe.stderr)
+        probe = subprocess.run(
+            [sys.executable, "-IB", "-c", probe_code, str(OS_ROOT / "tests"), str(missing_root)],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
 
     def test_om_fallback_drill_uses_real_kit_lib_pod_and_fails_when_package_missing(self):
         _ensure_os_lib_on_path()

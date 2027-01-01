@@ -210,3 +210,11 @@ class TrackedSourceAuditTests(unittest.TestCase):
             })
             findings = audit_pod_source(bad_root)
             self.assertTrue(any(row.startswith("kit/lib/pod/setup.py") for row in findings), findings)
+        with fixture() as drifted_install:
+            tracked(drifted_install, {
+                "kit/lib/pod/__init__.py": b"",
+                "tests/pod/fixtures/install.sh": b"#!/bin/sh\n# " + b"legacy\ngh " + b"release create v1\n",
+            })
+            findings = audit_pod_source(drifted_install)
+            self.assertTrue(any("trail wording" in row for row in findings), findings)
+            self.assertTrue(any("Pod publication step" in row for row in findings), findings)

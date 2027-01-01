@@ -1,4 +1,4 @@
-"""Negative controls: missing, skipped, failing, replaced or substituted Pod checks fail PR checks and Cut."""
+"""Negative controls: missing, skipped, failing, expected-failing, replaced or substituted Pod checks fail PR and Cut."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import unittest
 from tests.support import OS_ROOT, POD_PACKAGE_ROOT, POD_TEST_ROOT, PodCase
 
 RUNNER = POD_TEST_ROOT / "run_pod_checks.py"
+TARGET_METHOD = "    def test_6_3_astra_and_6_2_sol_match_exactly_at_every_verified_effort(self):\n"
 
 
 class PodCiGateNegativeControlTests(PodCase):
@@ -44,6 +45,12 @@ class PodCiGateNegativeControlTests(PodCase):
             {"name": "Check the full test inventory", "status": "completed", "conclusion": "success"},
         ]
 
+    def _patch_registry_method(self, repo: Path, replacement: str) -> None:
+        target = repo / "tests/pod/tests/models/test_registry.py"
+        text = target.read_text(encoding="utf-8")
+        self.assertIn(TARGET_METHOD, text)
+        target.write_text(text.replace(TARGET_METHOD, replacement, 1), encoding="utf-8")
+
     def test_unmodified_copy_passes_with_verified_kit_lib_pod_origin(self):
         repo = self._make_disposable_repo()
         res = self._run_gate(repo)
@@ -63,43 +70,50 @@ class PodCiGateNegativeControlTests(PodCase):
         self.assertFalse(build_release["is_full_green_run"](jobs))
 
     def test_skipped_test_blocks_runner_and_cut(self):
+        # Mutate an existing test in place so count and test IDs remain unchanged; skip alone must fail.
         repo = self._make_disposable_repo()
-        target = repo / "tests/pod/tests/models/test_registry.py"
-        target.write_text(
-            target.read_text(encoding="utf-8")
-            + "\nclass DeliberateSkip(unittest.TestCase):\n"
-            + "    @unittest.skip('deliberate negative control')\n"
-            + "    def test_deliberate_skip(self):\n"
-            + "        pass\n",
-            encoding="utf-8",
-        )
+        self._patch_registry_method(repo, TARGET_METHOD + "        self.skipTest('deliberate in-place skip')\n")
         res = self._run_gate(repo)
         self.assertNotEqual(res.returncode, 0, res.stdout)
-        self.assertIn("skipped", (res.stdout + res.stderr).lower())
+        self.assertIn("Skipped tests (forbidden)", res.stdout + res.stderr)
 
         build_release = runpy.run_path(str(OS_ROOT / "tools/build-release.py"))
         jobs = [dict(j, conclusion="skipped") if j["name"] == "Pod checks" else j for j in self._cut_jobs()]
         self.assertFalse(build_release["is_full_green_run"](jobs))
 
     def test_failing_test_blocks_runner_and_cut(self):
+        # Mutate an existing test in place so count and test IDs remain unchanged; failure alone must fail.
         repo = self._make_disposable_repo()
-        target = repo / "tests/pod/tests/models/test_registry.py"
-        target.write_text(
-            target.read_text(encoding="utf-8")
-            + "\nclass DeliberateFailure(unittest.TestCase):\n"
-            + "    def test_deliberate_failure(self):\n"
-            + "        self.fail('deliberate negative control')\n",
-            encoding="utf-8",
-        )
+        self._patch_registry_method(repo, TARGET_METHOD + "        self.fail('deliberate in-place failure')\n")
         res = self._run_gate(repo)
         self.assertNotEqual(res.returncode, 0, res.stdout)
-        self.assertIn("test_deliberate_failure", res.stdout + res.stderr)
+        self.assertIn("test_6_3_astra_and_6_2_sol_match_exactly_at_every_verified_effort", res.stdout + res.stderr)
 
         build_release = runpy.run_path(str(OS_ROOT / "tools/build-release.py"))
         jobs = [dict(j, conclusion="failure") if j["name"] == "Pod checks" else j for j in self._cut_jobs()]
         self.assertFalse(build_release["is_full_green_run"](jobs))
 
+    def test_expected_failure_blocks_runner(self):
+        # Marking an existing failing test @unittest.expectedFailure keeps count & IDs intact; gate must still fail.
+        repo = self._make_disposable_repo()
+        self._patch_registry_method(
+            repo,
+            "    @unittest.expectedFailure\n" + TARGET_METHOD + "        self.fail('deliberate expected failure')\n",
+        )
+        res = self._run_gate(repo)
+        self.assertNotEqual(res.returncode, 0, res.stdout)
+        self.assertIn("Expected failures (forbidden)", res.stdout + res.stderr)
+
     def test_replaced_or_stubbed_test_module_blocks_runner_and_cut(self):
+        # 1. Equal-count substitution (same 85 tests, all passing, real kit/lib/pod import) must fail digest check.
+        repo = self._make_disposable_repo()
+        self._patch_registry_method(repo, "    def test_equal_count_substitution(self):\n        return\n")
+        eq_res = self._run_gate(repo)
+        self.assertNotEqual(eq_res.returncode, 0, eq_res.stdout)
+        self.assertIn("test ID digest mismatch", eq_res.stdout + eq_res.stderr)
+        shutil.rmtree(repo)
+
+        # 2. Empty module and reduced 1-test stub must also fail.
         for label, body in (
             ("empty_module", "import unittest\n"),
             ("one_test_stub", "import unittest\nclass Stub(unittest.TestCase):\n    def test_stub(self): pass\n"),
