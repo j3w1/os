@@ -55,10 +55,11 @@ jobs:
           hermes_windows = not paths or bool(paths & {
               'machines/windows/Export-HermesRestore.ps1', 'tests/hermes_windows.py', '.github/workflows/pr.yml'})
           modules = []
-          if paths and all(re.fullmatch(r'(kit/lib/[\w/]+|tests/test_\w+)\.py', p) for p in paths):
-              plan = release_focus_plan(pathlib.Path('.'), paths, narrow=True)
+          focus_paths = paths - {'SHA256SUMS', 'tests/durations.json'} if paths else set()
+          if focus_paths and all(re.fullmatch(r'(kit/lib/[\w/]+|tests/test_\w+)\.py', p) for p in focus_paths):
+              plan = release_focus_plan(pathlib.Path('.'), focus_paths, narrow=True)
               covered = set().union(*plan.values())
-              if covered == paths and 0 < len(plan) <= 40 and all(re.fullmatch(r'test_\w+', m) for m in plan):
+              if covered == focus_paths and 0 < len(plan) <= 40 and all(re.fullmatch(r'test_\w+', m) for m in plan):
                   modules = sorted(plan)
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               print('modules=' + ','.join(modules), file=out)

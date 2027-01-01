@@ -183,6 +183,7 @@
  "test_replaced_mail_176": 0.4,
  "test_report": 0.4,
  "test_request_retirement": 1.7,
+ "test_restart_recovery_421": 0.5,
  "test_restart_replays_1304": 1.7,
  "test_restart_window_1222": 0.5,
  "test_restart_window_freeze": 0.7,
