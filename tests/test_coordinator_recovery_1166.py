@@ -545,6 +545,30 @@ class CoordinatorRecovery1166Tests(CoordinatorDesk):
         self.desk.exits = 'gone'
         self.fence_a_former_complex_step('fenced_session_resumed')
 
+    def test_393_tierless_legacy_astra_medium_keeps_complex_tier_when_fenced(self):
+        """Regression for a1.2: a tierless legacy Astra Medium receipt keeps tier='complex' across fencing in both tab paths."""
+        astra = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
+        for exits, code in (('shell', 'fenced_in_place'), ('gone', 'fenced_session_resumed')):
+            with self.subTest(code=code):
+                self.setUp()
+                self.desk.exits = exits
+                # Simulate a pre-#393 non-issue launch that wrote a tierless Astra Medium receipt.
+                with patch.object(roles, 'COORDINATOR_ROUTES_BY_TIER', {'standard': (), 'complex': ()}):
+                    self.restored(astra)
+                old = roles.read_status_file(cl.coordinator_status_path(self.worktree, OLD))
+                self.assertNotIn('tier', old)
+                self.assertNotIn('reserved_tier', old)
+                screen = self.desk.screen
+                with patch.object(self.desk, 'screen', side_effect=lambda handle: [
+                        line.replace('gpt-6.2-sol', 'gpt-6.3-astra') for line in screen(handle)]):
+                    _, item = self.recover()
+                self.assertBack(item, code)
+                fenced = roles.read_status_file(cl.coordinator_status_path(self.worktree, item['handle']))
+                self.assertEqual((fenced['route'], fenced['tier'], 'reserved_tier' in fenced), (astra, 'complex', False))
+                again = cl._receipt_recovery_route(fenced, objective='issue-1166', run=RUN)
+                self.assertEqual(cl._route_reserved_tier(again), 'complex')
+                self.assertEqual(cl.coordinator_issue_resume_tier('complex', 'complex'), 'complex')
+
     def fence_a_former_complex_step(self, code):
         sol_high = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
         earlier = {**roles.COORDINATOR_ROUTES_BY_TIER, 'complex': (sol_high,)}

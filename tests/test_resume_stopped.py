@@ -4170,6 +4170,173 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 self.assertEqual(len(prompts), 1)
             record_path.unlink(missing_ok=True)
 
+    def test_393_watch_restarts_resting_standard_sol_medium_through_submit(self):
+        """Regression for a1.1: resting Standard Sol Medium carries tier='standard' and recorded_tier='standard' through submit."""
+        import om_core as c
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles_thin
+
+        now = 1_797_400_000.0
+        codex_bin = self.root / 'bin-393-sol' / 'codex'
+        codex_bin.parent.mkdir(parents=True)
+        codex_bin.write_bytes(b'\x7fELF' + b'\x00' * 32)
+        codex_bin.chmod(0o755)
+        sol = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+        objective, run = 'issue-1393', 'run_coord1393'
+        wt = self._make_worktree(objective)
+        self._write_objective_log(objective, 1393)
+        row = _make_row(objective, run=run, worktree=str(wt))
+        placement = ['inst-1393', None, None]
+
+        def bind(name):
+            return {'handle': f'term_{name}1393', 'incarnationId': f'inc-{name}', 'ptyId': f'pty-{name}',
+                    'worktreeId': 'wid-1393', 'worktreePath': str(wt), 'tabId': f'tab-{name}', 'leafId': f'leaf-{name}'}
+
+        prior, new = bind('old'), bind('new')
+        shown = {**new, 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'agentIdentity': 'codex'}
+        pod_config = {
+            'path': '/home/j3w1/.config/pod/config.yaml', 'status': 'ok',
+            'enabled': ['codex/gpt-6.2-sol/medium', 'codex/gpt-6.3-astra/medium',
+                        'antigravity/gemini-4-neon/medium', 'claude/claude-opus-5-6/medium'],
+            'preferred': None, 'pinned': None, 'paused_agents': [], 'paused_meta': {}, 'soft_drained_agents': [],
+            'role_holds': [], 'max_active_workers': 24, 'max_active_workers_by_role': {'implement': 16, 'review': 8},
+        }
+        prompts = []
+
+        def native(*args, timeout=None):
+            replies = {
+                ('terminal', 'show'): {'terminal': shown}, ('worktree', 'ps'): {'worktrees': []},
+                ('orchestration', 'run-show'): {'run': {'id': run, 'coordinator_handle': prior['handle']}},
+                ('terminal', 'send'): {'send': {'handle': new['handle'], 'accepted': True, 'prompt': {
+                    'stages': ['input_accepted', 'turn_started'], 'observation': 'turn_started'}}},
+            }
+            if args[:2] == ('terminal', 'send'):
+                prompts.append(args)
+            return replies[args[:2]]
+
+        with patch.object(c, 'HOME', self.root), \
+                patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch.object(roles_thin, 'CLAUDE_STATUS_DIR', self.root / 'status-393-sol'), \
+                patch.object(launch, 'boot_id', return_value='boot-1104'):
+            launch.write_coordinator_launch(
+                launch.coordinator_status_path(wt, prior['handle']), prior,
+                {'pid': 20, 'start_ticks': '2'}, {'pid': 10, 'start_ticks': '1'}, sol, placement,
+                {'tty': 1, 'dev': 1, 'ino': 20, 'session': {'pid': 20, 'start_ticks': '2'}}, str(codex_bin),
+                step_tier='standard', objective=objective, run=run,
+            )
+            env, sr_env = self._build_envs(
+                objectives=[row], seat_map={objective: {'state': 'dead'}}, pod_config=pod_config,
+                prepare_pane=lambda *_a, **_kw: {'ok': True, 'terminal': new}, now=now,
+            )
+            code, prepared = rs.prepare_watch_restart(self.lead_run, env=env, sr_env=sr_env)
+            self.assertEqual((code, prepared.get('state')), (0, 'prepared'), prepared)
+            self.assertEqual(prepared['route'], sol)
+            self.assertEqual(prepared.get('recorded_tier'), 'standard')
+            self.assertTrue(sr._is_permanent_coordinator_route(prepared['route'], recorded_tier=prepared.get('recorded_tier')))
+
+            # Repeated prepare sweep while prepared pane is live also carries recorded_tier='standard'.
+            env_repeat, sr_env_repeat = self._build_envs(
+                objectives=[row], seat_map={objective: {'state': 'dead'}}, live_terminals=[shown],
+                pod_config=pod_config, prepare_pane=lambda *_a, **_kw: {'ok': True, 'terminal': new}, now=now,
+            )
+            code2, prepared2 = rs.prepare_watch_restart(self.lead_run, env=env_repeat, sr_env=sr_env_repeat)
+            self.assertEqual((code2, prepared2.get('state'), prepared2.get('recorded_tier')), (0, 'prepared', 'standard'))
+
+            # Receipt matches step_tier='standard' and submit_watch_restart succeeds.
+            started = json.loads(launch.write_coordinator_launch(
+                launch.coordinator_status_path(wt, new['handle']), new,
+                {'pid': 21, 'start_ticks': '2'}, {'pid': 10, 'start_ticks': '1'}, sol, placement,
+                {'tty': 1, 'dev': 1, 'ino': 21, 'session': {'pid': 21, 'start_ticks': '2'}}, str(codex_bin),
+                step_tier='standard', objective=objective, run=run,
+            )[1])
+            digest = sr.watch_receipt_digest(started)
+            with patch.object(launch, 'coordinator_workspace',
+                              return_value=({'unverifiableTerminalCount': 0}, placement)):
+                restarted = rs.submit_watch_restart(objective, self.lead_run, new, digest, sr_env=sr_env, native=native)
+            self.assertEqual(restarted, {'ok': True, 'objective': objective, 'state': 'restarted'})
+            self.assertEqual(len(prompts), 1)
+
+    def test_393_upgrade_pending_approved_astra_medium_restart_submits(self):
+        """Regression for a1.4: pre-upgrade prepared Astra Medium restart (tier=None, reserved_tier set, receipt without tier) submits."""
+        import om_core as c
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles_thin
+
+        now = 1_797_400_000.0
+        codex_bin = self.root / 'bin-393-upg' / 'codex'
+        codex_bin.parent.mkdir(parents=True)
+        codex_bin.write_bytes(b'\x7fELF' + b'\x00' * 32)
+        codex_bin.chmod(0o755)
+        astra = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
+        objective, run = 'issue-1394', 'run_coord1394'
+        wt = self._make_worktree(objective)
+        self._write_objective_log(objective, 1394)
+        placement = ['inst-1394', None, None]
+        new = {'handle': 'term_new1394', 'incarnationId': 'inc-new', 'ptyId': 'pty-new',
+               'worktreeId': 'wid-1394', 'worktreePath': str(wt), 'tabId': 'tab-new', 'leafId': 'leaf-new'}
+        shown = {**new, 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'agentIdentity': 'codex'}
+        pod_config = {
+            'path': '/home/j3w1/.config/pod/config.yaml', 'status': 'ok',
+            'enabled': ['codex/gpt-6.3-astra/medium', 'antigravity/gemini-4-neon/medium', 'claude/claude-opus-5-6/medium'],
+            'preferred': None, 'pinned': None, 'paused_agents': [], 'paused_meta': {}, 'soft_drained_agents': [],
+            'role_holds': [], 'max_active_workers': 24, 'max_active_workers_by_role': {'implement': 16, 'review': 8},
+        }
+        prompts = []
+
+        def native(*args, timeout=None):
+            replies = {
+                ('terminal', 'show'): {'terminal': shown}, ('worktree', 'ps'): {'worktrees': []},
+                ('orchestration', 'run-show'): {'run': {'id': run, 'coordinator_handle': 'term_old1394'}},
+                ('terminal', 'send'): {'send': {'handle': new['handle'], 'accepted': True, 'prompt': {
+                    'stages': ['input_accepted', 'turn_started'], 'observation': 'turn_started'}}},
+            }
+            if args[:2] == ('terminal', 'send'):
+                prompts.append(args)
+            return replies[args[:2]]
+
+        with patch.object(c, 'HOME', self.root), \
+                patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch.object(roles_thin, 'CLAUDE_STATUS_DIR', self.root / 'status-393-upg'), \
+                patch.object(launch, 'boot_id', return_value='boot-1104'):
+            # Simulate pre-upgrade receipt (no 'tier', reserved_tier='standard') and pre-upgrade restart record (tier=None).
+            receipt_path = launch.coordinator_status_path(wt, new['handle'])
+            receipt_path.parent.mkdir(parents=True, exist_ok=True)
+            started = {
+                'schema': launch.COORDINATOR_RECORD_SCHEMA, 'role': 'coordinator', 'route': astra,
+                'placement': placement, 'terminal': new,
+                'pty': {'tty': 1, 'dev': 1, 'ino': 21, 'session': {'pid': 21, 'start_ticks': '2'}},
+                'parent': {'pid': 10, 'start_ticks': '1'}, 'process': {'pid': 21, 'start_ticks': '2'},
+                'executable': str(codex_bin), 'boot_id': 'boot-1104', 'nonce': 'a' * 32,
+                'exception_card': None, 'reserved_tier': 'standard', 'objective': objective, 'run': run,
+            }
+            receipt_path.write_text(json.dumps(started, sort_keys=True) + '\n')
+            digest = sr.watch_receipt_digest(started)
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            record = {
+                'schema': rs.WATCH_RESTART_RECORD_SCHEMA, 'source': 'watch', 'project': 'os',
+                'repository': 'j3w1/os', 'objective': objective, 'worktree': str(wt), 'run': run,
+                'state': 'unknown', 'prepared': True, 'boot_id': 'boot-1104', 'started_at': now,
+                'route': astra, 'tier': None, 'reserved_tier': 'standard',
+                'terminal': new, 'terminal_handle': new['handle'], 'incarnation_id': new['incarnationId'],
+                'lead_run': self.lead_run,
+            }
+            record_path = self.state_dir / f'restart-{objective}.json'
+            record_path.write_text(json.dumps(record))
+            _, sr_env = self._build_envs(objectives=[], seat_map={}, pod_config=pod_config, now=now)
+            with patch.object(launch, 'coordinator_workspace',
+                              return_value=({'unverifiableTerminalCount': 0}, placement)):
+                # Missing reserved_tier with tier=None is still refused.
+                record_path.write_text(json.dumps({k: v for k, v in record.items() if k != 'reserved_tier'}))
+                self.assertEqual(
+                    rs.submit_watch_restart(objective, self.lead_run, new, digest, sr_env=sr_env, native=native),
+                    {'ok': False, 'code': 'watch_restart_unconfirmed'},
+                )
+                # Matching pre-upgrade record submits cleanly.
+                record_path.write_text(json.dumps(record))
+                restarted = rs.submit_watch_restart(objective, self.lead_run, new, digest, sr_env=sr_env, native=native)
+            self.assertEqual(restarted, {'ok': True, 'objective': objective, 'state': 'restarted'})
+            self.assertEqual(len(prompts), 1)
+
     def test_a3_2_disabled_approved_sol_high_restart_propagates_prepared_route_held_to_start(self):
         import om_core as c
         import om_coordinator_launch as launch

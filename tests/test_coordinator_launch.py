@@ -22531,6 +22531,21 @@ class AstraMediumRoutingTests(unittest.TestCase):
             self.assertEqual(launched.call_args.kwargs.get('step_tier'), 'standard')
             self.assertIn('Coordinator launch tier: standard.', launch._coordinator_start_prompt(393, sol_med))
 
+        # Advisory a1.5: named Sol Medium switch succeeds with owner evidence and refuses without it.
+        ow = OwnerWordsFreeForm414Tests()
+        res_ok, closed_ok, created_ok, _, receipt_ok = ow._run(
+            words='switch #1095 to sol med', route='codex/gpt-6.2-sol/medium',
+        )
+        self.assertIsInstance(res_ok, dict, f'Expected named sol switch success, got {res_ok!r}')
+        self.assertTrue(res_ok['ok'])
+        self.assertEqual(receipt_ok['route'], sol_med)
+        self.assertEqual((len(closed_ok), len(created_ok)), (1, 1))
+        code_no_words, closed_no, created_no, _, _ = ow._run(
+            words=None, route='codex/gpt-6.2-sol/medium',
+        )
+        self.assertEqual(code_no_words, 'coordinator_owner_evidence_required')
+        self.assertEqual((closed_no, created_no), ([], []))
+
 
 if __name__ == '__main__':
     unittest.main()

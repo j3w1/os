@@ -9,7 +9,7 @@ written to Git, GitHub, Orca, Pod, Workboard, Watch, or OS state.
 serializes execution under an exclusive lock, rechecks readiness/hold/Pod objective binding, enforces
 no duplicate start (including reservations and unknown effects before Pod opens), requires at least 2 free Pod build slots from proven active worker census
 and caps, no Pod `implement` role hold, an eligible step of the permanent coordinator fallback chain
-(`Neon` -> `Sol` -> `Opus` at the issue tier's effort), and available memory above the reviewed floor.
+(`Neon` -> `Astra` -> `Opus` at the issue tier's effort), and available memory above the reviewed floor.
 Refuses every pre-existing `issue-N` worktree path (regular path, symlink including dangling, dirty,
 or apparently safe) without attempting Git or Orca adoption, creates a fresh task worktree via
 `omctl tasks add`, and launches the selected coordinator with `Deliver #N` bound to
@@ -2907,7 +2907,7 @@ def _watch_start_offer_detail(issues, open_by_issue, active_records, live_termin
             config = _read_pod_config(env)
         try:
             _fresh_issue_tier(item, env.project, reserved=record.get('tier', 'standard'))
-            _check_prepared_route(env, record['route'], config)
+            _check_prepared_route(env, record['route'], config, reserved_tier=record.get('reserved_tier') or record.get('tier'))
         except StartReadyRefused as exc:
             if _classify_refusal_non_start(exc.code) == 'held':
                 held_prepared.append((number, exc.code))
@@ -3022,7 +3022,7 @@ def _watch_working_counts(env, active_records, pod_rows, open_by_issue, live_ter
 def _recheck_reserved_capacity(env, record, pod_rows, *, dir_fd=None):
     policy = _read_admission_policy(env)
     config = _read_pod_config(env)
-    _check_prepared_route(env, record['route'], config)
+    _check_prepared_route(env, record['route'], config, reserved_tier=record.get('reserved_tier') or record.get('tier'))
     _check_pod_build_slots(config, pod_rows, env=env)
     _check_memory(env, policy=policy)
     _check_pressure(env, dir_fd=dir_fd, policy=policy)
@@ -3111,7 +3111,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
             if tree is None or tree.get('unverifiableTerminalCount') not in (None, 0) or receipt.get('placement') != placement:
                 attempt.response = dict(fail)
                 return attempt.response
-            _check_prepared_route(env, route, _read_pod_config(env))
+            _check_prepared_route(env, route, _read_pod_config(env), reserved_tier=record.get('reserved_tier') or record.get('tier'))
             _check_memory(env)
             _check_pressure(env, dir_fd=fd)
             issues = _list_open_github_issues(env)
@@ -3124,6 +3124,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
             _write_state_record(fd, issue, record, env=env)
             prompt = launch._coordinator_start_prompt(
                 issue, route, lead_run=lead_run, target=DEFAULT_TARGET, skips=record.get('route_skips', ()),
+                tier=recorded_tier,
             )
             prompt_ok, prompt_err = launch._send_coordinator_prompt(
                 handle, prompt, agent=route['agent'], native=native, terminal_raw=terminal,

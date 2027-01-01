@@ -4356,6 +4356,29 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual((code_h, res_h['state'], res_h['queue_state']), (0, 'none', 'held'))
         self.assertEqual(res_h['reason'], 'prepared_route_held')
 
+        # 1b. Regression for a1.3: a Watch start prepared when Astra Medium was Complex (tier='complex')
+        #     enforces retired-Complex Pod enablement & quota checks and declares Complex in its prompt.
+        astra_med = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
+        disabled_cfg = dict(_pod_config(), enabled=['antigravity/gemini-4-neon/high', 'codex/gpt-6.3-astra/high'])
+        env_dis, _, _ = self._build_env(pod_config=disabled_cfg, quota_snapshot=_healthy_quota_snap(now=ts))
+        env_dis.now = ts
+        with self.assertRaises(start_ready.StartReadyRefused) as ctx_dis:
+            start_ready._check_prepared_route(env_dis, astra_med, disabled_cfg, reserved_tier='complex')
+        self.assertEqual(ctx_dis.exception.code, 'prepared_route_held')
+
+        enabled_cfg = dict(_pod_config(), enabled=['codex/gpt-6.3-astra/medium'])
+        empty_codex = _healthy_quota_snap(now=ts, codex_used=100.0)
+        empty_codex['pools']['codex']['extra_usage'] = {'enabled': False, 'unlimited': False, 'balance': 0.0}
+        env_empty, _, _ = self._build_env(pod_config=enabled_cfg, quota_snapshot=empty_codex)
+        env_empty.now = ts
+        with self.assertRaises(start_ready.StartReadyRefused) as ctx_empty:
+            start_ready._check_prepared_route(env_empty, astra_med, enabled_cfg, reserved_tier='complex')
+        self.assertEqual(ctx_empty.exception.code, 'prepared_route_held')
+
+        import om_coordinator_launch as launch
+        self.assertIn('Coordinator launch tier: complex.', launch._coordinator_start_prompt(961, astra_med, tier='complex'))
+        self.assertIn('Coordinator launch tier: standard.', launch._coordinator_start_prompt(961, astra_med))
+
         # 2. Live prepared pane whose issue has conflicting priority labels -> queue_state='unavailable', NEVER 'empty'!
         env_pri, _, _ = self._build_env(
             gh_issues=[_gh_issue(961, 'Prepared pane conflicting priority', ['ready', 'priority:now', 'priority:later'])],

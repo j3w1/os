@@ -10824,12 +10824,15 @@ def _verify_coordinator_replacement(worktree, expected_binding, expected_route, 
         worktree, expected_binding, dict(expected_route), receipt, native=native, deadline=deadline), None
 
 
-def _coordinator_start_prompt(issue_number, route, *, lead_run=None, target='main', skips=()):
+def _coordinator_start_prompt(issue_number, route, *, lead_run=None, target='main', skips=(), tier=None):
     """Have the launched coordinator open Pod with its own Orca Run."""
     from om_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
 
     route_str = f"{route['agent']}/{route['model']}/{route['effort']}"
-    tier = coordinator_route_tier(route) or coordinator_route_tier(route, recorded=True) or 'standard'
+    tier = (
+        tier if tier in ('standard', 'complex')
+        else (coordinator_route_tier(route) or coordinator_route_tier(route, recorded=True) or 'standard')
+    )
     chain = COORDINATOR_ROUTES_BY_TIER[tier]
     step_index = chain.index(route) + 1 if route in chain else None
     route_desc = (
@@ -14908,8 +14911,15 @@ def fence_in_place_coordinator(adapter, seat, pane, *, agent_tabs, check_run, re
         closed = _close_rekeyed_agy_tab(adapter, seat, before_close=before_close, effect_check=effect_check, proc=proc)
         if closed:
             record_close(closed)
+    from om_roles_thin import coordinator_route_tier
+
     card, switch, tier = (seat.receipt.get(key) for key in ('exception_card', 'route_switch', 'reserved_tier'))
-    bound = dict(exception_card=card, route_switch=switch, reserved_tier=tier, step_tier=seat.receipt.get('tier'),
+    step_tier = seat.receipt.get('tier')
+    if (step_tier is None and tier is None and switch is None
+            and coordinator_route_tier(seat.route, recorded=True) == 'complex'
+            and seat.route.get('effort') != 'high'):
+        step_tier = 'complex'
+    bound = dict(exception_card=card, route_switch=switch, reserved_tier=tier, step_tier=step_tier,
                  resume_session=seat.session,
                  objective=seat.objective, run=seat.run, lead_run=lead_run,
                  before_effect=check_fresh_start, effect_check=effect_check)
