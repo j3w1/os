@@ -2172,7 +2172,7 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 'import contextlib, datetime, os, pathlib\n'
                 f'BINDIR = pathlib.Path({str(bindir)!r})\n'
                 f'INSTALLED = pathlib.Path({str(installed)!r})\n'
-                'MANIFEST_FILE = "SHA256SUMS"\n'
+                f'MANIFEST_FILE = {lane.MANIFEST_FILE!r}\n'
                 'RELEASE_FILE = "release.json"\n'
                 f'ROLLBACK = pathlib.Path({str(rollback)!r})\n'
                 f'VAR = pathlib.Path({str(var)!r})\n'
@@ -2218,7 +2218,7 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 str(p.relative_to(snapshot)): hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in sorted(snapshot.rglob('*')) if p.is_file()
             }
-            (snapshot / 'SHA256SUMS').write_text(json.dumps(snap_manifest, sort_keys=True))
+            (snapshot / lane.MANIFEST_FILE).write_text(json.dumps(snap_manifest, sort_keys=True))
 
             # Failed candidate at installed: broken om_kit.py and omctl/cli.py that blow up if imported
             (installed / 'VERSION').write_text('5.0.2\n')
@@ -2235,7 +2235,7 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 str(p.relative_to(installed)): hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in sorted(installed.rglob('*')) if p.is_file()
             }
-            (installed / 'SHA256SUMS').write_text(json.dumps(cand_manifest, sort_keys=True))
+            (installed / lane.MANIFEST_FILE).write_text(json.dumps(cand_manifest, sort_keys=True))
             for tree in (snapshot, installed):
                 tree.chmod(0o755)
                 for p in tree.rglob('*'):
