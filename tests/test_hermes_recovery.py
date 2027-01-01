@@ -1074,8 +1074,8 @@ class ImportTests(RecoveryRepoCase):
         self.assertEqual(list((hp.PRESERVE / 'restore').iterdir()), [], 'the fetched clone is removed')
 
 
-@unittest.skipUnless(AGE, 'age, age-keygen and zstd are needed for the live-restore tests')
-class LiveRestoreTests(ImportTests):
+@unittest.skipUnless(AGE, 'age, age-keygen and zstd are needed for the staged live-restore tests')
+class StagedLiveRestoreTests(ImportTests):
     """os#337: staged v3 live restore, preflight checks, credential preservation, inert schedules,
     fault injection at every swap stage, continue, and rollback — all on invented fixture state."""
 
