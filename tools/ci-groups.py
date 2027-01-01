@@ -2,6 +2,7 @@
 """Hosted test groups and reports."""
 import html
 import json
+import math
 import os
 import pathlib
 import sys
@@ -29,7 +30,7 @@ GROUPS = {
         test_browser_phone_view test_browser_presence test_browser_presence_corrections
         test_browser_process_view test_browser_screen_focus test_browser_sharing test_browser_ui
         test_browser_ui_identity test_browser_ui_rfb test_browser_viewer test_dev_phone
-        test_phone_container_exclusion_1371 test_viewer_contract test_viewer_name_integration test_ws
+        test_phone_container_exclusion_1371 test_viewer_contract test_viewer_name_integration test_windows test_ws
     """.split(),
     'Browser engine & routes': """
         test_browser_access test_browser_agents test_browser_certs test_browser_commands test_browser_controller
@@ -51,7 +52,7 @@ GROUPS = {
         test_orca test_orca_agents_survive_1325 test_orca_maintenance test_orca_names test_orca_projects
         test_orca_sidebar test_orca_update test_orca_window test_owner_pts test_pod_reads test_project_contract
         test_project_create test_project_git test_project_migrate test_projects test_reboot_saves_seats
-        test_replaced_mail_176 test_restart_replays_1304
+        test_replaced_mail_176 test_restart_recovery_421 test_restart_replays_1304
         test_restart_window_1222 test_restart_window_freeze test_restart_window_plan
         test_restart_window_preflight test_resume_stopped test_return_after_reboot_152 test_roles_thin test_seat_recovery_663
         test_seat_report test_seats_return_1304 test_second_orca_start_1304 test_start_ready test_trusted_orca
@@ -78,7 +79,7 @@ GROUPS = {
         test_release_build test_release_identity
         test_release_lane test_release_transaction test_report test_retention test_retired_tools
         test_ship_install test_toolchain test_tools test_update test_verification_tiers test_version_order
-        test_windows test_workstation_key_recovery
+        test_workstation_key_recovery
     """.split(),
 }
 
@@ -115,7 +116,52 @@ def reports(root, run, sha, groups, attempts=None):
         yield row
 
 
-def summary(row, output=None):
+DURATIONS = pathlib.Path(__file__).resolve().parents[1] / 'tests/durations.json'
+STALE_DELTA_SECONDS = 20.0
+STALE_RATIO = 3.0
+
+
+def stale_durations(row, durations=None):
+    """Advisory list of modules whose measured hosted time diverges sharply from tests/durations.json."""
+    modules = row.get('modules')
+    if not isinstance(modules, dict) or not modules:
+        return []
+    if durations is None:
+        try:
+            durations = json.loads(DURATIONS.read_text())
+        except (OSError, ValueError):
+            return []
+    if not isinstance(durations, dict):
+        return []
+    stale = []
+    for name, stats in modules.items():
+        if not isinstance(stats, dict) or name not in durations:
+            continue
+        tests_sec = stats.get('tests')
+        overhead = stats.get('overhead', 0.0)
+        processes = stats.get('processes', 1)
+        recorded = durations.get(name)
+        if (not isinstance(tests_sec, (int, float)) or isinstance(tests_sec, bool)
+                or not math.isfinite(tests_sec) or tests_sec < 0):
+            continue
+        if (not isinstance(overhead, (int, float)) or isinstance(overhead, bool)
+                or not math.isfinite(overhead) or overhead < 0):
+            continue
+        if not isinstance(processes, int) or isinstance(processes, bool) or processes < 1:
+            continue
+        actual = float(tests_sec) + float(overhead) * processes
+        if (not isinstance(recorded, (int, float)) or isinstance(recorded, bool)
+                or not math.isfinite(recorded) or recorded <= 0):
+            continue
+        delta = abs(actual - recorded)
+        ratio = max(actual, recorded) / max(min(actual, recorded), 0.1)
+        if delta >= STALE_DELTA_SECONDS and ratio >= STALE_RATIO:
+            stale.append((delta, name, float(recorded), float(actual)))
+    stale.sort(key=lambda item: (-item[0], item[1]))
+    return [f'{name}: recorded {rec:.1f}s vs measured {act:.1f}s' for _, name, rec, act in stale[:10]]
+
+
+def summary(row, output=None, *, durations=None):
     """Keep the test names visible even if the runner returned a failure."""
     diagnostics = row.get('diagnostic_tests', {})
     failures = [test for unit in row['failed_units']
@@ -130,7 +176,11 @@ def summary(row, output=None):
     skips = [f"{item['id']} — {item['reason']}" for item in row['skipped_tests']]
     times = sorted(row['tests'].items(), key=lambda pair: (-pair[1], pair[0]))[:10]
     slow = [f'{seconds:.3f}s  {test}' for test, seconds in times]
-    for heading, items in [('Failures', lines), ('Skipped', skips), ('Slowest tests', slow)]:
+    stale = stale_durations(row, durations)
+    if stale:
+        print('Stale durations (tests/durations.json): ' + '; '.join(stale))
+    for heading, items in [('Failures', lines), ('Skipped', skips), ('Slowest tests', slow),
+                           ('Stale durations', stale)]:
         if items:
             print(f'### {heading}\n', file=output)
             print('<pre>' + html.escape('\n'.join(items)) + '</pre>\n', file=output)

@@ -1684,6 +1684,14 @@ class ExportScriptTests(unittest.TestCase):
         self.assertIn('if ($E.ExitCode -ne 0)', self.script)
         self.assertIn('Retrying file $Index (attempt $Attempt of 3).', self.script)
 
+    def test_readback_finally_uses_net_cleanup_so_ctrl_c_cannot_drop_result(self):
+        block = self.script.split('if ($ReadBack) {', 1)[1].split('if ($Revision -notmatch', 1)[0]
+        finally_part = block.split('    finally {', 1)[1]
+        for cmdlet in ('Test-Path', 'Remove-Item', 'Write-Host'):
+            self.assertNotIn(cmdlet, finally_part)
+        self.assertIn('[IO.Directory]::Exists($Local)', finally_part)
+        self.assertIn('[IO.Directory]::Delete($Local,$true)', finally_part)
+
 
 if __name__ == '__main__':
     unittest.main()
