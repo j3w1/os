@@ -2459,6 +2459,141 @@ elif mode == 'mapped-root':
                             gh_args(self.gh, args)
                         self.assertEqual(str(caught.exception), OPAQUE)
 
+    def test_pod_gate_commit_status_writes(self):
+        from om_privacy_gh import OPAQUE, UNKNOWN, gh_args, Refused
+        self.configure()
+
+        sha = '0123456789abcdef' * 2 + '01234567'
+        endpoint = f'repos/j3w1/os/statuses/{sha}'
+        desc_140 = 'x' * 140
+        desc_141 = 'x' * 141
+        status_json = self.root / 'pod-gate-status.json'
+        status_json.write_text(json.dumps({
+            'state': 'success',
+            'context': 'Pod gate',
+            'description': 'Pod gate passed for issue-357',
+        }))
+        desc_file = self.root / 'pod-gate-desc.txt'
+        desc_file.write_text('Pod gate passed for issue-357')
+
+        with patch.dict(os.environ, self.env):
+            # 1. Valid POST repos/j3w1/<name>/statuses/<40 hex> shapes using -f/--raw-field pass on public repos.
+            for args in (
+                ['api', endpoint, '-X', 'POST', '-f', 'state=success', '-f', 'context=Pod gate',
+                 '-f', 'description=Pod gate passed for issue-357'],
+                ['api', endpoint, '-f', 'state=failure', '-f', 'context=Pod gate', '-f', f'description={desc_140}'],
+                ['api', '-X', 'POST', endpoint, '--raw-field', 'state=failure', '--raw-field', 'context=Pod gate',
+                 '--raw-field', 'description=Pod gate status withdrawn', '--silent'],
+                ['api', '-X', 'POST', 'repos/j3w1/my.repo_1-2/statuses/' + sha,
+                 '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'description='],
+            ):
+                with self.subTest(ok=args):
+                    out = gh_args(self.gh, args)
+                    self.assertTrue(out)
+
+            # 2. Word check still reads description on public repos and never prints the private word.
+            with self.assertRaises(Refused) as caught:
+                gh_args(self.gh, [
+                    'api', '-X', 'POST', endpoint,
+                    '-f', 'state=failure', '-f', 'context=Pod gate', '-f', 'description=Blocked MauveMoon',
+                ])
+            self.assertIn('rule 2', str(caught.exception))
+            self.assertNotIn('MauveMoon', str(caught.exception))
+
+            # 3. Refused on BOTH public and private repos: other fields, contexts, states, missing description,
+            #    description > 140, --field/-F, @file, --input, custom headers, duplicate fields/methods,
+            #    other owners, other methods, other paths (including leading slash).
+            refused_cases = (
+                # Other fields
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate',
+                 '-f', 'description=ok', '-f', 'target_url=https://example.com'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate',
+                 '-f', 'description=ok', '-f', 'extra=1'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'description[]=ok'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'description'],
+                # Other context / missing context
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=ci/test', '-f', 'description=ok'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'description=ok'],
+                # Other state / missing state
+                ['api', '-X', 'POST', endpoint, '-f', 'state=pending', '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=error', '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', endpoint, '-f', 'context=Pod gate', '-f', 'description=ok'],
+                # Missing description or description over 140 chars
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-f', f'description={desc_141}'],
+                # Disallowed input forms (-F/--field, @file, --input, headers, paginate)
+                ['api', '-X', 'POST', endpoint, '-F', 'state=success', '-F', 'context=Pod gate', '-F', 'description=ok'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-F', f'description=@{desc_file}'],
+                ['api', '-X', 'POST', endpoint, '--input', str(status_json)],
+                ['api', '-X', 'POST', endpoint, '--input', '-'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate',
+                 '-f', 'description=ok', '-H', 'X-HTTP-Method-Override: DELETE'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate',
+                 '-f', 'description=ok', '-H', 'Accept: application/vnd.github+json'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate',
+                 '-f', 'description=ok', '--paginate'],
+                # Duplicate fields or duplicate method
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate',
+                 '-f', 'context=other', '-f', 'description=ok'],
+                ['api', '-X', 'DELETE', '-X', 'POST', endpoint, '-f', 'state=success',
+                 '-f', 'context=Pod gate', '-f', 'description=ok'],
+                # Other owner
+                ['api', '-X', 'POST', f'repos/demo/os/statuses/{sha}', '-f', 'state=success',
+                 '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', f'repos/J3W1/os/statuses/{sha}', '-f', 'state=success',
+                 '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', f'repos/{{owner}}/{{repo}}/statuses/{sha}', '-f', 'state=success',
+                 '-f', 'context=Pod gate', '-f', 'description=ok'],
+                # Other method
+                ['api', '-X', 'PUT', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'PATCH', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'DELETE', endpoint],
+                # Other path (leading slash, bad sha length, uppercase hex, ref name, query string, trailing slash, dot repo, check-runs)
+                ['api', '-X', 'POST', '/' + endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', f'repos/j3w1/os/statuses/{sha[:-1]}', '-f', 'state=success',
+                 '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', f'repos/j3w1/os/statuses/{sha}0', '-f', 'state=success',
+                 '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', f'repos/j3w1/os/statuses/{sha.upper()}', '-f', 'state=success',
+                 '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', 'repos/j3w1/os/statuses/main', '-f', 'state=success',
+                 '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', f'{endpoint}?state=success', '-f', 'state=success',
+                 '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', f'{endpoint}/', '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', f'{endpoint}/extra', '-f', 'state=success',
+                 '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', f'repos/j3w1/./statuses/{sha}', '-f', 'state=success',
+                 '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', f'repos/j3w1/../statuses/{sha}', '-f', 'state=success',
+                 '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', 'repos/j3w1/os/check-runs', '-f', 'name=Pod gate', '-f', f'head_sha={sha}'],
+            )
+            for visibility in ('public', 'private'):
+                with patch.dict(os.environ, VISIBILITY=visibility):
+                    for args in refused_cases:
+                        with self.subTest(visibility=visibility, refused=args):
+                            with self.assertRaises(Refused) as caught:
+                                gh_args(self.gh, args)
+                            self.assertEqual(str(caught.exception), OPAQUE)
+                    # Duplicate --hostname with non-github host is also refused even if github.com comes last.
+                    with self.assertRaises(Refused) as caught:
+                        gh_args(self.gh, [
+                            'api', '-X', 'POST', endpoint,
+                            '--hostname', 'evil.example', '--hostname', 'github.com',
+                            '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'description=ok',
+                        ])
+                    self.assertEqual(str(caught.exception), UNKNOWN)
+
+            # 4. Private repo under j3w1 allows valid Pod gate mark unchanged.
+            with patch.dict(os.environ, VISIBILITY='private'):
+                priv_args = [
+                    'api', '-X', 'POST', endpoint,
+                    '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'description=MauveMoon',
+                ]
+                self.assertEqual(gh_args(self.gh, priv_args), priv_args)
+
 
 if __name__ == '__main__':
     unittest.main()
