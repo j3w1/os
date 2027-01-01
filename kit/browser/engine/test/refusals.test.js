@@ -258,6 +258,9 @@ test('created browser contexts deny downloads on the control session and fail cl
 test('cold browser-session attach counts against timeout and deduplicates retries (a7.1, a8.1)', async () => {
   const w = await startWorld();
   try {
+    const beforeCreate = w.fake.sent('Target.createBrowserContext').length;
+    assert.equal(beforeCreate, 1, 'startWorld arms download events via one temporary context');
+    assert.equal(w.fake.sent('Target.disposeBrowserContext').length, 1, 'startWorld disposes its temporary context');
     let releaseAttach = null;
     let attachCalls = 0;
     w.fake.hooks['Target.attachToBrowserTarget'] = (p, { session, fake }) => {
@@ -280,7 +283,7 @@ test('cold browser-session attach counts against timeout and deduplicates retrie
     });
     assert.equal(r2.error && r2.error.data.reason, 'timeout');
     assert.equal(attachCalls, 1, 'retried cold calls must share one in-flight browser attach');
-    assert.equal(w.fake.sent('Target.createBrowserContext').length, 0);
+    assert.equal(w.fake.sent('Target.createBrowserContext').length, beforeCreate);
     releaseAttach();
     const warm = await w.engine.call('cdp.send', { target: 'browser', method: 'Browser.getVersion' });
     assert.ok(warm.result && warm.result.product);

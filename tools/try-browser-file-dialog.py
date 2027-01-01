@@ -195,6 +195,17 @@ class _PipeCDP:
                 self._closed = True
                 self._cond.notify_all()
 
+    def _stderr_snippet(self) -> str:
+        try:
+            self.proc.poll()
+            if self.proc.stderr:
+                data = self.proc.stderr.read(4096)
+                if data:
+                    return data.decode('utf-8', errors='replace').strip()
+        except Exception:
+            pass
+        return ''
+
     def send(self, method: str, params: dict | None = None, *, session_id: str | None = None, timeout: float = 15.0) -> dict:
         with self._cond:
             self._next_id += 1
@@ -203,7 +214,12 @@ class _PipeCDP:
         if session_id:
             payload['sessionId'] = session_id
         data = json.dumps(payload).encode('utf-8') + b'\0'
-        os.write(self._wfd, data)
+        try:
+            os.write(self._wfd, data)
+        except OSError as exc:
+            raise RuntimeError(
+                f'CDP write failed for {method} (rc={self.proc.poll()}): {exc}\n{self._stderr_snippet()}'
+            ) from exc
         deadline = time.monotonic() + timeout
         with self._cond:
             while msg_id not in self._pending and not self._closed:
@@ -212,7 +228,9 @@ class _PipeCDP:
                     raise RuntimeError(f'CDP timeout waiting for {method}')
                 self._cond.wait(rem)
             if msg_id not in self._pending:
-                raise RuntimeError(f'CDP pipe closed while waiting for {method}')
+                raise RuntimeError(
+                    f'CDP pipe closed while waiting for {method} (rc={self.proc.poll()})\n{self._stderr_snippet()}'
+                )
             reply = self._pending.pop(msg_id)
         if 'error' in reply:
             raise RuntimeError(f'CDP error for {method}: {reply["error"]}')
@@ -249,8 +267,14 @@ class _PipeCDP:
 
 def _prove_save_page_as() -> int:
     """Real-Chromium proof for #429 (c1, c2, c3 and temp-context download events)."""
-    chrome = shutil.which('google-chrome') or '/usr/lib/chromium/chromium'
-    if not chrome or not os.access(chrome, os.X_OK):
+    candidates = [
+        '/opt/google/chrome/chrome',
+        '/usr/lib/chromium/chromium',
+        shutil.which('google-chrome') or '',
+        shutil.which('chromium') or '',
+    ]
+    chrome = next((c for c in candidates if c and os.access(c, os.X_OK)), None)
+    if not chrome:
         raise SystemExit('google-chrome / chromium binary not found')
 
     policy_paths = (
@@ -329,6 +353,8 @@ def _prove_save_page_as() -> int:
                     '--profile-directory=Default',
                     '--no-first-run',
                     '--no-default-browser-check',
+                    '--password-store=basic',
+                    '--disable-dev-shm-usage',
                     '--disable-gpu',
                     '--no-sandbox',
                     '--remote-debugging-pipe',
