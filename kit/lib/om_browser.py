@@ -655,16 +655,38 @@ def slice_facts() -> dict:
 GLYCIN_CONF_DIR = pathlib.Path('/usr/share/glycin-loaders/2+/conf.d')
 
 
-def _read_regular_nofollow(path: pathlib.Path, limit: int) -> bytes:
-    """Read a regular non-symlink file up to limit+1 bytes; raises OSError/PermissionError on failure."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+def _read_regular_under(root: pathlib.Path, rel: pathlib.Path, limit: int) -> bytes:
+    """Walk from root component-by-component with O_DIRECTORY|O_NOFOLLOW and read a regular leaf
+    non-blockingly up to limit+1 bytes; raises OSError/PermissionError on symlinks, FIFOs, or errors."""
+    parts = rel.parts
+    if not parts or any(p in ('', '.', '..') for p in parts):
+        raise OSError('invalid relative path')
+    dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise OSError('not a regular file')
-        return os.read(fd, limit + 1)
+        for part in parts[:-1]:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = nxt
+        fd = os.open(
+            parts[-1],
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC,
+            dir_fd=dir_fd,
+        )
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError('not a regular file')
+            chunks = bytearray()
+            while len(chunks) <= limit:
+                chunk = os.read(fd, limit + 1 - len(chunks))
+                if not chunk:
+                    break
+                chunks.extend(chunk)
+            return bytes(chunks)
+        finally:
+            os.close(fd)
     finally:
-        os.close(fd)
+        os.close(dir_fd)
 
 
 def file_dialog_icon_loader_status(*, icon_path: pathlib.Path | None = None,
@@ -688,7 +710,7 @@ def file_dialog_icon_loader_status(*, icon_path: pathlib.Path | None = None,
         root = launch.gtk_theme_root() if staged_root is None else staged_root
         try:
             for dest, expected in launch.gtk_staged_files(root).items():
-                if _read_regular_nofollow(dest, len(expected)) != expected:
+                if _read_regular_under(root, dest.relative_to(root), len(expected)) != expected:
                     return {'ok': False, 'state': 'missing-staged',
                             'detail': 'staged GTK file-dialog icons altered for running browser; do not use Save as / Open file'}
         except PermissionError:

@@ -1156,6 +1156,31 @@ class StatusTests(unittest.TestCase):
             self.assertEqual((altered['ok'], altered['state']), (False, 'missing-staged'))
             self.assertIn('do not use Save as / Open file', altered['detail'])
 
+            # Regression (a1.1): intermediate directory symlink inside staged_root must be refused.
+            L.ensure_gtk_icns_theme(staged)
+            outside = pathlib.Path(tmp) / 'outside-gtk-3.0'
+            outside.mkdir()
+            (outside / 'settings.ini').write_bytes(
+                L.gtk_staged_files(staged)[staged / 'config/gtk-3.0/settings.ini'])
+            import shutil
+            shutil.rmtree(staged / 'config/gtk-3.0')
+            (staged / 'config/gtk-3.0').symlink_to(outside)
+            symlinked = B.file_dialog_icon_loader_status(
+                glycin_conf_dir=empty_conf, running=True, staged_root=staged)
+            self.assertEqual((symlinked['ok'], symlinked['state']), (False, 'missing-staged'))
+            self.assertIn('do not use Save as / Open file', symlinked['detail'])
+
+            # Regression (a1.1): a browser-planted FIFO at a staged path must fail immediately without blocking.
+            (staged / 'config/gtk-3.0').unlink()
+            L.ensure_gtk_icns_theme(staged)
+            icon_file.unlink()
+            os.mkfifo(icon_file)
+            fifo_res = B.file_dialog_icon_loader_status(
+                glycin_conf_dir=empty_conf, running=True, staged_root=staged)
+            self.assertEqual((fifo_res['ok'], fifo_res['state']), (False, 'missing-staged'))
+            self.assertIn('do not use Save as / Open file', fifo_res['detail'])
+            icon_file.unlink()
+
             # Valid staged files pass the staged check and reach the pixbuf check.
             L.ensure_gtk_icns_theme(staged)
             with patch('ctypes.CDLL', side_effect=OSError('no pixbuf in test')):
