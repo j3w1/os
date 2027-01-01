@@ -2451,11 +2451,16 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
             base = pathlib.Path(tmp)
             rec_path = base / 'release-lane.json'
             tx_id = 'd' * 32
+            snap_path = base / 'rollback/kit-1'
             restore_rec = {
                 'schema': 1, 'transaction_id': tx_id, 'status': 'RESTORE', 'phase': 'RESTORE',
                 'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': '',
-                'snapshot': str(base / 'rollback/kit-1'), 'restorable': True,
-                'restore': {'state': 'restore_intent_recorded', 'step': 'exchange'},
+                'snapshot': str(snap_path), 'restorable': True,
+                'restore': {
+                    'state': 'restore_intent_recorded', 'step': 'exchange',
+                    'runner_path': str(snap_path),
+                    'recovery_command': f'sudo python3 -I {snap_path}/lib/om_release_lane.py recover --transaction {tx_id}',
+                },
             }
             with (patch.object(lane, 'RECORD', rec_path),
                   patch.object(lane, 'ROOT_UID', os.getuid()),
@@ -2498,12 +2503,17 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                         self.assertEqual(run_mock.call_count, 1)
                         self.assertEqual(first['status'], 'RESTORE')
                         # 5. Second boot after incomplete resume -> strict one-try bound settles HOLD without retrying
-                        # and omits any actionable recovery_command (a2.1).
+                        # and omits any actionable recovery_command (a2.1 / a3.1 / a3.2).
                         second = lane.boot_resume()
                         self.assertEqual(run_mock.call_count, 1)
                         self.assertEqual((second['status'], second['reason']), ('HOLD', 'boot_resume_exhausted'))
                         self.assertIsNone(second['recovery_command'])
                         self.assertEqual(lane.load()['status'], 'HOLD')
+                        # Retrying recover from INSTALLED against that exhausted HOLD returns already_settled
+                        # and never prints the stale snapshot recovery command.
+                        retry_hold = lane.recover(tx_id, kit=base / 'installed')
+                        self.assertEqual((retry_hold['status'], retry_hold['code']), ('HOLD', 'already_settled'))
+                        self.assertIsNone(retry_hold['recovery_command'])
 
                 # 6. Missing/broken live settings (a1.1 / a2.1 / a2.2): both boot-resume and retained recover
                 # refuse cleanly with settings_unreadable, omit any stale recovery_command even after an

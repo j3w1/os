@@ -490,7 +490,8 @@ def _retarget_sys_path(old_lib, new_lib):
 
 
 def _result(record=None, code='', recovery=None, recovery_command=None, *, omit_recovery_command=False):
-    cmd = None if omit_recovery_command else (
+    is_hold = isinstance(record, dict) and record.get('status') == 'HOLD'
+    cmd = None if (omit_recovery_command or is_hold) else (
         recovery_command if recovery_command is not None else _effective_recovery_command(record)
     )
     return {'schema': 1, 'transaction_id': record.get('transaction_id') if record else None,
@@ -1232,6 +1233,8 @@ def _runner_record(transaction, kit):
         return None, 'recovery_record_unreadable', None
     if record['transaction_id'] != transaction:
         return record, 'recovery_transaction_mismatch', None
+    if record.get('status') in SETTLED:
+        return record, 'already_settled', None
     restore_info = record.get('restore') or {}
     if not isinstance(restore_info, dict):
         return record, 'recovery_state_unreadable', None
