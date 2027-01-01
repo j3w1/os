@@ -810,11 +810,12 @@ class HermesBackupTests(MonitorCase):
         self.relay.outcomes = ['refused']
         first, = self.reminders(4 * self.day)
         expired = 4 * self.day + mon.OUTBOX_MAX_AGE_S + 1
-        self.assertEqual(self.reminders(expired), [first])
+        first_again, retry = self.reminders(expired)
+        self.assertEqual(first_again, first)
         self.assertEqual(self.state()['outbox'][0]['state'], 'undelivered')
-        self.assertIsNone(self.state()['hermes_backup']['said'])
-        _, retry = self.reminders(expired + 600)
+        self.assertEqual(self.state()['outbox'][1]['state'], 'sent')
         self.assertNotEqual(first['dedupe_key'], retry['dedupe_key'])
+        self.assertEqual(self.state()['hermes_backup']['said'], T0 + expired)
 
     def test_failed_attempt_retries_next_sweep_with_same_key(self):
         self.record()
@@ -866,15 +867,16 @@ class HermesBackupTests(MonitorCase):
         self.settings['age_recipient'] = 'age1example'
         self.assertEqual(self.reminders(self.day), [])
         self.assertEqual(self.reminders(4 * self.day), [])
-        self.relay.outcomes = ['down']
+        self.relay.outcomes = ['down', 'down']
         first, = self.reminders(4 * self.day + 1)
         self.settings['branch'] = 'next'
-        self.assertEqual(self.reminders(5 * self.day), [first])
+        self.assertEqual(self.reminders(5 * self.day), [first, first])
         self.assertEqual(self.state()['outbox'][0]['state'], 'superseded')
-        self.assertEqual(len(self.reminders(8 * self.day + 1)), 2)
+        self.assertEqual(self.reminders(8 * self.day), [first, first])
+        self.assertEqual(len(self.reminders(8 * self.day + 1)), 3)
         self.settings['state_repo'] = 'example/other'
-        self.assertEqual(len(self.reminders(9 * self.day)), 2)
-        self.assertEqual(len(self.reminders(12 * self.day + 1)), 3)
+        self.assertEqual(len(self.reminders(9 * self.day)), 3)
+        self.assertEqual(len(self.reminders(12 * self.day + 1)), 4)
 
 
 class OutboxTests(MonitorCase):
