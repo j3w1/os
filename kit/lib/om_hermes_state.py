@@ -339,14 +339,20 @@ def _seed_persona(soul: pathlib.Path, text: str, upstream_default) -> bool:
 
 def seed(templates: pathlib.Path, release: pathlib.Path) -> dict:
     """Seed the persona (and replace an unedited earlier CE seed), CE's skins and the digest shim; keep the empty
-    mount point of CE's read-only guide; retire jobs left from before scheduling was the owner's choice."""
-    done = []
+    mount point of CE's read-only guide; remove a retired OS-made workspace AGENTS.md link; retire jobs left from
+    before scheduling was the owner's choice."""
+    done, removed, kept = [], [], []
     for d in (WORKSPACE, HERMES_HOME, HERMES_HOME / 'skills', HERMES_HOME / 'skills' / GUIDE):
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
     link = WORKSPACE / 'AGENTS.md'
-    if not link.is_symlink() and not link.exists():
-        link.symlink_to(AUTHORITY)
-        done.append('workspace/AGENTS.md')
+    if link.is_symlink():
+        if os.readlink(link) in {str(AUTHORITY), '/etc/ce-devbox/AGENTS.md'}:
+            link.unlink()
+            removed.append('workspace/AGENTS.md')
+        else:
+            kept.append('workspace/AGENTS.md')
+    elif os.path.lexists(link):
+        kept.append('workspace/AGENTS.md')
     soul = HERMES_HOME / 'SOUL.md'
     default = subprocess.run([str(release / 'venv/bin/python'), '-I', '-c',
                               'from hermes_cli.default_soul import DEFAULT_SOUL_MD;print(DEFAULT_SOUL_MD,end="")'],
@@ -356,7 +362,8 @@ def seed(templates: pathlib.Path, release: pathlib.Path) -> dict:
         done.append('SOUL.md')
     done += seed_digest_shim()
     jobs = retire_historical_jobs(HERMES_HOME)
-    return {'seeded': done, 'upgraded': seed_skins(templates / 'skins'), 'jobs': jobs}
+    return {'seeded': done, 'upgraded': seed_skins(templates / 'skins'),
+            'removed': removed, 'kept': kept, 'jobs': jobs}
 
 
 def seed_skins(source: pathlib.Path) -> list:
