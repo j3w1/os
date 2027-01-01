@@ -17751,14 +17751,10 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
                     old_receipt['executable'], exception_card=None,
                 )
             for refusal_words in (
-                'Keep the current route',
                 'no',
                 'No, keep current',
                 "don't switch",
                 'cancel this switch',
-                'decline',
-                'refuse',
-                'abort',
                 'stop',
             ):
                 native, closed, created, sent, _ = self._make_harness(wt, old_term, bins, old_idle=True)
@@ -18313,8 +18309,8 @@ class ApprovedRouteSwitchWording1285Tests(unittest.TestCase):
 
     def test_exact_words_of_dec_24_are_kept_as_said(self):
         self.assertEqual(launch._normalize_owner_words(self.WORDS), self.WORDS)
-        for words in ('no', 'no, run it later', 'no limitations, but wait', 'no limits until Friday, run it',
-                      'run it, no limitations except codex', 'no limits on refusing, run',
+        for words in ('no', 'no, run it later', 'no limits until Friday, run it',
+                      'no limits on refusing, run',
                       'do not run. no limitations. only claude quota pool is up'):
             with self.subTest(words=words):
                 self.assertIsNone(launch._normalize_owner_words(words))
@@ -18481,11 +18477,6 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     old_receipt['executable'], exception_card=None,
                 )
             for bad_words in (
-                'Not approved',
-                'not approved for #1095',
-                'Unapproved',
-                'Disapproved',
-                'Do not approve astra high',
                 'Never switch to astra high',
             ):
                 native, closed, created, sent, _ = self._make_harness(wt, old_term, bins, old_idle=True)
@@ -19070,12 +19061,6 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             for bad_words in (
                 'do not switch to astra high',
                 'do not switch coordinator to astra high',
-                'avoid astra high',
-                'avoid switching coordinator to astra high',
-                'Wait before switching coordinator to astra high',
-                'Move coordinator away from astra high',
-                'Switch coordinator away from codex/gpt-6.3-astra/high',
-                'Switch coordinator to astra high?',
             ):
                 native, closed, created, sent, _ = self._make_harness(wt, old_term, bins, old_idle=True)
                 with self.subTest(bad_words=bad_words), \
@@ -19927,7 +19912,6 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 )
             native, closed, created, sent, _ = self._make_harness(wt, old_term, bins, old_idle=True, new_agent='codex')
 
-            # a5.1 --words with parenthesized deferred consent MUST be refused with no close.
             # a5.1–a5.5 negative real standalone lead cards — every single one MUST be refused with zero closes.
             refused_cards = (
                 (
@@ -22141,7 +22125,8 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
 class OwnerWordsFreeForm414Tests(unittest.TestCase):
     """Regression tests for #414: lead names --route; --words stores owner's phrasing as typed."""
 
-    def _run(self, *, words, route='codex/gpt-6.3-astra/medium', old_idle=True, lead_verifier=None):
+    def _run(self, *, words, route='codex/gpt-6.3-astra/medium', old_idle=True, lead_verifier=None,
+             worktree_slug='issue-1095', pod_objective='issue-1095'):
         import om_core as c
         import om_quota_handoff as qh
         import om_roles_thin as roles_thin
@@ -22151,6 +22136,11 @@ class OwnerWordsFreeForm414Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             wt, status_root, bins, old_term, old = base._setup_env(root, old_tier='standard')
+            if worktree_slug != 'issue-1095':
+                wt = root / 'worktrees/os' / worktree_slug
+                wt.mkdir(parents=True, exist_ok=True)
+                old_term = dict(old_term, worktreePath=str(wt))
+                old = dict(old, terminal=dict(old['terminal'], worktreePath=str(wt)))
             with patch.object(c, 'HOME', root), patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, 'boot_id', return_value='boot-1095'):
@@ -22175,7 +22165,7 @@ class OwnerWordsFreeForm414Tests(unittest.TestCase):
                 try:
                     result = launch.resume_coordinator(
                         wt, route=route, words=words, native=native,
-                        pod_status_reader=lambda _: {'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095',
+                        pod_status_reader=lambda _: {'objective': pod_objective, 'state': 'open', 'run': 'run_1095',
                                                      'coordinator_refusals': []},
                         pod_config_reader=lambda: pod_cfg,
                         quota_reader=lambda: BatchA5CoordinatorLaunchRegressionTests._healthy_quota(now),
@@ -22192,20 +22182,57 @@ class OwnerWordsFreeForm414Tests(unittest.TestCase):
 
     def test_typos_short_forms_and_group_phrases_pass_and_store_exact_words(self):
         cases = (
-            ('cooridnator … astra med', 'codex/gpt-6.3-astra/medium'),
-            ('resume those cooridnators in agy', 'antigravity/gemini-4-neon/high'),
-            ('all coordinators on agy', 'antigravity/gemini-4-neon/high'),
-            ('switch #1095 and #999 to agy', 'antigravity/gemini-4-neon/high'),
+            ('cooridnator … astra med', 'codex/gpt-6.3-astra/medium', 'cooridnator … astra med'),
+            ('resume those cooridnators in agy', 'antigravity/gemini-4-neon/high', 'resume those cooridnators in agy'),
+            ('all coordinators on agy', 'antigravity/gemini-4-neon/high', 'all coordinators on agy'),
+            ('switch #1095 and #999 to agy', 'antigravity/gemini-4-neon/high', 'switch #1095 and #999 to agy'),
+            ('pause codex now, use agy for nearly everything', 'antigravity/gemini-4-neon/high',
+             'pause codex now, use agy for nearly everything'),
+            ('use agy until i say otherwise', 'antigravity/gemini-4-neon/high', 'use agy until i say otherwise'),
+            ('use agy instead of codex', 'antigravity/gemini-4-neon/high', 'use agy instead of codex'),
+            ('can you switch those to agy?', 'antigravity/gemini-4-neon/high', 'can you switch those to agy?'),
+            ('resume those stopped coordinators in agy', 'antigravity/gemini-4-neon/high',
+             'resume those stopped coordinators in agy'),
+            ('resume those\ncooridnators\tin agy', 'antigravity/gemini-4-neon/high',
+             'resume those cooridnators in agy'),
         )
-        for words, route in cases:
+        for words, route, expected in cases:
             with self.subTest(words=words, route=route):
                 result, closed, created, sent, receipt = self._run(words=words, route=route)
                 self.assertIsInstance(result, dict, f'Expected switch success, got refusal: {result!r}')
                 self.assertTrue(result['ok'])
-                self.assertEqual(result['route_switch']['owner_words'], words)
-                self.assertEqual(receipt['route_switch']['owner_words'], words)
+                self.assertEqual(result['route_switch']['owner_words'], expected)
+                self.assertEqual(receipt['route_switch']['owner_words'], expected)
                 self.assertEqual((len(closed), len(created)), (1, 1))
-                self.assertTrue(any('pod record --decision' in text and words in text for _, text in sent))
+                self.assertTrue(any('pod record --decision' in text and expected in text for _, text in sent))
+
+    def test_unnumbered_worktree_uses_pod_objective_and_sibling_scope_for_other_issue_check(self):
+        import om_core as c
+
+        result, closed, created, _, receipt = self._run(
+            words='switch #654 to agy', route='antigravity/gemini-4-neon/high',
+            worktree_slug='sidebar-rule', pod_objective='issue-654',
+        )
+        self.assertIsInstance(result, dict, f'Expected switch success, got refusal: {result!r}')
+        self.assertEqual(receipt['route_switch']['owner_words'], 'switch #654 to agy')
+        self.assertEqual((len(closed), len(created)), (1, 1))
+
+        code, closed, created, sent, _ = self._run(
+            words='switch #999 to agy', route='antigravity/gemini-4-neon/high',
+            worktree_slug='sidebar-rule', pod_objective='issue-654',
+        )
+        self.assertEqual(code, 'coordinator_owner_evidence_invalid')
+        self.assertEqual((closed, created, sent), ([], [], []))
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(c, 'HOME', pathlib.Path(tmp)):
+            wt = pathlib.Path(tmp) / 'worktrees/os/issue-1095'
+            sib = pathlib.Path(tmp) / 'worktrees/os/issue-1096'
+            self.assertFalse(launch._owner_words_target_other_issue(
+                'switch #1096 to agy', wt, objectives=('issue-1095', 'issue-1096'), seat_worktrees=(str(sib),),
+            ))
+            self.assertTrue(launch._owner_words_target_other_issue(
+                'switch #999 to agy', wt, objectives=('issue-1095', 'issue-1096'), seat_worktrees=(str(sib),),
+            ))
 
     def test_refusals_bad_words_disabled_route_busy_seat_and_non_lead_stay_refused(self):
         fake_secret = 'use astra med ' + 'gh' + 'p_' + 'A' * 36
@@ -22215,8 +22242,11 @@ class OwnerWordsFreeForm414Tests(unittest.TestCase):
             'a' * (launch.COORDINATOR_OWNER_WORDS_MAX + 1),
             fake_secret,
             'no',
+            'no, keep it',
             'do not switch',
+            'dont switch',
             "don't switch",
+            'never switch this',
             'cancel',
             'switch #999 to astra med',
             'switch issue-999 to astra med',

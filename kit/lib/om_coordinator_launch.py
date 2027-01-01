@@ -108,6 +108,11 @@ _OWNER_REFUSAL_RE = re.compile(
     r"\b(?:keep|stay\s+(?:on|with)|leave)\s+(?:the\s+)?(?:current|existing|same|old|prior|it|as\s+is)\b)",
     re.I,
 )
+_OWNER_WORDS_REFUSAL_RE = re.compile(
+    r"^(?:no|nope|nah|never|cancel|stop|do\s+not|don['\u2019]?t)\b|"
+    r"\b(?:do\s+not|don['\u2019]?t|never|not)\s+(?:switch|change|move|run|resume|use\s+this)\b",
+    re.I,
+)
 # Statements of fact that use a refusal or condition word. Each must be a whole clause, so "no limits until Friday",
 # "only if ..." and "no" on its own are still judged.
 _OWNER_FACT_RE = re.compile(
@@ -5406,15 +5411,15 @@ def _normalize_owner_words(value):
     """Normalize and validate bounded non-empty, printable, non-secret, non-refusal owner words."""
     from om_redact import credential_literals
 
-    if not isinstance(value, str) or '\0' in value or any(ch in '\r\n\t' for ch in value):
+    if not isinstance(value, str) or '\0' in value:
         return None
     cleaned = ' '.join(value.split())
     if not cleaned or len(cleaned) > COORDINATOR_OWNER_WORDS_MAX or not cleaned.isprintable():
         return None
-    if credential_literals(cleaned) or '?' in cleaned:
+    if credential_literals(cleaned):
         return None
-    judged = _OWNER_FACT_RE.sub('', cleaned)
-    if _OWNER_REFUSAL_RE.search(judged) is not None:
+    judged = _OWNER_FACT_RE.sub('', cleaned).lstrip(' .,;!')
+    if _OWNER_WORDS_REFUSAL_RE.search(judged) is not None:
         return None
     return cleaned
 
@@ -12003,15 +12008,21 @@ def _is_valid_switch_answer(answer, route, *, worktree, objective=None, options=
     return False
 
 
-def _owner_words_target_other_issue(cleaned, worktree, *, objective=None):
-    """Return True when `--words` mentions issue number(s) that exclude this job's issue."""
+def _owner_words_target_other_issue(cleaned, worktree, *, objectives=(), seat_worktrees=()):
+    """Return True when `--words` mentions issue number(s) that exclude this seat's job(s)."""
     from om_orca_names import task_issue_number
 
     try:
         _, task = direct_worktree(worktree)
     except (ValueError, KeyError, TypeError):
         return True
-    allowed = {n for slug in (task, objective) if isinstance(slug, str) and (n := task_issue_number(slug)) is not None}
+    slugs = [task, *objectives]
+    for seat_wt in seat_worktrees:
+        try:
+            slugs.append(direct_worktree(seat_wt)[1])
+        except (ValueError, KeyError, TypeError):
+            pass
+    allowed = {n for slug in slugs if isinstance(slug, str) and (n := task_issue_number(slug)) is not None}
     mentioned = {int(m.group(1)) for m in _ISSUE_REF_RE.finditer(cleaned)}
     return bool(mentioned and not (mentioned & allowed))
 
@@ -13337,10 +13348,10 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                 )
         if words is not None:
             clean_words = _normalize_owner_words(words)
-            if clean_words is None or _owner_words_target_other_issue(clean_words, wt, objective=objective):
+            if clean_words is None:
                 raise Refused(
                     'coordinator_owner_evidence_invalid',
-                    detail='Invalid --words value; supply bounded non-empty, non-secret owner words that are not a refusal or for another job.',
+                    detail='Invalid --words value; supply bounded non-empty, non-secret owner words that are not a refusal.',
                 )
         raw_pod_config = _read_pod_config_raw(pod_config_reader=pod_config_reader)
         _verify_pod_route_enabled(explicit_route, raw_config=raw_pod_config)
@@ -13591,6 +13602,15 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                         f'Route {route_label} is outside the {reserved_tier} coordinator chain; '
                         'supply a verified --owner-card oq-... or explicit --words from j3w1.'
                     ),
+                )
+            if clean_words is not None and _owner_words_target_other_issue(
+                clean_words, wt,
+                objectives=(objective_id, *(row.objective for row in seat_rows)),
+                seat_worktrees=tuple(row.worktree for row in seat_rows),
+            ):
+                raise Refused(
+                    'coordinator_owner_evidence_invalid',
+                    detail='Invalid --words value; owner words name only another job.',
                 )
             verified_card = None
             if owner_card is not None:
