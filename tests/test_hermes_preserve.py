@@ -2762,6 +2762,7 @@ class ReadableCopyTests(PreserveRepoCase):
                       pr.git('j3w1/private-state', pr.REPO_DIR, 'config', '--local', '--get-all',
                              'remote.origin.fetch').stdout.splitlines())
         # Subsequent backup (checkout + publish + readback) never brings readable objects into REPO_DIR.
+        earlier_main = self.remote('rev-parse', 'main').strip()
         say(self.home, 'another invented turn')
         clone_calls = []
         real_git = pr.git
@@ -2775,16 +2776,15 @@ class ReadableCopyTests(PreserveRepoCase):
             self.assertEqual(self.preserve(), 0)
         self.assertNotIn('refs/remotes/origin/readable', refs(pr.REPO_DIR))
         self.assertNotIn(marker.encode(), all_objects(pr.REPO_DIR))
-        self.assertTrue(clone_calls and all('--no-tags' in c and ('--config=remote.origin.fetch=' + pr.NO_READABLE_FETCH) in c
-                                            for c in clone_calls))
-        # fetch_revision also excludes refs/heads/readable.
-        main_commit = self.remote('rev-parse', 'main').strip()
-        clone = pr.fetch_revision('j3w1/private-state', main_commit, lfs=False)
-        try:
-            self.assertNotIn('refs/remotes/origin/readable', refs(clone))
-            self.assertNotIn(marker.encode(), all_objects(clone))
-        finally:
-            shutil.rmtree(clone.parent, ignore_errors=True)
+        self.assertTrue(clone_calls and all('--no-tags' in c and '--single-branch' in c for c in clone_calls))
+        # fetch_revision excludes refs/heads/readable for both tip and non-tip commits.
+        for rev in (self.remote('rev-parse', 'main').strip(), earlier_main):
+            clone = pr.fetch_revision('j3w1/private-state', rev, lfs=False)
+            try:
+                self.assertNotIn('refs/remotes/origin/readable', refs(clone))
+                self.assertNotIn(marker.encode(), all_objects(clone))
+            finally:
+                shutil.rmtree(clone.parent, ignore_errors=True)
 
     def test_case_insensitive_git_names_and_root_total_limit(self):
         self.assertFalse(st.is_readable_path('skills/x/.GIT/config'))

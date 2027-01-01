@@ -43,8 +43,6 @@ STAGING = hp.PRESERVE / 'staging'
 KNOWN_HOSTS = hp.PRESERVE / 'known_hosts'
 READABLE_BRANCH = hp.READABLE_BRANCH
 NO_READABLE_FETCH = '^refs/heads/' + READABLE_BRANCH
-NO_READABLE_CLONE = ('--no-tags', '--config=remote.origin.fetch=' + NO_READABLE_FETCH,
-                     '--config=remote.origin.tagOpt=--no-tags')
 LFS_PATTERN = 'payload/*.age filter=lfs diff=lfs merge=lfs -text\n'
 POINTER = re.compile(r'version https://git-lfs\.github\.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize (\d+)\n?\Z')
 README_TEXT = f"""# OM Hermes state backup
@@ -217,16 +215,55 @@ def verify_origin(repo, folder):
     return binding.returncode == 0
 
 
+def _remote_non_readable_branches(repo: str) -> list[tuple[str, str]]:
+    """[(branch_name, sha)] for every remote branch except `readable`."""
+    out = git(repo, None, 'ls-remote', '--heads', remote_url(repo), timeout=60).stdout
+    branches = []
+    for line in out.splitlines():
+        sha, sep, ref = line.partition('\t')
+        if sep and ref.startswith('refs/heads/') and re.fullmatch(r'[0-9a-f]{40}', sha):
+            name = ref[len('refs/heads/'):]
+            if name != READABLE_BRANCH:
+                branches.append((name, sha))
+    return branches
+
+
+def _clone_without_readable(repo: str, parent: pathlib.Path, name: str, commit: str, timeout: int = 600) -> pathlib.Path:
+    """Create a fresh no-checkout clone at `parent / name` without ever fetching `refs/heads/readable`."""
+    branches = _remote_non_readable_branches(repo)
+    tip = next((b for b, sha in branches if sha == commit), None)
+    dest = parent / name
+    if tip is not None:
+        git(repo, parent, 'clone', '-q', '--no-checkout', '--no-tags', '--single-branch', '--branch', tip,
+            remote_url(repo), name, timeout=timeout)
+        return dest
+    dest.mkdir(mode=0o700)
+    git(repo, dest, 'init', '-q')
+    git(repo, dest, 'remote', 'add', 'origin', remote_url(repo))
+    git(repo, dest, 'config', '--local', 'remote.origin.tagOpt', '--no-tags')
+    refspecs = ['+refs/heads/' + b + ':refs/remotes/origin/' + b for b, _ in branches]
+    if refspecs:
+        git(repo, dest, 'fetch', '-q', '--no-tags', 'origin', *refspecs, timeout=timeout)
+    return dest
+
+
 def checkout(repo, branch, folder=None) -> pathlib.Path:
     """The root-only working copy, at the remote's main; created on first use. `folder` is another
-    root-only working copy of the same repository (OM Browser's, for its own branch)."""
+    root-only working copy of the same repository (OM Browser's, for its own branch).
+    Never fetches `refs/heads/readable` so plaintext notes never enter on-disk `.git` object stores."""
     folder = folder or REPO_DIR
     ensure_known_hosts()
     existing = (folder / '.git').is_dir()
     if not existing:
         if folder.exists():
             raise Refused(str(folder) + ' exists but is not a checkout; inspect it, it is never overwritten.')
-        git(repo, hp.PRESERVE, 'clone', '-q', '--no-checkout', *NO_READABLE_CLONE, remote_url(repo), str(folder), timeout=300)
+        try:
+            folder.mkdir(mode=0o700, parents=True)
+            git(repo, folder, 'init', '-q')
+            git(repo, folder, 'remote', 'add', 'origin', remote_url(repo))
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
     if not verify_origin(repo, folder):
         if existing:
             # An old checkout has no binding. Editing origin must not make local history
@@ -241,8 +278,14 @@ def checkout(repo, branch, folder=None) -> pathlib.Path:
     if NO_READABLE_FETCH not in fetches:
         git(repo, folder, 'config', '--local', '--add', 'remote.origin.fetch', NO_READABLE_FETCH)
     git(repo, folder, 'config', '--local', 'remote.origin.tagOpt', '--no-tags')
-    git(repo, folder, 'fetch', '-q', '--prune', '--no-tags', 'origin',
-        '+refs/heads/*:refs/remotes/origin/*', NO_READABLE_FETCH, timeout=300)
+    branches = _remote_non_readable_branches(repo)
+    refspecs = ['+refs/heads/' + name + ':refs/remotes/origin/' + name for name, _ in branches]
+    git(repo, folder, 'fetch', '-q', '--no-tags', 'origin', *refspecs, timeout=300)
+    keep_refs = {'refs/remotes/origin/' + name for name, _ in branches}
+    for old_ref in git(repo, folder, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin',
+                       check=False).stdout.splitlines():
+        if old_ref not in keep_refs:
+            git(repo, folder, 'update-ref', '-d', old_ref, check=False)
     return folder
 
 
@@ -866,8 +909,7 @@ def readback(repo, commit, files=None):
     `files` (LFS pointer paths, OM Browser's), only those objects are fetched and verified."""
     tmp = pathlib.Path(tempfile.mkdtemp(prefix='readback-', dir=hp.PRESERVE))
     try:
-        git(repo, tmp, 'clone', '-q', '--no-checkout', *NO_READABLE_CLONE, remote_url(repo), 'c', timeout=600)
-        clone = tmp / 'c'
+        clone = _clone_without_readable(repo, tmp, 'c', commit, timeout=600)
         git(repo, clone, 'checkout', '-q', commit)
         if files is None:
             git(repo, clone, 'lfs', 'fetch', 'origin', commit, timeout=1800)
@@ -1317,8 +1359,7 @@ def fetch_revision(repo, revision, check=None, lfs=True) -> pathlib.Path:
     base.mkdir(parents=True, mode=0o755)
     try:
         ensure_known_hosts()
-        git(repo, base, 'clone', '-q', '--no-checkout', *NO_READABLE_CLONE, remote_url(repo), 'c', timeout=600)
-        clone = base / 'c'
+        clone = _clone_without_readable(repo, base, 'c', revision, timeout=600)
         git(repo, clone, 'checkout', '-q', revision)
         if git(repo, clone, 'rev-parse', 'HEAD').stdout.strip() != revision:
             raise Refused('The clone is not at ' + revision + '.')
