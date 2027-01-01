@@ -1180,14 +1180,20 @@ class EdgeReleaseCoreTests(unittest.TestCase):
         self.assertEqual(out['native']['version'], '0.1.3')
         self.assertEqual([c[0] for c in transport.calls], ['probe_health', 'undo_release', 'probe_health'])
 
-        # Refuses when gateway reports any version other than args['tag'].
+        # Refuses when gateway reports a different version (checks read_status only when at expected_previous).
         t_wrong = FakeReleaseTransport(version='0.1.3')
         dispatched2 = []
         with self.assertRaises(ex.StepError) as err_w:
             edge.run_edge_release_undo(undo_args, t_wrong, dispatch=dispatched2.append)
         self.assertEqual(err_w.exception.code, 'version')
         self.assertEqual(dispatched2, [])
-        self.assertEqual([c[0] for c in t_wrong.calls], ['probe_health'])
+        self.assertEqual([c[0] for c in t_wrong.calls], ['probe_health', 'read_status'])
+
+        t_unrelated = FakeReleaseTransport(version='0.1.5')
+        with self.assertRaises(ex.StepError) as err_u:
+            edge.run_edge_release_undo(undo_args, t_unrelated, dispatch=[].append)
+        self.assertEqual(err_u.exception.code, 'version')
+        self.assertEqual([c[0] for c in t_unrelated.calls], ['probe_health'])
 
         # Refuses when release package or gateway state is missing.
         t_miss = FakeReleaseTransport(version='0.1.4', undo_result={'ok': False, 'code': 'missing_package'})
@@ -1275,7 +1281,10 @@ class EdgeReleaseCoreTests(unittest.TestCase):
 
     def test_confirm_card_required_for_release_install_and_undo(self):
         # a1.1: both rows are listed in om_decisions.CONFIRM and refused without a verified card.
+        import om_admin_store as st
         import om_decisions as decisions
+        store = st.Store(self.tmp / 'admin-store')
+        admin_inst = adm.Admin(store=store, registered=REGISTERED)
         for cap_id, args in (
             ('edge.release.install', self.args),
             ('edge.release.undo', {'tag': 'v0.1.4', 'commit': RELEASE_COMMIT, 'expected_previous': '0.1.3'}),
@@ -1286,8 +1295,8 @@ class EdgeReleaseCoreTests(unittest.TestCase):
             for forbidden in (EDGE['address'], 'gateway-owner-key', 'gateway-key'):
                 self.assertNotIn(forbidden, row[1])
             with self.assertRaises(adm.Refusal) as err:
-                adm.Admin(Mock())._admit(caps.get(cap_id), args, {'kind': 'owner', 'peer': 'owner'},
-                                         {'kind': 'owner'}, 'ref-1', card=None)
+                admin_inst._admit(caps.get(cap_id), args, {'kind': 'owner', 'peer': 'owner'},
+                                  {'kind': 'owner'}, 'ref-1', card=None)
             self.assertEqual(err.exception.code, 'confirm_card')
 
     def test_isolated_step1_argv_and_bundle_provenance_and_body_digest_checks(self):
