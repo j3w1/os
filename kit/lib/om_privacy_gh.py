@@ -176,9 +176,7 @@ STATUS_CONTEXT = 'Pod gate'
 STATUS_STATES = frozenset(('success', 'failure'))
 STATUS_DESCRIPTION_MAX = 140
 STATUS_FIELDS = frozenset(('state', 'context', 'description'))
-API_ALLOWED = frozenset((
-    '--method', '--raw-field', '--field', '--header', '--jq', '--input', '--silent', '--include', '--hostname',
-))
+STATUS_ALLOWED = frozenset(('--method', '--raw-field', '--jq', '--silent', '--include', '--hostname'))
 REST = {
     r'POST issues|PATCH issues/\d+': 'title body state state_reason labels assignees milestone',
     r'POST pulls|PATCH pulls/\d+': 'title body head base state draft maintainer_can_modify',
@@ -195,58 +193,38 @@ REST = {
 }
 
 
-def check_pod_gate_status(repo, pairs):
-    """Validate POST repos/j3w1/<name>/statuses/<40 hex> for Pod gate marks."""
+def check_pod_gate_status(endpoint, repo, pairs):
+    """Validate POST repos/j3w1/<name>/statuses/<40 hex> for Pod gate marks.
+
+    Pod sends only -X POST with -f (--raw-field) for state, context and
+    description; --field (-F), --input, @file and headers are refused so the
+    exact strings checked here are the bytes sent to gh.
+    """
     owner, _, name = repo.partition('/')
-    if (owner != STATUS_OWNER
+    if (endpoint.startswith('/')
+            or owner != STATUS_OWNER
             or not re.fullmatch(r'[A-Za-z0-9._-]+', name)
             or name in ('.', '..')):
         raise Refused(OPAQUE)
     if sum(1 for k, _ in pairs if k == '--method') > 1:
         raise Refused(OPAQUE)
-    if {k for k, _ in pairs} - API_ALLOWED:
+    if {k for k, _ in pairs} - STATUS_ALLOWED:
         raise Refused(OPAQUE)
-    input_indices = [idx for idx, (k, _) in enumerate(pairs) if k == '--input']
-    field_indices = [idx for idx, (k, _) in enumerate(pairs) if k in ('--field', '--raw-field')]
+    if any(k == '--hostname' and v != 'github.com' for k, v in pairs):
+        raise Refused(UNKNOWN)
+    values = {}
     for k, v in pairs:
-        if k == '--header' and not v.lower().startswith('accept:'):
+        if k != '--raw-field':
+            continue
+        field, sep, rhs = v.partition('=')
+        if not sep or field not in STATUS_FIELDS or field in values:
             raise Refused(OPAQUE)
-    if len(input_indices) > 1 or (input_indices and field_indices) or not (input_indices or field_indices):
-        raise Refused(OPAQUE)
-    preread = {}
-    if input_indices:
-        idx = input_indices[0]
-        actual = content(pairs[idx][1])
-        preread[idx] = actual
-        try:
-            payload = json.loads(actual, object_pairs_hook=no_dups)
-        except ValueError:
-            raise Refused(OPAQUE) from None
-        if not isinstance(payload, dict) or payload.keys() - STATUS_FIELDS:
-            raise Refused(OPAQUE)
-        if not all(isinstance(v, str) for v in payload.values()):
-            raise Refused(OPAQUE)
-        values = payload
-    else:
-        values = {}
-        for idx in field_indices:
-            k, v = pairs[idx]
-            field, sep, rhs = v.partition('=')
-            if not sep or field not in STATUS_FIELDS or field in values:
-                raise Refused(OPAQUE)
-            if k == '--field' and rhs.startswith('@'):
-                actual = content(rhs[1:])
-                preread[idx] = actual
-                values[field] = actual
-            elif k == '--field' and '{' in v:
-                raise Refused(OPAQUE)
-            else:
-                values[field] = rhs
+        values[field] = rhs
     if (values.get('context') != STATUS_CONTEXT
             or values.get('state') not in STATUS_STATES
-            or len(values.get('description', '')) > STATUS_DESCRIPTION_MAX):
+            or 'description' not in values
+            or len(values['description']) > STATUS_DESCRIPTION_MAX):
         raise Refused(OPAQUE)
-    return preread
 
 
 def no_dups(items):
@@ -315,7 +293,6 @@ def gh_args(gh, args, exec_env=None):
     if flags.get('--hostname', os.environ.get('GH_HOST', 'github.com')) != 'github.com':
         raise Refused(UNKNOWN)
     nested = False
-    preread = {}
     if api:
         if len(words) != 1:
             raise Refused(OPAQUE)
@@ -345,23 +322,12 @@ def gh_args(gh, args, exec_env=None):
             raise Refused(OPAQUE)
         nested = bool(re.fullmatch(RULESET, route))
         if re.fullmatch(STATUS, route):
-            preread = check_pod_gate_status(match[1], pairs)
+            check_pod_gate_status(endpoint, match[1], pairs)
         if all_private(gh, pairs, [], None if match[1] == '{owner}/{repo}' else match[1]):
-            if not preread:
-                return args
-            output = command + words
-            for idx, (key, value) in enumerate(pairs):
-                if value is None:
-                    output.append(key)
-                elif idx in preread:
-                    prefix = value.partition('=')[0] + '=@' if key == '--field' else ''
-                    output.append(key + '=' + prefix + snapshot(preread[idx]))
-                else:
-                    output.append(key + '=' + value)
-            return output
+            return args
         if nested and ('--input' not in flags or {'--field', '--raw-field'} & flags.keys()):
             raise Refused(OPAQUE)
-        allowed = API_ALLOWED
+        allowed = {'--method', '--raw-field', '--field', '--header', '--jq', '--input', '--silent', '--include', '--hostname'}
         for key, value in pairs:
             if key == '--header' and not value.lower().startswith('accept:'):
                 raise Refused(OPAQUE)
@@ -436,7 +402,7 @@ def gh_args(gh, args, exec_env=None):
         scan.text('argument', item)
         if (decoded := unquote(item)) != item:
             scan.text('argument', decoded)
-    for idx, (key, value) in enumerate(pairs):
+    for key, value in pairs:
         if value is None:
             output.append(key)
             continue
@@ -447,7 +413,7 @@ def gh_args(gh, args, exec_env=None):
                 path = rhs[1:]
                 scan.text('field', field)
                 prefix = field + '=@'
-            actual = preread[idx] if idx in preread else content(path)
+            actual = content(path)
             scan.text('input', actual)
             if key == '--input':
                 payload = json.loads(actual, object_pairs_hook=no_dups)
