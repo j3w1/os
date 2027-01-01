@@ -18850,7 +18850,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         sol_pane = {
             'terminal': {'handle': 'term_sol_1', 'worktreePath': wt, 'agentIdentity': 'codex', 'preview': codex_banner[:300]},
             'screen_text': codex_banner,
-            'agent': 'codex', 'route': codex_route, 'idle': True, 'booting': False, 'is_holder': True,
+            'agent': 'codex', 'route': codex_route, 'reserved_tier': 'standard', 'idle': True, 'booting': False, 'is_holder': True,
         }
         out1 = qh.sweep_coordinator_quota_fallbacks(
             relay_admin, records, quota_snapshot=_snap(),

@@ -13478,7 +13478,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 raise AssertionError(argv)
 
             route_by_handle = {
-                'term_sol1': {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
+                'term_sol1': {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
                 'term_neon2': {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'},
                 'term_opus2': {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'},
                 'term_opus3': {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'},
@@ -13499,7 +13499,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
                     patch.object(launch, 'read_coordinator_launch',
-                                 side_effect=lambda t, p: {'route': route_by_handle[t['handle']], 'exception_card': None, 'boot_id': 'boot-1086'} if t.get('handle') in route_by_handle else None), \
+                                 side_effect=lambda t, p: {'route': route_by_handle[t['handle']], 'tier': 'standard', 'exception_card': None, 'boot_id': 'boot-1086'} if t.get('handle') in route_by_handle else None), \
                     patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 # Rollout proof tests (a7.3):
                 # - Verified screen banner + matching cyber_policy rollout -> confirmed.
@@ -17090,6 +17090,7 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
             'enabled': list(enabled) if enabled is not None else [
                 'codex/gpt-6.2-sol/medium',
                 'codex/gpt-6.2-sol/high',
+                'codex/gpt-6.3-astra/medium',
                 'codex/gpt-6.3-astra/high',
                 'antigravity/gemini-4-neon/medium',
                 'antigravity/gemini-4-neon/high',
@@ -22335,10 +22336,13 @@ class AstraMediumRoutingTests(unittest.TestCase):
             'schema': launch.COORDINATOR_RECORD_SCHEMA,
             'role': 'coordinator',
             'placement': ['wt_393', None, None],
-            'terminal': {'handle': 'term_393', 'incarnationId': 'inc_1', 'ptyId': 'pty_1', 'worktreePath': '/wt'},
-            'pty': {'tty': 1, 'dev': 0, 'ino': 1, 'session': {'pid': 5, 'start_ticks': 50}},
-            'parent': {'pid': 10, 'start_ticks': 100},
-            'process': {'pid': 20, 'start_ticks': 200},
+            'terminal': {
+                'handle': 'term_393', 'incarnationId': 'inc_1', 'ptyId': 'pty_1',
+                'worktreeId': 'wid_393', 'worktreePath': '/wt', 'tabId': 'tab_1', 'leafId': 'leaf_1',
+            },
+            'pty': {'tty': 1, 'dev': 0, 'ino': 1, 'session': {'pid': 5, 'start_ticks': '50'}},
+            'parent': {'pid': 10, 'start_ticks': '100'},
+            'process': {'pid': 20, 'start_ticks': '200'},
             'executable': '/usr/bin/codex',
             'boot_id': 'boot-1',
             'nonce': 'a' * 32,
@@ -22405,6 +22409,8 @@ class AstraMediumRoutingTests(unittest.TestCase):
     def test_complex_astra_medium_falls_back_to_high_effort_never_medium(self):
         astra_med = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
         pod_cfg = {
+            'path': str(om_quota_handoff.POD_CONFIG_DEFAULT),
+            'status': 'ok',
             'enabled': [
                 'antigravity/gemini-4-neon/high',
                 'codex/gpt-6.3-astra/high',
@@ -22455,6 +22461,8 @@ class AstraMediumRoutingTests(unittest.TestCase):
     def test_sol_medium_stays_usable_by_name_and_resting_seat_comes_back_on_it(self):
         sol_med = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
         pod_cfg = {
+            'path': str(om_quota_handoff.POD_CONFIG_DEFAULT),
+            'status': 'ok',
             'enabled': [
                 'antigravity/gemini-4-neon/medium',
                 'codex/gpt-6.3-astra/medium',

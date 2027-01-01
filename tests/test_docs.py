@@ -1587,7 +1587,7 @@ class StandingOrdersTests(unittest.TestCase):
         )
         self.assertIn('- Analyst: opus/high → neon/high → astra/high', (ROOT / 'kit/templates/PROFILES.md').read_text())
         self.assertIn(
-            '| Coordinator | `antigravity/gemini-4-neon/medium` → `codex/gpt-6.2-sol/medium` → `claude/claude-opus-5-6/medium` |\n',
+            '| Coordinator | `antigravity/gemini-4-neon/medium` → `codex/gpt-6.3-astra/medium` → `claude/claude-opus-5-6/medium` |\n',
             strategy,
         )
         self.assertNotIn('Small-repository leads', strategy)
