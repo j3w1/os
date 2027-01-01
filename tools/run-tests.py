@@ -12,10 +12,7 @@ crash or an early exit), when a module it was given starts no test, and when its
 (tests/native_guard.py appends every hit to the unit's own OM_TEST_NATIVE_HITS file, even one the code under test
 caught) or ran without that guard armed in a mocked run. The summary reports the guard's hits; any hit fails the run.
 
-Expected times come from tests/local-times.json and then tests/durations.json.
-An unlisted module counts DEFAULT_SECONDS. A module whose time
-came from the local file is split into parts of whole test classes, so one class's setUpClass never runs in two parts; a module with a
-single class stays one unit. A missing or malformed local file only falls back.
+Expected times come from tests/durations.json. An unlisted module counts DEFAULT_SECONDS.
 
   --shard I/N         run only shard I of N
   --jobs N|auto       parallel processes (default auto: this process's CPUs, times OVERSUBSCRIBE on up to
@@ -25,8 +22,6 @@ single class stays one unit. A missing or malformed local file only falls back.
   --timings-out FILE  write what this run measured (ce-test-timings/v1)
   --record            run every module alone and write the measured times to tests/durations.json
                       (with --only, update just those modules)
-  --record-local DIR  write tests/local-times.json from the --timings-out file of one green local whole-suite run
-                      (one ce-test-timings/v1 file, shard 1/1, in DIR); anything else is refused
   --check-durations   fail when a test module has no recorded duration, or a duration names no module
   --list              print the plan: units per shard with their expected seconds
 """
@@ -42,9 +37,6 @@ from om_process_tree import kill_worker_tree, worker_tree
 _POLICY = read_policy()
 TESTS = ROOT / 'tests'
 DURATIONS = TESTS / 'durations.json'
-# Local planning times come from a complete green run.
-LOCAL_TIMES = TESTS / 'local-times.json'
-LOCAL = 'ce-local-times/v1'
 #: Checked-in per-module memory-cap overrides for known-heavy test modules, each with its measured peak RSS.
 MEMORY_CAPS = TESTS / 'memory-caps.json'
 MEMORY_CAPS_SCHEMA = 'ce-test-memory-caps/v1'
@@ -90,7 +82,6 @@ MOUNTING_MODULES = frozenset(('test_browser_process_view', 'test_hermes_preserve
 _before_guard = None
 MODULE = re.compile(r'test_[A-Za-z0-9_]+\Z')
 TEST_ID = re.compile(r'test_[A-Za-z0-9_]+(?:\.[A-Za-z_][A-Za-z0-9_]*)+\Z')
-TREE = re.compile(r'[0-9a-f]{40}([0-9a-f]{24})?\Z')
 #: Include modules that launch a Chromium fixture directly or through a shared test helper.
 CHROMIUM_MODULES = frozenset({
     'test_browser_controller',
@@ -507,19 +498,6 @@ def recorded() -> dict:
     if not isinstance(data, dict):
         return {}
     return {k: float(v) for k, v in data.items() if MODULE.fullmatch(k) and is_time(v)}
-
-
-def local_times() -> dict:
-    """tests/local-times.json as module -> seconds; a missing or malformed file, and any entry that is not a module
-    and a time, is left out, so planning only falls back to tests/durations.json."""
-    try:
-        data = json.loads(LOCAL_TIMES.read_text())
-    except (OSError, ValueError, RecursionError):
-        return {}
-    rows = data.get('modules') if isinstance(data, dict) and data.get('schema') == LOCAL else None
-    if not isinstance(rows, dict):
-        return {}
-    return {k: float(v) for k, v in rows.items() if MODULE.fullmatch(k) and is_time(v)}
 
 
 def check_durations() -> list[str]:
@@ -972,45 +950,6 @@ def auto_jobs() -> int:
     return n * OVERSUBSCRIBE if n <= OVERSUBSCRIBE_CPUS else n
 
 
-def module_times(path, data) -> dict:
-    """module -> seconds of one green run's ce-test-timings/v1 file: its tests plus the overhead of all its processes
-    added up (a class-split part carries only its own classes' setUpClass, so the sum is the module's real total).
-    Refuses another or malformed file and a failed run."""
-    if data.get('schema') != TIMINGS or not isinstance(data.get('modules'), dict):
-        raise SystemExit(f'{path} is not a {TIMINGS} file')
-    if data.get('ok') is not True:
-        raise SystemExit(f'{path} is from a run that failed: record only from a passing run')
-    times = {}
-    for m, row in data['modules'].items():
-        if not (MODULE.fullmatch(str(m)) and isinstance(row, dict) and is_time(row.get('tests'))
-                and is_time(row.get('overhead')) and type(row.get('processes')) is int and row['processes'] >= 1):
-            raise SystemExit(f'{path}: the times of {str(m)[:80]} are malformed')
-        times[m] = round(row['tests'] + row['overhead'] * row['processes'], 1)
-    return times
-
-
-def record_local(folder: str) -> dict:
-    """The tests/local-times.json document for ONE green local whole-suite run: the folder holds exactly one
-    ce-test-timings/v1 file, of shard 1/1, that timed every test module of this checkout. Refuses anything else."""
-    files = sorted(pathlib.Path(folder).rglob('*.json'))
-    if len(files) != 1:
-        raise SystemExit(f'{folder} must hold exactly one --timings-out file of one local whole-suite run, not {len(files)}')
-    try:
-        data = json.loads(files[0].read_text())
-    except (OSError, ValueError) as e:
-        raise SystemExit(f'Cannot read {files[0]}: {str(e)[:200]}')
-    if not isinstance(data, dict) or data.get('shard') != '1/1':
-        raise SystemExit(f'{files[0]} is not from a local run of the whole suite (shard 1/1)')
-    times = module_times(files[0], data)
-    missing = sorted(set(modules()) - set(times))
-    if missing:
-        raise SystemExit('The run did not time every test module, so it is not a whole-suite run: '
-                         + ', '.join(missing[:10]))
-    tree = data.get('tree')
-    return {'schema': LOCAL, 'tree': tree if isinstance(tree, str) and TREE.fullmatch(tree) else None,
-            'modules': dict(sorted((m, s) for m, s in times.items() if m in set(modules())))}
-
-
 def lower_priority() -> None:
     """Let other work on this host go first (#1314). The release gate sets its lock's name and keeps its priority."""
     now = os.getpriority(os.PRIO_PROCESS, 0)
@@ -1042,7 +981,6 @@ def main(argv=None) -> int:
     ap.add_argument('--only', action='append', default=[])
     ap.add_argument('--timings-out', default='')
     ap.add_argument('--record', action='store_true')
-    ap.add_argument('--record-local', default='')
     ap.add_argument('--check-durations', action='store_true')
     ap.add_argument('--list', action='store_true')
     a = ap.parse_args(argv)
@@ -1053,11 +991,6 @@ def main(argv=None) -> int:
             print('FAIL  ' + line)
         print(('FAIL: ' if problems else 'PASS: ') + 'tests/durations.json holds a time for every test module')
         return 1 if problems else 0
-    if a.record_local:
-        document = record_local(a.record_local)
-        LOCAL_TIMES.write_text(json.dumps(document, indent=1) + '\n')
-        print(f'Wrote {LOCAL_TIMES.relative_to(ROOT)}: {len(document["modules"])} modules')
-        return 0
     try:
         index, count = (int(x) for x in a.shard.split('/'))
         jobs = auto_jobs() if a.jobs == 'auto' else int(a.jobs)
@@ -1080,10 +1013,9 @@ def main(argv=None) -> int:
         if unknown:
             raise SystemExit('Unknown test modules: ' + ', '.join(unknown))
         names = sorted({m.split('.', 1)[0] for m in wanted})
-    local = {} if a.record else local_times()
-    times = {} if a.record else {**recorded(), **local}
-    planned, listed = (selector_units(selectors, times, set(local)) if selectors else
-                       plan_units(names, times, classes=set(local)))
+    times = {} if a.record else recorded()
+    planned, listed = (selector_units(selectors, times) if selectors else
+                       plan_units(names, times))
     mine, loads = (planned, [round(sum(u[2] for u in planned), 1)]) if a.record else shard(planned, index, count)
     if a.list:
         print(f'{len(planned)} units; expected seconds per shard: {loads}')

@@ -1839,7 +1839,6 @@ class ParallelSuiteTests(unittest.TestCase):
             }
             with (patch.object(rt, 'TESTS', root),
                   patch.object(rt, 'DURATIONS', root / 'durations.json'),
-                  patch.object(rt, 'LOCAL_TIMES', root / 'local-times.json'),
                   patch.object(rt, 'MEMORY_CAPS', caps_file),
                   patch.dict(os.environ, env),
                   redirect_stdout(buf)):
@@ -2025,7 +2024,6 @@ class ParallelSuiteTests(unittest.TestCase):
             env = {'PYTHONPATH': os.pathsep.join([directory, str(ROOT / 'tests')])}
             with (patch.object(rt, 'TESTS', root),
                   patch.object(rt, 'DURATIONS', root / 'durations.json'),
-                  patch.object(rt, 'LOCAL_TIMES', root / 'local-times.json'),
                   patch.object(rt, 'MEMORY_CAPS', caps_file),
                   patch.dict(os.environ, env),
                   redirect_stdout(buf)):

@@ -359,8 +359,7 @@ class SuiteRunnerTests(unittest.TestCase):
         for name in ('support.py', 'native_guard.py', 'celive.py', 'idle_clock.py', 'landlock.py'):
             (self.tests / name).symlink_to(ROOT / 'tests' / name)
         patcher = patch.multiple(RT, ROOT=pathlib.Path(d.name), TESTS=self.tests,
-                                 DURATIONS=self.tests / 'durations.json',
-                                 LOCAL_TIMES=self.tests / 'local-times.json')
+                                 DURATIONS=self.tests / 'durations.json')
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -456,26 +455,6 @@ class SuiteRunnerTests(unittest.TestCase):
                      + ''.join(f'    def test_{i}(self): pass\n' for i in range(size)))
         self.module(name, body)
 
-    def local_file(self, times, **over):
-        (self.tests / 'local-times.json').write_text(json.dumps(dict({'schema': RT.LOCAL, 'tree': None, 'modules': times}, **over)))
-
-    def test_a_missing_or_malformed_local_file_only_falls_back_to_the_recorded_durations(self):
-        self.classes('test_long', [6, 6, 6])
-        self.passing('test_short', 2)
-        (self.tests / 'durations.json').write_text(json.dumps({'test_long': 25.0, 'test_short': 1.0}))
-        want = self.main('--list')
-        self.assertEqual(want[0], 0)
-        self.assertIn('test_long[1/3]', want[1])
-        self.assertEqual(RT.local_times(), {})
-        for raw in ('{not json', '[]', '"x"', '{"schema": "other", "modules": {"test_long": 1}}',
-                    '{"schema": "%s", "modules": []}' % RT.LOCAL, '{"schema": "%s"}' % RT.LOCAL,
-                    '{"schema": "%s", "modules": {"test_long": -1, "test_short": true, "x": 1, "test_gone": "no"}}' % RT.LOCAL,
-                    '\udcff', '[' * 100000):
-            with self.subTest(raw=raw[:40]):
-                (self.tests / 'local-times.json').write_bytes(raw.encode('utf-8', 'surrogateescape'))
-                self.assertEqual(self.main('--list'), want)
-        self.assertEqual(self.main('--list', '--only', 'test_long.C0')[0], 0)
-
     def test_a_repeated_only_adds_up(self):
         """The last --only used to replace the earlier ones, so modules that never ran were reported green (#1340)."""
         for name, count in (('test_a', 2), ('test_b', 3), ('test_c', 4)):
@@ -487,19 +466,6 @@ class SuiteRunnerTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn('Ran 5 tests in 2 units', text)
         self.assertIn('Unknown test modules: test_gone', str(self.main('--only', 'test_gone', '--only', 'test_a')[0]))
-
-    def test_local_times_reorder_the_plan_and_fall_back_per_module(self):
-        for name in ('test_a', 'test_b', 'test_c'):
-            self.passing(name, 3)
-        (self.tests / 'durations.json').write_text(json.dumps({'test_a': 1.0, 'test_b': 50.0, 'test_c': 2.0}))
-        order = lambda: [l.split()[1] for l in self.main('--list')[1].splitlines()[1:]]
-        self.assertEqual(order()[0], 'test_b[1/3]')
-        self.local_file({'test_a': 40.0, 'test_b': 0.5})            # test_c has no local entry: recorded 2.0
-        self.assertEqual(RT.local_times(), {'test_a': 40.0, 'test_b': 0.5})
-        listing = order()
-        self.assertEqual(listing[0], 'test_a', 'one class: the module stays one unit, started by its local time')
-        self.assertLess(listing.index('test_c'), listing.index('test_b'))
-        self.assertNotIn('test_b[1/3]', listing)
 
     def test_a_class_aware_split_never_runs_a_class_in_two_parts(self):
         self.classes('test_many', [4, 3, 3, 2, 1])
@@ -536,60 +502,6 @@ class SuiteRunnerTests(unittest.TestCase):
         self.assertEqual({u[1][0].rsplit('.', 1)[0] for u in units}, {'test_many.C0', 'test_many.C1'})
         one, _ = RT.selector_units(['test_many.C0'], {'test_many': 90.0}, {'test_many'})
         self.assertEqual([u[1] for u in one], [[f'test_many.C0.test_{i}' for i in range(3)]])
-
-    def timings(self, folder, modules=None, shard='1/1', ok=True):
-        folder.mkdir(parents=True, exist_ok=True)
-        rows = {m: {'tests': 3.0, 'overhead': 1.0, 'processes': 1} for m in (modules or RT.modules())}
-        (folder / ('t-' + shard.replace('/', '-') + '.json')).write_text(json.dumps(
-            {'schema': RT.TIMINGS, 'tree': 'a' * 40, 'shard': shard, 'ok': ok, 'modules': rows}))
-        return str(folder)
-
-    def test_the_local_times_come_only_from_one_green_whole_suite_run(self):
-        self.passing('test_a')
-        self.passing('test_b')
-        root = RT.ROOT / 'rec'
-        good = self.timings(root / 'good')
-        self.assertEqual(self.main('--record-local', good)[0], 0)
-        self.assertEqual(json.loads((self.tests / 'local-times.json').read_text()),
-                         {'schema': RT.LOCAL, 'tree': 'a' * 40, 'modules': {'test_a': 4.0, 'test_b': 4.0}})
-        self.assertEqual(RT.local_times(), {'test_a': 4.0, 'test_b': 4.0})
-        (self.tests / 'local-times.json').unlink()
-        bad = {'partial': self.timings(root / 'partial', ['test_a']), 'failed': self.timings(root / 'failed', ok=False),
-               'shard': self.timings(root / 'shard', shard='1/2'), 'none': str(root / 'none')}
-        two = pathlib.Path(self.timings(root / 'two'))
-        (two / 'again.json').write_text((two / 't-1-1.json').read_text())
-        bad['two'] = str(two)
-        for name, raw in (('not-timings', b'{}'), ('not-json', b'not json'), ('a-list', b'[]'),
-                          ('malformed-module', timings({'test_a': 1.0, 'test_b': 1.0, '../x': 1.0}))):
-            (root / name).mkdir()
-            (root / name / 't.json').write_bytes(raw)
-            bad[name] = str(root / name)
-        for name, folder in bad.items():
-            with self.subTest(name):
-                (root / 'none').mkdir(parents=True, exist_ok=True)
-                self.assertNotEqual(self.main('--record-local', folder)[0], 0)
-                self.assertFalse((self.tests / 'local-times.json').exists())
-
-    def test_a_module_recorded_from_its_own_class_split_run_keeps_its_real_total(self):
-        """Three classes of 5 s setUpClass: run 1 (no file) is one process of ~15 s; the next run splits it in two
-        parts, each carrying only its own classes' setup. The local record is the sum, not the mean."""
-        self.passing('test_big')
-        root = RT.ROOT / 'rec-split'
-
-        def run(folder, tests, overhead, processes):
-            folder.mkdir(parents=True)
-            (folder / 't.json').write_text(json.dumps({'schema': RT.TIMINGS, 'tree': 'a' * 40, 'shard': '1/1', 'ok': True,
-                'modules': {'test_big': {'tests': tests, 'overhead': overhead, 'processes': processes}}}))
-            return str(folder)
-
-        first = run(root / 'first', 0.2, 15.0, 1)
-        self.assertEqual(self.main('--record-local', first)[0], 0)
-        self.assertEqual(RT.local_times(), {'test_big': 15.2})
-        second = run(root / 'second', 0.2, 7.69, 2)            # wall 15.4 s over two class-split processes
-        self.assertEqual(self.main('--record-local', second)[0], 0)
-        recorded = RT.local_times()['test_big']
-        self.assertAlmostEqual(recorded, 15.6, delta=0.2)
-        self.assertGreater(recorded, 15.0, 'the recorded time stays about the real total, not the 7.7 s mean')
 
     def test_a_part_holding_several_classes_runs_each_setup_once(self):
         names = ['C1', 'C10', 'C1_x', 'D', 'C2']

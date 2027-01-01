@@ -67,7 +67,16 @@ jobs:
       matrix:
         part: ${{ fromJSON(inputs.modules && '[1]' || '[1,2,3,4,5,6,7,8]') }}
     steps:
-      - *checkout
+      - if: ${{ !(inputs.modules || matrix.part == 8) }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: ${{ inputs.modules || matrix.part == 8 }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
       - *python
       - *node
       - name: Prepare shell and browser fixtures
