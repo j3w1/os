@@ -15,18 +15,24 @@ Proves:
 """
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PATHS = frozenset({
     'kit/lib/om_browser_launch.py',
     'kit/lib/om_browser.py',
+    'kit/browser/engine/lib/engine.js',
+    'kit/browser/engine/lib/policy.js',
+    'kit/templates/chromium-policy-om-browser.json',
     'kit/templates/om-browser.service',
     'tools/try-browser-file-dialog.py',
     '.github/workflows/pr.yml',
@@ -115,9 +121,422 @@ def needed(paths) -> bool:
     return not paths or bool(PATHS & set(paths))
 
 
+def _find_save_dialog(env) -> list[str]:
+    res = subprocess.run(
+        ['xdotool', 'search', '--onlyvisible', '--name', 'Save'],
+        env=env, capture_output=True, text=True,
+    )
+    if res.returncode != 0:
+        return []
+    return [line.strip() for line in res.stdout.splitlines() if line.strip()]
+
+
+class _PipeCDP:
+    """Minimal synchronous CDP client over Chromium's --remote-debugging-pipe (fds 3 & 4)."""
+
+    def __init__(self, argv, env):
+        cmd_r, cmd_w = os.pipe()
+        out_r, out_w = os.pipe()
+
+        def _preexec():
+            cr, ow = cmd_r, out_w
+            if ow == 3:
+                ow = os.dup(ow)
+            if cr != 3:
+                os.dup2(cr, 3)
+            if ow != 4:
+                os.dup2(ow, 4)
+            os.set_inheritable(3, True)
+            os.set_inheritable(4, True)
+
+        self.proc = subprocess.Popen(
+            argv, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            pass_fds=(cmd_r, out_w), preexec_fn=_preexec,
+        )
+        os.close(cmd_r)
+        os.close(out_w)
+        self._wfd = cmd_w
+        self._rfd = out_r
+        self._next_id = 0
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._pending: dict[int, dict] = {}
+        self.events: list[dict] = []
+        self._closed = False
+        self._reader = threading.Thread(target=self._read_loop, daemon=True)
+        self._reader.start()
+
+    def _read_loop(self):
+        buf = bytearray()
+        try:
+            while True:
+                chunk = os.read(self._rfd, 65536)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                while True:
+                    nul = buf.find(0)
+                    if nul < 0:
+                        break
+                    raw = bytes(buf[:nul])
+                    del buf[:nul + 1]
+                    if not raw:
+                        continue
+                    msg = json.loads(raw.decode('utf-8'))
+                    with self._cond:
+                        if 'id' in msg:
+                            self._pending[msg['id']] = msg
+                        else:
+                            self.events.append(msg)
+                        self._cond.notify_all()
+        finally:
+            with self._cond:
+                self._closed = True
+                self._cond.notify_all()
+
+    def send(self, method: str, params: dict | None = None, *, session_id: str | None = None, timeout: float = 15.0) -> dict:
+        with self._cond:
+            self._next_id += 1
+            msg_id = self._next_id
+        payload = {'id': msg_id, 'method': method, 'params': params or {}}
+        if session_id:
+            payload['sessionId'] = session_id
+        data = json.dumps(payload).encode('utf-8') + b'\0'
+        os.write(self._wfd, data)
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while msg_id not in self._pending and not self._closed:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise RuntimeError(f'CDP timeout waiting for {method}')
+                self._cond.wait(rem)
+            if msg_id not in self._pending:
+                raise RuntimeError(f'CDP pipe closed while waiting for {method}')
+            reply = self._pending.pop(msg_id)
+        if 'error' in reply:
+            raise RuntimeError(f'CDP error for {method}: {reply["error"]}')
+        return reply.get('result', {})
+
+    def wait_event(self, predicate, timeout: float = 15.0) -> dict:
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while True:
+                for ev in self.events:
+                    if predicate(ev):
+                        return ev
+                rem = deadline - time.monotonic()
+                if self._closed or rem <= 0:
+                    raise RuntimeError('Timed out waiting for expected CDP event')
+                self._cond.wait(rem)
+
+    def close(self):
+        try:
+            self.send('Browser.close', timeout=5.0)
+        except Exception:
+            pass
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=5)
+        for fd in (self._wfd, self._rfd):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _prove_save_page_as() -> int:
+    """Real-Chromium proof for #429 (c1, c2, c3 and temp-context download events)."""
+    chrome = shutil.which('google-chrome') or '/usr/lib/chromium/chromium'
+    if not chrome or not os.access(chrome, os.X_OK):
+        raise SystemExit('google-chrome / chromium binary not found')
+
+    policy_paths = (
+        pathlib.Path('/etc/opt/chrome/policies/managed/om-test-429.json'),
+        pathlib.Path('/etc/chromium/policies/managed/om-test-429.json'),
+    )
+    policy_json = json.dumps({'URLBlocklist': ['file://*']})
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_GET(self):
+            if self.path == '/probe.txt':
+                body = b'download-event-ok\n'
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/plain; charset=utf-8')
+                self.send_header('Content-Disposition', 'attachment; filename="probe.txt"')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            body = (
+                b'<!doctype html><html><head><title>PageAsProbe</title></head>'
+                b'<body><h1>Page As Probe</h1>'
+                b'<a id="dl" href="/probe.txt" download="probe.txt">Download</a>'
+                b'</body></html>'
+            )
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    port = server.server_address[1]
+    page_url = f'http://127.0.0.1:{port}/'
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = pathlib.Path(tmp)
+        policy_src = tmp_path / 'policy.json'
+        policy_src.write_text(policy_json, encoding='utf-8')
+        sentinel = tmp_path / 'local-secret.txt'
+        sentinel.write_text('OM_LOCAL_FILE_SENTINEL_429', encoding='utf-8')
+
+        for p in policy_paths:
+            subprocess.run(['sudo', 'install', '-D', '-m', '644', str(policy_src), str(p)], check=True)
+        xvfb = subprocess.Popen(['Xvfb', ':99', '-screen', '0', '1280x800x24'],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        wm = None
+        try:
+            time.sleep(0.5)
+            xenv = dict(os.environ, DISPLAY=':99')
+            wm = subprocess.Popen(['openbox'], env=xenv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.5)
+
+            def run_case(name: str, setup_fn, *, expect_dialog: bool, after_fn=None):
+                case_dir = tmp_path / name
+                profile = case_dir / 'profile'
+                downloads = case_dir / 'downloads'
+                (profile / 'Default').mkdir(parents=True)
+                downloads.mkdir(parents=True)
+                (profile / 'Default' / 'Preferences').write_text(json.dumps({
+                    'download': {
+                        'default_directory': str(downloads),
+                        'prompt_for_download': False,
+                        'directory_upgrade': True,
+                    },
+                    'savefile': {'default_directory': str(downloads)},
+                }), encoding='utf-8')
+                argv = [
+                    chrome,
+                    f'--user-data-dir={profile}',
+                    '--profile-directory=Default',
+                    '--no-first-run',
+                    '--no-default-browser-check',
+                    '--disable-gpu',
+                    '--no-sandbox',
+                    '--remote-debugging-pipe',
+                    '--window-size=1200,800',
+                    page_url,
+                ]
+                cdp = _PipeCDP(argv, xenv)
+                try:
+                    cdp.send('Browser.getVersion')
+                    page_id = None
+                    deadline = time.monotonic() + 15.0
+                    while time.monotonic() < deadline:
+                        targets = cdp.send('Target.getTargets').get('targetInfos', [])
+                        for t in targets:
+                            if t.get('type') == 'page' and t.get('url', '').startswith(page_url):
+                                page_id = t['targetId']
+                                break
+                        if page_id:
+                            break
+                        time.sleep(0.2)
+                    if not page_id:
+                        raise RuntimeError(f'{name}: page target did not appear')
+                    page_sid = cdp.send('Target.attachToTarget', {'targetId': page_id, 'flatten': True})['sessionId']
+                    deadline = time.monotonic() + 15.0
+                    while time.monotonic() < deadline:
+                        ev = cdp.send('Runtime.evaluate', {
+                            'expression': 'document.readyState + ":" + document.title',
+                            'returnByValue': True,
+                        }, session_id=page_sid)
+                        if ev.get('result', {}).get('value') == 'complete:PageAsProbe':
+                            break
+                        time.sleep(0.2)
+                    else:
+                        raise RuntimeError(f'{name}: fixture page did not finish loading')
+
+                    if setup_fn:
+                        setup_fn(cdp, page_sid, downloads)
+
+                    # Focus Chrome window and trigger Save page as (Ctrl+S).
+                    subprocess.run(['xdotool', 'mousemove', '600', '400', 'click', '1'], env=xenv, check=True)
+                    time.sleep(0.2)
+                    subprocess.run(['xdotool', 'key', '--clearmodifiers', 'ctrl+s'], env=xenv, check=True)
+
+                    if not expect_dialog:
+                        end = time.monotonic() + 4.0
+                        while time.monotonic() < end:
+                            wins = _find_save_dialog(xenv)
+                            if wins:
+                                raise RuntimeError(f'{name}: unexpected Save dialog opened: {wins}')
+                            time.sleep(0.25)
+                        htmls = list(downloads.glob('*.htm*'))
+                        if htmls:
+                            raise RuntimeError(f'{name}: unexpected saved HTML file: {htmls}')
+                        print(f'SAVE_PAGE_AS {name}: OK (no dialog, no file)')
+                    else:
+                        end = time.monotonic() + 8.0
+                        wins = []
+                        while time.monotonic() < end:
+                            wins = _find_save_dialog(xenv)
+                            if wins:
+                                break
+                            time.sleep(0.2)
+                        if not wins:
+                            raise RuntimeError(f'{name}: Save dialog did not open after Ctrl+S')
+                        subprocess.run(['xdotool', 'windowactivate', '--sync', wins[-1]], env=xenv, check=True)
+                        time.sleep(0.2)
+                        subprocess.run(['xdotool', 'key', '--window', wins[-1], 'Return'], env=xenv, check=True)
+                        saved = None
+                        end = time.monotonic() + 10.0
+                        while time.monotonic() < end:
+                            for p in downloads.glob('*.htm*'):
+                                text = p.read_text(encoding='utf-8', errors='replace')
+                                if 'Page As Probe' in text:
+                                    saved = p
+                                    break
+                            if saved:
+                                break
+                            time.sleep(0.25)
+                        if not saved:
+                            raise RuntimeError(f'{name}: saved HTML did not arrive in {downloads}: {list(downloads.iterdir())}')
+                        print(f'SAVE_PAGE_AS {name}: OK (dialog opened, saved {saved.name})')
+
+                    if after_fn:
+                        after_fn(cdp, page_sid, downloads)
+                finally:
+                    cdp.close()
+
+            # Case 1 (negative control): calling Browser.setDownloadBehavior on default context kills Save page as.
+            run_case(
+                'case1_default_setDownloadBehavior',
+                lambda cdp, _sid, _dl: cdp.send('Browser.setDownloadBehavior', {
+                    'behavior': 'default', 'eventsEnabled': True,
+                }),
+                expect_dialog=False,
+            )
+
+            # Case 2 (c1 proof — switches ONLY that one thing): without it, Save page as opens and saves even with file://* blocked.
+            run_case('case2_without_setDownloadBehavior', None, expect_dialog=True)
+
+            # Case 3 (fix proof): arm download events via temporary OTR context, verify default-profile events,
+            # denied temp-context downloads, working Save page as, and blocked file://*.
+            def setup_temp_context(cdp, page_sid, downloads):
+                ctrl_sid = cdp.send('Target.attachToBrowserTarget')['sessionId']
+                ctx_id = cdp.send('Target.createBrowserContext', {'disposeOnDetach': True}, session_id=ctrl_sid)['browserContextId']
+                try:
+                    cdp.send('Browser.setDownloadBehavior', {
+                        'behavior': 'deny', 'browserContextId': ctx_id, 'eventsEnabled': True,
+                    }, session_id=ctrl_sid)
+                finally:
+                    cdp.send('Target.disposeBrowserContext', {'browserContextId': ctx_id}, session_id=ctrl_sid)
+
+                # 3a: Default-profile download still emits Browser.downloadWillBegin and Browser.downloadProgress.
+                cdp.send('Runtime.evaluate', {'expression': 'document.getElementById("dl").click()'}, session_id=page_sid)
+                begun = cdp.wait_event(
+                    lambda ev: ev.get('sessionId') == ctrl_sid and ev.get('method') == 'Browser.downloadWillBegin',
+                    timeout=15.0,
+                )
+                guid = begun['params']['guid']
+                cdp.wait_event(
+                    lambda ev: ev.get('sessionId') == ctrl_sid
+                    and ev.get('method') == 'Browser.downloadProgress'
+                    and ev['params'].get('guid') == guid
+                    and ev['params'].get('state') == 'completed',
+                    timeout=15.0,
+                )
+                probe_file = downloads / 'probe.txt'
+                if not probe_file.is_file() or probe_file.read_text(encoding='utf-8') != 'download-event-ok\n':
+                    raise RuntimeError(f'case3: default-profile download missing or wrong: {list(downloads.iterdir())}')
+                print('SAVE_PAGE_AS case3_download_events: OK (Browser.downloadWillBegin + completed)')
+
+                # 3b: Disposable context downloads stay denied.
+                iso_ctx = cdp.send('Target.createBrowserContext', {'disposeOnDetach': True}, session_id=ctrl_sid)['browserContextId']
+                try:
+                    cdp.send('Browser.setDownloadBehavior', {
+                        'behavior': 'deny', 'browserContextId': iso_ctx, 'eventsEnabled': True,
+                    }, session_id=ctrl_sid)
+                    iso_target = cdp.send('Target.createTarget', {
+                        'url': page_url, 'browserContextId': iso_ctx,
+                    }, session_id=ctrl_sid)['targetId']
+                    iso_sid = cdp.send('Target.attachToTarget', {'targetId': iso_target, 'flatten': True})['sessionId']
+                    deadline = time.monotonic() + 10.0
+                    while time.monotonic() < deadline:
+                        ev = cdp.send('Runtime.evaluate', {
+                            'expression': 'document.readyState', 'returnByValue': True,
+                        }, session_id=iso_sid)
+                        if ev.get('result', {}).get('value') == 'complete':
+                            break
+                        time.sleep(0.2)
+                    cdp.send('Runtime.evaluate', {'expression': 'document.getElementById("dl").click()'}, session_id=iso_sid)
+                    iso_begun = cdp.wait_event(
+                        lambda ev: ev.get('sessionId') == ctrl_sid
+                        and ev.get('method') == 'Browser.downloadWillBegin'
+                        and ev['params'].get('guid') != guid,
+                        timeout=10.0,
+                    )
+                    iso_guid = iso_begun['params']['guid']
+                    cdp.wait_event(
+                        lambda ev: ev.get('sessionId') == ctrl_sid
+                        and ev.get('method') == 'Browser.downloadProgress'
+                        and ev['params'].get('guid') == iso_guid
+                        and ev['params'].get('state') == 'canceled',
+                        timeout=10.0,
+                    )
+                    print('SAVE_PAGE_AS case3_disposable_deny: OK (canceled)')
+                finally:
+                    cdp.send('Target.disposeBrowserContext', {'browserContextId': iso_ctx}, session_id=ctrl_sid)
+
+            def check_file_blocked(cdp, page_sid, _downloads):
+                cdp.send('Page.navigate', {'url': sentinel.as_uri()}, session_id=page_sid)
+                time.sleep(1.0)
+                ev = cdp.send('Runtime.evaluate', {
+                    'expression': 'document.body ? document.body.innerText : ""',
+                    'returnByValue': True,
+                }, session_id=page_sid)
+                body_text = ev.get('result', {}).get('value') or ''
+                if 'OM_LOCAL_FILE_SENTINEL_429' in body_text:
+                    raise RuntimeError('case3: file://* was NOT blocked by URLBlocklist!')
+                print('SAVE_PAGE_AS case3_file_blocked: OK (file://* stayed blocked)')
+
+            run_case(
+                'case3_temp_context_arming',
+                setup_temp_context,
+                expect_dialog=True,
+                after_fn=check_file_blocked,
+            )
+        finally:
+            if wm is not None:
+                wm.terminate()
+                try:
+                    wm.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    wm.kill()
+            xvfb.terminate()
+            try:
+                xvfb.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                xvfb.kill()
+            for p in policy_paths:
+                subprocess.run(['sudo', 'rm', '-f', str(p)], check=False)
+            server.shutdown()
+    return 0
+
+
 def main() -> int:
     if os.environ.get('GITHUB_ACTIONS') != 'true':
         raise SystemExit('tools/try-browser-file-dialog.py runs only in hosted GitHub Actions CI.')
+    if '--save-page-as' in sys.argv[1:]:
+        return _prove_save_page_as()
     sys.path.insert(0, str(ROOT / 'kit/lib'))
     import om_browser as B
     import om_browser_launch as L
