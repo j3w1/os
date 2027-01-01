@@ -2703,6 +2703,108 @@ class ReadableCopyTests(PreserveRepoCase):
         self.assertFalse(leftover.exists())
         self.assertEqual(list(self.work_root.iterdir()), [])
 
+    def test_export_readable_as_hermes_binds_to_reachable_unit_tmp_target(self):
+        import om_hermes_update as upd
+        import time
+        export_dir = self.work_root / 'run1/export'
+        seen = {}
+
+        def fake_as_hermes(argv, **kw):
+            seen['argv'] = argv
+            seen['kw'] = kw
+            return 0, json.dumps({'files': [], 'shipped': 0, 'skipped': 0}), ''
+
+        with patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())), \
+                patch.object(upd, 'as_hermes', side_effect=fake_as_hermes):
+            res = pr.export_readable_as_hermes(export_dir, time.monotonic() + 60)
+        self.assertEqual(res['files'], [])
+        self.assertTrue(pr.READABLE_UNIT_EXPORT.startswith('/tmp/'))
+        self.assertEqual(seen['argv'][-2:], ['readable-export', pr.READABLE_UNIT_EXPORT])
+        extra = seen['kw']['extra']
+        self.assertIn('BindPaths=' + str(export_dir) + ':' + pr.READABLE_UNIT_EXPORT, extra)
+        self.assertIn('PrivateNetwork=yes', extra)
+        self.assertNotIn('BindPaths=' + str(export_dir), extra)
+
+    def test_backup_checkouts_readback_and_restore_never_fetch_readable_branch(self):
+        marker = 'OM-INVENTED-READABLE-ONLY-321'
+        self.assertEqual(self.preserve(), 0)
+        only = self.home / 'memories/only-on-readable.md'
+        only.write_text(marker + '\n')
+        self.assertEqual(self.publish_notes()['result'], 'published')
+        only.unlink()
+        env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null')
+
+        def all_objects(repo_dir):
+            return subprocess.run(['git', '-C', str(repo_dir), 'cat-file', '--batch-all-objects', '--batch'],
+                                  check=True, capture_output=True, env=env).stdout
+
+        def refs(repo_dir):
+            return subprocess.run(['git', '-C', str(repo_dir), 'for-each-ref', '--format=%(refname)'],
+                                  check=True, capture_output=True, text=True, env=env).stdout.splitlines()
+
+        # Fresh checkout while refs/heads/readable exists on remote must not fetch it.
+        shutil.rmtree(pr.REPO_DIR)
+        pr.checkout('j3w1/private-state', 'main')
+        self.assertNotIn('refs/remotes/origin/readable', refs(pr.REPO_DIR))
+        self.assertNotIn(marker.encode(), all_objects(pr.REPO_DIR))
+        # Legacy checkout that lacked the exclusion and held origin/readable is pruned on next checkout.
+        subprocess.run(['git', '-C', str(pr.REPO_DIR), 'config', '--local', '--unset-all', 'remote.origin.fetch'],
+                       check=True, env=env)
+        subprocess.run(['git', '-C', str(pr.REPO_DIR), 'config', '--local', '--add', 'remote.origin.fetch',
+                        '+refs/heads/*:refs/remotes/origin/*'], check=True, env=env)
+        readable_sha = self.remote('rev-parse', 'readable').strip()
+        subprocess.run(['git', '-C', str(pr.REPO_DIR), 'update-ref', 'refs/remotes/origin/readable',
+                        self.remote('rev-parse', 'main').strip()], check=True, env=env)
+        self.assertTrue(readable_sha)
+        pr.checkout('j3w1/private-state', 'main')
+        self.assertNotIn('refs/remotes/origin/readable', refs(pr.REPO_DIR))
+        self.assertIn(pr.NO_READABLE_FETCH,
+                      pr.git('j3w1/private-state', pr.REPO_DIR, 'config', '--local', '--get-all',
+                             'remote.origin.fetch').stdout.splitlines())
+        # Subsequent backup (checkout + publish + readback) never brings readable objects into REPO_DIR.
+        say(self.home, 'another invented turn')
+        clone_calls = []
+        real_git = pr.git
+
+        def spy_git(repo, cwd, *args, **kw):
+            if args and args[0] == 'clone':
+                clone_calls.append(args)
+            return real_git(repo, cwd, *args, **kw)
+
+        with patch.object(pr, 'git', side_effect=spy_git):
+            self.assertEqual(self.preserve(), 0)
+        self.assertNotIn('refs/remotes/origin/readable', refs(pr.REPO_DIR))
+        self.assertNotIn(marker.encode(), all_objects(pr.REPO_DIR))
+        self.assertTrue(clone_calls and all('--no-tags' in c and ('--config=remote.origin.fetch=' + pr.NO_READABLE_FETCH) in c
+                                            for c in clone_calls))
+        # fetch_revision also excludes refs/heads/readable.
+        main_commit = self.remote('rev-parse', 'main').strip()
+        clone = pr.fetch_revision('j3w1/private-state', main_commit, lfs=False)
+        try:
+            self.assertNotIn('refs/remotes/origin/readable', refs(clone))
+            self.assertNotIn(marker.encode(), all_objects(clone))
+        finally:
+            shutil.rmtree(clone.parent, ignore_errors=True)
+
+    def test_case_insensitive_git_names_and_root_total_limit(self):
+        self.assertFalse(st.is_readable_path('skills/x/.GIT/config'))
+        self.assertFalse(st.is_readable_path('skills/x/.GitAttributes'))
+        self.assertFalse(st.is_readable_path('skills/x/.LFSCONFIG'))
+        fake_exp = self.base / 'total-limit-export'
+        (fake_exp / 'files/memories').mkdir(parents=True)
+        (fake_exp / 'files/memories/a.md').write_text('a' * 70)
+        (fake_exp / 'files/memories/b.md').write_text('b' * 70)
+        with patch.object(st, 'READABLE_TOTAL_LIMIT', 100):
+            prepared, counts = pr.prepare_readable_files(
+                fake_exp,
+                {'files': [{'path': 'memories/a.md', 'executable': False},
+                           {'path': 'memories/b.md', 'executable': False}], 'shipped': 0, 'skipped': 0},
+                'main',
+            )
+        self.assertIn('memories/a.md', prepared)
+        self.assertNotIn('memories/b.md', prepared)
+        self.assertEqual((counts['shown'], counts['not_shown_check']), (1, 1))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -41,6 +41,10 @@ REPO_DIR = hp.PRESERVE / 'repo'
 SKILL_SOURCE_NAMES = ('hermes', 'hermes-optional', 'ce')
 STAGING = hp.PRESERVE / 'staging'
 KNOWN_HOSTS = hp.PRESERVE / 'known_hosts'
+READABLE_BRANCH = hp.READABLE_BRANCH
+NO_READABLE_FETCH = '^refs/heads/' + READABLE_BRANCH
+NO_READABLE_CLONE = ('--no-tags', '--config=remote.origin.fetch=' + NO_READABLE_FETCH,
+                     '--config=remote.origin.tagOpt=--no-tags')
 LFS_PATTERN = 'payload/*.age filter=lfs diff=lfs merge=lfs -text\n'
 POINTER = re.compile(r'version https://git-lfs\.github\.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize (\d+)\n?\Z')
 README_TEXT = f"""# OM Hermes state backup
@@ -222,7 +226,7 @@ def checkout(repo, branch, folder=None) -> pathlib.Path:
     if not existing:
         if folder.exists():
             raise Refused(str(folder) + ' exists but is not a checkout; inspect it, it is never overwritten.')
-        git(repo, hp.PRESERVE, 'clone', '-q', '--no-checkout', remote_url(repo), str(folder), timeout=300)
+        git(repo, hp.PRESERVE, 'clone', '-q', '--no-checkout', *NO_READABLE_CLONE, remote_url(repo), str(folder), timeout=300)
     if not verify_origin(repo, folder):
         if existing:
             # An old checkout has no binding. Editing origin must not make local history
@@ -233,7 +237,12 @@ def checkout(repo, branch, folder=None) -> pathlib.Path:
                 raise Refused('Cannot match legacy checkout history to ' + repo + '. Please inspect '
                               + str(folder) + ' and keep it aside before retrying.')
         git(repo, folder, 'config', '--local', 'preserve.destination', remote_url(repo))
-    git(repo, folder, 'fetch', '-q', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*', timeout=300)
+    fetches = git(repo, folder, 'config', '--local', '--get-all', 'remote.origin.fetch', check=False).stdout.splitlines()
+    if NO_READABLE_FETCH not in fetches:
+        git(repo, folder, 'config', '--local', '--add', 'remote.origin.fetch', NO_READABLE_FETCH)
+    git(repo, folder, 'config', '--local', 'remote.origin.tagOpt', '--no-tags')
+    git(repo, folder, 'fetch', '-q', '--prune', '--no-tags', 'origin',
+        '+refs/heads/*:refs/remotes/origin/*', NO_READABLE_FETCH, timeout=300)
     return folder
 
 
@@ -810,7 +819,8 @@ def push(repo, branch, commit, expected):
             git(repo, REPO_DIR, 'reset', '-q', '--hard', expected, check=False)
         else:
             # An empty remote gained a branch meanwhile: take what is there now.
-            git(repo, REPO_DIR, 'fetch', '-q', 'origin', check=False)
+            git(repo, REPO_DIR, 'fetch', '-q', '--no-tags', 'origin',
+                '+refs/heads/' + branch + ':refs/remotes/origin/' + branch, check=False)
             git(repo, REPO_DIR, 'reset', '-q', '--hard', 'origin/' + branch, check=False)
         raise Refused('The state repository main moved since ' + (str(expected)[:12] if expected else 'it was empty')
                       + '. Nothing was overwritten; '
@@ -856,7 +866,7 @@ def readback(repo, commit, files=None):
     `files` (LFS pointer paths, OM Browser's), only those objects are fetched and verified."""
     tmp = pathlib.Path(tempfile.mkdtemp(prefix='readback-', dir=hp.PRESERVE))
     try:
-        git(repo, tmp, 'clone', '-q', '--no-checkout', remote_url(repo), 'c', timeout=600)
+        git(repo, tmp, 'clone', '-q', '--no-checkout', *NO_READABLE_CLONE, remote_url(repo), 'c', timeout=600)
         clone = tmp / 'c'
         git(repo, clone, 'checkout', '-q', commit)
         if files is None:
@@ -893,8 +903,8 @@ def record(row):
 
 # ---------- reading copy (branch `readable`, reading only; os#321) ----------
 
-READABLE_BRANCH = hp.READABLE_BRANCH
 READABLE_WORK_ROOT = pathlib.Path('/run/om-hermes-readable')
+READABLE_UNIT_EXPORT = '/tmp/om-hermes-readable-export'
 READABLE_TOTAL_TIMEOUT = 180
 READABLE_MIN_FREE_BYTES = 32 * 1024 * 1024
 
@@ -1011,11 +1021,13 @@ def export_readable_as_hermes(export_dir: pathlib.Path, deadline: float) -> dict
         raise Refused('OM Hermes is not installed')
     export_dir.mkdir(mode=0o700, parents=True)
     os.chown(export_dir, *ids)
+    # Bind export_dir into unit private /tmp: host /run/om-hermes-readable/<id> is 0700 root:root,
+    # so binding onto itself would fail traversal with EACCES inside the om-hermes unit.
     try:
         rc, out, _ = upd.as_hermes(
-            ['/usr/bin/python3', '-I', str(INSTALLED / 'bin/om-assist-state'), 'readable-export', str(export_dir)],
-            extra=['BindPaths=' + str(export_dir), 'PrivateNetwork=yes'], timeout=_remaining(deadline, 120),
-            kind='snapshot')
+            ['/usr/bin/python3', '-I', str(INSTALLED / 'bin/om-assist-state'), 'readable-export', READABLE_UNIT_EXPORT],
+            extra=['BindPaths=' + str(export_dir) + ':' + READABLE_UNIT_EXPORT, 'PrivateNetwork=yes'],
+            timeout=_remaining(deadline, 120), kind='snapshot')
     except ValueError:
         raise Refused('reading copy export timed out or failed') from None
     try:
@@ -1032,7 +1044,7 @@ def prepare_readable_files(export_dir: pathlib.Path, exported: dict, backup_bran
     import om_hermes_state as state
     shipped = exported.get('shipped') if type(exported.get('shipped')) is int and exported['shipped'] >= 0 else 0
     not_shown_check = exported.get('skipped') if type(exported.get('skipped')) is int and exported['skipped'] >= 0 else 0
-    files, seen = {}, set()
+    files, seen, total = {}, set(), 0
     for row in exported.get('files', []):
         rel = row.get('path') if isinstance(row, dict) else None
         if (not isinstance(rel, str) or rel in seen or rel == 'README.md'
@@ -1046,9 +1058,10 @@ def prepare_readable_files(export_dir: pathlib.Path, exported: dict, backup_bran
             continue
         if rel.startswith('skills/') and state.provenance(rel, hashlib.sha256(data).hexdigest()) is not None:
             shipped += 1
-        elif not check_readable_content(rel, data):
+        elif total + len(data) > state.READABLE_TOTAL_LIMIT or not check_readable_content(rel, data):
             not_shown_check += 1
         else:
+            total += len(data)
             files[rel] = (data, row.get('executable') is True)
     readme = readable_readme(len(files), shipped, not_shown_check, backup_branch)
     if not check_readable_content('README.md', readme):
@@ -1276,7 +1289,7 @@ def latest_preservation(repo, branch):
     base = hp.PRESERVE / 'lookup' / uuid.uuid4().hex[:12]
     base.mkdir(parents=True, mode=0o700)
     try:
-        git(repo, base, 'clone', '-q', '--bare', '--filter=blob:none', '--single-branch', '--branch', branch,
+        git(repo, base, 'clone', '-q', '--bare', '--no-tags', '--filter=blob:none', '--single-branch', '--branch', branch,
             remote_url(repo), 'c', timeout=600)
         clone = base / 'c'
         commits = git(repo, clone, 'rev-list', '--first-parent', '--max-count=' + str(LOOKBACK), branch).stdout.split()
@@ -1304,7 +1317,7 @@ def fetch_revision(repo, revision, check=None, lfs=True) -> pathlib.Path:
     base.mkdir(parents=True, mode=0o755)
     try:
         ensure_known_hosts()
-        git(repo, base, 'clone', '-q', '--no-checkout', remote_url(repo), 'c', timeout=600)
+        git(repo, base, 'clone', '-q', '--no-checkout', *NO_READABLE_CLONE, remote_url(repo), 'c', timeout=600)
         clone = base / 'c'
         git(repo, clone, 'checkout', '-q', revision)
         if git(repo, clone, 'rev-parse', 'HEAD').stdout.strip() != revision:

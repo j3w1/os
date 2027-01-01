@@ -161,7 +161,8 @@ def is_readable_path(rel: str) -> bool:
     if (not clean(rel) or under(rel, EXCLUDED) is not None or rel.endswith(SIDE_FILES)
             or rel.endswith(('.lock', '.pid', '.sock', '.db')) or rel.startswith('sessions/')):
         return False
-    return not any(p in GIT_NAMES or p.startswith('.git') for p in rel.split('/')) and under(rel, PERSONAL) is not None
+    return (not any(p.lower() in GIT_NAMES or p.lower().startswith('.git') for p in rel.split('/'))
+            and under(rel, PERSONAL) is not None)
 
 
 def sanitize_config(text: str) -> str:
