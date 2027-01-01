@@ -4,6 +4,8 @@ A fake SSH process records the arguments, environment, files and JSON input and 
 The policy, the registry and the store are temporary files. No gateway is reached."""
 import base64
 import contextlib
+import hashlib
+import io
 import json
 import os
 import pathlib
@@ -11,6 +13,7 @@ import selectors
 import stat
 import struct
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -717,6 +720,366 @@ class AdmissionFlowTests(AdminCase):
         self.assertEqual(readback_calls, [(LIST, False), (CLOSE, True), (CLOSE, False), (LIST, False)])
         self.assertEqual(rb_err.exception.code, 'gateway')
         self.assertNotIn('nothing was sent', str(rb_err.exception))
+
+
+# ---------- ce-edge release verification and orchestration (access-free core) ----------
+
+RELEASE_COMMIT = 'a' * 40
+OTHER_COMMIT = 'b' * 40
+TEST_TARGET = '192.0.2.2:20001'
+LOCAL_ADDRS = ('192.0.2.2', '2001:db8::2')
+
+
+def _make_edge_archive(version='0.1.4', commit=RELEASE_COMMIT, *,
+                       tamper_member=None, omit=(), add_symlink=False,
+                       version_override=None, commit_override=None) -> bytes:
+    prefix = f'ce-edge-{version}'
+    files = {
+        'VERSION': (version_override if version_override is not None else version + '\n').encode(),
+        'COMMIT': (commit_override if commit_override is not None else commit + '\n').encode(),
+        'gateway.py': b'# synthetic gateway module\n',
+    }
+    for script in edge.EDGE_RELEASE_SCRIPTS:
+        files[script] = f'#!/usr/bin/python3 -I\n# {script}\n'.encode()
+    for name in omit:
+        files.pop(name, None)
+
+    sums_lines = [f'{hashlib.sha256(content).hexdigest()}  {rel}' for rel, content in sorted(files.items())]
+    files['SHA256SUMS'] = ('\n'.join(sums_lines) + '\n').encode()
+    if tamper_member and tamper_member in files:
+        files[tamper_member] = files[tamper_member] + b'# tampered\n'
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w:gz') as tar:
+        dir_info = tarfile.TarInfo(prefix)
+        dir_info.type = tarfile.DIRTYPE
+        dir_info.mode = 0o755
+        tar.addfile(dir_info)
+        for rel, content in sorted(files.items()):
+            info = tarfile.TarInfo(f'{prefix}/{rel}')
+            info.size = len(content)
+            info.mode = 0o755 if rel in edge.EDGE_RELEASE_SCRIPTS else 0o644
+            tar.addfile(info, io.BytesIO(content))
+        if add_symlink:
+            sym = tarfile.TarInfo(f'{prefix}/evil-link')
+            sym.type = tarfile.SYMTYPE
+            sym.linkname = '/etc/passwd'
+            tar.addfile(sym)
+    return buf.getvalue()
+
+
+def _fake_github_fetcher(tag='v0.1.4', commit=RELEASE_COMMIT, archive_bytes=None, *,
+                         asset_sha256=None, body_sha256=None, draft=False, prerelease=True,
+                         ref_commit=None):
+    version = tag[1:]
+    data = archive_bytes if archive_bytes is not None else _make_edge_archive(version, commit)
+    digest = asset_sha256 or hashlib.sha256(data).hexdigest()
+    body_digest = body_sha256 or digest
+    name = f'ce-edge-{version}.tar.gz'
+    release_doc = {
+        'tag_name': tag,
+        'draft': draft,
+        'prerelease': prerelease,
+        'body': f'SHA256 {body_digest}\n',
+        'assets': [{'name': name, 'state': 'uploaded', 'digest': f'sha256:{digest}'}],
+    }
+    ref_doc = {'ref': f'refs/tags/{tag}', 'object': {'type': 'commit', 'sha': ref_commit or commit}}
+    urls = {
+        f'https://api.github.com/repos/j3w1/ce-edge/releases/tags/{tag}': json.dumps(release_doc).encode(),
+        f'https://api.github.com/repos/j3w1/ce-edge/git/ref/tags/{tag}': json.dumps(ref_doc).encode(),
+        f'https://github.com/j3w1/ce-edge/releases/download/{tag}/{name}': data,
+    }
+
+    def fetch(url, *, max_bytes, timeout):
+        if url not in urls:
+            raise edge.Refused('download', f'unexpected url {url}')
+        return urls[url]
+
+    return fetch, data, digest
+
+
+def _attestation_ok(digest):
+    def verify(archive_path, commit, *, tmp_dir):
+        return [{'verificationResult': {'statement': {'subject': [{'digest': {'sha256': digest}}]}}}]
+    return verify
+
+
+class FakeReleaseTransport:
+    def __init__(self, *, version='0.1.3', preflight_result=None, install_result=None,
+                 status_result=None, undo_result=None, after_version=None, after_undo_version=None):
+        self.version = version
+        self.preflight_result = preflight_result if preflight_result is not None else {'state': 'ready'}
+        self.install_result = install_result if install_result is not None else {'state': 'succeeded'}
+        self.status_result = status_result
+        self.undo_result = undo_result
+        self.after_version = after_version
+        self.after_undo_version = after_undo_version
+        self.calls = []
+
+    def probe_health(self):
+        self.calls.append(('probe_health', self.version))
+        return dict(HEALTH_OK, version=self.version)
+
+    def preflight(self, version, commit):
+        self.calls.append(('preflight', version, commit))
+        if isinstance(self.preflight_result, BaseException):
+            raise self.preflight_result
+        return self.preflight_result
+
+    def install_release(self, release, test_hostname, test_target, before_version):
+        self.calls.append(('install_release', release['version'], release['commit'], test_hostname, test_target))
+        if isinstance(self.install_result, BaseException):
+            raise self.install_result
+        if self.install_result.get('state') == 'succeeded':
+            self.version = self.after_version if self.after_version is not None else release['version']
+        return self.install_result
+
+    def read_status(self, version, commit):
+        self.calls.append(('read_status', version, commit))
+        if isinstance(self.status_result, BaseException):
+            raise self.status_result
+        if isinstance(self.status_result, dict) and self.status_result.get('state') == 'succeeded':
+            self.version = self.after_version if self.after_version is not None else version
+        return self.status_result
+
+    def undo_release(self, version, commit, before_version):
+        self.calls.append(('undo_release', version, commit, before_version))
+        if isinstance(self.undo_result, BaseException):
+            raise self.undo_result
+        if self.undo_result is not None:
+            if self.undo_result.get('ok') and self.after_undo_version is not None:
+                self.version = self.after_undo_version
+            return self.undo_result
+        self.version = self.after_undo_version if self.after_undo_version is not None else before_version
+        return {'ok': True, 'version': self.version}
+
+
+class EdgeReleaseCoreTests(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.tmp = pathlib.Path(t.name)
+        self.args = {'tag': 'v0.1.4', 'commit': RELEASE_COMMIT,
+                     'test_hostname': SMOKE, 'test_target': TEST_TARGET}
+
+    def _run(self, transport, *, args=None, fetch=None, verify=None, allowed=LOCAL_ADDRS):
+        dispatched = []
+        result = edge.run_edge_release_install(
+            args if args is not None else self.args,
+            transport,
+            allowed_addresses=allowed,
+            fetch_bytes=fetch,
+            verify_attestation=verify,
+            tmp_dir=str(self.tmp),
+            dispatch=dispatched.append,
+        )
+        return result, dispatched
+
+    def test_args_and_version_validation(self):
+        parsed = edge.check_release_args(self.args, allowed_addresses=LOCAL_ADDRS)
+        self.assertEqual(parsed['version'], '0.1.4')
+        self.assertEqual(parsed['test_target'], TEST_TARGET)
+
+        for bad in (
+            dict(self.args, tag='v0.1.1'),
+            dict(self.args, tag='0.1.4'),
+            dict(self.args, commit='abc'),
+            dict(self.args, test_hostname='not-a-domain'),
+            dict(self.args, test_target='198.51.100.9:20001'),  # not in LOCAL_ADDRS
+            dict(self.args, test_target='192.0.2.2:0'),
+            dict(self.args, test_target='192.0.2.2:020001'),
+            {k: v for k, v in self.args.items() if k != 'commit'},
+        ):
+            with self.assertRaises(edge.Refused):
+                edge.check_release_args(bad, allowed_addresses=LOCAL_ADDRS)
+
+        self.assertEqual(edge.check_edge_upgrade('0.1.3', '0.1.4'), ((0, 1, 3), (0, 1, 4)))
+        for cur, nxt in (('0.1.4', '0.1.4'), ('0.1.4', '0.1.3'), ('0.1.1', '0.1.4'), ('0.1.2', '0.1.1')):
+            with self.assertRaises(edge.Refused):
+                edge.check_edge_upgrade(cur, nxt)
+
+    def test_tampered_checksum_refused_before_any_copy(self):
+        data = _make_edge_archive('0.1.4', RELEASE_COMMIT)
+        fetch, _, _ = _fake_github_fetcher(archive_bytes=data, asset_sha256='0' * 64)
+        transport = FakeReleaseTransport()
+        dispatched = []
+        with self.assertRaises(ex.StepError) as err:
+            edge.run_edge_release_install(
+                self.args, transport, allowed_addresses=LOCAL_ADDRS,
+                fetch_bytes=fetch, verify_attestation=_attestation_ok('0' * 64),
+                tmp_dir=str(self.tmp), dispatch=dispatched.append,
+            )
+        self.assertEqual(err.exception.code, 'checksum')
+        self.assertTrue(err.exception.definite)
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(dispatched, [])
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_invalid_provenance_refused_before_any_copy(self):
+        fetch, _, _ = _fake_github_fetcher()
+        transport = FakeReleaseTransport()
+        dispatched = []
+        with self.assertRaises(ex.StepError) as err:
+            edge.run_edge_release_install(
+                self.args, transport, allowed_addresses=LOCAL_ADDRS,
+                fetch_bytes=fetch, verify_attestation=_attestation_ok('f' * 64),
+                tmp_dir=str(self.tmp), dispatch=dispatched.append,
+            )
+        self.assertEqual(err.exception.code, 'provenance')
+        self.assertTrue(err.exception.definite)
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(dispatched, [])
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_archive_integrity_refused_before_any_copy(self):
+        for kwargs, code in (
+            ({'tamper_member': 'gateway.py'}, 'checksum'),
+            ({'version_override': '0.1.3\n'}, 'archive'),
+            ({'commit_override': OTHER_COMMIT + '\n'}, 'archive'),
+            ({'omit': ('scripts/undo.py',)}, 'archive'),
+            ({'add_symlink': True}, 'archive'),
+        ):
+            data = _make_edge_archive('0.1.4', RELEASE_COMMIT, **kwargs)
+            fetch, _, digest = _fake_github_fetcher(archive_bytes=data)
+            transport = FakeReleaseTransport()
+            dispatched = []
+            with self.assertRaises(ex.StepError) as err:
+                edge.run_edge_release_install(
+                    self.args, transport, allowed_addresses=LOCAL_ADDRS,
+                    fetch_bytes=fetch, verify_attestation=_attestation_ok(digest),
+                    tmp_dir=str(self.tmp), dispatch=dispatched.append,
+                )
+            self.assertEqual(err.exception.code, code, str(kwargs))
+            self.assertEqual(transport.calls, [])
+            self.assertEqual(dispatched, [])
+
+    def test_draft_and_commit_mismatch_refused(self):
+        for extra in ({'draft': True}, {'ref_commit': OTHER_COMMIT}):
+            fetch, _, digest = _fake_github_fetcher(**extra)
+            transport = FakeReleaseTransport()
+            with self.assertRaises(ex.StepError) as err:
+                self._run(transport, fetch=fetch, verify=_attestation_ok(digest))
+            self.assertEqual(err.exception.code, 'release')
+            self.assertEqual(transport.calls, [])
+
+    def test_happy_path_install_and_version_readback(self):
+        fetch, _, digest = _fake_github_fetcher(prerelease=True)
+        transport = FakeReleaseTransport(version='0.1.3')
+        result, dispatched = self._run(transport, fetch=fetch, verify=_attestation_ok(digest))
+        self.assertEqual(dispatched, ['edge.release.install'])
+        self.assertEqual(result['native']['before_version'], '0.1.3')
+        self.assertEqual(result['native']['version'], '0.1.4')
+        self.assertEqual(result['native']['archive_sha256'], digest)
+        self.assertEqual([c[0] for c in transport.calls],
+                         ['probe_health', 'preflight', 'install_release', 'probe_health'])
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_preflight_busy_and_exists_refuse_without_copy_or_undo(self):
+        fetch, _, digest = _fake_github_fetcher()
+        for state in ('busy', 'exists', 'sudo_denied'):
+            transport = FakeReleaseTransport(version='0.1.3', preflight_result={'state': state, 'message': state})
+            dispatched = []
+            with self.assertRaises(ex.StepError) as err:
+                edge.run_edge_release_install(
+                    self.args, transport, allowed_addresses=LOCAL_ADDRS,
+                    fetch_bytes=fetch, verify_attestation=_attestation_ok(digest),
+                    tmp_dir=str(self.tmp), dispatch=dispatched.append,
+                )
+            self.assertEqual(err.exception.code, state)
+            self.assertTrue(err.exception.definite)
+            self.assertEqual(dispatched, [])
+            self.assertEqual([c[0] for c in transport.calls], ['probe_health', 'preflight'])
+
+    def test_non_upgrade_refused_before_preflight(self):
+        fetch, _, digest = _fake_github_fetcher()
+        transport = FakeReleaseTransport(version='0.1.4')
+        with self.assertRaises(ex.StepError) as err:
+            self._run(transport, fetch=fetch, verify=_attestation_ok(digest))
+        self.assertEqual(err.exception.code, 'version')
+        self.assertEqual([c[0] for c in transport.calls], ['probe_health'])
+
+    def test_busy_before_install_changes_does_not_trigger_undo(self):
+        fetch, _, digest = _fake_github_fetcher()
+        transport = FakeReleaseTransport(
+            version='0.1.3',
+            install_result={'state': 'busy', 'changed': False, 'message': 'route lock held'},
+        )
+        with self.assertRaises(ex.StepError) as err:
+            self._run(transport, fetch=fetch, verify=_attestation_ok(digest))
+        self.assertEqual(err.exception.code, 'busy')
+        self.assertTrue(err.exception.definite)
+        self.assertEqual([c[0] for c in transport.calls], ['probe_health', 'preflight', 'install_release'])
+
+    def test_failure_after_install_triggers_undo_and_verifies_previous_version(self):
+        fetch, _, digest = _fake_github_fetcher()
+        transport = FakeReleaseTransport(
+            version='0.1.3',
+            install_result={'state': 'failed', 'changed': True, 'stage': 'switch-on', 'message': 'probe failed'},
+        )
+        with self.assertRaises(ex.StepError) as err:
+            self._run(transport, fetch=fetch, verify=_attestation_ok(digest))
+        self.assertEqual(err.exception.code, 'rolled_back')
+        self.assertTrue(err.exception.definite)
+        self.assertEqual([c[0] for c in transport.calls],
+                         ['probe_health', 'preflight', 'install_release', 'undo_release', 'probe_health'])
+
+    def test_version_readback_mismatch_triggers_undo(self):
+        fetch, _, digest = _fake_github_fetcher()
+        transport = FakeReleaseTransport(version='0.1.3', after_version='0.1.3')
+        with self.assertRaises(ex.StepError) as err:
+            self._run(transport, fetch=fetch, verify=_attestation_ok(digest))
+        self.assertEqual(err.exception.code, 'rolled_back')
+        self.assertTrue(err.exception.definite)
+        self.assertEqual([c[0] for c in transport.calls],
+                         ['probe_health', 'preflight', 'install_release', 'probe_health', 'undo_release', 'probe_health'])
+
+    def test_failed_undo_leaves_outcome_unknown(self):
+        fetch, _, digest = _fake_github_fetcher()
+        transport = FakeReleaseTransport(
+            version='0.1.3',
+            install_result={'state': 'failed', 'changed': True, 'stage': 'switch-on'},
+            undo_result={'ok': True, 'version': '0.1.4'},
+        )
+        with self.assertRaises(ex.StepError) as err:
+            self._run(transport, fetch=fetch, verify=_attestation_ok(digest))
+        self.assertEqual(err.exception.code, 'rollback_incomplete')
+        self.assertFalse(err.exception.definite)
+
+    def test_mid_flight_disconnect_recovers_via_read_status_or_stays_unknown(self):
+        fetch, _, digest = _fake_github_fetcher()
+
+        # Remote runner self-completed after SSH dropped -> verified via read_status + edge.health.
+        t_ok = FakeReleaseTransport(
+            version='0.1.3',
+            install_result=OSError('connection reset'),
+            status_result={'state': 'succeeded'},
+        )
+        result, _ = self._run(t_ok, fetch=fetch, verify=_attestation_ok(digest))
+        self.assertEqual(result['native']['version'], '0.1.4')
+        self.assertEqual([c[0] for c in t_ok.calls],
+                         ['probe_health', 'preflight', 'install_release', 'read_status', 'probe_health'])
+
+        # Remote runner self-undid after SSH dropped -> confirmed rolled_back.
+        t_rb = FakeReleaseTransport(
+            version='0.1.3',
+            install_result=OSError('connection reset'),
+            status_result={'state': 'rolled_back', 'message': 'switch-on failed'},
+        )
+        with self.assertRaises(ex.StepError) as err_rb:
+            self._run(t_rb, fetch=fetch, verify=_attestation_ok(digest))
+        self.assertEqual(err_rb.exception.code, 'rolled_back')
+        self.assertTrue(err_rb.exception.definite)
+
+        # Remote status unreachable after SSH dropped -> unknown (definite=False).
+        t_unk = FakeReleaseTransport(
+            version='0.1.3',
+            install_result=OSError('connection reset'),
+            status_result=OSError('still unreachable'),
+        )
+        with self.assertRaises(ex.StepError) as err_unk:
+            self._run(t_unk, fetch=fetch, verify=_attestation_ok(digest))
+        self.assertEqual(err_unk.exception.code, 'gateway')
+        self.assertFalse(err_unk.exception.definite)
 
 
 if __name__ == '__main__':
