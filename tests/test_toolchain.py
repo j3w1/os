@@ -2,7 +2,6 @@
 import ast
 import contextlib
 import hashlib
-import importlib.util
 import json
 import os
 import pathlib
@@ -15,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 import support
+import importlib.util
 from celive import requires_live
 from support import ROOT
 
