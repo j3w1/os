@@ -66,6 +66,7 @@ class LaneTests(unittest.TestCase):
         self.prune_rollbacks = p(patch.object(om_retention, 'prune_rollbacks', return_value={
             'removed': [], 'bytes_removed': 0, 'blocked': []}))
         p(patch.object(om_core, 'require_host'))
+        p(patch.object(lane, '_require_live_settings', return_value=True))
         p(patch.object(os, 'geteuid', return_value=0))
         def _inproc_recover(snapshot, tx_id):
             res = lane.recover(tx_id, pathlib.Path(snapshot))
@@ -1921,6 +1922,7 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                     os.rename(tmp_swap, right)
 
                 with (patch('om_core.require_host'),
+                      patch.object(lane, '_require_live_settings', return_value=True),
                       patch('om_release.transaction_lock', return_value=contextlib.nullcontext()),
                       patch('om_install.require_docker_free_kit'),
                       patch.object(lane, '_exchange', side_effect=fake_exchange),
@@ -2285,6 +2287,7 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 f'sys.path.insert(0, {str(snapshot / "lib")!r})\n'
                 'import om_release_lane as lane\n'
                 'lane.ROOT_UID = os.getuid()\n'
+                'lane._require_live_settings = lambda: True\n'
                 'os.geteuid = lambda: 0\n'
                 f'res = lane.recover({tx_id!r}, kit=pathlib.Path({str(snapshot)!r}))\n'
                 'print(json.dumps({"status": res["status"], "code": res["code"], '
@@ -2342,6 +2345,7 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                   patch.object(lane, 'RECORD', rec_path), patch.object(lane, 'BINDIR', bindir),
                   patch.object(lane, 'ROOT_UID', os.getuid()), patch('os.geteuid', return_value=0),
                   patch('om_core.require_host'), patch('om_release.transaction_lock'),
+                  patch.object(lane, '_require_live_settings', return_value=True),
                   patch('om_kit.integrity', return_value=([], False))):
                 lane.save(record)
                 # 1. Re-running from snapshot (now the failed candidate) is refused without settling FAILED
@@ -2466,14 +2470,18 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 self.assertEqual(json.loads(buf.getvalue())['code'], 'boot_resume_disabled')
                 self.assertEqual(rec_path.read_text(), before_text)
 
-                # 3. Switch ON: non-RESTORE records (missing, FORWARD, HOLD, COMPLETE) are clean no-ops.
-                with patch.object(lane, 'BOOT_RESUME_ENABLED', True):
+                # 3. Switch ON: non-RESTORE records (missing, FORWARD, HOLD, COMPLETE) are clean no-ops
+                # even when settings are unreadable (a1.3 precedence: journal check precedes live settings check).
+                with (patch.object(lane, 'BOOT_RESUME_ENABLED', True),
+                      patch.object(lane, '_SETTINGS_ERROR', 'Missing /etc/om/settings.toml')):
                     rec_path.unlink()
                     self.assertEqual(lane.boot_resume()['code'], 'no_active_restore')
                     for st in ('FORWARD', 'HOLD', 'COMPLETE'):
                         lane.save({**restore_rec, 'status': st, 'phase': st})
                         self.assertEqual(lane.boot_resume()['code'], 'no_active_restore')
 
+                with (patch.object(lane, 'BOOT_RESUME_ENABLED', True),
+                      patch.object(lane, '_require_live_settings', return_value=True)):
                     # 4. Switch ON + RESTORE: persists boot_resume_attempts=1 BEFORE invoking run_pending_recover.
                     lane.save(dict(restore_rec))
                     seen_attempts = []
@@ -2495,10 +2503,13 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                         self.assertEqual((second['status'], second['reason']), ('HOLD', 'boot_resume_exhausted'))
                         self.assertEqual(lane.load()['status'], 'HOLD')
 
-                # 6. Missing/broken settings (_SETTINGS_ERROR): boot-resume stops cleanly without burning attempt.
+                # 6. Missing/broken live settings (a1.1): both boot-resume and retained recover refuse cleanly
+                # with settings_unreadable (even when runner is outside /usr/local/lib/om) without burning attempt.
+                import om_settings
                 lane.save(dict(restore_rec))
                 before_err = rec_path.read_text()
-                with (patch.object(lane, '_SETTINGS_ERROR', 'Missing /etc/om/settings.toml'),
+                missing_settings = base / 'no-settings.toml'
+                with (patch.object(om_settings, 'SETTINGS_PATH', missing_settings),
                       patch.object(lane, 'BOOT_RESUME_ENABLED', True)):
                     buf2 = io.StringIO()
                     with contextlib.redirect_stdout(buf2):
@@ -2506,12 +2517,14 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                     self.assertEqual(rc_err, 1)
                     self.assertEqual(json.loads(buf2.getvalue())['code'], 'settings_unreadable')
                     self.assertEqual(rec_path.read_text(), before_err)
-                    buf3 = io.StringIO()
-                    with contextlib.redirect_stdout(buf3):
-                        rc_rec = lane.main(['recover', '--transaction', tx_id, '--json'])
-                    self.assertEqual(rc_rec, 1)
-                    self.assertEqual(json.loads(buf3.getvalue())['code'], 'settings_unreadable')
-                    self.assertEqual(rec_path.read_text(), before_err)
+                # Also exercise recover() directly with missing live SETTINGS_PATH (non-installed runner path).
+                snap = base / 'rollback/kit-1'
+                snap.mkdir(parents=True)
+                with (patch.object(om_settings, 'SETTINGS_PATH', missing_settings),
+                      patch.object(lane, '_runner_record', return_value=(lane.load(), '', None))):
+                    rec_res = lane.recover(tx_id, kit=snap)
+                self.assertEqual((rec_res['status'], rec_res['code']), ('RESTORE', 'settings_unreadable'))
+                self.assertEqual(rec_path.read_text(), before_err)
 
 
 if __name__ == '__main__':

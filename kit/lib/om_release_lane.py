@@ -1244,6 +1244,18 @@ def _runner_record(transaction, kit):
     return record, '', None
 
 
+def _require_live_settings():
+    """Require a readable, valid live /etc/om/settings.toml regardless of runner location (never fallback_values)."""
+    if _SETTINGS_ERROR is not None:
+        return False
+    import om_settings
+    try:
+        om_settings.load(om_settings.SETTINGS_PATH, allow_missing=False, owner_uid=0, check_mode=True, check_account=True)
+    except (om_settings.SettingsError, OSError):
+        return False
+    return True
+
+
 def recover(transaction, kit=None):
     """The kept prior copy executes the flushed swap back and finishes reconciliation."""
     if os.geteuid() != 0:
@@ -1256,6 +1268,8 @@ def recover(transaction, kit=None):
         return _result(record, 'already_settled')
     if record['status'] != 'RESTORE':
         return _result(record, 'recovery_state_invalid')
+    if not _require_live_settings():
+        return _result(record, 'settings_unreadable')
     try:
         step = recovery_step(record)
     except Exception:
@@ -1318,8 +1332,6 @@ def boot_resume():
     """Bounded one-try boot resume for an existing RESTORE transaction; dormant while BOOT_RESUME_ENABLED is False."""
     if not BOOT_RESUME_ENABLED:
         return _result(code='boot_resume_disabled')
-    if _SETTINGS_ERROR is not None:
-        return _result(code='settings_unreadable')
     if os.geteuid() != 0:
         return _result(code='recovery_root_required')
     lstate, record = read_record()
@@ -1329,6 +1341,8 @@ def boot_resume():
         return _result(code='recovery_record_unreadable')
     if record.get('status') != 'RESTORE':
         return _result(record, 'no_active_restore')
+    if not _require_live_settings():
+        return _result(record, 'settings_unreadable')
     import om_release
     from om_core import HOSTS, require_host
     require_host(HOSTS['dev'])
@@ -1368,7 +1382,8 @@ def main(argv=None):
         if not args.transaction:
             parser.error('--transaction is required for recover')
         if _SETTINGS_ERROR is not None:
-            result = _result(code='settings_unreadable')
+            lstate, rec = read_record()
+            result = _result(rec if lstate == 'good' else None, 'settings_unreadable')
         else:
             result = recover(args.transaction)
     else:

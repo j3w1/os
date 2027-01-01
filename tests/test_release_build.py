@@ -1435,13 +1435,23 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as ctx_set_link:
                     guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
                 self.assertIn('existing OS installation', str(ctx_set_link.exception))
-        # 3. Inner CLI dispatch (main(['--inside-container', ...])) enforces the guard before running any case (a3.1).
+        # 3. Inner CLI dispatch (main(['--inside-container', ...])) enforces _require_disposable_container
+        # (not just _require_hosted_runner) before running any case (a3.1 / a1.6).
         box4_called = []
-        with (patch.dict(os.environ, {'PATH': os.environ.get('PATH', '/usr/bin:/bin')}, clear=True),
-              patch.dict(trial['CASES'], {'box4': lambda root: box4_called.append(root)})):
-            with self.assertRaises(SystemExit) as ctx_cli:
-                trial['main'](['--inside-container', '--case', 'box4'])
-            self.assertIn('Refused:', str(ctx_cli.exception))
+        with tempfile.TemporaryDirectory() as tmp_cli:
+            hosted_env = {
+                'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
+                'GITHUB_ACTIONS': 'true',
+                'RUNNER_ENVIRONMENT': 'github-hosted',
+            }
+            with (patch.dict(os.environ, hosted_env, clear=True),
+                  patch('os.geteuid', return_value=0),
+                  patch.object(pathlib.Path, 'read_text', return_value='systemd\n'),
+                  patch.dict(trial['CASES'], {'box4': lambda root: box4_called.append(root)})):
+                # CONTAINER_MARKER does not exist on the host -> must hit container marker refusal before box4.
+                with self.assertRaises(SystemExit) as ctx_cli:
+                    trial['main'](['--inside-container', '--case', 'box4'])
+                self.assertIn('container marker', str(ctx_cli.exception))
         self.assertEqual(box4_called, [])
 
     def test_the_orca_stop_trial_uses_the_real_stop_settings_and_never_a_real_orca_212(self):

@@ -602,7 +602,7 @@ def _install_failing_service(unit_name: str, description: str) -> None:
     unit_path = pathlib.Path('/etc/systemd/system') / unit_name
     unit_path.write_text(
         f'[Unit]\nDescription={description}\n\n'
-        '[Service]\nType=simple\nExecStart=/usr/bin/false\nRestart=no\n',
+        '[Service]\nType=oneshot\nExecStart=/usr/bin/false\nRestart=no\n',
         encoding='utf-8',
     )
     unit_path.chmod(0o644)
@@ -669,8 +669,8 @@ def run_case_box5(work_root: pathlib.Path) -> None:
     subprocess.run(['systemctl', 'daemon-reload'], check=True)
     subprocess.run(['systemctl', 'restart', 'om-monitor.service'], capture_output=True)
     subprocess.run(['systemctl', 'restart', 'om-telegram-relay.service'], capture_output=True)
-    assert subprocess.run(['systemctl', 'is-active', 'om-monitor.service'], capture_output=True, text=True).stdout.strip() != 'active'
-    assert subprocess.run(['systemctl', 'is-active', 'om-telegram-relay.service'], capture_output=True, text=True).stdout.strip() != 'active'
+    assert subprocess.run(['systemctl', 'is-failed', 'om-monitor.service'], capture_output=True, text=True).stdout.strip() == 'failed'
+    assert subprocess.run(['systemctl', 'is-failed', 'om-telegram-relay.service'], capture_output=True, text=True).stdout.strip() == 'failed'
 
     broken_omctl = installed / 'bin/omctl'
     broken_omctl.write_text('#!/bin/sh\necho "FAIL: broken v2 installer" >&2\nexit 99\n', encoding='utf-8')
@@ -695,14 +695,19 @@ def run_case_box5(work_root: pathlib.Path) -> None:
         f'Frozen ExecStopPost did not confirm lead mail within timeout; job={jobs._read(jobs._record("install", job["id"]))}'
     )
     assert final_job['state'] == 'failed', f'Expected failed job state, got {final_job}'
+    assert final_job.get('child_exit') == 99, f'Expected broken installer child_exit 99, got {final_job}'
     assert final_job['mail'] == 'msg_trial_box5', f'Expected confirmed mail receipt, got {final_job}'
     assert inbox_file.is_file(), 'Local Orca stub received no call for help'
     messages = json.loads(inbox_file.read_text(encoding='utf-8'))
     assert len(messages) == 1, f'Expected exactly one lead mail, got {messages}'
     msg = messages[0]
     assert msg['to'] == 'run:' + lead_run, f'Unexpected mail recipient: {msg}'
+    assert '--type' in msg['argv'] and msg['argv'][msg['argv'].index('--type') + 1] == 'handoff', (
+        f'Expected wake handoff mail, got {msg["argv"]}'
+    )
     assert 'failed' in (msg['subject'] or '').lower(), f'Unexpected mail subject: {msg}'
     assert bad_commit in (msg['body'] or ''), f'Expected commit in mail body: {msg}'
+    assert 'broken v2 installer' in (msg['body'] or ''), f'Expected broken installer failure marker in body: {msg}'
     print(
         'PASS box5: broken Watch, broken Telegram relay, broken omctl, and broken installed om_admin_fam_pod.py; '
         'frozen .pyz ExecStopPost still delivered the lead call for help.',
@@ -792,34 +797,79 @@ def run_case_box7(work_root: pathlib.Path) -> None:
     assert 'BOOT_RESUME_ENABLED = False' in v2_text
     v2_lane.write_text(v2_text.replace('BOOT_RESUME_ENABLED = False', 'BOOT_RESUME_ENABLED = True', 1), encoding='utf-8')
 
-    # 5. Missing settings.toml: boot resume stops cleanly without substituting saved settings or consuming attempt.
+    # 5. Missing settings.toml: both retained recover CLI (from rollback/kit-1, outside /usr/local/lib/om)
+    # and enabled boot-resume CLI/service stop cleanly with settings_unreadable without substituting defaults
+    # or consuming boot_resume_attempts.
     settings_path = pathlib.Path('/etc/om/settings.toml')
     saved_settings = settings_path.read_text(encoding='utf-8')
+    journal_before_faults = lane.RECORD.read_text(encoding='utf-8')
     settings_path.unlink()
+
+    rec_missing_cli = subprocess.run(
+        ['/usr/bin/python3', '-I', str(snap / 'lib/om_release_lane.py'), 'recover', '--transaction', tx_id, '--json'],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert rec_missing_cli.returncode == 1, f'Expected retained recover exit 1 on missing settings: {rec_missing_cli.stderr}'
+    rec_missing_json = json.loads(rec_missing_cli.stdout.strip().splitlines()[-1])
+    assert (rec_missing_json['status'], rec_missing_json['code']) == ('RESTORE', 'settings_unreadable'), (
+        f'Expected RESTORE settings_unreadable from retained recover, got {rec_missing_json}'
+    )
+    br_missing_cli = subprocess.run(
+        ['/usr/bin/python3', '-I', str(v2_lane), 'boot-resume', '--json'],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert br_missing_cli.returncode == 1, f'Expected boot-resume exit 1 on missing settings: {br_missing_cli.stderr}'
+    br_missing_json = json.loads(br_missing_cli.stdout.strip().splitlines()[-1])
+    assert (br_missing_json['status'], br_missing_json['code']) == ('RESTORE', 'settings_unreadable'), (
+        f'Expected RESTORE settings_unreadable from boot-resume, got {br_missing_json}'
+    )
     missing_res = subprocess.run(['systemctl', 'start', 'om-release-recover.service'], capture_output=True, text=True)
-    assert missing_res.returncode != 0, 'Expected boot resume to stop cleanly on missing settings.toml'
+    assert missing_res.returncode != 0, 'Expected boot resume service to stop cleanly on missing settings.toml'
     assert not settings_path.exists(), 'Recovery must never substitute saved settings for missing settings.toml'
     assert not pathlib.Path('/etc/systemd/system/om-release-recover.service.d').exists(), 'No unit extensions allowed'
+    assert lane.RECORD.read_text(encoding='utf-8') == journal_before_faults
     rec_missing = lane.load()
     assert rec_missing['status'] == 'RESTORE' and rec_missing.get('boot_resume_attempts', 0) == 0, (
         f'Missing settings must leave RESTORE untouched without burning attempt: {rec_missing}'
     )
 
-    # 6. Broken settings.toml (owner edit): stops cleanly without overwriting owner's broken file or burning attempt.
+    # 6. Broken settings.toml (owner edit): both retained recover CLI and enabled boot-resume CLI/service
+    # stop cleanly with settings_unreadable without overwriting owner's broken file or burning attempt.
     broken_owner_settings = '# owner edit in progress\nbroken = [invalid\n'
     settings_path.write_text(broken_owner_settings, encoding='utf-8')
+    rec_broken_cli = subprocess.run(
+        ['/usr/bin/python3', '-I', str(snap / 'lib/om_release_lane.py'), 'recover', '--transaction', tx_id, '--json'],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert rec_broken_cli.returncode == 1, f'Expected retained recover exit 1 on broken settings: {rec_broken_cli.stderr}'
+    rec_broken_json = json.loads(rec_broken_cli.stdout.strip().splitlines()[-1])
+    assert (rec_broken_json['status'], rec_broken_json['code']) == ('RESTORE', 'settings_unreadable'), (
+        f'Expected RESTORE settings_unreadable from retained recover, got {rec_broken_json}'
+    )
+    br_broken_cli = subprocess.run(
+        ['/usr/bin/python3', '-I', str(v2_lane), 'boot-resume', '--json'],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert br_broken_cli.returncode == 1, f'Expected boot-resume exit 1 on broken settings: {br_broken_cli.stderr}'
+    br_broken_json = json.loads(br_broken_cli.stdout.strip().splitlines()[-1])
+    assert (br_broken_json['status'], br_broken_json['code']) == ('RESTORE', 'settings_unreadable'), (
+        f'Expected RESTORE settings_unreadable from boot-resume, got {br_broken_json}'
+    )
     broken_res = subprocess.run(['systemctl', 'start', 'om-release-recover.service'], capture_output=True, text=True)
-    assert broken_res.returncode != 0, 'Expected boot resume to stop cleanly on broken settings.toml'
+    assert broken_res.returncode != 0, 'Expected boot resume service to stop cleanly on broken settings.toml'
     assert settings_path.read_text(encoding='utf-8') == broken_owner_settings, (
         'Recovery must never overwrite a broken or owner-edited settings.toml'
     )
+    assert lane.RECORD.read_text(encoding='utf-8') == journal_before_faults
     rec_broken = lane.load()
     assert rec_broken['status'] == 'RESTORE' and rec_broken.get('boot_resume_attempts', 0) == 0, (
         f'Broken settings must leave RESTORE untouched without burning attempt: {rec_broken}'
     )
 
-    # 7. Repair settings.toml -> real systemctl start om-release-recover.service completes recovery once!
-    settings_path.write_text(saved_settings, encoding='utf-8')
+    # 7. Repair settings.toml with a distinct valid owner edit -> real systemctl start om-release-recover.service
+    # completes recovery once while preserving the owner's distinct settings edit!
+    repaired_owner_settings = saved_settings.rstrip('\n') + '\n# owner-repaired-box7\n'
+    settings_path.write_text(repaired_owner_settings, encoding='utf-8')
     resumed = subprocess.run(['systemctl', 'start', 'om-release-recover.service'], capture_output=True, text=True)
     assert resumed.returncode == 0, f'Expected repaired boot resume to succeed: {resumed.stderr}'
     rec_done = lane.load()
@@ -827,6 +877,7 @@ def run_case_box7(work_root: pathlib.Path) -> None:
         f'Expected FAILED_RESTORED with boot_resume_attempts=1, got {rec_done}'
     )
     assert (installed / 'VERSION').read_text(encoding='utf-8').strip() == '0.6.900'
+    assert settings_path.read_text(encoding='utf-8') == repaired_owner_settings
     assert owner_note.read_text(encoding='utf-8') == 'owner_edit=preserve_me\n'
     assert om_kit.integrity(installed) == ([], False)
     assert subprocess.run(['/usr/local/bin/omctl', '--help'], capture_output=True, text=True, timeout=30).returncode == 0
