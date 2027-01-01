@@ -2401,6 +2401,43 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 with self.assertRaisesRegex(lane.Unreadable, 'unresolved_lane_restore'):
                     lane.rollback_dependencies(base=base / 'rollback')
 
+    def test_a1_3_integrity_runs_without_omctl_or_om_install_and_a1_4_unrestorable_hold_skipped(self):
+        import hashlib
+        import om_kit
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            installed = self._make_kit(base / 'installed', '5.0.2', 'b' * 40)
+            managed = base / 'managed.conf'
+            managed.write_text('ok=1\n')
+            install_files = base / 'install-files.json'
+            install_files.write_text(json.dumps({str(managed): hashlib.sha256(managed.read_bytes()).hexdigest()}))
+            # a1.3: om_kit.integrity() succeeds even if omctl.cli and om_install are unusable
+            with (patch.object(om_kit, 'INSTALLED_OWNER', os.getuid()),
+                  patch.object(om_kit, 'INSTALL_FILES', install_files),
+                  patch.dict(sys.modules, {'omctl.cli': None, 'om_install': None})):
+                failures, partial = om_kit.integrity(installed)
+            self.assertEqual((failures, partial), ([], False))
+
+            # a1.4: rollback_dependencies() skips HOLD records with snapshot=None and restorable=False
+            rollback = base / 'rollback'
+            rollback.mkdir()
+            rec_path = base / 'release-lane.json'
+            tx_id = 'f' * 32
+            hold_rec = {
+                'schema': 1, 'transaction_id': tx_id, 'status': 'HOLD', 'phase': 'PREPARE',
+                'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': 'same_version_retry',
+                'snapshot': None, 'restorable': False, 'restore': None,
+            }
+            with patch.object(lane, 'RECORD', rec_path), patch.object(lane, 'ROOT_UID', os.getuid()):
+                lane.save(hold_rec)
+                self.assertEqual(lane.rollback_dependencies(base=rollback), set())
+                archive = rollback / f'release-lane-{tx_id}.json'
+                archive.write_text(json.dumps(hold_rec))
+                archive.chmod(0o600)
+                rec_path.unlink()
+                self.assertEqual(lane.rollback_dependencies(base=rollback), set())
+
 
 if __name__ == '__main__':
     unittest.main()
