@@ -1582,6 +1582,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
 
     def test_director_close_removes_exact_lab_seat_then_drops_and_can_retry(self):
         import ce_roles_thin as roles
+        from ce_work.analyst_plans import MAX_LINE, MAX_PLAN_BYTES
 
         with tempfile.TemporaryDirectory() as tmp:
             h = self._harness(tmp)
@@ -1747,6 +1748,29 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 drift = None
                 h['terms'][self.TERM_B] = designer_terminal
                 self.assertEqual(effects, [])
+                # The normal close below starts with the Challenger. A bad plan must leave all three panes alone.
+                plan = h['home'] / 'evidence' / record['studied_repo'] / 'analysts' / record['task_slug'] / 'PLAN.md'
+                plan.parent.mkdir(parents=True, exist_ok=True)
+                shape = 'Status: Closed (YYYY-MM-DD, reason)'
+                for header, size, expected in (
+                    (b'Status: **READY**\n\n\nStatus: Closed (2025-01-01, done)\n', 0, ('line 1', 'line 4', shape)),
+                    (b'Status: ' + b'x' * MAX_LINE + b'\n', MAX_PLAN_BYTES + 1, ('line 1', shape)),
+                    (b'Plan\n\n\n\n\n', MAX_PLAN_BYTES + 1, ('plan_too_large', str(MAX_PLAN_BYTES))),
+                ):
+                    with self.subTest(expected=expected, size=size):
+                        with plan.open('wb') as out:
+                            out.write(header)
+                            if size:
+                                out.truncate(size)
+                        with self.assertRaisesRegex(launch.Refused, 'analyst_close_plan_marker_failed') as held:
+                            launch.close_analyst(selector, words, native=native, pod_runner=pod_runner)
+                        self.assertEqual(effects, [])
+                        self.assertIn(workspace_id, workspaces)
+                        self.assertEqual(seat['state'], 'open')
+                        self.assertEqual(receipt.read_bytes(), saved_receipt)
+                        for part in (str(plan), *expected):
+                            self.assertIn(part, held.exception.detail)
+                plan.unlink()
                 transfer_designer_after_close = True
                 with self.assertRaisesRegex(launch.Refused, 'analyst_close_helper_unproved'):
                     launch.close_analyst(selector, words, native=native, pod_runner=pod_runner)
@@ -1861,6 +1885,41 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     patch.object(ce_pod_reads, 'read_objective_log',
                                  return_value={'unsettled_assignments': [], 'accepted_dispatches': []}), \
                     patch.object(ce_pod_reads, 'read_folder_objective_binding', side_effect=h['read_binding']):
+                # A bad header must stop the first close before even recording an attempt.
+                original = plan_file.read_bytes()
+                malformed = original + b'Status: **READY**\n'
+                plan_file.write_bytes(malformed)
+                with self.assertRaisesRegex(launch.Refused, 'analyst_close_plan_marker_failed') as early:
+                    launch.close_analyst(selector, 'j3w1 approved close', native=native, pod_runner=pod_runner)
+                self.assertIn(self.TERM_A, h['terms'])
+                self.assertIn(workspace_id, workspaces)
+                self.assertEqual(seat['state'], 'open')
+                self.assertTrue(receipt.exists())
+                self.assertFalse((receipt.parent / launch._ANALYST_CLOSE_PENDING).exists())
+                self.assertEqual(plan_file.read_bytes(), malformed)
+                self.assertIn(str(plan_file), early.exception.detail)
+                self.assertIn('line 4', early.exception.detail)
+                self.assertIn('Status: Closed (YYYY-MM-DD, reason)', early.exception.detail)
+                self.assertNotIn('READY', early.exception.detail)
+
+                # A concurrent edit after preflight must still fail the final marker write.
+                def edit_after_drop(args, *, cwd):
+                    result = pod_runner(args, cwd=cwd)
+                    plan_file.write_bytes(malformed)
+                    return result
+
+                plan_file.write_bytes(original)
+                with self.assertRaisesRegex(launch.Refused, 'analyst_close_plan_marker_failed') as late:
+                    launch.close_analyst(selector, 'j3w1 approved close', native=native, pod_runner=edit_after_drop)
+                self.assertEqual(late.exception.detail, early.exception.detail)
+                self.assertNotIn(self.TERM_A, h['terms'])
+                self.assertNotIn(workspace_id, workspaces)
+                self.assertEqual(seat['state'], 'dropped')
+                self.assertTrue(receipt.exists())
+                self.assertEqual(plan_file.read_bytes(), malformed)
+
+                # The same close finishes after correction, even with the seat already gone.
+                plan_file.write_bytes(original)
                 closed = launch.close_analyst(selector, 'j3w1 approved close', native=native, pod_runner=pod_runner)
                 self.assertEqual(closed['state'], 'dropped')
                 written = plan_file.read_text(encoding='utf-8')

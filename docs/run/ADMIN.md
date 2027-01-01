@@ -1758,8 +1758,13 @@ Run this command from the Director seat once for each approved Lab workspace:
 /usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch close-analyst --workspace id:WORKSPACE --words 'j3w1 authorization'
 ```
 
-Use the full native workspace selector and j3w1's actual words. The command verifies the Analyst,
-Designer and Challenger bindings, closes their terminals by exact handle, removes the workspace row,
+Use the full native workspace selector and j3w1's actual words. Before closing any tab, the command
+checks the first five lines of an existing `PLAN.md`. If it flags a status line, correct the named
+line and retry with the same approval. An open plan needs no `Status:` line. The marker
+writer reads and validates the plan again after the seat closes.
+
+The command verifies the Analyst, Designer and Challenger bindings, closes their terminals by
+exact handle, removes the workspace row,
 drops the Pod seat objective, then writes a `Status: Closed (YYYY-MM-DD, analyst closed)` marker at
 the top of `~/evidence/PROJECT/analysts/TASK/PLAN.md` when that file exists. It copies
 the Analyst's transcript to `transcripts/` in that folder; `transcript` in the reply names the copy or
@@ -1772,13 +1777,20 @@ inspect it, save its work and close it first. Then repeat the close with the sam
 
 For older retired plans whose Analyst workspace was already closed before `close-analyst` wrote the
 marker, j3w1 can run the one-time backfill to plan first and then apply markers (marker only; never
-deletes or moves evidence, and never touches plans with a live Analyst workspace). Closing assumes
-no live Analyst editor; a non-locking concurrent writer is out of scope:
+deletes or moves evidence, and never touches plans with a live Analyst workspace).
 
 ```sh
 /usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch backfill-closed-plans
 /usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch backfill-closed-plans apply
 ```
+
+`close-analyst` and `backfill-closed-plans apply` keep a save made at the moment OS exchanges
+the plan and the marked file.
+On a conflict, inspect the paths in the error before retrying. If two edits overlap or the
+command stops during the exchange, a `.PLAN.md.*` file may contain an edit. Compare it with
+`PLAN.md` and keep the intended changes. OS ignores these files on later runs. If the filesystem
+does not support atomic exchange, OS refuses the write and leaves the plan unchanged.
+A program that keeps the old file open can still lose writes made after OS checks that file.
 
 ##### Start an Analyst
 

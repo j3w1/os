@@ -15,6 +15,8 @@ from ce_roles_thin import status_directory
 MAX_PLANS = 128
 MAX_LINE = 4096
 MAX_PLAN_BYTES = 4 * 1024 * 1024
+# Replacing a one-byte Workboard status with 'closed' can add five bytes.
+MAX_WORKBOARD_GROWTH = len(b'closed') - 1
 HEADER_LINES = 5
 MAX_UNFILED_ITEMS = 32
 MAX_UNFILED_ITEM_CHARS = 160
@@ -80,38 +82,46 @@ def _valid_status_reason(reason):
     return cleaned
 
 
-def _explicit_status_state(header):
+def _explicit_status_state(header, *, path=None):
     """Inspect header lines for an explicit `Status: Closed (YYYY-MM-DD, reason)` marker.
 
     Returns 'closed' for one valid closed marker, 'none' when no Status header is present,
     or 'malformed' when any Status-prefixed line is invalid, ambiguous, or non-UTF-8.
+    With a path, report malformed input to the operator without quoting its contents.
     """
+    def malformed(number):
+        if path is not None:
+            raise ValueError(f'malformed_plan_status: {path}, line {number}. '
+                             'Omit the status or use one Status: Closed (YYYY-MM-DD, reason) line.')
+        return 'malformed'
+
     status_lines = []
-    for raw in header:
+    for number, raw in enumerate(header, 1):
         if not raw:
             continue
         try:
             text = raw.decode('utf-8').removesuffix('\n').removesuffix('\r')
         except UnicodeDecodeError:
             if raw[:6].lower() == b'status':
-                return 'malformed'
+                return malformed(number)
             continue
         if STATUS_PREFIX_RE.match(text):
-            status_lines.append(text)
+            status_lines.append((number, text))
     if not status_lines:
         return 'none'
     if len(status_lines) != 1:
-        return 'malformed'
-    match = CLOSED_STATUS_RE.fullmatch(status_lines[0])
+        return malformed(' and line '.join(str(n) for n, _ in status_lines))
+    number, text = status_lines[0]
+    match = CLOSED_STATUS_RE.fullmatch(text)
     if match is None:
-        return 'malformed'
+        return malformed(number)
     date_str, reason = match.groups()
     try:
         date.fromisoformat(date_str)
     except ValueError:
-        return 'malformed'
+        return malformed(number)
     if _valid_status_reason(reason) is None:
-        return 'malformed'
+        return malformed(number)
     return 'closed'
 
 
@@ -327,11 +337,15 @@ def _format_closed_date(closed_date):
     return closed_date
 
 
-def mark_plan_closed(evidence_root, project, slug, *, owner_uid, closed_date=None, reason='analyst closed'):
-    """Atomically prepend `Status: Closed (YYYY-MM-DD, reason)` to one PLAN.md without moving or deleting files.
+def mark_plan_closed(evidence_root, project, slug, *, owner_uid, closed_date=None, reason='analyst closed',
+                     check_only=False):
+    """Atomically prepend `Status: Closed (YYYY-MM-DD, reason)` to one PLAN.md.
 
-    Closing assumes no live Analyst editor (seat closed or retired backfill); a non-locking concurrent writer is out of scope.
+    check_only stops after the same locked read and checks. A later write always reads the plan again.
+    A save at the exchange is kept. A writer holding the old file open can still lose writes made after verification.
     """
+    from ce_manage import _read_regular_at, _renameat2_exchange
+
     if not isinstance(project, str) or not isinstance(slug, str) or not REPO.fullmatch(project) or not REPO.fullmatch(slug):
         raise ValueError('invalid_plan_target')
     date_str = _format_closed_date(closed_date)
@@ -354,47 +368,88 @@ def mark_plan_closed(evidence_root, project, slug, *, owner_uid, closed_date=Non
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid
                     or info.st_nlink != 1 or info.st_mode & 0o022):
                 raise ValueError('plan_unreadable')
-            raw = plan.read(MAX_PLAN_BYTES + 1)
-            if len(raw) > MAX_PLAN_BYTES:
-                raise ValueError('plan_too_large')
+            raw = plan.read(MAX_PLAN_BYTES + MAX_LINE + MAX_WORKBOARD_GROWTH + 1)
         before_sig = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-        lines = raw.splitlines(keepends=True)
-        header = lines[:HEADER_LINES]
-        if any(len(line) > MAX_LINE for line in header):
-            raise ValueError('plan_header_too_long')
-        explicit = _explicit_status_state(header)
+        header = raw[:HEADER_LINES * (MAX_LINE + 1)].splitlines(keepends=True)[:HEADER_LINES]
+        for number, line in enumerate(header, 1):
+            if len(line) > MAX_LINE:
+                raise ValueError(f'plan_header_too_long: {folder / "PLAN.md"}, line {number}. '
+                                 f'Use at most {MAX_LINE} bytes. The status form is Status: Closed (YYYY-MM-DD, reason).')
+        explicit = _explicit_status_state(header, path=folder / 'PLAN.md')
+        if explicit == 'closed' and header[0].startswith(b'Status: Closed ('):
+            # Allow retries when our leading marker took an otherwise bounded plan over the limit.
+            if len(raw) - len(header[0]) <= MAX_PLAN_BYTES + MAX_WORKBOARD_GROWTH:
+                return 'already_closed'
+        if len(raw) > MAX_PLAN_BYTES:
+            raise ValueError(f'plan_too_large: {folder / "PLAN.md"}. Use at most {MAX_PLAN_BYTES} bytes.')
         if explicit == 'closed':
             return 'already_closed'
-        if explicit == 'malformed':
-            raise ValueError('malformed_plan_status')
-        if lines and WORKBOARD_LINE_RE.match(lines[0]):
-            lines[0] = WORKBOARD_LINE_RE.sub(rb'\1closed', lines[0], count=1)
-        body = b''.join(lines)
+        first_line = header[0] if header else b''
+        updated_line = WORKBOARD_LINE_RE.sub(rb'\1closed', first_line, count=1)
+        if len(updated_line) > MAX_LINE:
+            raise ValueError(f'plan_header_too_long: {folder / "PLAN.md"}, line 1. '
+                             f'Shorten the Workboard line so its closed form fits in {MAX_LINE} bytes.')
+        if check_only:
+            return 'open'
+        body = updated_line + raw[len(first_line):]
         marker = f'Status: Closed ({date_str}, {cleaned_reason})\n'.encode('utf-8')
         mode = info.st_mode & 0o777
         tmp_name = '.PLAN.md.' + secrets.token_hex(8)
         tmp_fd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                          mode, dir_fd=directory)
+        staged = None
         try:
             with os.fdopen(tmp_fd, 'wb') as out:
+                staged = os.fstat(out.fileno())
                 out.write(marker)
                 out.write(body)
                 out.flush()
                 os.fchmod(out.fileno(), mode)
                 os.fsync(out.fileno())
+                staged = os.fstat(out.fileno())
             cur = os.stat('PLAN.md', dir_fd=directory, follow_symlinks=False)
             cur_sig = (cur.st_dev, cur.st_ino, cur.st_size, cur.st_mtime_ns, cur.st_ctime_ns)
             if (not stat.S_ISREG(cur.st_mode) or cur.st_uid != owner_uid
                     or cur.st_nlink != 1 or cur.st_mode & 0o022 or cur_sig != before_sig):
                 raise ValueError('plan_modified_concurrently')
-            os.replace(tmp_name, 'PLAN.md', src_dir_fd=directory, dst_dir_fd=directory)
+            _renameat2_exchange(directory, tmp_name, 'PLAN.md')
         except BaseException:
             try:
-                os.unlink(tmp_name, dir_fd=directory)
+                remaining = os.stat(tmp_name, dir_fd=directory, follow_symlinks=False)
+                if staged is not None and os.path.samestat(staged, remaining):
+                    os.unlink(tmp_name, dir_fd=directory)
             except OSError:
                 pass
             raise
-        return 'marked'
+
+        def matches(name, expected, data):
+            try:
+                found, saved = _read_regular_at(directory, name, folder / name, max_bytes=len(data),
+                                                require_single_link=True)
+            except (ValueError, OSError):
+                return False
+            # Exchange changes ctime. Check the displaced inode, permissions and exact contents.
+            return (found is not None and os.path.samestat(found, expected) and saved == data
+                    and (found.st_mode, found.st_uid, found.st_gid, found.st_mtime_ns)
+                    == (expected.st_mode, expected.st_uid, expected.st_gid, expected.st_mtime_ns))
+
+        marked = marker + body
+        if matches(tmp_name, info, raw):
+            os.unlink(tmp_name, dir_fd=directory)
+            if not matches('PLAN.md', staged, marked):
+                raise ValueError(f'plan_modified_concurrently: inspect {folder / "PLAN.md"}')
+            return 'marked'
+        # Only roll back our marker. A second save can race the exchange back, too.
+        if matches('PLAN.md', staged, marked):
+            try:
+                _renameat2_exchange(directory, tmp_name, 'PLAN.md')
+            except (OSError, ValueError):
+                pass
+            else:
+                if matches(tmp_name, staged, marked):
+                    os.unlink(tmp_name, dir_fd=directory)
+                    raise ValueError(f'plan_modified_concurrently: inspect {folder / "PLAN.md"}')
+        raise ValueError(f'plan_modified_concurrently: inspect {folder / "PLAN.md"} and {folder / tmp_name}')
     finally:
         try:
             fcntl.flock(directory, fcntl.LOCK_UN)
