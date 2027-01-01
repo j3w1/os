@@ -1253,7 +1253,8 @@ live lead of that repository runs:
 The launcher refuses non-lead callers, busy or booting prior panes, disabled/unknown/malformed routes,
 and out-of-chain routes without a verified answered/approved `--owner-card oq-...` or explicit
 `--words "..."` from j3w1 (never both), leaving the prior pane untouched on any preflight or
-close-boundary refusal. If closing the prior pane succeeds but opening or verifying the replacement
+close-boundary refusal. For `--words`, the lead reads j3w1's wish and names the route; if model or level
+is unclear, the lead asks once — the program never guesses and nobody asks j3w1 to type it again. If closing the prior pane succeeds but opening or verifying the replacement
 fails afterward, the launcher raises a refusal with the closed state recorded for recovery. On success, it
 closes the prior idle pane through the governed close path, opens exactly one replacement pane on the
 named route in the same worktree/objective/Run, verifies the launch receipt (recording route, switch

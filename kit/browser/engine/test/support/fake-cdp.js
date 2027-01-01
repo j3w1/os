@@ -226,6 +226,10 @@ class FakeBrowser {
         return {};
       case 'Target.getBrowserContexts':
         return { browserContextIds: [], defaultBrowserContextId: DEFAULT_CONTEXT };
+      case 'Target.createBrowserContext':
+        return { browserContextId: 'CTX-' + this.nextId++ };
+      case 'Target.disposeBrowserContext':
+        return {};
       case 'Target.getTargetInfo': {
         if (!p.targetId) return { targetInfo: { targetId: session === this.root || !target ? BROWSER_TARGET : target.targetId, type: 'browser', title: '', url: '', attached: true, canAccessOpener: false } };
         const t = this.targets.get(p.targetId);

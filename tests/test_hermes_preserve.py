@@ -1022,6 +1022,43 @@ class SmallBackupTests(CopyCase):
         self.assertEqual(os.readlink(home / 'skills/x.db-wal'), 'elsewhere')
         self.assertFalse((home / 'state.db-shm').exists())
 
+    def test_plan_counts_and_checks_orphan_side_files_like_the_backup(self):
+        self.file(self.home, 'memories/research.db-journal', 'a note of that name')
+        (self.home / 'skills').mkdir(exist_ok=True)
+        (self.home / 'skills/x.db-wal').symlink_to('elsewhere')
+        self.file(self.home, 'state.db-shm', 'rebuilt by SQLite')
+        inv = st.inventory(self.home)
+        by_path = {row['path']: row for row in inv['rows']}
+        self.assertEqual(by_path['memories/research.db-journal']['class'], 'supporting')
+        self.assertEqual(by_path['skills/x.db-wal']['class'], 'supporting')
+        self.assertEqual(by_path['state.db-shm']['class'], 'excluded')
+        self.assertEqual(inv['errors'], [])
+        real_access = os.access
+        with patch.object(os, 'access', side_effect=lambda p, m: False if str(p).endswith('research.db-journal') else real_access(p, m)):
+            unreadable_inv = st.inventory(self.home)
+        self.assertIn('memories/research.db-journal: unreadable', unreadable_inv['errors'])
+        self.assertNotIn('memories/research.db-journal', {row['path'] for row in unreadable_inv['rows']})
+
+    def test_restore_picks_a_free_inert_folder_number_when_999999999_is_taken(self):
+        self.file(self.home, 'cron/restored-inert/999999999/jobs.json', '{"jobs":[{"id":"old"}]}\n')
+        self.file(self.home, 'cron/jobs.json', '{"jobs":[{"id":"current"}]}\n')
+        self.assertEqual(self.apply(), 0)
+        home = self.base / 'back'
+        rc, result = self.restore(self.fetched(), home)
+        self.assertEqual(rc, 0, result)
+        self.assertTrue((home / 'cron/restored-inert/1/jobs.json').is_file())
+        self.assertFalse((home / 'cron/restored-inert/1000000000').exists())
+        # The restored home must be accepted by the next backup.
+        with patch.object(st, 'HERMES_HOME', home):
+            self.assertEqual(self.apply(), 0)
+
+    def test_backup_rewrites_old_readme_with_current_commands(self):
+        self.assertEqual(self.apply(), 0)
+        readme = self.remote('show', 'main:README.md')
+        self.assertEqual(readme, pr.README_TEXT)
+        self.assertIn('omctl host hermes preserve apply', readme)
+        self.assertNotIn('# om-assist-state', readme)
+
     def test_a_file_that_goes_while_the_backup_runs_is_named_for_root_only(self):
         self.file(self.home, 'memories/ZZMARK.md', 'x')
         real = st.check_shape
