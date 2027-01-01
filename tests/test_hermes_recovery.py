@@ -373,7 +373,7 @@ class RecoveryRepoCase(PreserveRepoCase):
                 c.update(paths=[rel], digest='rows:' + st.db_digest(self.base / 'forge' / rel))
                 c.pop('files')
         (clone / 'manifest.json').write_text(json.dumps(manifest))
-        self.assertIsNone(pr.manifest_problem(manifest))
+        self.assertEqual(pr.manifest_problem(manifest), 'older schema_version 2')
         return clone
 
     def forge(self, clone, name, members, files=None):
@@ -475,14 +475,13 @@ class PlainTests(RecoveryRepoCase):
         self.assertGreater(st.read_copy(before, self.owner)['files'], len(previous['components']))
         self.assertEqual(self.remote('rev-parse', 'main^').strip(), self.published())
 
-    def test_a_legacy_manifest_restores_and_then_every_component_is_refreshed_once(self):
+    def test_a_legacy_manifest_is_refused_for_restore_and_refreshed_to_v3_on_next_preserve(self):
         before, newest = self.older(), self.fetched(self.published())
         path = before / 'manifest.json'
         legacy = json.loads(path.read_text())
         legacy.pop('recipient_sha256', None)
         path.write_text(json.dumps(legacy))
-        self.assertIsNone(pr.manifest_problem(legacy))
-        self.assertEqual(st.restore_check(before, self.owner)['decrypted'], sorted(legacy['components']))
+        self.assertEqual(pr.manifest_problem(legacy), 'older schema_version 2')
         with patch.object(pr, 'previous_manifest', return_value=legacy):
             self.assertEqual(self.preserve(), 0)
         revision = self.remote('rev-parse', 'main').strip()
@@ -540,114 +539,6 @@ class PlainTests(RecoveryRepoCase):
         self.assertEqual(pr.pending_path().read_bytes(), marker)
         self.assertEqual(pr.git('j3w1/private-state', pr.REPO_DIR, 'rev-parse', 'main').stdout.strip(),
                          json.loads(marker)['commit'])
-
-    def test_a_real_preservation_decrypts_validates_and_answers_the_probe(self):
-        clone = self.older()
-        check = st.restore_check(clone, self.owner)
-        manifest = json.loads((clone / 'manifest.json').read_text())
-        self.assertEqual(check['validated']['components'], len(manifest['components']))
-        self.assertEqual(check['validated']['readable'], len(manifest['readable']))
-        self.assertEqual(check['probe'], st.search_probe(self.home / 'state.db'), 'the candidate answers as the home did')
-        self.assertEqual(check['probe']['found'], st.PROBE_SAMPLES)
-
-    def test_another_identity_is_named(self):
-        clone = self.older()
-        other, _ = keypair(self.base, 'other.key')
-        with self.assertRaisesRegex(ValueError, 'does not decrypt with this identity'):
-            st.restore_check(clone, other)
-
-    def test_other_plaintext_under_a_component_is_refused(self):
-        clone = self.older()
-        manifest = json.loads((clone / 'manifest.json').read_text())
-        entry = manifest['components']['sessions']
-        forged = st.tar_bytes([('sessions/saved/a.json', self.home / 'SOUL.md')])
-        (clone / entry['file']).write_bytes(self.encrypt(forged))
-        with self.assertRaisesRegex(ValueError, 'Component sessions does not hold what the manifest recorded'):
-            st.restore_check(clone, self.owner)
-
-    def test_a_credential_in_an_archive_is_refused_even_with_a_matching_manifest(self):
-        clone = self.older()
-        self.forge(clone, 'sessions', {'sessions/saved/a.json': b'{}', '.env': b'OPENAI_API_KEY=planted\n'})
-        with self.assertRaisesRegex(ValueError, r'holds \.env, a credential path a restore never writes'):
-            st.restore_check(clone, self.owner)
-
-    def test_a_count_that_differs_from_the_manifest_is_refused(self):
-        clone = self.older()
-        self.forge(clone, 'sessions', {'sessions/saved/a.json': b'{}', 'sessions/saved/b.json': b'{}'}, files=1)
-        with self.assertRaisesRegex(ValueError, 'holds 2 files; the manifest recorded 1'):
-            st.restore_check(clone, self.owner)
-
-    def test_a_path_held_twice_is_refused(self):
-        clone = self.older()
-        self.forge(clone, 'sessions', {'SOUL.md': b'You are someone else.\n'})
-        with self.assertRaisesRegex(ValueError, 'repeats a path'):
-            st.restore_check(clone, self.owner)
-
-    def test_the_readable_tree_is_exactly_the_manifest(self):
-        for name, edit, reason in (
-                ('an extra file', lambda c: (c / 'readable/memories/extra.md').write_text('x\n'), 'not what the manifest'),
-                ('a changed file', lambda c: (c / 'readable/SOUL.md').write_text('changed\n'), 'not what the manifest'),
-                ('a missing file', lambda c: (c / 'readable/memories/MEMORY.md').unlink(), 'are missing')):
-            with self.subTest(name):
-                clone = self.older()
-                edit(clone)
-                with self.assertRaisesRegex(ValueError, reason):
-                    st.restore_check(clone, self.owner)
-
-
-class RestoredHomeTests(RecoveryRepoCase):
-    """restore_apply on a fresh home: the result reads back as preserved, answers the probe as the
-    candidate did, keeps old schedules and the queued delivery as data, and leaves every mount point
-    env protection needs."""
-
-    def restore_into(self, home, **patches):
-        clone = self.older()
-        with patch.object(st, 'HERMES_HOME', home), contextlib.ExitStack() as stack:
-            for name, value in patches.items():
-                stack.enter_context(patch.object(st, name, value))
-            return st.restore_apply(clone, self.owner, self.base / ('rollback-' + os.urandom(3).hex()))
-
-    def test_the_result_is_proven_and_old_jobs_are_data(self):
-        fresh = self.base / 'fresh'
-        result = self.restore_into(fresh)
-        self.assertEqual(result['inert'], {'moved': ['cron/jobs.json', 'cron/deliveries.db'], 'jobs': 2,
-                                           'folder': 'cron/restored-inert/1'})
-        self.assertEqual((fresh / 'cron/jobs.json').read_text(), hp.INERT_JOBS_TEXT)
-        self.assertEqual(json.loads((fresh / 'cron/restored-inert/1/jobs.json').read_text()), JOBS, 'kept as data')
-        self.assertFalse((fresh / 'cron/deliveries.db').exists(), 'no queued delivery is sent again')
-        con = sqlite3.connect(fresh / 'cron/restored-inert/1/deliveries.db')
-        self.assertEqual(con.execute('SELECT state FROM deliveries').fetchall(), [('queued',)])
-        con.close()
-        self.assertEqual(result['verified']['probe'], st.search_probe(self.home / 'state.db'))
-        self.assertGreater(result['verified']['readable'], 2)
-        for rel in ('.env', '.op.env', 'profiles'):
-            self.assertTrue((fresh / rel).exists(), rel + ': env protection can bind it without root creating it')
-        self.assertEqual(stat.S_IMODE((fresh / 'SOUL.md').stat().st_mode), 0o600)
-        self.assertNotIn('SENTINEL', json.dumps(result))
-
-    def test_a_result_that_does_not_answer_as_the_candidate_did_fails(self):
-        real = st.search_probe
-        calls = []
-
-        def probe(db):
-            calls.append(db)
-            answer = real(db)
-            return dict(answer, found=answer['found'] - 1) if len(calls) == 2 else answer
-        with self.assertRaisesRegex(ValueError, 'does not answer the search and lineage probe as the candidate did'):
-            self.restore_into(self.base / 'fresh', search_probe=probe)
-        self.assertEqual(len(calls), 2, 'once on the candidate before the replacement, once on the result')
-
-    def test_a_short_copy_of_a_readable_file_fails(self):
-        real = shutil.copyfile
-
-        def short(src, dst, *a, **kw):
-            out = real(src, dst, *a, **kw)
-            if str(dst).endswith('memories/MEMORY.md'):
-                pathlib.Path(dst).write_text('cut')
-            return out
-        with patch.object(shutil, 'copyfile', side_effect=short), \
-             self.assertRaisesRegex(ValueError, 'memories/MEMORY.md does not hold the preserved bytes'):
-            self.restore_into(self.base / 'fresh')
 
 
 class NewFolderTests(RecoveryRepoCase):
@@ -730,16 +621,34 @@ class EpochTests(unittest.TestCase):
     def restore(self, store, effect=0):
         import om_hermes_update as upd
         order, calls = [], []
-        with patch.object(upd, 'management', return_value=contextlib.nullcontext()), \
-             patch.object(upd, 'chats', return_value=[]), patch.object(upd, 'running', return_value={'state': 'active'}), \
-             patch.object(pr, 'admin_store', return_value=store), \
-             patch.object(pr, '_restore_apply', side_effect=lambda *a: order.append(list(store.calls)) or effect), \
-             patch.object(pr, 'run', side_effect=lambda argv, **kw: calls.append(argv)), \
-             patch.object(pr, 'record') as recorded, contextlib.redirect_stdout(io.StringIO()):
-            try:
-                code = pr.restore_apply(pathlib.Path('/x'), 'AGE-SECRET-KEY-1X', [], 'e' * 40)
-            except pr.Refused as e:
-                code = e
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            live_parent = base / 'om-hermes'
+            live_parent.mkdir()
+            (live_parent / '.hermes').mkdir()
+            staged = live_parent / '.hermes-restore-stage-001122334455'
+            staged.mkdir()
+
+            def advance(state):
+                order.append(list(store.calls))
+                pr.record(dict({'kind': 'restore', 'result': 'restored', 'commit': state['revision']},
+                               **({'epoch': state['epoch']} if state.get('epoch') else {})))
+                return effect
+
+            with patch.object(hp, 'HOME', live_parent), patch.object(hp, 'HERMES_HOME', live_parent / '.hermes'), \
+                 patch.object(hp, 'STATE', base / 'state'), \
+                 patch.object(upd, 'management', return_value=contextlib.nullcontext()), \
+                 patch.object(upd, 'chats', return_value=[]), patch.object(upd, 'running', return_value={'state': 'active'}), \
+                 patch.object(pr, '_run_live_preflight', return_value={'exists': True, 'live_bytes': 0, 'credentials': 0, 'credentials_bytes': 0}), \
+                 patch.object(pr, '_stage_live_candidate', return_value=(staged, {'files': 1, 'links': 0, 'databases': 0, 'jobs': 0, 'kept': 0, 'probe': None})), \
+                 patch.object(pr, 'admin_store', return_value=store), \
+                 patch.object(pr, '_advance_live_restore', side_effect=advance), \
+                 patch.object(pr, 'run', side_effect=lambda argv, **kw: calls.append(argv)), \
+                 patch.object(pr, 'record') as recorded, contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    code = pr.live_restore_apply(base / 'clone', 'AGE-SECRET-KEY-1X', 'e' * 40, 'd' * 64, {'bytes': 10})
+                except pr.Refused as e:
+                    code = e
         return code, order, calls, [c[0][0] for c in recorded.call_args_list]
 
     def test_an_activated_administrator_moves_its_epoch_before_anything_is_replaced(self):
@@ -1044,7 +953,6 @@ class ImportTests(RecoveryRepoCase):
         self.assertEqual((scratch / 'cron/jobs.json').read_text(), hp.INERT_JOBS_TEXT)
         self.assertEqual(json.loads((scratch / 'cron/restored-inert/1/jobs.json').read_text()), JOBS)
         self.assertIn('Kept as data only    2 store(s) of old jobs and deliveries with 2 job(s); none of them runs', out)
-        self.assertIn('That is a case for the OS lead', out)
         self.assertIn('The live home and Hermes were not touched', out)
         self.assertEqual(self.tree(self.home), self.live, 'the live home is untouched')
         with self.assertRaisesRegex(pr.Refused, 'No transport key'):
@@ -1058,15 +966,13 @@ class ImportTests(RecoveryRepoCase):
             self.assertNotIn('BindPaths=' + str(hp.HOME), unit['props'], 'no unit sees the live home')
             self.assertFalse([p for p in unit['props'] if str(hp.HERMES_HOME) in p])
 
-    def test_a_second_scratch_import_replaces_the_first_and_says_so(self):
-        older = self.older()
-        with self.from_older(older):
-            self.run_import(self.workstation_probe(self.prepare(), clone=older))
-            first = self.scratch_home()
-            code, out = self.run_import(self.workstation_probe(self.prepare(), clone=older))
+    def test_an_unmarked_earlier_scratch_import_is_replaced_and_says_so(self):
+        stale = pr.scratch_root() / 'failed000001'
+        (stale / 'home').mkdir(parents=True)
+        code, out = self.run_import(self.workstation_probe(self.prepare()))
         self.assertEqual(code, 0)
-        self.assertIn('Removed the earlier scratch import ' + str(first.parent), out)
-        self.assertNotEqual(self.scratch_home(), first)
+        self.assertIn('Removed the earlier scratch import ' + str(stale), out)
+        self.assertNotEqual(self.scratch_home().parent, stale)
 
     def test_a_restored_version_3_copy_is_never_deleted_by_the_next_import(self):
         self.run_import(self.workstation_probe(self.prepare()))
@@ -1092,17 +998,19 @@ class ImportTests(RecoveryRepoCase):
         first = self.scratch_home()
         before = self.tree(first)
         with self.assertRaisesRegex(pr.Refused, 'still in ' + str(first.parent)):
-            pr.import_scratch(self.base / 'clone', 'AGE-SECRET-KEY-1X', self.revision, True)
+            pr.import_scratch(self.base / 'clone', 'AGE-SECRET-KEY-1X', self.revision)
         self.assertEqual(self.tree(first), before)
 
-    def test_the_live_target_refuses_a_version_3_copy_before_anything_runs(self):
-        folder = self.workstation_probe(self.prepare())
-        for apply in (False, True):
-            with self.subTest(apply), patch.object(pr, 'restore_apply', side_effect=AssertionError('the live way')):
-                with self.assertRaisesRegex(pr.Refused, 'Nothing was changed.*a case for the OS lead'):
-                    self.run_import(folder, target='live', apply=apply)
-        self.assertEqual(self.units, [])
-        self.assertTrue(pr.transport(), 'an unused key is kept')
+    def test_the_live_target_refuses_a_legacy_version_2_copy(self):
+        older = self.older()
+        folder = self.workstation_probe(self.prepare(), clone=older)
+        live_parent = self.base / 'live-v2'
+        live_parent.mkdir()
+        with patch.object(hp, 'HOME', live_parent), patch.object(hp, 'HERMES_HOME', live_parent / '.hermes'), \
+             self.from_older(older):
+            with self.assertRaisesRegex(pr.Refused, 'older schema_version 2'):
+                self.run_import(folder, target='live', apply=True)
+        self.assertTrue(pr.transport(), 'an unused key is kept when the manifest is refused')
 
     def test_an_export_for_another_key_is_refused_before_anything_decrypts(self):
         folder = self.workstation_probe(keypair(self.base, 'stranger.key')[1])
@@ -1129,21 +1037,23 @@ class ImportTests(RecoveryRepoCase):
         with self.assertRaisesRegex(pr.Refused, 'another manifest'):
             self.run_import(folder)
 
-    def test_the_live_target_is_the_ordinary_restore_apply(self):
-        older = self.older()
-        folder = self.workstation_probe(self.prepare(), clone=older)
+    def test_the_live_target_confirms_and_runs_v3_live_restore_apply(self):
+        folder = self.workstation_probe(self.prepare())
         identity = pr.transport()['identity']
+        live_parent = self.base / 'live-v3'
+        live_parent.mkdir()
         seen = []
         import om_manage
-        with self.from_older(older), patch.object(om_manage, 'confirm', side_effect=lambda message, phrase: seen.append(phrase)), \
-             patch.object(pr, 'restore_apply', side_effect=lambda clone, ident, props, rev: seen.append(
-                 (ident == identity, (clone / 'manifest.json').is_file(), props, rev)) or 0):
+        with patch.object(hp, 'HOME', live_parent), patch.object(hp, 'HERMES_HOME', live_parent / '.hermes'), \
+             patch.object(om_manage, 'confirm', side_effect=lambda message, phrase: seen.append(phrase)), \
+             patch.object(pr, 'live_restore_apply', side_effect=lambda clone, ident, rev, dig, chk: seen.append(
+                 (ident == identity, (clone / 'manifest.json').is_file(), rev, dig, chk['files'])) or 0):
             code, _ = self.run_import(folder, target='live')
         self.assertEqual(code, 0)
         self.assertEqual(seen[0], 'RESTORE-HERMES')
-        self.assertEqual(seen[1][0:2], (True, True))
-        self.assertIn('PrivateNetwork=yes', seen[1][2])
-        self.assertEqual(seen[1][3], self.revision)
+        self.assertEqual(seen[1][0:3], (True, True, self.revision))
+        self.assertEqual(seen[1][3], digest(folder / pr.EXPORT))
+        self.assertGreater(seen[1][4], 0)
         with self.assertRaisesRegex(pr.Refused, 'No transport key'):
             pr.transport()
 
@@ -1162,6 +1072,413 @@ class ImportTests(RecoveryRepoCase):
         self.assertNotIn(('lfs', 'fetch'), seen)
         self.assertIn('Export-HermesRestore.ps1 -Revision ' + self.revision, out.getvalue())
         self.assertEqual(list((hp.PRESERVE / 'restore').iterdir()), [], 'the fetched clone is removed')
+
+
+@unittest.skipUnless(AGE, 'age, age-keygen and zstd are needed for the live-restore tests')
+class LiveRestoreTests(ImportTests):
+    """os#337: staged v3 live restore, preflight checks, credential preservation, inert schedules,
+    fault injection at every swap stage, continue, and rollback — all on invented fixture state."""
+
+    def setUp(self):
+        super().setUp()
+        import om_hermes_update as upd
+        import om_manage
+        self.live_parent = self.base / 'live-parent'
+        self.live_parent.mkdir(mode=0o700)
+        self.live_home = self.live_parent / '.hermes'
+        shutil.copytree(self.home, self.live_home)
+        (self.live_home / 'SOUL.md').write_text('Live newer Hermes soul.\n')
+        (self.live_home / 'user.env').write_text('CUSTOM_KEY=OM-SENTINEL-USERENV-9\n')
+        (self.live_home / 'platforms/whatsapp/session').mkdir(parents=True)
+        (self.live_home / 'platforms/whatsapp/session/creds.json').write_text('{"wa":"OM-SENTINEL-WA-8"}')
+        self.live_snapshot = self.tree(self.live_home)
+        self.service_active = True
+        self.open_chats = []
+        self.ctl_calls = []
+        self.pause_calls = []
+        self.confirms = []
+        self.ctl_hook = None
+        self.pause_hook = None
+        e = self.stack.enter_context
+        e(patch.object(hp, 'HOME', self.live_parent))
+        e(patch.object(hp, 'HERMES_HOME', self.live_home))
+        e(patch.object(upd, 'management', side_effect=contextlib.nullcontext))
+        e(patch.object(upd, 'chats', side_effect=lambda: list(self.open_chats)))
+        e(patch.object(upd, 'running', side_effect=lambda: {'state': 'active' if self.service_active else 'inactive'}))
+        e(patch.object(pr, 'run', side_effect=self.fake_run))
+        e(patch.object(om_manage, 'confirm', side_effect=lambda msg, phrase: self.confirms.append(phrase)))
+
+    def fake_run(self, argv, **kw):
+        cmd = [str(a) for a in argv]
+        self.ctl_calls.append(cmd)
+        if self.ctl_hook is not None:
+            self.ctl_hook(cmd)
+        if cmd[:2] == ['systemctl', 'stop']:
+            self.service_active = False
+        elif cmd[:2] == ['systemctl', 'start']:
+            self.service_active = True
+        return subprocess.CompletedProcess(cmd, 0, '', '')
+
+    def unit(self, argv, *, env=None, props=None, stdin=None, **kw):
+        words = [str(a) for a in argv]
+        if 'guarded' in words:
+            self.pause_calls.append(words)
+            if self.pause_hook is not None:
+                return self.pause_hook(words)
+            return 0, '', ''
+        return super().unit(argv, env=env, props=props, stdin=stdin, **kw)
+
+    def test_end_to_end_live_restore_preview_apply_and_rollback(self):
+        folder = self.workstation_probe(self.prepare())
+        code, preview = self.run_import(folder, target='live', apply=False)
+        self.assertEqual(code, 0)
+        self.assertIn('5 login/pairing file(s) will be preserved', preview)
+        self.assertIn('No changes made', preview)
+        self.assertTrue(pr.transport(), 'preview keeps the transport key')
+        self.assertEqual(self.tree(self.live_home), self.live_snapshot)
+        self.assertEqual(self.ctl_calls, [])
+        self.assertFalse(pr.live_restore_state_path().exists())
+
+        code, out = self.run_import(folder, target='live', apply=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.confirms, ['RESTORE-HERMES'])
+        self.assertIn('Restored ' + self.revision[:12] + ' into live Hermes', out)
+        self.assertIn('Previous Hermes kept', out)
+        self.assertIn('sudo omctl host hermes restore --rollback apply', out)
+        self.assertIn('Logins & pairings    5 file(s) preserved unchanged', out)
+        self.assertIn('Kept as data only    2 store(s) of old jobs and deliveries with 2 job(s); none of them runs', out)
+        leaked = out + (hp.PRESERVATIONS.read_text() if hp.PRESERVATIONS.exists() else '')
+        for secret in ('OM-SENTINEL', 'SOUL.md', 'MEMORY.md', 'creds.json', 'AGE-SECRET-KEY'):
+            self.assertNotIn(secret, leaked)
+        # Restored state is live, schedules inert, mount points present, and all 5 logins/pairings preserved.
+        self.assertEqual((self.live_home / 'SOUL.md').read_text(), 'You are OM Hermes.\n')
+        self.assertEqual((self.live_home / 'memories/MEMORY.md').read_text(), 'Casey prefers short answers.\n')
+        self.assertEqual(st.search_probe(self.live_home / 'state.db'), st.search_probe(self.home / 'state.db'))
+        self.assertEqual((self.live_home / 'cron/jobs.json').read_text(), hp.INERT_JOBS_TEXT)
+        self.assertFalse((self.live_home / 'cron/deliveries.db').exists())
+        self.assertEqual(json.loads((self.live_home / 'cron/restored-inert/1/jobs.json').read_text()), JOBS)
+        self.assertTrue((self.live_home / 'cron/restored-inert/1/deliveries.db').is_file())
+        for rel in ('.env', '.op.env', 'profiles', 'skills/ce-operator'):
+            self.assertTrue((self.live_home / rel).exists(), rel)
+        self.assertEqual((self.live_home / '.env').read_text(), 'OPENAI_API_KEY=OM-SENTINEL-ENV-1\n')
+        self.assertEqual((self.live_home / 'user.env').read_text(), 'CUSTOM_KEY=OM-SENTINEL-USERENV-9\n')
+        self.assertEqual((self.live_home / 'auth.json').read_text(), '{"t": "OM-SENTINEL-AUTH-2"}')
+        self.assertEqual((self.live_home / 'platforms/pairing/p.json').read_text(), 'OM-SENTINEL-PAIR-3')
+        self.assertEqual((self.live_home / 'platforms/whatsapp/session/creds.json').read_text(), '{"wa":"OM-SENTINEL-WA-8"}')
+        self.assertEqual([c[:2] for c in self.ctl_calls], [['systemctl', 'stop'], ['systemctl', 'start']])
+        self.assertEqual(len(self.pause_calls), 1)
+        state = json.loads(pr.live_restore_state_path().read_text())
+        self.assertEqual(state['stage'], 'done')
+        prev = pathlib.Path(state['previous_path'])
+        self.assertTrue(prev.is_dir())
+        self.assertEqual(self.tree(prev), self.live_snapshot, 'previous Hermes kept complete beside live')
+        with self.assertRaisesRegex(pr.Refused, 'No transport key'):
+            pr.transport()
+
+        # Rollback preview changes nothing; rollback apply restores the exact previous Hermes.
+        with contextlib.redirect_stdout(io.StringIO()) as rb_plan:
+            self.assertEqual(pr.restore_rollback(False), 0)
+        self.assertIn('No changes made', rb_plan.getvalue())
+        self.assertEqual((self.live_home / 'SOUL.md').read_text(), 'You are OM Hermes.\n')
+        with contextlib.redirect_stdout(io.StringIO()) as rb_out:
+            self.assertEqual(pr.restore_rollback(True), 0)
+        self.assertIn('Rolled back live restore', rb_out.getvalue())
+        self.assertEqual(self.tree(self.live_home), self.live_snapshot)
+        self.assertFalse(prev.exists())
+        self.assertTrue(self.service_active)
+        self.assertEqual(json.loads(pr.live_restore_state_path().read_text())['stage'], 'rolled_back')
+        with self.assertRaisesRegex(pr.Refused, 'No live restore is available to roll back'):
+            pr.restore_rollback(True)
+
+    def test_rebuilt_server_without_existing_live_home_restores_and_rolls_back(self):
+        shutil.rmtree(self.live_home)
+        self.service_active = False
+        folder = self.workstation_probe(self.prepare())
+        code, preview = self.run_import(folder, target='live', apply=False)
+        self.assertEqual(code, 0)
+        self.assertIn('absent (rebuilt server)', preview)
+        self.assertFalse(self.live_home.exists())
+
+        code, out = self.run_import(folder, target='live', apply=True)
+        self.assertEqual(code, 0)
+        self.assertNotIn('Previous Hermes kept', out)
+        self.assertEqual((self.live_home / 'SOUL.md').read_text(), 'You are OM Hermes.\n')
+        self.assertEqual((self.live_home / 'cron/jobs.json').read_text(), hp.INERT_JOBS_TEXT)
+        self.assertEqual(self.ctl_calls, [], 'inactive unit on rebuilt server is not stopped or started')
+        self.assertEqual(len(self.pause_calls), 1)
+        state = json.loads(pr.live_restore_state_path().read_text())
+        self.assertEqual((state['stage'], state['had_previous_home']), ('done', False))
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(pr.restore_rollback(True), 0)
+        self.assertFalse(self.live_home.exists())
+        self.assertEqual(json.loads(pr.live_restore_state_path().read_text())['stage'], 'rolled_back')
+
+    def test_preflight_refuses_all_faults_before_any_mutation(self):
+        folder = self.workstation_probe(self.prepare())
+
+        def run_refused(reason, extra_ctx=None):
+            with (extra_ctx if extra_ctx is not None else contextlib.nullcontext()):
+                with self.assertRaisesRegex(pr.Refused, reason) as caught:
+                    self.run_import(folder, target='live', apply=True)
+            self.assertFalse(pr.live_restore_state_path().exists())
+            self.assertEqual(self.ctl_calls, [])
+            self.assertEqual([p.name for p in self.live_parent.iterdir() if p.name.startswith('.hermes-restore-')], [])
+            return str(caught.exception)
+
+        # Fault 1: unreadable file in live Hermes -> refused in preflight without leaking its filename.
+        bad_log = self.live_home / 'logs/ZZSECRET_UNREADABLE.log'
+        bad_log.parent.mkdir(parents=True, exist_ok=True)
+        bad_log.write_text('secret log')
+        os.chmod(bad_log, 0o000)
+        try:
+            real_open = os.open
+
+            def deny_if_root(path, *a, **kw):
+                if os.geteuid() == 0 and pathlib.Path(path) == bad_log:
+                    raise PermissionError(13, 'Permission denied', str(path))
+                return real_open(path, *a, **kw)
+
+            msg = run_refused('cannot be read; nothing was changed', patch.object(os, 'open', side_effect=deny_if_root))
+            self.assertNotIn('ZZSECRET_UNREADABLE', msg)
+            self.assertTrue(pr.transport(), 'preflight refusal leaves the transport key unused')
+        finally:
+            os.chmod(bad_log, 0o600)
+            bad_log.unlink()
+            bad_log.parent.rmdir()
+
+        # Fault 2: symlinked cron in live Hermes -> refused in preflight, target untouched.
+        outside = self.base / 'outside-cron'
+        outside.mkdir()
+        (outside / 'sentinel.txt').write_text('keep')
+        shutil.rmtree(self.live_home / 'cron')
+        (self.live_home / 'cron').symlink_to(outside)
+        try:
+            run_refused('symlink; nothing was changed')
+            self.assertEqual((outside / 'sentinel.txt').read_text(), 'keep')
+        finally:
+            (self.live_home / 'cron').unlink()
+            shutil.copytree(self.home / 'cron', self.live_home / 'cron')
+
+        # Fault 2b: symlinked login path in live Hermes -> refused in preflight.
+        outside_auth = self.base / 'outside-auth.json'
+        outside_auth.write_text('{}')
+        auth_bytes = (self.live_home / 'auth.json').read_bytes()
+        (self.live_home / 'auth.json').unlink()
+        (self.live_home / 'auth.json').symlink_to(outside_auth)
+        try:
+            run_refused('symlink; nothing was changed')
+        finally:
+            (self.live_home / 'auth.json').unlink()
+            (self.live_home / 'auth.json').write_bytes(auth_bytes)
+
+        # Cross-mount live home -> refused before mutation.
+        real_lstat = os.lstat
+
+        def diff_dev(path, *a, **kw):
+            res = real_lstat(path, *a, **kw)
+            if pathlib.Path(path) == self.live_home:
+                return os.stat_result((res.st_mode, res.st_ino, res.st_dev + 1, *res[3:]))
+            return res
+
+        run_refused('another filesystem', patch.object(os, 'lstat', side_effect=diff_dev))
+
+        # Low free space -> refused before mutation.
+        tiny = os.statvfs_result((4096, 4096, 100, 1, 1, 100, 100, 100, 0, 255))
+        run_refused('Not enough free space', patch.object(os, 'statvfs', return_value=tiny))
+
+        # Open chat -> refused in live_restore_apply before staging.
+        self.open_chats = ['chat-1']
+        try:
+            folder2 = self.workstation_probe(self.prepare())
+            with self.assertRaisesRegex(pr.Refused, 'chat is open'):
+                self.run_import(folder2, target='live', apply=True)
+            self.assertFalse(pr.live_restore_state_path().exists())
+            self.assertEqual(self.tree(self.live_home), self.live_snapshot)
+        finally:
+            self.open_chats = []
+
+    def test_staging_verifies_inert_destination_and_refuses_collisions_without_leaking_names(self):
+        clone = self.fetched(self.published())
+        real_read_copy = st.read_copy
+
+        # Fault 3: tampered cron/jobs.json, stray active deliveries.db, or missing inert archive fails before swap.
+        for label, tamper, pattern in (
+                ('active jobs', lambda d, r: (d / 'cron/jobs.json').write_text(json.dumps(JOBS)), 'not the verified empty store'),
+                ('active delivery', lambda d, r: (d / 'cron/deliveries.db').write_bytes(b'x'), 'waiting-message store remained active'),
+                ('missing inert file', lambda d, r: (d / r['inert_folder'] / 'jobs.json').unlink(), 'does not hold every disabled store')):
+            with self.subTest(label):
+                staged = self.live_parent / ('stage-f3-' + label.replace(' ', '-'))
+                staged.mkdir(mode=0o700)
+
+                def tampered_read(payload, identity, dest=None):
+                    res = real_read_copy(payload, identity, dest=dest)
+                    tamper(dest, res)
+                    return res
+
+                with patch.object(st, 'read_copy', side_effect=tampered_read):
+                    with self.assertRaisesRegex(st.Said, pattern):
+                        st.stage_live_copy(clone, self.owner, staged, self.live_home)
+                shutil.rmtree(staged)
+
+        # Fault 4: preserved credential path colliding with a restored symlink/file refuses instead of skipping.
+        for label, add_collision, pattern in (
+                ('symlink over credential parent', lambda d: (d / 'platforms').mkdir(exist_ok=True) or (d / 'platforms/whatsapp').symlink_to('/tmp'),
+                 'symlink'),
+                ('file over credential parent', lambda d: (d / 'platforms').mkdir(exist_ok=True) or (d / 'platforms/whatsapp').write_text('x'),
+                 'collides with a restored file or link'),
+                ('symlink at guide mount point', lambda d: (d / 'skills/ce-operator').symlink_to('/tmp'),
+                 'symlink')):
+            with self.subTest(label):
+                staged = self.live_parent / ('stage-f4-' + label.replace(' ', '-'))
+                staged.mkdir(mode=0o700)
+
+                def colliding_read(payload, identity, dest=None):
+                    res = real_read_copy(payload, identity, dest=dest)
+                    add_collision(dest)
+                    return res
+
+                with patch.object(st, 'read_copy', side_effect=colliding_read):
+                    with self.assertRaisesRegex(st.Said, pattern):
+                        st.stage_live_copy(clone, self.owner, staged, self.live_home)
+                shutil.rmtree(staged)
+
+        # No backup filenames leak in stage-live JSON errors even on unfit() errors.
+        bad_clone = self.fetched(self.published())
+        manifest = json.loads((bad_clone / 'manifest.json').read_text())
+        links_file = self.base / 'empty-links.json'
+        links_file.write_text('[]')
+        plain = st.tar_bytes([(st.LINKS, links_file),
+                              ('cron/restored-inert/1/ZZSECRET_BACKUP_NAME', self.home / 'SOUL.md')])
+        sealed = self.encrypt(plain)
+        manifest['components']['supporting'].update(
+            digest='tar:' + hashlib.sha256(plain).hexdigest(), files=2,
+            bytes=len(sealed), sha256=hashlib.sha256(sealed).hexdigest())
+        (bad_clone / 'manifest.json').write_text(json.dumps(manifest))
+        (bad_clone / 'payload/supporting.tar.zst.age').write_bytes(sealed)
+        staged = self.live_parent / 'stage-noleak'
+        staged.mkdir(mode=0o700)
+        out = io.StringIO()
+        with patch('sys.stdin', io.StringIO(self.owner + '\n')), contextlib.redirect_stdout(out):
+            rc = st.main(['stage-live', str(bad_clone), str(staged), str(self.live_home)])
+        self.assertEqual(rc, 1)
+        self.assertNotIn('ZZSECRET_BACKUP_NAME', out.getvalue())
+        self.assertEqual(json.loads(out.getvalue())['names'], [])
+        self.assertIn('cannot be backed up or restored', json.loads(out.getvalue())['error'])
+
+    def test_fault_injection_at_every_swap_stage_supports_continue_and_rollback(self):
+        real_rename = os.rename
+        real_write_state = pr._write_live_state
+
+        def inject_fault(kind):
+            stack = contextlib.ExitStack()
+            if kind == 'stop':
+                def fail_stop(cmd):
+                    if cmd[:2] == ['systemctl', 'stop']:
+                        raise RuntimeError('simulated stop crash')
+                self.ctl_hook = fail_stop
+            elif kind == 'before_park':
+                def fail_park(src, dst):
+                    if pathlib.Path(src) == self.live_home:
+                        raise OSError('simulated park crash')
+                    return real_rename(src, dst)
+                stack.enter_context(patch.object(os, 'rename', side_effect=fail_park))
+            elif kind == 'after_park_before_state':
+                def fail_write_park(doc):
+                    if doc.get('stage') == 'parked_old':
+                        raise OSError('simulated crash after park rename')
+                    return real_write_state(doc)
+                stack.enter_context(patch.object(pr, '_write_live_state', side_effect=fail_write_park))
+            elif kind == 'before_swap':
+                def fail_swap(src, dst):
+                    if pathlib.Path(dst) == self.live_home:
+                        raise OSError('simulated swap crash')
+                    return real_rename(src, dst)
+                stack.enter_context(patch.object(os, 'rename', side_effect=fail_swap))
+            elif kind == 'after_swap_before_state':
+                def fail_write_swap(doc):
+                    if doc.get('stage') == 'swapped':
+                        raise OSError('simulated crash after swap rename')
+                    return real_write_state(doc)
+                stack.enter_context(patch.object(pr, '_write_live_state', side_effect=fail_write_swap))
+            elif kind == 'pause':
+                # Fault 5: pause fails with a secret backup filename in stderr; it must never leak.
+                self.pause_hook = lambda words: (1, '', 'failed reading ZZSECRET_PAUSE_FILENAME.md')
+            elif kind == 'start':
+                def fail_start(cmd):
+                    if cmd[:2] == ['systemctl', 'start']:
+                        raise RuntimeError('simulated start crash')
+                self.ctl_hook = fail_start
+            return stack
+
+        faults = ('stop', 'before_park', 'after_park_before_state', 'before_swap',
+                  'after_swap_before_state', 'pause', 'start')
+        for fault in faults:
+            for recovery in ('continue', 'rollback'):
+                with self.subTest(fault=fault, recovery=recovery):
+                    self.tearDown()
+                    self.setUp()
+                    folder = self.workstation_probe(self.prepare())
+                    with inject_fault(fault), self.assertRaises(pr.Refused) as caught:
+                        self.run_import(folder, target='live', apply=True)
+                    self.ctl_hook = None
+                    self.pause_hook = None
+                    if fault == 'pause':
+                        self.assertIn('exit 1', str(caught.exception))
+                        self.assertNotIn('ZZSECRET_PAUSE_FILENAME', str(caught.exception))
+                        self.assertIn(['systemctl', 'disable', hp.UNIT], self.ctl_calls)
+                    state = json.loads(pr.live_restore_state_path().read_text())
+                    staged, prev = pathlib.Path(state['staged_path']), pathlib.Path(state['previous_path'])
+                    # At every single fault point, one complete original Hermes and one complete restored Hermes exist.
+                    complete_old = self.live_home if self.live_home.exists() and (self.live_home / 'SOUL.md').read_text().startswith('Live') else prev
+                    self.assertEqual(self.tree(complete_old), self.live_snapshot, 'complete previous Hermes present')
+                    complete_new = staged if staged.exists() else self.live_home
+                    self.assertEqual((complete_new / 'SOUL.md').read_text(), 'You are OM Hermes.\n', 'complete restored Hermes present')
+                    # A brand-new --target live import is refused while unfinished.
+                    folder2 = self.workstation_probe(self.prepare())
+                    with self.assertRaisesRegex(pr.Refused, 'already in progress'):
+                        self.run_import(folder2, target='live', apply=True)
+                    # --continue preview changes nothing.
+                    with contextlib.redirect_stdout(io.StringIO()) as plan_out:
+                        self.assertEqual(pr.restore_continue(False), 0)
+                    self.assertIn('No changes made', plan_out.getvalue())
+
+                    if recovery == 'continue':
+                        with contextlib.redirect_stdout(io.StringIO()) as cont_out:
+                            self.assertEqual(pr.restore_continue(True), 0)
+                        self.assertIn('Restored ' + self.revision[:12] + ' into live Hermes', cont_out.getvalue())
+                        self.assertEqual((self.live_home / 'SOUL.md').read_text(), 'You are OM Hermes.\n')
+                        self.assertEqual(self.tree(prev), self.live_snapshot)
+                        self.assertTrue(self.service_active)
+                        self.assertEqual(json.loads(pr.live_restore_state_path().read_text())['stage'], 'done')
+                    else:
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            self.assertEqual(pr.restore_rollback(True), 0)
+                        self.assertEqual(self.tree(self.live_home), self.live_snapshot)
+                        self.assertFalse(staged.exists())
+                        self.assertFalse(prev.exists())
+                        self.assertTrue(self.service_active)
+                        self.assertEqual(json.loads(pr.live_restore_state_path().read_text())['stage'], 'rolled_back')
+
+    def test_missing_previous_home_refuses_rollback_and_next_restore_cleans_older_previous(self):
+        folder1 = self.workstation_probe(self.prepare())
+        self.assertEqual(self.run_import(folder1, target='live', apply=True)[0], 0)
+        first_prev = pathlib.Path(json.loads(pr.live_restore_state_path().read_text())['previous_path'])
+        self.assertTrue(first_prev.is_dir())
+        # A second live restore supersedes the first previous Hermes folder.
+        folder2 = self.workstation_probe(self.prepare())
+        self.assertEqual(self.run_import(folder2, target='live', apply=True)[0], 0)
+        second_prev = pathlib.Path(json.loads(pr.live_restore_state_path().read_text())['previous_path'])
+        self.assertFalse(first_prev.exists(), 'superseded previous folder cleaned after newer restore completes')
+        self.assertTrue(second_prev.is_dir())
+        # If the owner removes the kept previous folder, rollback refuses cleanly without stopping Hermes.
+        shutil.rmtree(second_prev)
+        self.ctl_calls.clear()
+        for do_apply in (False, True):
+            with self.subTest(do_apply), self.assertRaisesRegex(pr.Refused, 'kept previous Hermes folder is missing'):
+                pr.restore_rollback(do_apply)
+        self.assertEqual(self.ctl_calls, [], 'rollback refusal never stops Hermes')
+        self.assertEqual(json.loads(pr.live_restore_state_path().read_text())['stage'], 'done')
 
 
 class ParserTests(unittest.TestCase):
@@ -1183,6 +1500,8 @@ class ParserTests(unittest.TestCase):
         calls = []
         with patch.object(upd, 'management', side_effect=contextlib.nullcontext), \
              patch.object(pr, 'import_prepare', side_effect=lambda: calls.append('prepare') or 0), \
+             patch.object(pr, 'restore_continue', side_effect=lambda app: calls.append(('continue', app)) or 0), \
+             patch.object(pr, 'restore_rollback', side_effect=lambda app: calls.append(('rollback', app)) or 0), \
              patch.object(pr, 'restore_import', side_effect=lambda *x: calls.append(('import',) + x) or 0), \
              patch.object(pr, 'restore_main', side_effect=lambda *x: calls.append(('main',) + x) or 0):
             pr.restore_dispatch(a, do_apply)
@@ -1190,6 +1509,10 @@ class ParserTests(unittest.TestCase):
 
     def test_each_form_reaches_its_step(self):
         self.assertEqual(self.dispatch('restore', '--import-prepare'), ['prepare'])
+        self.assertEqual(self.dispatch('restore', '--continue'), [('continue', False)])
+        self.assertEqual(self.dispatch('restore', '--continue', 'apply'), [('continue', True)])
+        self.assertEqual(self.dispatch('restore', '--rollback'), [('rollback', False)])
+        self.assertEqual(self.dispatch('restore', '--rollback', 'apply'), [('rollback', True)])
         self.assertEqual(self.dispatch('restore', '--import', '/home/j3w1/hermes-export', '--target', 'scratch', 'apply'),
                          [('import', '/home/j3w1/hermes-export', 'scratch', True, None)])
         self.assertEqual(self.dispatch('restore', 'a' * 40, '--import', '/x', '--target', 'live'),
@@ -1201,6 +1524,9 @@ class ParserTests(unittest.TestCase):
                               (('restore', '--target', 'scratch'), '--target belongs to --import'),
                               (('restore', '--import-prepare', 'a' * 40), '--import-prepare takes no REVISION'),
                               (('restore', '--import-prepare', '--import', '/x'), '--import-prepare takes no'),
+                              (('restore', '--continue', '--rollback'), 'not both'),
+                              (('restore', '--continue', '--target', 'live'), 'takes no other option'),
+                              (('restore', '--rollback', 'a' * 40), 'takes no other option'),
                               (('restore',), 'needs the REVISION')):
             with self.subTest(words), self.assertRaisesRegex(pr.Refused, reason):
                 self.dispatch(*words)

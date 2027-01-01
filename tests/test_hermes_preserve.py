@@ -369,17 +369,26 @@ class RuntimeChurnTests(PreserveRepoCase):
         self.assertEqual(rows['channel_aliases.json'], 'supporting')
         with tempfile.TemporaryDirectory() as t:
             base = pathlib.Path(t)
-            payload, decrypted, rollback = base / 'p', base / 'd', base / 'rb'
-            (payload / 'readable').mkdir(parents=True)
-            (payload / 'manifest.json').write_text(json.dumps({'components': {}, 'links': []}))
-            decrypted.mkdir()
-            (decrypted / 'channel_aliases.json').write_text('{"whatsapp": {}}\n')
-            with patch.object(st, 'restore_check', return_value={'at': str(decrypted), 'decrypted': [], 'rebuild': {}}):
-                st.restore_apply(payload, 'AGE-SECRET-KEY-1X', rollback)
+            staging, staged = base / 'staging', base / 'staged'
+            staging.mkdir()
+            sealed = {}
+
+            def keep(plain, recipient, out):
+                fake_seal(plain, recipient, out)
+                sealed[out.read_bytes()] = plain
+
+            with patch.object(st, 'seal', side_effect=keep), \
+                 patch.object(st, '_decrypt', side_effect=lambda blob, identity, name: sealed[blob.read_bytes()]):
+                cap = st.capture(staging, RECIPIENT, {})
+                manifest = {'schema_version': 3, 'layout': 'payload/*.tar.zst.age (Git LFS)',
+                            'recipient_sha256': hp.recipient_sha256(RECIPIENT),
+                            'components': {k: {f: v[f] for f in ('file', 'digest', 'bytes', 'files', 'sha256')}
+                                           for k, v in cap['components'].items()}}
+                (staging / 'manifest.json').write_text(json.dumps(manifest))
+                st.stage_live_copy(staging, 'AGE-SECRET-KEY-1X', staged, self.home)
             for rel in st.RUNTIME:
-                self.assertFalse((self.home / rel).exists(), rel + ' is not carried over')
-                self.assertTrue((rollback / rel).exists(), rel + ' is kept in the rollback copy')
-            self.assertTrue((self.home / 'channel_aliases.json').exists())
+                self.assertFalse((staged / rel).exists(), rel + ' is not carried over')
+            self.assertTrue((staged / 'channel_aliases.json').exists())
 
     def test_the_runtime_list_names_files_not_folders(self):
         for rel in st.RUNTIME:
@@ -390,24 +399,6 @@ class RuntimeChurnTests(PreserveRepoCase):
 
 class ProvenanceRecheckTests(unittest.TestCase):
     """The re-check of the review corrections."""
-
-    def test_an_archived_script_comes_back_runnable(self):
-        # R1: an earlier-stock script, like any archived file, keeps its owner-exec bit.
-        with tempfile.TemporaryDirectory() as t:
-            base = pathlib.Path(t)
-            home, payload, decrypted = base / 'h', base / 'p', base / 'd'
-            home.mkdir()
-            (payload / 'readable').mkdir(parents=True)
-            (payload / 'manifest.json').write_text(json.dumps({'components': {}, 'links': []}))
-            (decrypted / 'skills/g/scripts').mkdir(parents=True)
-            (decrypted / 'skills/g/scripts/run.sh').write_text('#!/bin/sh\n')
-            os.chmod(decrypted / 'skills/g/scripts/run.sh', 0o755)
-            (decrypted / 'skills/g/SKILL.md').write_text('# g\n')
-            with patch.object(st, 'HERMES_HOME', home), \
-                 patch.object(st, 'restore_check', return_value={'at': str(decrypted), 'decrypted': [], 'rebuild': {}}):
-                st.restore_apply(payload, 'AGE-SECRET-KEY-1X', base / 'rb')
-            self.assertEqual(stat.S_IMODE((home / 'skills/g/scripts/run.sh').stat().st_mode), 0o700)
-            self.assertEqual(stat.S_IMODE((home / 'skills/g/SKILL.md').stat().st_mode), 0o600)
 
     def test_a_malformed_previous_manifest_gives_nothing_to_reuse_and_no_error(self):
         for prev in ({'reconstructible': {}, 'components': []}, {'stock_earlier': [{'path': 'skills/a'}]},
@@ -438,27 +429,41 @@ class ProvenanceWiringTests(unittest.TestCase):
 
 
 class RestoreApplyTests(unittest.TestCase):
-    def test_a_stale_wal_moves_to_the_rollback_and_credentials_stay(self):
-        # Review R1b M5: excluded -wal/-shm files stayed and replayed the old rows.
+    def test_staged_live_copy_excludes_stale_wal_preserves_credentials_and_keeps_links(self):
+        # Stale -wal/-shm files never carry over; logins/pairings are preserved; restored links come back.
         with tempfile.TemporaryDirectory() as t:
             base = pathlib.Path(t)
-            home, payload, decrypted, rollback = base / 'h', base / 'p', base / 'd', base / 'rb'
+            home, staging, staged = base / 'h', base / 's', base / 'staged'
             (home / 'memories').mkdir(parents=True)
-            (home / 'state.db').write_text('old'); (home / 'state.db-wal').write_text('old wal')
-            (home / 'auth.json').write_text('{}')
-            (payload / 'readable/memories').mkdir(parents=True)
-            (payload / 'readable/memories/MEMORY.md').write_text('restored\n')
-            (payload / 'manifest.json').write_text(json.dumps({'components': {}, 'links': [
-                {'path': 'skills/x/link', 'target': 'SKILL.md'}]}))
-            decrypted.mkdir(); (decrypted / 'state.db').write_text('restored db')
-            with patch.object(st, 'HERMES_HOME', home), \
-                 patch.object(st, 'restore_check', return_value={'at': str(decrypted), 'decrypted': []}):
-                st.restore_apply(payload, 'AGE-SECRET-KEY-1X', rollback)
-            self.assertFalse((home / 'state.db-wal').exists())
-            self.assertEqual((rollback / 'state.db-wal').read_text(), 'old wal')
-            self.assertEqual((home / 'state.db').read_text(), 'restored db')
-            self.assertTrue((home / 'auth.json').exists(), 'credentials are never moved or restored')
-            self.assertEqual(os.readlink(home / 'skills/x/link'), 'SKILL.md')
+            (home / 'skills/x').mkdir(parents=True)
+            (home / 'memories/MEMORY.md').write_text('restored\n')
+            (home / 'skills/x/SKILL.md').write_text('# skill\n')
+            (home / 'skills/x/link').symlink_to('SKILL.md')
+            say(home, 'invented turn for wal test')
+            (home / 'state.db-wal').write_text('old wal')
+            (home / 'auth.json').write_text('{"token":"INVENTED-LOCAL-LOGIN"}')
+            staging.mkdir()
+            sealed = {}
+
+            def keep(plain, recipient, out):
+                fake_seal(plain, recipient, out)
+                sealed[out.read_bytes()] = plain
+
+            with patch.object(st, 'HERMES_HOME', home), patch.object(st, 'seal', side_effect=keep), \
+                 patch.object(st, '_decrypt', side_effect=lambda blob, identity, name: sealed[blob.read_bytes()]):
+                cap = st.capture(staging, RECIPIENT, {})
+                manifest = {'schema_version': 3, 'layout': 'payload/*.tar.zst.age (Git LFS)',
+                            'recipient_sha256': hp.recipient_sha256(RECIPIENT),
+                            'components': {k: {f: v[f] for f in ('file', 'digest', 'bytes', 'files', 'sha256')}
+                                           for k, v in cap['components'].items()}}
+                (staging / 'manifest.json').write_text(json.dumps(manifest))
+                res = st.stage_live_copy(staging, 'AGE-SECRET-KEY-1X', staged, home)
+            self.assertFalse((staged / 'state.db-wal').exists())
+            self.assertTrue((staged / 'state.db').is_file())
+            self.assertEqual((staged / 'auth.json').read_text(), '{"token":"INVENTED-LOCAL-LOGIN"}')
+            self.assertEqual(os.readlink(staged / 'skills/x/link'), 'SKILL.md')
+            self.assertEqual(res['credentials_preserved'], 1)
+            self.assertNotIn('INVENTED-LOCAL-LOGIN', json.dumps(res))
 
 
 class NoAdmin:
@@ -486,54 +491,78 @@ class AdminEpochTests(unittest.TestCase):
 
 
 class RestoreFailureTests(unittest.TestCase):
-    def lifecycle(self, chats=()):
+    def lifecycle(self, base, chats=()):
         import om_hermes_update as upd
-        return contextlib.ExitStack(), [patch.object(upd, 'management', return_value=contextlib.nullcontext()),
-                                        patch.object(upd, 'chats', return_value=list(chats)),
-                                        patch.object(upd, 'running', return_value={'state': 'active'}),
-                                        patch.object(pr, 'admin_store', return_value=NoAdmin())]
+        home = base / 'om-hermes'
+        hermes_home = home / '.hermes'
+        hermes_home.mkdir(parents=True)
+        return contextlib.ExitStack(), [
+            patch.object(hp, 'HOME', home),
+            patch.object(hp, 'HERMES_HOME', hermes_home),
+            patch.object(hp, 'STATE', base / 'state'),
+            patch.object(upd, 'management', return_value=contextlib.nullcontext()),
+            patch.object(upd, 'chats', return_value=list(chats)),
+            patch.object(upd, 'running', return_value={'state': 'active'}),
+            patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())),
+            patch.object(pr, 'admin_store', return_value=NoAdmin()),
+        ]
 
-    def test_any_failed_restore_leaves_hermes_disabled(self):
-        # Review R2 N4: a timeout (ValueError from the unit runner) bypassed the disable.
-        for error in (ValueError('did not finish within 1800 s'), KeyboardInterrupt()):
-            with self.subTest(type(error).__name__):
+    def test_any_failed_restore_after_stop_leaves_hermes_disabled(self):
+        for error in (ValueError('did not finish within 60 s'), KeyboardInterrupt()):
+            with self.subTest(type(error).__name__), tempfile.TemporaryDirectory() as t:
+                base = pathlib.Path(t)
                 calls = []
-                stack, patches = self.lifecycle()
+                stack, patches = self.lifecycle(base)
                 with stack:
                     for p in patches:
                         stack.enter_context(p)
-                    stack.enter_context(patch.object(pr, '_restore_apply', side_effect=error))
+                    staged = hp.HOME / ('.hermes-restore-stage-' + 'a' * 12)
+                    staged.mkdir()
+                    stack.enter_context(patch.object(pr, '_run_live_preflight', return_value={'exists': True, 'credentials': 0, 'credentials_bytes': 0, 'live_bytes': 0}))
+                    stack.enter_context(patch.object(pr, '_stage_live_candidate', return_value=(staged, {'files': 1, 'links': 0, 'databases': 0, 'kept': 0, 'jobs': None, 'probe': None})))
                     stack.enter_context(patch.object(pr, 'run', side_effect=lambda argv, **kw: calls.append(argv)))
+                    import om_hermes_update as upd
+                    stack.enter_context(patch.object(upd, 'as_hermes', side_effect=error))
                     recorded = stack.enter_context(patch.object(pr, 'record'))
-                    with self.assertRaises(type(error)):
-                        pr.restore_apply(pathlib.Path('/x'), 'AGE-SECRET-KEY-1X', [], 'c' * 40)
+                    with self.assertRaises(pr.Refused):
+                        pr.live_restore_apply(base / 'clone', 'AGE-SECRET-KEY-1X', 'c' * 40, '1' * 64, {'bytes': 1})
                 self.assertIn(['systemctl', 'disable', 'om-hermes.service'], calls)
-                # The hold outlives the process, so status names it instead of an outage.
                 row = recorded.call_args[0][0]
                 self.assertEqual((row['kind'], row['result'], row['commit']), ('restore', 'held', 'c' * 40))
                 self.assertNotIn('AGE-SECRET-KEY', json.dumps(row))
 
     def test_a_good_restore_ends_an_earlier_hold(self):
-        stack, patches = self.lifecycle()
-        with stack:
-            for p in patches:
-                stack.enter_context(p)
-            stack.enter_context(patch.object(pr, '_restore_apply', return_value=0))
-            recorded = stack.enter_context(patch.object(pr, 'record'))
-            self.assertEqual(pr.restore_apply(pathlib.Path('/x'), 'AGE-SECRET-KEY-1X', [], 'd' * 40), 0)
-        self.assertEqual(recorded.call_args[0][0], {'kind': 'restore', 'result': 'restored', 'commit': 'd' * 40})
+        with tempfile.TemporaryDirectory() as t:
+            base = pathlib.Path(t)
+            stack, patches = self.lifecycle(base)
+            with stack:
+                for p in patches:
+                    stack.enter_context(p)
+                staged = hp.HOME / ('.hermes-restore-stage-' + 'b' * 12)
+                staged.mkdir()
+                stack.enter_context(patch.object(pr, '_run_live_preflight', return_value={'exists': True, 'credentials': 0, 'credentials_bytes': 0, 'live_bytes': 0}))
+                stack.enter_context(patch.object(pr, '_stage_live_candidate', return_value=(staged, {'files': 1, 'links': 0, 'databases': 0, 'kept': 0, 'jobs': None, 'probe': None})))
+                stack.enter_context(patch.object(pr, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')))
+                import om_hermes_update as upd
+                stack.enter_context(patch.object(upd, 'as_hermes', return_value=(0, '', '')))
+                recorded = stack.enter_context(patch.object(pr, 'record'))
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(pr.live_restore_apply(base / 'clone', 'AGE-SECRET-KEY-1X', 'd' * 40, '2' * 64, {'bytes': 1}), 0)
+            row = recorded.call_args[0][0]
+            self.assertEqual((row['kind'], row['result'], row['commit']), ('restore', 'restored', 'd' * 40))
 
     def test_a_refusal_before_anything_is_touched_leaves_hermes_enabled(self):
-        # Review R3 NEW-1: a chat-open refusal disabled a running Hermes for the next boot.
-        calls = []
-        stack, patches = self.lifecycle(chats=['om-hermes-chat-0123456789ab.service'])
-        with stack:
-            for p in patches:
-                stack.enter_context(p)
-            stack.enter_context(patch.object(pr, 'run', side_effect=lambda argv, **kw: calls.append(argv)))
-            with self.assertRaisesRegex(pr.Refused, 'chat is open'):
-                pr.restore_apply(pathlib.Path('/x'), 'AGE-SECRET-KEY-1X', [])
-        self.assertEqual(calls, [])
+        with tempfile.TemporaryDirectory() as t:
+            base = pathlib.Path(t)
+            calls = []
+            stack, patches = self.lifecycle(base, chats=['om-hermes-chat-0123456789ab.service'])
+            with stack:
+                for p in patches:
+                    stack.enter_context(p)
+                stack.enter_context(patch.object(pr, 'run', side_effect=lambda argv, **kw: calls.append(argv)))
+                with self.assertRaisesRegex(pr.Refused, 'chat is open'):
+                    pr.live_restore_apply(base / 'clone', 'AGE-SECRET-KEY-1X', 'e' * 40, '3' * 64, {'bytes': 1})
+            self.assertEqual(calls, [])
 
 
 def disk_full(path='x'):
@@ -600,8 +629,7 @@ class ApplyCase(PreserveRepoCase):
 
 
 class CopyCase(ApplyCase):
-    """os#263: copies written by hand in format version 2, so a change of the writing side cannot hide that an older
-    copy no longer opens. The real check and restore run; only age and the search probe are replaced."""
+    """Helpers for building synthetic tar archives and fixture files."""
 
     def file(self, root, rel, text, mode=0o644):
         path = root / rel
@@ -623,117 +651,21 @@ class CopyCase(ApplyCase):
                     tar.addfile(info, io.BytesIO(member[1]))
         return buf.getvalue()
 
-    def copy(self, name, parts, readable=(), **lists):
-        """A fetched copy with the session database, the encrypted `parts` and the readable files."""
-        payload = self.base / name
-        (payload / 'payload').mkdir(parents=True)
-        database = self.home / 'state.db'
-        plain = {'db-state.db': self.archive([('state.db', database.read_bytes(), False)]),
-                 **{part: self.archive(members) for part, members in parts.items()}}
-        components = {}
-        for part, data in plain.items():
-            rel = 'payload/' + part + '.tar.zst.age'
-            sealed = b'age-encryption.org/v1\n-> X25519 FAKE\n' + os.urandom(32)
-            self.sealed[sealed] = data
-            (payload / rel).write_bytes(sealed)
-            components[part] = dict({'file': rel, 'bytes': len(sealed), 'digest': 'tar:' + hashlib.sha256(data).hexdigest()},
-                                    **({'paths': ['state.db'], 'digest': 'rows:' + st.db_digest(database)}
-                                       if part.startswith('db-') else {'files': len(parts[part])}))
-        rows = []
-        for rel, text, executable in readable:
-            self.file(payload / 'readable', rel, text)
-            rows.append(dict({'path': rel, 'sha256': sha(text), 'bytes': len(text)},
-                             **({'executable': True} if executable else {})))
-        manifest = dict({'schema_version': 2, 'layout': 'readable/ + payload/*.tar.zst.age (Git LFS)',
-                         'recipient_sha256': hp.recipient_sha256(RECIPIENT), 'readable': rows, 'reconstructible': [],
-                         'stock_earlier': [], 'components': components, 'excluded': [{'rule': '.env', 'files': 1}],
-                         'links': [], 'missing_media_files': 0}, **lists)
-        (payload / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
-        self.assertIsNone(pr.manifest_problem(manifest))
-        return payload
-
     def setUp(self):
         super().setUp()
         self.sealed = {}
 
-    def bring_back(self, payload):
-        """(home, result) of a restore into a home that keeps its own login and loses its other files."""
-        home = self.base / ('restored-' + payload.name)
-        self.file(home, 'auth.json', 'the login of this machine')
-        self.file(home, 'memories/MEMORY.md', 'newer text')
-        with patch.object(st, 'HERMES_HOME', home), patch.object(st, 'RESTORE_TMP', self.base / 'restore-tmp'), \
-             patch.object(st, 'search_probe', return_value={'messages': 1}), \
-             patch.object(st, '_decrypt', side_effect=lambda blob, identity, name: self.sealed[blob.read_bytes()]):
-            result = st.restore_apply(payload, 'AGE-SECRET-KEY-1X', self.base / ('rollback-' + payload.name))
-        return home, result
-
-    def assert_home(self, home, files):
-        for rel, (text, mode) in files.items():
-            with self.subTest(rel):
-                self.assertEqual((home / rel).read_text(), text)
-                self.assertEqual(stat.S_IMODE((home / rel).stat().st_mode), mode)
-        self.assertEqual((home / 'auth.json').read_text(), 'the login of this machine', 'a login is never replaced')
-        con = sqlite3.connect(home / 'state.db')
-        try:
-            self.assertEqual(con.execute('select content from messages').fetchall(), [('OM-SENTINEL-TRANSCRIPT-4',)])
-        finally:
-            con.close()
-
 
 class CopyFormatTests(CopyCase):
-    def test_an_older_copy_with_readable_shipped_and_linked_files_still_restores(self):
-        self.file(self.sources['hermes'], 'a/SKILL.md', 'shipped\n')
-        self.file(self.sources['hermes'], 'b/SKILL.md', 'shipped, newer\n')
-        self.file(self.sources['ce'], 'c/SKILL.md', 'seed\n')
-        payload = self.copy('older', {
-            'sessions': [('sessions/saved/a.json', b'{"title": "x"}', False)],
-            'supporting': [('config.yaml', b'model: x\n', False), ('kanban/board.json', b'{}', False)],
-            'skills-earlier': [('skills/dropped/SKILL.md', b'shipped once\n', False)]},
-            readable=[('SOUL.md', 'You are OM Hermes.\n', False), ('memories/MEMORY.md', 'Short answers.\n', False),
-                      ('scripts/run.sh', '#!/bin/sh\n', True), ('config.yaml.sanitized', 'model: x\n', False)],
-            reconstructible=[{'path': 'skills/a/SKILL.md', 'sha256': sha('shipped\n'), 'source': 'hermes'},
-                             {'path': 'skills/b/SKILL.md', 'sha256': sha('shipped\n'), 'source': 'hermes'},
-                             {'path': 'skills/c/SKILL.md', 'sha256': sha('seed\n'), 'source': 'ce'}],
-            stock_earlier=[{'path': 'skills/dropped/SKILL.md', 'sha256': sha('shipped once\n'), 'source': 'hermes'}],
-            links=[{'path': 'scripts/again.sh', 'target': 'run.sh'}])
-        home, result = self.bring_back(payload)
-        self.assert_home(home, {
-            'SOUL.md': ('You are OM Hermes.\n', 0o600), 'memories/MEMORY.md': ('Short answers.\n', 0o600),
-            'scripts/run.sh': ('#!/bin/sh\n', 0o700), 'config.yaml': ('model: x\n', 0o600),
-            'kanban/board.json': ('{}', 0o600), 'sessions/saved/a.json': ('{"title": "x"}', 0o600),
-            'skills/a/SKILL.md': ('shipped\n', 0o644), 'skills/b/SKILL.md': ('shipped, newer\n', 0o644),
-            'skills/c/SKILL.md': ('seed\n', 0o644), 'skills/dropped/SKILL.md': ('shipped once\n', 0o600)})
-        self.assertEqual(os.readlink(home / 'scripts/again.sh'), 'run.sh')
-        self.assertFalse((home / 'config.yaml.sanitized').exists(), 'the settings summary is no file of the home')
-        self.assertEqual((result['rebuild']['exact'], result['rebuild']['newer']), (2, ['skills/b/SKILL.md']))
-
-    def test_an_older_copy_treats_the_name_of_the_list_of_links_like_any_other(self):
-        payload = self.copy('named', {'supporting': [('.ce-links.json', b'old', False)]})
-        self.file(self.base / 'restored-named', '.ce-links.json', 'edited')
-        home, _ = self.bring_back(payload)
-        self.assertEqual((home / '.ce-links.json').read_text(), 'old')
-        self.assertEqual((self.base / 'rollback-named/.ce-links.json').read_text(), 'edited', 'the edit is not lost')
-
-    def test_an_older_copy_keeps_edits_and_deletions_and_names_what_is_no_longer_shipped(self):
-        self.file(self.sources['hermes'], 'a/SKILL.md', 'v2\n')
-        self.file(self.sources['hermes'], 'edited/SKILL.md', 'shipped\n')
-        self.file(self.sources['hermes'], 'media/gif/SKILL.md', 'deleted by the owner\n')
-        home = self.base / 'restored-edits'
-        self.file(home, 'skills/media/gif/SKILL.md', 'deleted by the owner\n')
-        self.file(home, 'skills/edited/SKILL.md', 'shipped\n')
-        payload = self.copy('edits', {}, readable=[('skills/edited/SKILL.md', 'mine\n', False)], reconstructible=[
-            {'path': 'skills/a/SKILL.md', 'sha256': sha('v1\n'), 'source': 'hermes'},
-            {'path': 'skills/gone/SKILL.md', 'sha256': sha('x\n'), 'source': 'hermes'}])
-        home, result = self.bring_back(payload)
-        self.assertEqual((home / 'skills/edited/SKILL.md').read_text(), 'mine\n')
-        self.assertFalse((home / 'skills/media').exists(), 'an empty folder reads to Hermes as a present skill')
-        self.assertEqual(result['rebuild'], {'exact': 0, 'newer': ['skills/a/SKILL.md'], 'newer_skills': ['skills/a'],
-                                             'ce_newer': 0, 'missing': ['skills/gone/SKILL.md']})
-        lines = '\n'.join(pr.rebuild_lines(result['rebuild']))
-        self.assertIn('skills reset', lines)
-        self.assertIn('no longer shipped', lines)
-        self.assertEqual(pr.rebuild_lines({'exact': 5, 'newer': [], 'newer_skills': [], 'ce_newer': 2, 'missing': []}), [],
-                         'CE records its own newer seed; nothing to tell')
+    def test_legacy_v2_live_restore_code_is_removed_and_v2_manifest_is_refused(self):
+        for removed in ('validate_readable', 'validate_plain', 'restore_check', 'verify_restored',
+                        'rebuild_entries', 'skill_folder', 'rebuild_plan', 'rebuild', 'restore_apply'):
+            self.assertFalse(hasattr(st, removed), removed + ' must be removed with legacy v2 live restore')
+        for removed in ('LEAD_ONLY', 'check_lines', 'restored_lines', 'rebuild_lines', 'restore_apply', '_restore_apply'):
+            self.assertFalse(hasattr(pr, removed), removed + ' must be removed with legacy v2 live restore')
+        v2 = {'schema_version': 2, 'layout': 'readable/ + payload/*.tar.zst.age (Git LFS)',
+              'readable': [], 'components': {'history': {'file': 'payload/history.tar.zst.age', 'digest': 'tar:' + '0' * 64}}}
+        self.assertEqual(pr.manifest_problem(v2), 'older schema_version 2')
 
 
 class SmallBackupTests(CopyCase):
@@ -954,11 +886,11 @@ class SmallBackupTests(CopyCase):
                 self.assertEqual((rc, self.tree(full), list(empty.iterdir())), (1, before, []))
                 self.assertIn('not new and empty', result['error'])
         for command in ('restore-check', 'restore-apply'):
-            with self.subTest(command), patch.object(st, 'HERMES_HOME', full), contextlib.redirect_stdout(io.StringIO()) as out, \
+            with self.subTest(command), patch.object(st, 'HERMES_HOME', full), contextlib.redirect_stderr(io.StringIO()) as err, \
                  patch.object(sys, 'stdin', io.StringIO('AGE-SECRET-KEY-1X\n')):
-                self.assertEqual(st.main([command, str(payload), str(self.base / 'rollback')]), 1)
-                self.assertIn('only into a new folder', out.getvalue())
-                self.assertEqual(self.tree(full), before, 'the old way never sees a version 3 copy')
+                self.assertEqual(st.main([command, str(payload), str(self.base / 'rollback')]), 2)
+                self.assertIn('usage: om-assist-state', err.getvalue())
+                self.assertEqual(self.tree(full), before, 'legacy v2 restore commands are removed')
         self.assertEqual(self.restore(payload, empty)[0], 0)
         self.assertEqual(self.restore(payload)[0], 0)
         self.assertFalse(st.RESTORE_TMP.exists(), 'a preview keeps nothing')
@@ -2047,9 +1979,9 @@ class FirstUsePreflightTests(unittest.TestCase):
 class LatestPreservationTests(unittest.TestCase):
     """Which revision recover restores: the newest valid preservation along the branch."""
 
-    MANIFEST = {'schema_version': 2, 'layout': 'readable/ + payload/*.tar.zst.age (Git LFS)', 'readable': [],
-                'components': {'history': {'file': 'payload/history.tar.zst.age', 'digest': 'tar:' + '0' * 64,
-                                           'paths': ['state.db'], 'bytes': 1}}}
+    MANIFEST = {'schema_version': 3, 'layout': 'payload/*.tar.zst.age (Git LFS)', 'recipient_sha256': '0' * 64,
+                'components': {name: {'file': 'payload/' + name + '.tar.zst.age', 'digest': 'tar:' + '0' * 64,
+                                      'bytes': 1, 'files': 1, 'sha256': '0' * 64} for name in st.PARTS}}
 
     @classmethod
     def setUpClass(cls):
@@ -2164,24 +2096,14 @@ class LatestPreservationTests(unittest.TestCase):
 
     def test_what_a_valid_manifest_must_hold(self):
         self.assertIsNone(pr.manifest_problem(self.MANIFEST))
-        self.assertIsNone(pr.manifest_problem(dict(self.MANIFEST, schema_version=2, reconstructible=[
-            {'path': 'skills/a/SKILL.md', 'sha256': 'a' * 64, 'source': 'hermes'}])))
         self.assertEqual(pr.manifest_problem(dict(self.MANIFEST, schema_version=1)), 'older schema_version 1')
-        parts = {name: {'file': 'payload/' + name + '.tar.zst.age', 'digest': 'tar:' + '0' * 64, 'bytes': 1, 'files': 1,
-                        'sha256': '0' * 64} for name in st.PARTS}
-        newer = {'schema_version': 3, 'layout': 'x', 'recipient_sha256': '0' * 64, 'components': parts}
-        self.assertIsNone(pr.manifest_problem(newer))
-        for broken in ({}, dict(self.MANIFEST, schema_version=3), dict(self.MANIFEST, schema_version=4),
-                       dict(newer, components=dict(parts, more=parts['personal'])),
-                       dict(newer, components={'personal': parts['personal']}),
+        self.assertEqual(pr.manifest_problem(dict(self.MANIFEST, schema_version=2)), 'older schema_version 2')
+        parts = self.MANIFEST['components']
+        for broken in ({}, dict(self.MANIFEST, schema_version=4),
+                       dict(self.MANIFEST, components=dict(parts, more=parts['personal'])),
+                       dict(self.MANIFEST, components={'personal': parts['personal']}),
                        dict(self.MANIFEST, components={}),
-                       dict(self.MANIFEST, schema_version=2, reconstructible={}),
-                       dict(self.MANIFEST, schema_version=2, reconstructible=[{'path': 'SOUL.md', 'sha256': 'a' * 64,
-                                                                                'source': 'hermes'}]),
-                       dict(self.MANIFEST, schema_version=2, reconstructible=[{'path': 'skills/a', 'sha256': 'x',
-                                                                                'source': 'hermes'}]),
-                       dict(self.MANIFEST, components={'x': {'file': 'readable/x', 'digest': 'd'}}),
-                       dict(self.MANIFEST, readable=None), []):
+                       dict(self.MANIFEST, extra='field'), []):
             self.assertIsNotNone(pr.manifest_problem(broken))
 
 
