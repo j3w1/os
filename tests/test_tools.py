@@ -2387,6 +2387,20 @@ if name == 'verify-release.py':
                 self.assertNotIn(['verify-release.py'], calls)
                 self.assertFalse(any('--require' in call for call in calls))
 
+    def test_git_checkout_release_document_emits_schema_version_1_without_schema_key(self):
+        import om_install
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory) / 'repo'
+            support.git_repo(root, {'VERSION': '4.6.75\n'})
+            base = support.git(root, 'rev-parse', 'HEAD').stdout.strip()
+            tree = support.git(root, 'rev-parse', 'HEAD^{tree}').stdout.strip()
+            with patch.object(om_install, 'as_owner', side_effect=lambda words: words), \
+                    patch.object(om_install, 'capture', side_effect=[(0, base), (0, tree)]):
+                record = om_install.release_document(root)
+        self.assertEqual(record['schema_version'], 1)
+        self.assertNotIn('schema', record)
+        self.assertEqual((record['source_commit'], record['source_tree']), (base, tree))
+
 
 class WholeSuiteLockTests(unittest.TestCase):
     """tests/run.sh takes the host's one whole-suite lock itself, so no agent needs to know a lock path. Only the
