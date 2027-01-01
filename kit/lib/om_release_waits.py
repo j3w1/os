@@ -526,6 +526,7 @@ def bound_coordinators(rows, worktrees, terminals, conn, *, blocked_runs):
 def unbound_duplicates(rows, bound, worktrees, terminals, conn):
     """Find a positively identified coordinator tab beside a bound seat for the same issue."""
     from om_coordinator_launch import _is_worker_terminal
+    from om_orca_names import COORDINATOR_TAB_PREFIXES
     from om_start_ready import StartReadyRefused, _registered_issue_numbers
     from om_work_overlap import task_issue
     from pathlib import PurePath
@@ -555,7 +556,7 @@ def unbound_duplicates(rows, bound, worktrees, terminals, conn):
         path, handle = terminal.get('worktreePath'), terminal.get('handle')
         title = terminal.get('title')
         if (not isinstance(path, str) or not isinstance(handle, str)
-                or not isinstance(title, str) or not title.startswith('Coordinator │')
+                or not isinstance(title, str) or not any(title.startswith(p + ' │') for p in COORDINATOR_TAB_PREFIXES)
                 or terminal.get('executionHostId') != 'local' or terminal.get('connected') is not True
                 or terminal.get('orphaned') is not False or not terminal.get('incarnationId')
                 or not all(isinstance(terminal.get(key), str) and terminal[key] for key in ('tabId', 'leafId'))

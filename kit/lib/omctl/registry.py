@@ -277,9 +277,9 @@ REGISTRY = (
                 json=True, mutating=True, root=None),
     CommandSpec(('tasks', 'board', 'step', 'list'), 'List j3w1\'s board steps, open ones first.',
                 handler='omctl.handlers:board', json=True),
-    CommandSpec(('tasks', 'wake'), 'Mail this agent’s own Run once, at a time or when a CI run ends.',
+    CommandSpec(('tasks', 'wake'), 'Mail this agent’s own Run once: at a time, or when a CI run or helper ends.',
                 handler='omctl.handlers:wake', json=True, mutating=True,
-                warning='Choose exactly one: --at with a timezone (within seven days), or --ci-run in your registered repository (or a registered repository named by --repo). Admitted over the verified Orca socket into Watch (watch.json), which mails this agent’s own bound Run once via direct Orca orchestration mail (from service:ce-dev) on the first monitor sweep after it is due or after the CI run completes with any conclusion, reporting run id, SHA, conclusion and failing jobs (a timed wake typically up to about six minutes late; a CI completion mail measured 1.3 minutes median delay and 8.8 minutes maximum over 313 mails; Watch polls CI wakes at the start of each sweep and, when time is left, once more at its end, batching multiple waiting runs per repository into one GitHub read and sends due timed wakes before those reads). Four waiting wakes per Run, not counting finished CI runs; no list and no cancel.'),
+                warning='Choose exactly one: --at with a timezone (within seven days), --ci-run in your registered repository (or a registered repository named by --repo), or --dispatch for a local Orca helper Dispatch (optional --title label, up to 160 characters). Admitted over the verified Orca socket into Watch (watch.json), which mails this agent’s own bound Run once via direct Orca orchestration mail (from service:ce-dev) on the first monitor sweep after it is due, after the CI run completes with any conclusion (reporting run id, SHA, conclusion and failing jobs), or after the helper Dispatch ends (done, failed, did not start, stopped without a report, ended reason unknown, or end unknown at seven days; a timed wake typically up to about six minutes late; a CI completion mail measured 1.3 minutes median delay and 8.8 minutes maximum over 313 mails; Watch polls CI wakes at the start of each sweep and, when time is left, once more at its end, batching multiple waiting runs per repository into one GitHub read and sends due timed wakes before those reads). Four waiting timer/CI wakes per Run (not counting finished CI runs) plus a separate cap of 8 waiting helper wakes per Run; no list and no cancel.'),
     CommandSpec(('tasks', 'operation', 'request'), 'Request a typed operation as this verified native caller.',
                 handler='omctl.handlers:operation', json=True, mutating=True,
                 warning='JSON on stdin: capability, args, client_ref and exactly one authority: {"request": ID}, {"duty": NAME} or {"card": "one-line reason"}. A card admits nothing: it asks j3w1 on Telegram for an operation on the confirmation list, and OS runs it after their tap.'),
@@ -403,7 +403,8 @@ REGISTRY = (
                 delegate=_m('om_browser'), json=True, root=None, apply=True,
                 warning='stop and restart close Chromium over its pipe (the session is saved); setup never\n'
                         'replaces, wipes or re-seeds a profile; backup stops the browser for the copy and starts it\n'
-                        'again; restore --target live apply replaces the profile only after RESTORE-BROWSER.'),
+                        'again; restore --target scratch verifies an import in a root-only folder (--target live is '
+                        'switched off until #398).'),
     CommandSpec(('host', 'admin'), 'OS operations: status, setup, controls and native receipts.',
                 args=(P('ACTION', 'status | capabilities | ops | show | setup | stop | resume | resolve | reconcile | '
                         'probe | monitor',
@@ -615,6 +616,7 @@ OPTION_HELP = {
     '--mobile': 'Show Orca\'s native phone QR in j3w1\'s own terminal, without a restart or mode switch.',
     '--at <ISO-8601-time>': 'Self-set wake time with explicit timezone, within seven days.',
     '--ci-run <ID>': 'Self-set wake when this GitHub Actions run in the caller’s registered repository (or --repo) completes (any conclusion, mailed once via Watch with run id, SHA, conclusion and failing jobs).',
+    '--dispatch <ID>': 'Self-set wake when this local Orca helper Dispatch (ctx_...) ends (done, failed, did not start, stopped without a report, ended reason unknown, or end unknown at seven days; separate cap of 8 per Run).',
     '--repo <repository>': 'Registered OS project name or owner/repo slug for --ci-run when outside that project’s worktree.',
     '--model <model>': 'Owner-only Claude lead model for this invocation; preserves global defaults.',
     '--effort <level>': 'Owner-only lead effort (low, medium, high, xhigh, max) for this invocation; normal exit required before changing a live choice.',
@@ -868,7 +870,7 @@ HELP_OPTIONS = {
     ('tasks', 'board', 'step', 'done'): ('--note <text>', '--json'),
     ('tasks', 'board', 'step', 'drop'): ('--note <text>', '--json'),
     ('tasks', 'board', 'step', 'list'): ('--json',),
-    ('tasks', 'wake'): ('--at <ISO-8601-time>', '--ci-run <ID>', '--repo <repository>', '--json'),
+    ('tasks', 'wake'): ('--at <ISO-8601-time>', '--ci-run <ID>', '--repo <repository>', '--dispatch <ID>', '--title <text>', '--json'),
     ('tasks', 'operation', 'request'): ('--json',),
     ('tasks', 'operation', 'show'): ('--json',),
     ('tasks', 'operation', 'capabilities'): ('--json',),
@@ -1067,7 +1069,7 @@ ACTION_HELP = {
         'backup': (True, False, ('--instance <name>',), 'Encrypt the profile, session and key store secret to your recovery recipient; '
                    'publish to the state repository (branch om-browser), or write DEST.'),
         'restore': (True, False, ('--instance <name>', '--payload <name>', '--import-prepare', '--import <file>', '--target <where>'),
-                    'List published backups; import one re-encrypted on your workstation into scratch, or replace the live profile.'),
+                    'List published backups; import one re-encrypted on your workstation into scratch (--target live is switched off until #398).'),
     },
     ('secrets', 'backup'): {
         'restore': (True, False, ('--payload <name>', '--import-prepare', '--import <file>', '--target <where>'),
@@ -1431,7 +1433,8 @@ HELP_NOTES = {
 EXAMPLES = {
     ('tasks', 'wake'): ('omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json',
                         'omctl tasks wake --ci-run 123456789 --json',
-                        'omctl tasks wake --ci-run 123456789 --repo j3w1/os --json'),
+                        'omctl tasks wake --ci-run 123456789 --repo j3w1/os --json',
+                        'omctl tasks wake --dispatch ctx_123456789abc --json'),
     ('secrets', 'configure'): ('sudo omctl secrets configure /root/private-vault-bundle.json',
                                'sudo omctl secrets configure /root/private-vault-bundle.json apply'),
     ('secrets', 'status'): ('omctl secrets status',),
@@ -1663,12 +1666,13 @@ OPTION_CONTEXT = {
     **{('secrets', verb): {'--label <text>': 'A nonsecret journal reference; never caller authority.'}
        for verb in ('tree', 'create', 'set', 'delete', 'recover')},
     ('tasks', 'afk'): {'--revision <reference>': 'The exact card revision named by the AFK selection wake.'},
+    ('tasks', 'wake'): {'--title <text>': 'Optional one-line helper label for --dispatch (at most 160 characters; defaults to the Dispatch ID).'},
     ('host', 'browser'): {
         '--instance <name>': 'Use the default browser instance (main).',
         '--controller': 'With restart: restart only the controller (the supported recovery when the doctor says its '
                         'display link or X bind is gone); its sockets, Chromium, its pages and the display keep running.',
-        '--target <where>': 'With restore --import: scratch (a root-only folder; nothing live changes) or live '
-                            '(the browser stopped; asks RESTORE-BROWSER).',
+        '--target <where>': 'With restore --import: scratch (a root-only folder; nothing live changes); live is '
+                            'switched off until #398.',
         '--import-prepare': 'With restore: make the one-use transport key for the re-encryption on your workstation; prints only '
                             'its recipient.',
     },
@@ -1780,8 +1784,8 @@ ACTION_NOTES = {
                   'LFS cap; with DEST it writes one new encrypted file there.',
         'restore': 'Needs sudo. The age identity never comes to this machine: --import-prepare makes a one-use '
                    'transport key, machines/windows/Export-BrowserRestore.ps1 re-encrypts a backup to it on your workstation, and --import '
-                   'FILE --target scratch apply verifies it in a root-only folder; --target live apply needs the '
-                   'browser stopped and asks RESTORE-BROWSER.',
+                   'FILE --target scratch apply verifies it in a root-only folder; --target live is switched off '
+                   'until #398.',
     },
     ('host', 'hermes'): {
         'chat': 'Run as j3w1 from an SSH owner shell. Everything after -- goes to the native hermes CLI, '

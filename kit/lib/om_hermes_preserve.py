@@ -505,7 +505,7 @@ def apply(settings, pre) -> int:
         ref = 'refs/heads/' + branch
         local = git(repo, REPO_DIR, 'rev-parse', '--verify', '-q', ref, check=False).stdout.strip() or None
         if pending:
-            resume(repo, head, pending['commit'], local)
+            resume(repo, branch, head, pending['commit'], local)
         if local and local != head:
             reconcile(repo, branch, local, head, settings['age_recipient'], settings['lfs_cap_bytes'])
             head = remote_head(repo, branch)
@@ -526,7 +526,14 @@ def apply(settings, pre) -> int:
             shutil.rmtree(staging, ignore_errors=True)
 
 
-def resume(repo, head, commit, local):
+def _commit_time(repo, commit) -> str:
+    result = git(repo, REPO_DIR, 'show', '-s', '--format=%cI', commit, check=False)
+    if not result.returncode and result.stdout.strip():
+        return result.stdout.strip()
+    return iso_now().isoformat()
+
+
+def resume(repo, branch, head, commit, local):
     """Finish what an earlier preserve apply left between its push and its record: a commit main
     already holds is read back and recorded now; one main does not hold never landed, and the
     reconcile that follows publishes it if it is still local."""
@@ -537,7 +544,8 @@ def resume(repo, head, commit, local):
         with phase('readback', 'unverified', every=True):
             readback(repo, commit)
         with phase('record', 'unverified', every=True):
-            record({'result': 'published', 'commit': commit, 'repo': repo, 'resumed': 'readback'})
+            record({'result': 'published', 'commit': commit, 'repo': repo, 'resumed': 'readback',
+                    'branch': branch, 'copied_at': _commit_time(repo, commit)})
         clear_pending()
     elif commit != local:
         raise Refused('Pending preservation is absent from the branch. Please inspect ' + str(pending_path()) + '.')
@@ -710,10 +718,12 @@ def publish(repo, branch, head, staging, result, settings) -> int:
         reset_checkout(repo, head)
         raise
     if commit is None:
-        record({'result': 'no-change', 'commit': head, 'repo': repo})
+        record({'result': 'no-change', 'commit': head, 'repo': repo,
+                'branch': branch, 'copied_at': iso_now().isoformat()})
         echo('✓ No change since the last preservation (' + str(head)[:12] + '); nothing was committed or pushed.')
         return 0
     deliver(repo, branch, commit, head, {'result': 'published', 'commit': commit, 'repo': repo,
+                                         'branch': branch, 'copied_at': _commit_time(repo, commit),
                                          'lfs_total_bytes': usage['total'], 'lfs_unreferenced_bytes': usage['unreferenced'],
                                          'changed_components': sorted(payload)})
     echo('✓ Preserved to ' + repo + ' ' + branch + ' at ' + commit[:12] + '; commit and encrypted objects read back.')
@@ -808,7 +818,8 @@ def reconcile(repo, branch, local, remote, recipient, cap):
                           'was pushed. This is a case for the OS lead; keep ' + str(REPO_DIR) + ' as it is.')
     require_lfs_headroom(repo, cap, commit_objects(repo, local))
     echo('Reconciling unpublished preservation commit ' + local[:12] + ' ...')
-    deliver(repo, branch, local, remote, {'result': 'published', 'commit': local, 'repo': repo, 'reconciled': True})
+    deliver(repo, branch, local, remote, {'result': 'published', 'commit': local, 'repo': repo, 'reconciled': True,
+                                         'branch': branch, 'copied_at': _commit_time(repo, local)})
 
 
 def readback(repo, commit, files=None):

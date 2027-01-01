@@ -25,6 +25,7 @@ LOCAL = 'auth.login auth.setup-git auth.git-credential'.split()
 TEXT = """issue.create issue.comment issue.edit issue.close issue.reopen pr.create pr.edit pr.comment pr.review
     pr.close pr.reopen pr.merge pr.ready release.create release.edit repo.create repo.edit workflow.run run.rerun api""".split()
 FILES = {'--input', '--body-file', '--notes-file'}
+RELEASE_FILES = (('release', 'upload'), ('release', 'create'), ('release', 'delete-asset'))
 
 
 def read_gh(gh, args, error=UNKNOWN):
@@ -300,7 +301,8 @@ def gh_args(gh, args, exec_env=None):
             raise Refused('Use explicit --private or --public with a named empty repository.')
         allowed = {'--public', '--description', '--homepage', '--source', '--remote', '--disable-wiki', '--disable-issues'}
     else:
-        if ((len(words) > 1 and command != ['issue', 'edit'])
+        release_files = tuple(command) in RELEASE_FILES
+        if ((len(words) > 1 and command != ['issue', 'edit'] and not release_files)
                 or (words and command in (['issue', 'create'], ['pr', 'create']))):
             raise Refused(OPAQUE)
         if command == ['issue', 'edit'] and any(not w.lstrip('#').isdigit() and '://' not in w for w in words):
@@ -310,6 +312,8 @@ def gh_args(gh, args, exec_env=None):
         target = words[0] if words and (command[0] == 'repo' and len(command) == 2 or command == ['label', 'clone']) else None
         if all_private(gh, pairs, words, target):
             return args
+        if release_files and len(words) > 1:
+            raise Refused(OPAQUE)
         if command == ['repo', 'edit'] and flags.get('--visibility') == 'private' and flags.keys() <= {
                 '--visibility', '--accept-visibility-change-consequences'}:
             exec_env['GH_PROMPT_DISABLED'] = '1'

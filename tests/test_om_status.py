@@ -1184,6 +1184,14 @@ class StatusTests(unittest.TestCase):
         source.wakes = {'wake:fixture': dict(epoch=2, to='run:' + item['run'], state='sending',
                                              subject='OS Watch: your wake · abcdef')}
         self.assertTrue(source.explained(item, holder, 100))
+        source.wakes = {'wake:helper': dict(epoch=2, run=item['run'], dispatch='ctx_helper000001',
+                                            expires=200, state='waiting')}
+        self.assertTrue(source.explained(item, holder, 100))
+        source.wakes['wake:helper']['expires'] = 99
+        self.assertIsNone(source.explained(item, holder, 100))
+        source.wakes = {'wake:helper': dict(epoch=2, to='run:' + item['run'], state='sending',
+                                            subject='OS Watch: helper ended · abcdef')}
+        self.assertTrue(source.explained(item, holder, 100))
         source.wakes = {}
         entry = dict(kind='coordinator', project='fixture', worktree=item['worktree'], handle=pane['handle'],
                      incarnation=pane['incarnationId'], state='held', binding={'run': 'run_old'})

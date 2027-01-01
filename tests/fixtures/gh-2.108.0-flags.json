@@ -28,6 +28,8 @@
   "release create": "FLAGS\n--discussion-category string\n-d, --draft[=true|false]\n--fail-on-no-commits[=true|false]\n--generate-notes[=true|false]\n--latest[=true|false]\n-n, --notes string\n-F, --notes-file file\n--notes-from-tag[=true|false]\n--notes-start-tag string\n-p, --prerelease[=true|false]\n--target branch\n-t, --title string\n--verify-tag[=true|false]\n\nINHERITED FLAGS\n--help[=true|false]\n-R, --repo [HOST/]OWNER/REPO\n",
   "release edit": "FLAGS\n--discussion-category string\n--draft[=true|false]\n--latest[=true|false]\n-n, --notes string\n-F, --notes-file file\n--prerelease[=true|false]\n--tag string\n--target branch\n-t, --title string\n--verify-tag[=true|false]\n\nINHERITED FLAGS\n--help[=true|false]\n-R, --repo [HOST/]OWNER/REPO\n",
   "release delete": "FLAGS\n--cleanup-tag[=true|false]\n-y, --yes[=true|false]\n\nINHERITED FLAGS\n--help[=true|false]\n-R, --repo [HOST/]OWNER/REPO\n",
+  "release delete-asset": "FLAGS\n-y, --yes[=true|false]\n\nINHERITED FLAGS\n--help[=true|false]\n-R, --repo [HOST/]OWNER/REPO\n",
+  "release upload": "FLAGS\n--clobber[=true|false]\n\nINHERITED FLAGS\n--help[=true|false]\n-R, --repo [HOST/]OWNER/REPO\n",
   "repo delete": "FLAGS\n--accept-cascading-deletion-of-private-forks[=true|false]\n--yes[=true|false]\n\nINHERITED FLAGS\n--help[=true|false]\n",
   "label clone": "FLAGS\n-f, --force[=true|false]\n\nINHERITED FLAGS\n--help[=true|false]\n-R, --repo [HOST/]OWNER/REPO\n",
   "workflow run": "FLAGS\n-F, --field key=value\n--json[=true|false]\n-f, --raw-field key=value\n-r, --ref string\n\nINHERITED FLAGS\n--help[=true|false]\n-R, --repo [HOST/]OWNER/REPO\n",

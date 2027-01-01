@@ -606,6 +606,15 @@ else:
             got = mcp.orca_identity(self.data['terminal'], dict(self.data['worktree'], path=path))
             self.assertEqual(got.get('project'), project)
 
+    def test_orca_identity_accepts_operator_tab_title(self):
+        worktree = dict(self.data['worktree'], displayName='Task (#42)', linkedIssue=42)
+        for prefix in ('Coordinator', 'Operator'):
+            got = mcp.orca_identity(dict(self.data['terminal'], title=f'{prefix} · neon/med'), worktree)
+            self.assertEqual(got.get('role'), prefix)
+            self.assertEqual(got.get('issue'), 42)
+            got_pipe = mcp.orca_identity(dict(self.data['terminal'], title=f'{prefix} │ neon/med │ #42'), worktree)
+            self.assertEqual(got_pipe.get('role'), f'{prefix} │ neon/med │ #42')
+
 
 class InstanceBindingTests(unittest.TestCase):
     def test_command_line_selects_the_registry_socket_without_a_client_field(self):

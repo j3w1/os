@@ -2889,17 +2889,30 @@ class DesktopTests(unittest.TestCase):
     def test_a_takeover_or_a_cancelled_call_ends_running_desktop_input(self):
         async def go():
             d = desktop.Desktop(Config())
-            task = asyncio.create_task(d._run(['/usr/bin/sleep', '30']))
-            await asyncio.sleep(0.2)
-            proc = next(iter(d.running))
+            registered = asyncio.Event()
+
+            class Running(set):
+                def add(self, proc):
+                    super().add(proc)
+                    registered.set()
+
+            d.running = Running()
+
+            async def start_input():
+                registered.clear()
+                task = asyncio.create_task(d._run(['/usr/bin/sleep', '30']))
+                await asyncio.wait_for(registered.wait(), 3)
+                proc, = d.running
+                self.assertIsNone(proc.returncode)
+                return task, proc
+
+            task, proc = await start_input()
             d.kill_all()
             with self.assertRaises(Refused) as r:
                 await asyncio.wait_for(task, 5)
             self.assertEqual(r.exception.code, 'desktop_interrupted')
             self.assertIsNotNone(proc.returncode)
-            task = asyncio.create_task(d._run(['/usr/bin/sleep', '30']))
-            await asyncio.sleep(0.2)
-            proc = next(iter(d.running))
+            task, proc = await start_input()
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task

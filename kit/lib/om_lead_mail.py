@@ -355,7 +355,7 @@ def _stop(data, binding, out, rows, state, now):
     if rows is None or type(data.get('stop_hook_active')) is not bool:
         return
     shown = state.get('shown', {})
-    open_rows = [row for row in rows if row['state'] == 'open']
+    open_rows = [row for row in asks.unanswered(rows) if row['state'] == 'open']
     if data['stop_hook_active']:
         prompted = state.pop('prompted', {}).get(binding['provider_session'], [])
         misses = state.setdefault('misses', {})
@@ -521,7 +521,7 @@ def director_wake(event, out, env):
         return
     now = dt.datetime.now(CHINA).timestamp()
     lines = [f"Your ask open {max(0, int((now - row['sent']) // 60))}m · {row['id']}"
-             for row in rows if row['director'] and row['state'] in ('open', 'held')]
+             for row in asks.unanswered(rows) if row['director']]
     if lines:
         context = '\n'.join(lines[:MAX_BATCH])
         if len(lines) > MAX_BATCH:

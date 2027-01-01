@@ -746,6 +746,139 @@ class BlindSpotTests(MonitorCase):
 
 # ---------- the outbox ----------
 
+class HermesBackupTests(MonitorCase):
+    day = 86400
+
+    def setUp(self):
+        super().setUp()
+        import om_hermes_paths as hp
+        self.settings = dict(state_repo='example/hermes-state', branch='main', age_recipient='age1example')
+        self.log = self.tmp / 'preservations.jsonl'
+        self.enterContext(patch.multiple(hp, CURRENT=self.tmp, PRESERVATIONS=self.log,
+                                         read_settings=lambda: self.settings))
+        self.monitor = self.make({'world': self.world, 'hermes-backup': mon.collect_hermes_backup})
+
+    def record(self, at=T0, **fields):
+        row = dict(result='published', repo=self.settings['state_repo'], at=mon.iso(at))
+        row.update(fields)
+        with self.log.open('a') as stream:
+            stream.write(json.dumps(row) + '\n')
+
+    def reminders(self, elapsed):
+        self.clock.t = T0 + elapsed
+        self.monitor.sweep()
+        return [r for r in self.relay.notices() if r['dedupe_key'].startswith('hermes-backup:')]
+
+    def test_copy_age_weekly_repeat_and_fresh_copy_reset(self):
+        self.record()
+        self.assertEqual(self.reminders(3 * self.day), [])
+        first, = self.reminders(3 * self.day + 1)
+        self.assertIn('hermes preserve apply', first['text_html'])
+        self.assertEqual(self.reminders(10 * self.day), [first])
+        self.assertEqual(len(self.reminders(10 * self.day + 1)), 2)
+        self.record(T0 + 11 * self.day, result='no-change')
+        self.assertEqual(len(self.reminders(14 * self.day)), 2)
+        self.assertEqual(len(self.reminders(14 * self.day + 1)), 3)
+
+    def test_gateway_outage_during_maintenance_does_not_hide_reminder(self):
+        self.record()
+        self.held = {c.LOCKS['release']}
+        self.world.findings = [F('hermes', 'gateway', 'FAIL', 'outage')]
+        self.assertEqual(len(self.reminders(4 * self.day)), 1)
+        self.assertEqual(self.rec('hermes/gateway')['held']['reason'], 'lock')
+
+    def test_newer_copy_already_stale_on_restart(self):
+        self.record()
+        self.assertEqual(len(self.reminders(4 * self.day)), 1)
+        self.record(T0 + 5 * self.day)
+        self.monitor = self.make({'hermes-backup': mon.collect_hermes_backup})
+        self.assertEqual(len(self.reminders(9 * self.day)), 2)
+
+    def test_week_begins_at_delivery(self):
+        self.record()
+        self.relay.outcomes = ['down', 'ok']
+        # Allow the same pending entry to survive two days for this delivery scenario.
+        with patch.object(mon, 'OUTBOX_MAX_AGE_S', 3 * self.day):
+            attempt, = self.reminders(4 * self.day)
+            self.assertIsNone(self.state()['hermes_backup']['said'])
+            self.assertEqual(self.reminders(6 * self.day), [attempt, attempt])
+        self.assertEqual(len(self.reminders(13 * self.day - 1)), 2)
+        self.assertEqual(len(self.reminders(13 * self.day)), 3)
+
+    def test_refused_then_expired_retries_next_sweep(self):
+        self.record()
+        self.relay.outcomes = ['refused']
+        first, = self.reminders(4 * self.day)
+        expired = 4 * self.day + mon.OUTBOX_MAX_AGE_S + 1
+        first_again, retry = self.reminders(expired)
+        self.assertEqual(first_again, first)
+        self.assertEqual(self.state()['outbox'][0]['state'], 'undelivered')
+        self.assertEqual(self.state()['outbox'][1]['state'], 'sent')
+        self.assertNotEqual(first['dedupe_key'], retry['dedupe_key'])
+        self.assertEqual(self.state()['hermes_backup']['said'], T0 + expired)
+
+    def test_failed_attempt_retries_next_sweep_with_same_key(self):
+        self.record()
+        self.relay.outcomes = ['refused']
+        first, = self.reminders(4 * self.day)
+        self.assertIsNone(self.state()['hermes_backup']['said'])
+        self.assertEqual(self.reminders(4 * self.day + 600), [first, first])
+        self.assertEqual(self.state()['hermes_backup']['said'], self.clock())
+
+    def test_uncertain_counts_as_delivered(self):
+        self.record()
+        self.relay.outcomes = ['down', 'relay-uncertain']
+        self.reminders(4 * self.day)
+        self.reminders(4 * self.day + 600)
+        self.assertEqual(self.state()['hermes_backup']['said'], T0 + 4 * self.day + 600)
+        self.assertEqual(len(self.reminders(11 * self.day)), 2)
+
+    def test_delivery_survives_compaction_in_same_flush(self):
+        self.record()
+        self.relay.outcomes = ['down']
+        first, = self.reminders(4 * self.day)
+        state = self.monitor.load()
+        for _ in range(mon.OUTBOX_KEEP + 1):
+            self.monitor.enqueue(state, {'kind': 'incident'}, text_html=first['text_html'])
+        self.clock.advance(600)
+        self.monitor.flush(state)
+        self.assertNotIn(first['dedupe_key'], [e['dedupe_key'] for e in state['outbox']])
+        self.assertEqual(state['hermes_backup']['said'], self.clock())
+        self.assertIsNone(state['hermes_backup']['notice'])
+
+    def test_record_time_legacy_rows_and_torn_line(self):
+        self.record(T0 + self.day, branch='main', copied_at=mon.iso(T0 - 2 * self.day))
+        self.assertEqual(mon.collect_hermes_backup()['context']['hermes_backup']['copy'], T0 - 2 * self.day)
+        self.record(T0 - self.day)
+        self.record(branch='other')
+        self.record(repo='example/other')
+        self.record(result='stopped')
+        self.record(kind='restore')
+        with self.log.open('a') as stream:
+            stream.write('{"result":')
+        facts = mon.collect_hermes_backup()['context']['hermes_backup']
+        self.assertEqual(facts['copy'], T0 - self.day)
+        self.assertEqual(len(self.reminders(3 * self.day)), 1)
+
+    def test_unconfigured_then_first_copy_grace_and_destination_switches(self):
+        self.settings['age_recipient'] = ''
+        self.assertEqual(mon.collect_hermes_backup()['findings'], [])
+        self.assertEqual(self.reminders(0), [])
+        self.settings['age_recipient'] = 'age1example'
+        self.assertEqual(self.reminders(self.day), [])
+        self.assertEqual(self.reminders(4 * self.day), [])
+        self.relay.outcomes = ['down', 'down']
+        first, = self.reminders(4 * self.day + 1)
+        self.settings['branch'] = 'next'
+        self.assertEqual(self.reminders(5 * self.day), [first, first])
+        self.assertEqual(self.state()['outbox'][0]['state'], 'superseded')
+        self.assertEqual(self.reminders(8 * self.day), [first, first])
+        self.assertEqual(len(self.reminders(8 * self.day + 1)), 3)
+        self.settings['state_repo'] = 'example/other'
+        self.assertEqual(len(self.reminders(9 * self.day)), 3)
+        self.assertEqual(len(self.reminders(12 * self.day + 1)), 4)
+
+
 class OutboxTests(MonitorCase):
     def test_an_uncertain_send_is_retried_once_with_the_same_text_and_key(self):
         self.relay.outcomes = ['uncertain', 'uncertain']
@@ -3522,6 +3655,7 @@ class WatchOrca:
     def __init__(self, case):
         self.case, self.calls = case, []
         self.live, self.ended, self.letters, self.runs, self.objectives, self.ci = {}, {}, [], {}, [], {}
+        self.dispatches = {}            # worker-show answers keyed by dispatch id
         self.bound = {}                 # run-current's answer for a handle, when not the Run it coordinates
         self.hung, self.waited = set(), 0.0     # Actions runs GitHub does not answer for, and the time that took
         self.slow = 0.0                         # seconds every Orca read about one agent takes before it answers
@@ -3631,6 +3765,14 @@ class WatchOrca:
         if verb == ('orchestration', 'run-current'):
             return ok({'run': self.bound.get(option('--from')) or next(
                 (run for run in self.runs.values() if run['coordinator_handle'] == option('--from')), None)})
+        if verb == ('orchestration', 'worker-show'):
+            disp_id = option('--dispatch')
+            entry = self.dispatches.get(disp_id)
+            if callable(entry):
+                return entry(disp_id)
+            if entry is None:
+                return {'ok': False, 'code': 'dispatch_not_found', 'outage': False, 'message': 'Dispatch not found.'}
+            return entry if isinstance(entry, dict) and 'ok' in entry else ok(entry)
         if verb == ('orchestration', 'request-show'):
             rid = option('--request')
             entry = getattr(self, 'requests', {}).get(rid)
@@ -3837,6 +3979,193 @@ class DirectorToldTests(WatchCase):
         self.sweeps(3)
         self.assertEqual(self.told(), [])
         self.assertIn('Nothing for you to do.', self.texts()[0])
+
+
+class WatchMailboxReceiptTests(WatchCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(RoleRecords, 'inspect_rows', side_effect=lambda: {
+            'ok': True, 'errors': [], 'rows': self.roles}))
+        self.enterContext(patch.object(self.monitor, '_director_mail_runs', return_value=('run_director', 'run_director')))
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg_delivered'}
+
+    def fail_inbox(self, address):
+        original = self.orca.orca
+        def lookup(*words, **kwargs):
+            if words[:4] == ('orchestration', 'inbox', '--terminal', address):
+                return {'ok': False, 'code': 'orca_timeout'}
+            return original(*words, **kwargs)
+        self.enterContext(patch.object(self.orca, 'orca', side_effect=lookup))
+
+    def test_final_afk_wakes_with_absent_receipts_keep_their_dropped_marks(self):
+        def prepare(native, watch, save, letter, now, epoch, *args, active, **kwargs):
+            active['checked'] = True
+            for kind in ('select', 'claim'):
+                key = f'pod-afk-{kind}:fixture'
+                if key not in watch['rows']:
+                    row = dict(letter('run_coord', 'Pod AFK ' + kind, 'fixture'), mark=key, afk_meta={'late': True})
+                    save('rows', key, row)
+                active['rows'][key] = 'run:run_coord'
+        with patch.object(self.monitor, '_wake_pod_afk_cards', side_effect=prepare), \
+                patch.object(self.monitor, '_pod_afk_mail_still_valid', return_value=True) as valid, \
+                patch.object(self.monitor, 'answer_alert_receipt', return_value=None) as receipt:
+            self.outcome.return_value = {'state': 'failed', 'code': 'operation_unknown'}
+            self.watch(1)
+            self.assertEqual(len(self.record()['rows']), 2)
+            valid.return_value = False
+            self.watch(1)
+            self.assertEqual(len(self.record()['rows']), 2)
+            receipt.return_value = False
+            self.watch(1)
+        self.assertFalse(self.record()['rows'])
+        for kind in ('select', 'claim'):
+            self.assertIn(f'pod-afk-{kind}-dropped:fixture', self.record()['seen'])
+        self.assertEqual(self.outcome.call_count, 2)
+
+    def test_mailbox_problem_survives_parking_without_sending_a_warning(self):
+        self.roles[1]['runtime_history'] = [{'prior': {'run': 'run_former'}}]
+        self.fail_inbox('run:run_former')
+        self.assertNotIn('problem', self.watch(1))
+        self.assertNotIn('problem', self.watch(1))
+        for state in ('running', 'parked', 'running'):
+            self.roles[1]['state'] = state
+            self.assertIn('run:run_former unreadable three times', self.watch(1)['problem'])
+        self.outcome.assert_not_called()
+        self.assertFalse(self.record()['rows'])
+
+    def test_closed_job_warning_expires_after_an_hour_but_retains_its_count(self):
+        self.fail_inbox('term_former')
+        with patch.object(self.monitor, '_former_coordinator_terminals', return_value={'term_former': 'run_coord'}) as former:
+            for _ in range(3):
+                result = self.watch(1)
+            self.assertIn('term_former', result['problem'])
+            former.return_value = {}
+            self.assertIn('term_former', self.watch(600)['problem'])
+            self.assertNotIn('problem', self.watch(51 * 60))
+            self.assertEqual(self.record()['replaced_mail_reads']['term_former'][1], 3)
+            self.fail_inbox('term_other')
+            former.return_value = {'term_other': 'run_coord'}
+            for _ in range(3):
+                result = self.watch(1)
+            self.assertIn('term_other', result['problem'])
+
+    def test_recent_warning_survives_discovery_gaps_and_fresh_failures_renew_it(self):
+        self.fail_inbox('term_former')
+        with patch.object(self.monitor, '_former_coordinator_terminals', return_value={'term_former': 'run_coord'}) as former:
+            for _ in range(3):
+                self.watch(1)
+            former.return_value = None
+            self.assertIn('term_former', self.watch(300)['problem'])
+            with patch.object(RoleRecords, 'inspect_rows', return_value={'ok': False, 'rows': []}):
+                self.assertIn('term_former', self.watch(300)['problem'])
+            former.return_value = {'term_former': 'run_coord'}
+            self.assertIn('term_former', self.watch(2 * 3600)['problem'])
+            self.assertEqual(self.record()['replaced_mail_reads']['term_former'][1], 4)
+
+    def test_failed_read_does_not_delay_another_mailbox_or_overwrite_an_existing_problem(self):
+        self.roles[1]['runtime_history'] = [{'prior': {'run': 'run_former', 'terminal': 'term_old'}}]
+        self.fail_inbox('run:run_former')
+        self.watch(1)
+        self.watch(1)
+        self.orca.letter('term_old', age=1800)
+        with patch.object(self.monitor, 'lead_asks_watch', side_effect=OSError('fixture')):
+            third = self.watch(1)
+        self.assertEqual(third['problem'], 'Lead asks OSError')
+        self.assertEqual(third['mailed'], 1)
+        self.assertIn('term_old', self.outcome.call_args.args[3])
+        self.assertIn('run:run_former unreadable three times', self.watch(1)['problem'])
+        self.assertEqual(self.outcome.call_count, 1)
+
+    def test_interrupted_second_mailbox_keeps_first_success_and_rotation(self):
+        from om_hermes_broker import ReadCleanupUnknown
+
+        self.roles[1].update(state='parked', runtime_history=[{'prior': {'run': 'run_former', 'terminal': 'term_old'}}])
+        original = self.orca.orca
+        self.fail_inbox('run:run_former')
+        self.watch(1)
+        self.watch(1)
+        before = self.record()['replaced_mail_reads']
+        order = []
+        def interrupt(*words, **kwargs):
+            if words[:3] == ('orchestration', 'inbox', '--terminal'):
+                order.append(words[3])
+                if words[3] == 'term_old':
+                    raise ReadCleanupUnknown('fixture.service')
+            return original(*words, **kwargs)
+        with patch.object(self.orca, 'orca', side_effect=interrupt):
+            result = self.watch(1)
+        self.assertIn('ReadCleanupUnknown', result['problem'])
+        self.assertEqual(order, ['run:run_former', 'term_old'])
+        after = self.record()['replaced_mail_reads']
+        self.assertEqual(after['term_old'], before['term_old'])
+        self.assertGreater(after['run:run_former'][0], before['run:run_former'][0])
+        self.assertEqual(after['run:run_former'][1:], [0, ''])
+        self.assertNotIn('problem', self.watch(1))
+        self.assertEqual(self.record()['replaced_mail_reads']['run:run_former'][1], 1)
+
+    def test_later_follow_up_error_does_not_hide_a_mailbox_problem(self):
+        self.roles[1]['runtime_history'] = [{'prior': {'run': 'run_former'}}]
+        self.fail_inbox('run:run_former')
+        self.watch(1)
+        self.watch(1)
+        with patch('om_telegram_results.ResultStore.overdue_follow_ups', side_effect=OSError('fixture')) as later:
+            result = self.watch(1)
+        later.assert_called_once()
+        self.assertIn('run:run_former unreadable three times (time limit)', result['problem'])
+
+    def test_retired_mailbox_warnings_never_replay_on_upgrade(self):
+        self.roles[1]['runtime_history'] = [{'prior': {'run': 'run_old', 'terminal': 'term_old'}}]
+        def queue(watch):
+            for box in ('run:run_old', 'term_old'):
+                key = 'replaced-mail:unreadable:' + box
+                ref = st.digest([key, 'run_lead'])[7:39]
+                row = dict(state='sending', to='run:run_lead', epoch=self.epoch, ref=ref, mark=key,
+                           subject=mon.watch_subject('Replaced mailbox could not be read: ' + box, ref),
+                           body=f'Replaced mailbox {box} could not be read (unread count unknown).')
+                if box == 'term_old':
+                    row['send'] = dict(v=2, to=row['to'], subject=row['subject'], sender=fam.SERVICE_SENDER,
+                                       text_sha256=fam._sha(row['body']), retry_request=mon.watch_request(ref))
+                watch['rows'][key] = row
+        mon.watch_change(self.store, queue)
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=None) as receipt:
+            self.watch(1)
+            self.watch(1)
+        self.outcome.assert_not_called()
+        receipt.assert_not_called()
+        self.assertFalse(self.record()['rows'])
+
+    def test_transient_receipt_error_preserves_streak_and_other_addresses(self):
+        from test_former_coordinator_mail_199 import FormerCoordinatorMailTests
+        import om_roles_thin as roles
+        fixture = FormerCoordinatorMailTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        old = fixture.receipt('term_old', run='run_coord')
+        fixture.receipt('term_peer', run='run_coord')
+        fixture.receipt('term_coord', run='run_coord')
+        fixture.open_tab('term_coord', 'run_coord')
+        self.fail_inbox('term_old')
+        self.watch(1)
+        self.watch(1)
+        self.outcome.assert_not_called()
+        real = roles.read_status_entry
+        def flaky(directory, name):
+            if name == old.name:
+                raise OSError('temporary read failure')
+            return real(directory, name)
+        self.orca.calls.clear()
+        with patch.object(roles, 'read_status_entry', side_effect=flaky):
+            self.watch(1)
+        self.assertTrue(any('term_peer' in call for call in self.orca.calls))
+        listdir = os.listdir
+        def directory_gap(directory):
+            if isinstance(directory, int) and os.path.samestat(os.fstat(directory), old.parent.stat()):
+                raise OSError('directory unavailable')
+            return listdir(directory)
+        with patch.object(roles.os, 'listdir', side_effect=directory_gap):
+            self.watch(1)
+        self.assertIn('term_old unreadable three times', self.watch(1)['problem'])
+        self.outcome.assert_not_called()
 
 
 class WatchStandstillTests(WatchCase):
@@ -4610,6 +4939,172 @@ class WatchStandstillTests(WatchCase):
             self.watch(3600)
         self.assertIn('missing lead', self.notices('run_director')[0])
         self.assertFalse(self.notices())
+
+    def test_only_a_typed_issue_source_claims_work(self):
+        self.assertEqual(mon.standstill_logs(6)['jobs'][0][4], 12)
+        for text in ('Part 1b of #12. Also see #45.', 'Fixture #12 (Sample job) part 1b.',
+                     'Part 2 of j3w1/fixture#12', 'Part 2 of elsewhere/demo#12', 'See #12 and #45',
+                     'Part 1 of #12 and part 2 of #45', 'Update docs after part 1 of #12 (API changes) lands'):
+            with self.subTest(text=text):
+                self.logs[0]['source'] = dict(kind='text', text=text)
+                self.assertIsNone(mon.standstill_logs(6)['jobs'][0][4])
+
+    def test_unsettled_standstill_retries_once_after_a_day_even_for_an_undated_row(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        self.outcome.side_effect = [{'state': 'failed', 'code': 'operation_unknown'},
+                                    {'state': 'verified', 'message': 'msg_after_a_day'}]
+        key = 'standstill:fixture:lead'
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=False):
+            self.watch(0)
+            marks = self.record()['rows'][key]['standstill_marks']
+            mon.watch_change(self.store, lambda w: w['rows'][key].pop('checked', None))
+            self.roles[1]['state'] = 'parked'
+            self.watch(1)
+            self.watch(23 * 3600)
+            self.assertFalse(self.notices('run_director'))
+            self.assertIn(key, self.record()['rows'])
+            self.watch(2 * 3600)
+            self.assertEqual(len(self.notices('run_director')), 1)
+            self.assertTrue(set(marks) <= self.record()['seen'].keys())
+            self.watch(3600)
+        self.assertEqual(self.outcome.call_count, 2)
+        self.assertFalse(self.record()['rows'])
+
+    def test_standstill_pending_receipt_on_the_same_target_expires_after_a_day(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        self.outcome.side_effect = [{'state': 'failed', 'code': 'operation_unknown'},
+                                    {'state': 'verified', 'message': 'msg_fresh'}]
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=None):
+            self.watch(0)
+            self.watch(23 * 3600)
+            self.assertEqual(self.outcome.call_count, 1)
+            self.watch(2 * 3600)
+            self.assertEqual(self.outcome.call_count, 2)
+            self.watch(3600)
+        self.assertEqual(self.outcome.call_count, 2)
+        self.assertFalse(self.record()['rows'])
+
+    def test_interrupted_receipt_read_freezes_both_replay_errors_before_parking(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        key = 'standstill:fixture:lead'
+        for code in ('operation_unknown', 'request_mismatch'):
+            with self.subTest(code=code):
+                self.roles[1]['state'] = 'running'
+                self.logs[0]['accepted_dispatches'].append('ctx_' + code)
+                self.outcome.reset_mock()
+                self.outcome.side_effect = [{'state': 'uncertain'}, {'state': 'failed', 'code': code}]
+                self.watch(3601)
+                with patch.object(self.monitor, 'answer_alert_receipt', side_effect=OSError('read deadline')):
+                    self.watch(1)
+                row = self.record()['rows'][key]
+                self.assertEqual(row['send']['disposition'], 'operation_unknown')
+                self.roles[1]['state'] = 'parked'
+                with patch.object(self.monitor, 'answer_alert_receipt', return_value=False) as receipt:
+                    self.watch(1)
+                    self.assertEqual(self.record()['rows'][key]['send'], row['send'])
+                    receipt.return_value = True
+                    self.watch(1)
+                self.assertNotIn(key, self.record()['rows'])
+                self.assertTrue(set(row['standstill_marks']) <= self.record()['seen'].keys())
+                self.assertEqual(self.outcome.call_count, 2)
+
+    def test_delayed_first_attempt_gets_a_full_day_before_retry(self):
+        # Both passes must render the same date, or the replacement text creates a new row.
+        self.clock.advance(3 * 3600)
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        key = 'standstill:fixture:lead'
+        original = self.monitor.watch_mail
+        def short_budget(*args, **kwargs):
+            return original(*args, **dict(kwargs, deadline=time.monotonic() + 1))
+        with patch.object(self.monitor, 'watch_mail', side_effect=short_budget):
+            self.watch(0)
+        self.assertFalse(self.record()['rows'][key].get('send'))
+        self.assertNotIn('checked', self.record()['rows'][key])
+        self.outcome.side_effect = [{'state': 'failed', 'code': 'operation_unknown'},
+                                    {'state': 'verified', 'message': 'msg_after_delay'}]
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=False):
+            self.watch(2 * 3600)
+            self.assertEqual(self.record()['rows'][key]['checked'], self.clock())
+            self.roles[1]['state'] = 'parked'
+            self.watch(23 * 3600)
+            self.assertFalse(self.notices('run_director'))
+            self.watch(2 * 3600)
+        self.assertEqual(len(self.notices('run_director')), 1)
+        self.assertEqual(self.outcome.call_count, 2)
+
+    def test_last_moment_parking_preserves_the_attempt_until_a_late_receipt(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        self.outcome.return_value = {'state': 'uncertain'}
+        self.watch(0)
+        key = 'standstill:fixture:lead'
+        marks = self.record()['rows'][key]['standstill_marks']
+        original = self.monitor.watch_mail
+        def park_before_final_check(native, name, *args, **kwargs):
+            if name == key:
+                self.roles[1]['state'] = 'parked'
+            return original(native, name, *args, **kwargs)
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=None) as receipt:
+            with patch.object(self.monitor, 'watch_mail', side_effect=park_before_final_check):
+                self.watch(1)
+            self.assertIn(key, self.record()['rows'])
+            self.watch(1)
+            self.assertFalse(self.notices('run_director'))
+            receipt.return_value = True
+            self.watch(1)
+        self.assertTrue(set(marks) <= self.record()['seen'].keys())
+        self.roles[1]['state'] = 'running'
+        self.watch(3600)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertFalse(self.notices('run_director'))
+
+    def test_uncertain_standstill_receipt_follows_the_item_across_parking(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        self.outcome.return_value = {'state': 'uncertain'}
+        self.watch(0)
+        self.assertEqual(len(self.notices()), 1)
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=None) as receipt:
+            self.roles[1]['state'] = 'parked'
+            self.watch(1)
+            self.assertFalse(self.notices('run_director'))
+            receipt.return_value = True
+            self.watch(1)
+            self.assertFalse(self.notices('run_director'))
+            self.roles[1]['state'] = 'running'
+            self.watch(3600)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertFalse(self.record()['rows'])
+
+    def test_unparking_does_not_repeat_director_item_when_receipt_arrives(self):
+        self.roles[1]['state'] = 'parked'
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        self.outcome.return_value = {'state': 'uncertain'}
+        self.watch(0)
+        self.assertEqual(len(self.notices('run_director')), 1)
+        self.roles[1]['state'] = 'running'
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=True):
+            self.watch(1)
+        self.assertFalse(self.notices())
+        self.assertFalse(self.record()['rows'])
+
+    def test_parked_lead_has_no_missing_alarm_but_quiet_jobs_still_reach_director(self):
+        self.watch(0)
+        self.roles[1]['state'] = 'parked'
+        self.watch(3600)
+        self.assertFalse(self.notices())
+        notices = self.notices('run_director')
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn('task · last Pod record', notices[0])
+        self.assertNotIn('missing lead', notices[0])
+        self.watch(3600)
+        self.assertEqual(self.notices('run_director'), notices)
+
+    def test_parked_lead_without_open_work_needs_no_standstill_notice(self):
+        self.watch(0)
+        self.roles[1]['state'] = 'parked'
+        self.logs.clear()
+        self.orca.objectives.clear()
+        self.watch(3600)
+        self.assertFalse(self.notices() or self.notices('run_director'))
 
     def test_missing_lead_is_not_a_success_and_recovery_reaches_director(self):
         self.watch(0)
@@ -5887,6 +6382,21 @@ class WatchLeadAskBackstopTests(WatchCase):
         self.assertIn('msg_overdue', self.outcome.call_args.args[3])
         self.assertEqual(self.record()['rows'], {})
         self.assertFalse((self.store.root / 'watch.json.unreadable').exists())
+
+    def test_unknown_sender_at_final_read_defers_but_does_not_settle_notice(self):
+        self.ask('msg_direct', read=True, sender_run=None, has_run=False)
+        def uncertain(lead, director, *, ask_id=None):
+            rows = self.snapshot(lead, director, ask_id=ask_id)
+            if ask_id:
+                rows[0]['sender_unverified'] = True
+            return rows
+        self.read_asks.side_effect = uncertain
+        self.watch(1200)
+        self.outcome.assert_not_called()
+        self.assertIn('lead-ask:overdue:msg_direct', self.record()['rows'])
+        self.read_asks.side_effect = self.snapshot
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg-receipt'}
+        self.assertEqual(self.watch(1)['mailed'], 1)
 
     def test_answer_between_queueing_and_delivery_prevents_send(self):
         self.ask('msg_race')
@@ -10135,6 +10645,318 @@ class WatchWakeTests(WatchCase):
                 self.watch()
             gh_calls = [call for call in self.orca.calls if call[0] == 'gh']
             self.assertLessEqual(len(gh_calls), mon.WATCH_READS)
+
+
+class WatchDispatchWakeTests(WatchWakeTests):
+    """One-shot helper end-notice via work.wake --dispatch (#371), using real Orca 1.4.324 worker-show shapes."""
+
+    def _helper_show(self, dispatch_id='ctx_helper000001', *, run_id='run_helper', task_id='task_helper0001',
+                     disp_status='dispatched', worker_state='ready', worker_stage='running',
+                     last_failure=None, proj_outcome=None, obs_status='live', with_worker=True,
+                     completed_at=None):
+        if completed_at is None and disp_status in ('completed', 'failed', 'cancelled', 'expired'):
+            completed_at = mon.iso(self.clock())
+        disp = {'id': dispatch_id, 'runId': run_id, 'taskId': task_id, 'task_id': task_id,
+                'status': disp_status, 'lastFailure': last_failure, 'terminationReason': None,
+                'completedAt': completed_at}
+        worker = ({'dispatchId': dispatch_id, 'state': worker_state, 'stage': worker_stage,
+                   'lastError': None, 'worktreeId': 'repo::/fixture/worktree',
+                   'updatedAt': completed_at or mon.iso(self.clock())} if with_worker else None)
+        proj = {'id': dispatch_id, 'dispatchId': dispatch_id, 'runId': run_id, 'taskId': task_id,
+                'outcome': proj_outcome, 'role': 'worker',
+                'stage': {'dispatch': disp_status, 'worker': worker_state if with_worker else None,
+                          'detail': worker_stage if with_worker else None, 'activity': 'unknown'}}
+        return {'dispatch': disp, 'worker': worker, 'projection': proj, 'handedOnTo': None,
+                'terminalResource': None, 'terminal': None, 'observation': {'exactWorker': None, 'status': obs_status},
+                'autoReleaseAt': None, 'coordinatedFrom': None}
+
+    def test_separate_run_helper_ends_classify_real_orca_shapes_and_mail_once(self):
+        worker_report = json.dumps({'provenance': 'worker_report', 'outcome': 'failed', 'body': 'err'})
+        cases = [
+            ('ctx_done00000001', dict(disp_status='completed', worker_state='succeeded', worker_stage='settled',
+                                      proj_outcome='succeeded', obs_status='missing'), 'done'),
+            ('ctx_fail00000002', dict(disp_status='failed', worker_state='failed', worker_stage='settled',
+                                      last_failure=worker_report, proj_outcome='failed', obs_status='missing'), 'failed'),
+            ('ctx_stop00000003', dict(disp_status='failed', worker_state='stopped', worker_stage='process_stopped',
+                                      last_failure='stopped', proj_outcome='stopped', obs_status='missing'),
+             'stopped without a report'),
+            ('ctx_exit00000004', dict(disp_status='failed', worker_state='failed', worker_stage='process_exited',
+                                      last_failure="The worker's agent exited", proj_outcome='failed', obs_status='missing'),
+             'stopped without a report'),
+            ('ctx_aban00000005', dict(disp_status='failed', worker_state='abandoned', worker_stage='terminal_missing',
+                                      proj_outcome='abandoned', obs_status='missing'), 'stopped without a report'),
+            ('ctx_nost00000006', dict(disp_status='failed', worker_state='failed', worker_stage='agent_readiness',
+                                      proj_outcome='failed', obs_status='missing'), 'did not start'),
+            ('ctx_unkn00000007', dict(disp_status='failed', with_worker=False, proj_outcome='failed',
+                                      obs_status='missing'), 'ended, reason unknown'),
+        ]
+        for disp_id, ended_kwargs, expected_end in cases:
+            with self.subTest(disp_id=disp_id):
+                self.orca.dispatches[disp_id] = self._helper_show(disp_id)
+                first = self.wake('term_lead', dispatch=disp_id, title='Question ' + disp_id)
+                self.assertEqual((first['state'], first['run']), ('recorded', 'run_lead'))
+                self.assertEqual(self.wake('term_lead', dispatch=disp_id, title='Question ' + disp_id)['state'], 'waiting')
+                self.watch()
+                self.assertEqual(self.outcome.call_count, 0)
+                self.orca.dispatches[disp_id] = self._helper_show(disp_id, **ended_kwargs)
+                self.watch()
+                self.assertEqual(self.outcome.call_count, 1)
+                args = self.outcome.call_args.args
+                self.assertEqual(args[1], 'run:run_lead')
+                body = args[3]
+                self.assertIn('Helper: Question ' + disp_id, body)
+                self.assertIn('Ended: ' + expected_end, body)
+                self.assertIn('Dispatch: ' + disp_id, body)
+                self.assertIn('Next: ', body)
+                self.assertEqual(len(body.splitlines()), 4)
+                self.watch()
+                self.assertEqual(self.outcome.call_count, 1)
+                self.assertEqual(self.wake('term_lead', dispatch=disp_id)['state'], 'fired')
+                self.outcome.reset_mock()
+
+    def test_dispatch_id_requires_real_ctx_prefix_and_plain_title_fallback(self):
+        with self.assertRaises(Refused):
+            self.wake('term_lead', dispatch='disp_invented01')
+        self.orca.dispatches['ctx_plain0000001'] = self._helper_show(
+            'ctx_plain0000001', disp_status='completed', worker_state='succeeded',
+            worker_stage='settled', proj_outcome='succeeded', obs_status='missing')
+        self.assertEqual(self.wake('term_lead', dispatch='ctx_plain0000001')['state'], 'recorded')
+        self.watch()
+        self.assertEqual(self.outcome.call_count, 1)
+        self.assertIn('Helper: ctx_plain0000001', self.outcome.call_args.args[3])
+
+    def test_active_and_unreadable_helper_never_reports_ended_and_retries_until_resolved(self):
+        self.orca.dispatches['ctx_retry0000001'] = self._helper_show('ctx_retry0000001')
+        self.assertEqual(self.wake('term_lead', dispatch='ctx_retry0000001', title='Retry check')['state'], 'recorded')
+        self.orca.dispatches['ctx_retry0000001'] = {'ok': False, 'code': 'orca_unavailable', 'outage': True, 'message': 'down'}
+        self.watch()
+        self.assertEqual(self.outcome.call_count, 0)
+        self.assertEqual(len(self.record()['rows']), 1)
+        self.orca.dispatches['ctx_retry0000001'] = self._helper_show(
+            'ctx_retry0000001', disp_status='completed', worker_state='succeeded',
+            worker_stage='settled', proj_outcome='succeeded', obs_status='missing')
+        self.watch()
+        self.assertEqual(self.outcome.call_count, 1)
+        self.assertIn('Ended: done', self.outcome.call_args.args[3])
+
+    def test_starting_and_non_terminal_stages_stay_active_until_dispatch_or_worker_is_terminal(self):
+        active_forms = [
+            ('ctx_st_ar0000001', dict(disp_status='dispatched', worker_state='starting', worker_stage='agent_readiness')),
+            ('ctx_st_wc0000002', dict(disp_status='dispatched', worker_state='starting', worker_stage='worktree_create')),
+            ('ctx_st_di0000003', dict(disp_status='dispatched', worker_state='ready', worker_stage='dispatch_input')),
+            ('ctx_st_pe0000004', dict(disp_status='dispatched', worker_state='ready', worker_stage='process_exited')),
+        ]
+        for disp_id, kwargs in active_forms:
+            with self.subTest(disp_id=disp_id):
+                self.orca.dispatches[disp_id] = self._helper_show(disp_id, **kwargs)
+                self.assertEqual(self.wake('term_lead', dispatch=disp_id)['state'], 'recorded')
+                self.watch()
+                self.assertEqual(self.outcome.call_count, 0)
+                self.assertEqual(len(self.record()['rows']), 1)
+                mon.watch_change(self.store, lambda w: w['rows'].clear(), self.clock())
+
+    def test_unreadable_helper_mails_end_unknown_after_seven_days(self):
+        self.orca.dispatches['ctx_blind0000001'] = self._helper_show('ctx_blind0000001')
+        self.assertEqual(self.wake('term_lead', dispatch='ctx_blind0000001', title='Blind helper')['state'], 'recorded')
+        self.orca.dispatches['ctx_blind0000001'] = {'ok': False, 'code': 'orca_unavailable', 'outage': True, 'message': 'down'}
+        self.watch(after=7 * 86400 + 60)
+        self.assertEqual(self.outcome.call_count, 1)
+        body = self.outcome.call_args.args[3]
+        self.assertIn('Helper: Blind helper', body)
+        self.assertIn('Ended: end unknown, look at it', body)
+        self.assertIn('Dispatch: ctx_blind0000001', body)
+        self.orca.dispatches['ctx_blind0000001'] = self._helper_show('ctx_blind0000001')
+        self.assertEqual(self.wake('term_lead', dispatch='ctx_blind0000001')['state'], 'fired')
+
+    def test_helper_cap_is_separate_from_four_timer_ci_slots_and_refuses_loudly_at_eight(self):
+        for n in range(4):
+            self.assertEqual(self.wake('term_lead', at=mon.iso(self.clock() + 600 + n))['state'], 'recorded')
+        for n in range(8):
+            disp_id = f'ctx_cap00000000{n}'
+            self.orca.dispatches[disp_id] = self._helper_show(disp_id)
+            self.assertEqual(self.wake('term_lead', dispatch=disp_id)['state'], 'recorded')
+        self.orca.dispatches['ctx_cap000000008'] = self._helper_show('ctx_cap000000008')
+        with self.assertRaisesRegex(Refused, '8 waiting helper wakes'):
+            self.wake('term_lead', dispatch='ctx_cap000000008')
+        self.assertEqual(len(self.record()['rows']), 12)
+
+    def test_eight_waiting_helpers_rotate_without_starvation_even_with_three_hanging_ci_reads(self):
+        with patch('om_hermes_broker.canonical_origin_repository', return_value='j3w1/fixture'):
+            for ci_id in ('9101', '9102', '9103'):
+                self.orca.ci[ci_id] = (0, json.dumps({
+                    'attempt': 1, 'conclusion': '', 'databaseId': int(ci_id), 'status': 'in_progress',
+                    'updatedAt': mon.iso(self.clock()), 'headSha': 'a' * 40,
+                }).encode(), b'')
+                self.assertEqual(self.wake('term_coord', ci_run=ci_id)['state'], 'recorded')
+                self.orca.hung.add(ci_id)
+            self.orca.hung.add('j3w1/fixture')
+        for n in range(8):
+            disp_id = f'ctx_rot00000000{n}'
+            self.orca.dispatches[disp_id] = self._helper_show(disp_id)
+            self.assertEqual(self.wake('term_lead', dispatch=disp_id, title=f'Rot {n}')['state'], 'recorded')
+        self.orca.dispatches['ctx_rot000000007'] = self._helper_show(
+            'ctx_rot000000007', disp_status='completed', worker_state='succeeded',
+            worker_stage='settled', proj_outcome='succeeded', obs_status='missing')
+        for _ in range(3):
+            done = self.watch()
+            self.assertNotIn('problem', done)
+            if self.outcome.call_count:
+                break
+        self.assertEqual(self.outcome.call_count, 1)
+        self.assertIn('Dispatch: ctx_rot000000007', self.outcome.call_args.args[3])
+
+    def test_active_helper_does_not_block_ci_wake_reads(self):
+        self.orca.dispatches['ctx_mix000000001'] = self._helper_show('ctx_mix000000001')
+        self.assertEqual(self.wake('term_lead', dispatch='ctx_mix000000001', title='Active helper')['state'], 'recorded')
+        with patch('om_hermes_broker.canonical_origin_repository', return_value='j3w1/fixture'):
+            self.orca.ci['9201'] = (0, json.dumps({
+                'attempt': 1, 'conclusion': '', 'databaseId': 9201, 'status': 'in_progress',
+                'updatedAt': mon.iso(self.clock()), 'headSha': 'b' * 40,
+            }).encode(), b'')
+            self.assertEqual(self.wake('term_coord', ci_run='9201')['state'], 'recorded')
+            self.orca.ci['9201'] = (0, json.dumps({
+                'attempt': 1, 'conclusion': 'success', 'databaseId': 9201, 'status': 'completed',
+                'updatedAt': mon.iso(self.clock()), 'headSha': 'b' * 40,
+            }).encode(), b'')
+            done = self.watch()
+        self.assertNotIn('problem', done)
+        self.assertEqual(self.outcome.call_count, 1)
+        self.assertEqual(self.outcome.call_args.args[1], 'run:run_coord')
+        self.assertIn('9201', self.outcome.call_args.args[3])
+        self.assertEqual(len(self.record()['rows']), 1)
+
+    def test_old_terminal_dispatch_is_refused_after_seen_mark_pruning_for_both_confirmed_and_dropped(self):
+        for disp_id, mode in (('ctx_old_ok000001', 'verified'), ('ctx_old_dr000002', 'dropped')):
+            with self.subTest(mode=mode):
+                ended_at = mon.iso(self.clock())
+                self.orca.dispatches[disp_id] = self._helper_show(
+                    disp_id, disp_status='completed', worker_state='succeeded',
+                    worker_stage='settled', proj_outcome='succeeded', obs_status='missing',
+                    completed_at=ended_at)
+                self.assertEqual(self.wake('term_lead', dispatch=disp_id)['state'], 'recorded')
+                if mode == 'verified':
+                    self.outcome.return_value = {'state': 'verified', 'message': 'msg_ok'}
+                    self.watch()
+                else:
+                    self.outcome.return_value = {'state': 'uncertain'}
+                    for _ in range(mon.WATCH_TRIES + 1):
+                        self.watch()
+                    self.outcome.return_value = {'state': 'verified', 'message': 'msg_ok'}
+                self.watch(after=8 * 86400 + 60)
+                with self.assertRaisesRegex(Refused, 'more than seven days ago'):
+                    self.wake('term_lead', dispatch=disp_id)
+
+    def test_fresh_helper_arrivals_do_not_starve_earlier_checked_helper(self):
+        self.orca.dispatches['ctx_older0000001'] = self._helper_show('ctx_older0000001')
+        self.assertEqual(self.wake('term_lead', dispatch='ctx_older0000001', title='Older helper')['state'], 'recorded')
+        self.watch()
+        self.assertEqual(self.outcome.call_count, 0)
+        self.orca.dispatches['ctx_older0000001'] = self._helper_show(
+            'ctx_older0000001', disp_status='completed', worker_state='succeeded',
+            worker_stage='settled', proj_outcome='succeeded', obs_status='missing')
+        for n in range(3):
+            did = f'ctx_fresh000000{n}'
+            self.orca.dispatches[did] = self._helper_show(
+                did, disp_status='completed', worker_state='succeeded',
+                worker_stage='settled', proj_outcome='succeeded', obs_status='missing')
+            self.assertEqual(self.wake('term_lead', dispatch=did, title=f'Fresh {n}')['state'], 'recorded')
+        self.watch()
+        bodies = [call.args[3] for call in self.outcome.call_args_list]
+        self.assertTrue(any('Dispatch: ctx_older0000001' in b for b in bodies), bodies)
+
+    def test_conflicting_dispatch_ids_in_worker_show_are_treated_as_unreadable(self):
+        self.orca.dispatches['ctx_conf00000001'] = self._helper_show('ctx_conf00000001')
+        self.assertEqual(self.wake('term_lead', dispatch='ctx_conf00000001')['state'], 'recorded')
+        bad = self._helper_show('ctx_conf00000001', disp_status='completed', worker_state='succeeded',
+                                worker_stage='settled', proj_outcome='succeeded', obs_status='missing')
+        bad['worker']['dispatchId'] = 'ctx_other0000009'
+        self.orca.dispatches['ctx_conf00000001'] = bad
+        done = self.watch()
+        self.assertNotIn('problem', done)
+        self.assertEqual(self.outcome.call_count, 0)
+        self.assertEqual(len(self.record()['rows']), 1)
+
+    def test_already_ended_dispatch_registers_and_mails_on_next_watch_pass(self):
+        self.orca.dispatches['ctx_fast00000001'] = self._helper_show(
+            'ctx_fast00000001', disp_status='completed', worker_state='succeeded',
+            worker_stage='settled', proj_outcome='succeeded', obs_status='missing')
+        self.assertEqual(self.wake('term_lead', dispatch='ctx_fast00000001', title='Fast helper')['state'], 'recorded')
+        self.watch()
+        self.assertEqual(self.outcome.call_count, 1)
+        self.assertIn('Ended: done', self.outcome.call_args.args[3])
+
+    def test_helper_wake_survives_restart_and_switched_starter_tab(self):
+        self.orca.dispatches['ctx_rest00000001'] = self._helper_show('ctx_rest00000001')
+        self.assertEqual(self.wake('term_lead', dispatch='ctx_rest00000001', title='Survive restart')['state'], 'recorded')
+        self.orca.pane('term_lead2', self.FIXTURE + '/lead')
+        self.orca.run('run_lead', 'term_lead2')
+        self.monitor = mon.Monitor(root=self.monitor.root, store=self.store)
+        self.orca.dispatches['ctx_rest00000001'] = self._helper_show(
+            'ctx_rest00000001', disp_status='completed', worker_state='succeeded',
+            worker_stage='settled', proj_outcome='succeeded', obs_status='missing')
+        self.watch()
+        self.assertEqual(self.outcome.call_count, 1)
+        self.assertEqual(self.outcome.call_args.args[1], 'run:run_lead')
+
+    def test_same_run_helper_skips_duplicate_on_worker_report_but_mails_without_report(self):
+        self.orca.dispatches['ctx_same00000001'] = self._helper_show(
+            'ctx_same00000001', run_id='run_lead', disp_status='completed', worker_state='succeeded',
+            worker_stage='settled', proj_outcome='succeeded', obs_status='missing')
+        self.assertEqual(self.wake('term_lead', dispatch='ctx_same00000001')['state'], 'recorded')
+        self.watch()
+        self.assertEqual(self.outcome.call_count, 0)
+        self.assertEqual(self.record()['rows'], {})
+        self.assertEqual(self.wake('term_lead', dispatch='ctx_same00000001')['state'], 'fired')
+
+        report_fail = json.dumps({'provenance': 'worker_report', 'outcome': 'failed', 'body': 'err'})
+        self.orca.dispatches['ctx_same00000002'] = self._helper_show(
+            'ctx_same00000002', run_id='run_lead', disp_status='failed', worker_state='failed',
+            worker_stage='settled', last_failure=report_fail, proj_outcome='failed', obs_status='missing')
+        self.assertEqual(self.wake('term_lead', dispatch='ctx_same00000002')['state'], 'recorded')
+        self.watch()
+        self.assertEqual(self.outcome.call_count, 0)
+        self.assertEqual(self.wake('term_lead', dispatch='ctx_same00000002')['state'], 'fired')
+
+        self.orca.dispatches['ctx_same00000003'] = self._helper_show(
+            'ctx_same00000003', run_id='run_lead', disp_status='failed', worker_state='failed',
+            worker_stage='process_exited', last_failure="The worker's agent exited",
+            proj_outcome='failed', obs_status='missing')
+        self.assertEqual(self.wake('term_lead', dispatch='ctx_same00000003')['state'], 'recorded')
+        self.watch()
+        self.assertEqual(self.outcome.call_count, 1)
+        self.assertIn('Ended: stopped without a report', self.outcome.call_args.args[3])
+
+    def test_wake_cli_dispatch_title_and_ci_fired_wording(self):
+        import io
+        import om_operation_cli as op_cli
+        seen_req = {}
+
+        def fake_exchange(_sock, req, timeout=180):
+            seen_req.clear()
+            seen_req.update(req)
+            return {'ok': True, 'state': 'fired', 'run': 'run_lead', 'wake': 'wake:abc'}
+
+        with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_lead', 'ORCA_PANE_KEY': 'tab-1:leaf-1'}), \
+             patch.object(op_cli, 'exchange', side_effect=fake_exchange):
+            rc = op_cli.wake_main(['--dispatch', 'ctx_cli000000001', '--title', 'Check layout', '--json'])
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen_req['dispatch'], 'ctx_cli000000001')
+            self.assertEqual(seen_req['title'], 'Check layout')
+            buf = io.StringIO()
+            with patch('sys.stdout', buf):
+                op_cli.wake_main(['--ci-run', '12345'])
+            self.assertIn('set the wake again after a re-run', buf.getvalue())
+        with self.assertRaises(SystemExit):
+            op_cli.wake_main(['--dispatch', 'ctx_cli000000001', '--repo', 'j3w1/os'])
+
+    def test_tasks_wake_registry_help_context_and_warning_cover_dispatch_and_title(self):
+        from omctl import registry
+        title_help = registry.OPTION_CONTEXT.get(('tasks', 'wake'), {}).get('--title <text>', '')
+        self.assertIn('--dispatch', title_help)
+        self.assertIn('160', title_help)
+        spec = next(s for s in registry.REGISTRY if s.path == ('tasks', 'wake'))
+        self.assertIn('--dispatch', spec.warning)
+        self.assertIn('8 waiting helper wakes', spec.warning)
 
 
 class WatchRecordTests(WatchCase):

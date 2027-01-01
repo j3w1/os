@@ -362,8 +362,9 @@ const serveFromSocket = createSocketTransport({ listeners, login, peer, getBefor
                     const sample = await screen.evaluate(node => {
                         const { x, y, width, height } = node.getBoundingClientRect();
                         const target = document.elementFromPoint(x + width / 2, y + height / 2);
+                        const overlay = document.getElementById('takeover-overlay');
                         return { path: location.pathname, target: target?.outerHTML.slice(0, 140),
-                            overlay: !document.getElementById('takeover-overlay')?.hidden };
+                            overlay: !overlay ? 'absent' : overlay.hidden ? 'hidden' : 'visible' };
                     });
                     throw Error(JSON.stringify(sample), { cause: error });
                 });
@@ -381,8 +382,15 @@ const serveFromSocket = createSocketTransport({ listeners, login, peer, getBefor
                 }), true, 'the hint paints in front of any takeover prompt');
             };
             await openPhoneMenu();
+            // The canvas appears before the controller acknowledges its first painted frame.
+            const painted = page.waitForResponse(response => {
+                if (!response.url().endsWith('/api/phone') || response.status() !== 200) return false;
+                const body = response.request().postDataJSON();
+                return body.action === 'paint' && body.phone === 'phone' && body.epoch === 1;
+            });
             await page.locator('.phone-picker [data-phone-option="phone"]').click();
             await opens('/phone/device', activePhone('phone'));
+            await (await painted).finished();
             await page.locator('.phone-stream canvas').waitFor();
             const phoneHint = hintFor(page);
             assert.equal(await phoneHint.isHidden(), true);

@@ -19,6 +19,7 @@ jobs:
       modules: ${{ steps.select.outputs.modules }}
       recovery: ${{ steps.select.outputs.recovery }}
       orca_stop: ${{ steps.select.outputs.orca_stop }}
+      hermes_windows: ${{ steps.select.outputs.hermes_windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,6 +50,8 @@ jobs:
           paths = set(os.fsdecode(result.stdout).split('\0')) - {''} if result.returncode == 0 else None
           recovery = runpy.run_path('tools/build-release.py')['pr_recovery_required'](paths)
           orca_stop = runpy.run_path('tools/try-orca-stop.py')['needed'](paths)
+          hermes_windows = not paths or bool(paths & {
+              'machines/windows/Export-HermesRestore.ps1', 'tests/hermes_windows.py', '.github/workflows/pr.yml'})
           modules = []
           if paths and all(re.fullmatch(r'(kit/lib/[\w/]+|tests/test_\w+)\.py', p) for p in paths):
               plan = release_focus_plan(pathlib.Path('.'), paths, narrow=True)
@@ -59,6 +62,7 @@ jobs:
               print('modules=' + ','.join(modules), file=out)
               print('recovery=' + str(recovery).lower(), file=out)
               print('orca_stop=' + str(orca_stop).lower(), file=out)
+              print('hermes_windows=' + str(hermes_windows).lower(), file=out)
           PY
 
   checks:
@@ -108,10 +112,23 @@ jobs:
       - name: Stop a stand-in service that stops, and one that hangs
         run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT "$(command -v python3)" -B tools/try-orca-stop.py
 
+  hermes_windows:
+    name: Hermes Windows transfer timeouts
+    needs: plan
+    if: ${{ needs.plan.outputs.hermes_windows == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *python
+      - run: python tests/hermes_windows.py
+
   verify:
     name: PR checks passed
     if: ${{ !cancelled() }}
-    needs: [plan, checks, recovery, orca_stop]
+    needs: [plan, checks, recovery, orca_stop, hermes_windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -135,3 +152,6 @@ jobs:
             true:success|false:skipped) ;;
             *) echo "::error::Unexpected Orca stop trial result ($STOP_REQUIRED:$STOP_TRIAL)"; exit 1 ;;
           esac
+      - name: Require the Windows transfer test when selected
+        if: ${{ needs.plan.outputs.hermes_windows != 'false' && needs.hermes_windows.result != 'success' }}
+        run: exit 1

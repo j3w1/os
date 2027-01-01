@@ -646,6 +646,12 @@ class RestoreTests(unittest.TestCase):
         root = P.scratch_root()
         return sorted(p.name for p in root.iterdir()) if root.is_dir() else []
 
+    def run_live_import(self, path, *, do_apply=True):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = P.restore_import(str(path), 'live', do_apply)
+        return code, out.getvalue()
+
     def _restore_preferences(self, content, *, scratch=False):
         pref = L.PROFILE / 'Default/Preferences'
         if content is None:
@@ -657,8 +663,10 @@ class RestoreTests(unittest.TestCase):
         pref.write_bytes(b'{"later": true}')
         (L.PROFILE / 'SingletonLock').unlink()
         path = self.imported()
-        target = 'scratch' if scratch else 'live'
-        code, output = run_main('restore', '--import', str(path), '--target', target, 'apply')
+        if scratch:
+            code, output = run_main('restore', '--import', str(path), '--target', 'scratch', 'apply')
+        else:
+            code, output = self.run_live_import(path)
         self.assertEqual(code, 0)
         self.assertNotIn('private-test-value', output)
         if scratch:
@@ -1048,7 +1056,7 @@ class RestoreTests(unittest.TestCase):
             chowned.append((os.path.normpath(os.path.join(where, name)), uid, gid))
             return real_chown(name, uid, gid, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
         with patch.object(P.os, 'chown', chown):
-            code, out = run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+            code, out = self.run_live_import(path)
         self.assertEqual(code, 0)
         # Running as an ordinary user, every file is ours anyway: what proves the hand-over is that each restored
         # entry, folders included, was given to the owner pair while it was staged.
@@ -1079,7 +1087,7 @@ class RestoreTests(unittest.TestCase):
         self.assertNotIn(SECRET.decode(), out)
         # A second restore keeps the first rollback: nothing is ever deleted.
         path = self.imported()
-        run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+        self.run_live_import(path)
         self.assertEqual(len(list((L.DATA / 'restore-rollback').iterdir())), 2)
 
     def test_a_named_viewer_live_restore_prints_the_enable_step_but_never_starts_it(self):
@@ -1090,7 +1098,7 @@ class RestoreTests(unittest.TestCase):
         settings.parent.mkdir(parents=True, exist_ok=True)
         settings.write_text(ui_settings.render(doc()))
         path = self.imported()
-        code, out = run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+        code, out = self.run_live_import(path)
         self.assertEqual(code, 0)
         self.assertIn(P.START + ', then sudo omctl host browser viewer enable apply', out)
         self.assertFalse([event for event in self.m.events if event[0] == 'systemctl'])
@@ -1104,13 +1112,13 @@ class RestoreTests(unittest.TestCase):
                 self.m.units = {B.BROWSER_UNIT: False, B.SESSION_UNIT: False, unit: True}
                 with self.assertRaisesRegex(P.Refused, unit + ' is running.*sudo systemctl stop om-browser.slice '
                                             'om-browser-controller.socket om-browser-ui.socket'):
-                    run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+                    self.run_live_import(path)
                 self.assertTrue((P.transport_dir() / 'transport.key').exists())
                 self.assertFalse([p for p in L.DATA.iterdir() if p.name.startswith('.restore-')])
         self.assertIn('sudo systemctl stop om-browser.slice om-browser-controller.socket om-browser-ui.socket',
                       P.export_steps(), 'the steps stop the sockets too')
         self.m.units = {B.SESSION_UNIT: True}
-        code, out = run_main('restore', '--import', str(path), '--target', 'live')
+        code, out = self.run_live_import(path, do_apply=False)
         self.assertIn('! Before applying: ' + B.SESSION_UNIT + ' is running', out)
         self.assertEqual((L.PROFILE / 'Default/Cookies').read_text(), COOKIE)
         self.assertFalse((L.DATA / 'restore-rollback').exists())
@@ -1130,7 +1138,7 @@ class RestoreTests(unittest.TestCase):
                     asked.append(phrase)
                 with patch.object(om_manage, 'confirm', side_effect=confirm), \
                         self.assertRaisesRegex(P.Refused, unit + ' is running'):
-                    run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+                    self.run_live_import(path)
                 self.assertEqual(asked, [P.CONFIRM])
                 self.assertEqual((L.PROFILE / 'Default/Cookies').read_text(), COOKIE)
                 self.assertEqual(B.CREDENTIAL_FILE.read_text(), 'OLD-CRED\n')
@@ -1144,7 +1152,7 @@ class RestoreTests(unittest.TestCase):
         path = self.imported()
         with patch.object(om_manage, 'confirm', side_effect=ValueError('Cancelled; confirmation did not match.')), \
                 self.assertRaisesRegex(ValueError, 'Cancelled'):
-            run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+            self.run_live_import(path)
         self.assertEqual((L.PROFILE / 'Default/Cookies').read_text(), COOKIE)
         self.assertEqual([p.name for p in B.CREDENTIAL_FILE.parent.iterdir()], ['keyring.cred'])
         self.assertEqual(B.CREDENTIAL_FILE.read_text(), 'OLD-CRED\n')
@@ -1156,9 +1164,9 @@ class RestoreTests(unittest.TestCase):
         _, other = keygen(self.m.root, 'other')
         wrong = self.m.workstation_probe(self.backup, self.key, other)
         with self.assertRaisesRegex(P.Refused, 'not encrypted to this machine\'s transport key'):
-            run_main('restore', '--import', str(wrong), '--target', 'live', 'apply')
+            run_main('restore', '--import', str(wrong), '--target', 'scratch', 'apply')
         self.assertTrue((P.transport_dir() / 'transport.key').exists())
-        self.assertFalse([p for p in L.DATA.iterdir() if p.name.startswith('.restore-')])
+        self.assertEqual(self.scratch(), [])
         with self.assertRaisesRegex(P.Refused, 'not encrypted to this machine'):
             run_main('restore', '--import', str(self.backup), '--target', 'scratch', 'apply')
         self.assertEqual(self.scratch(), [])
@@ -1195,10 +1203,10 @@ class RestoreTests(unittest.TestCase):
             with self.subTest(name):
                 path = self.malformed(data, compress=compress)
                 with self.assertRaisesRegex(P.Refused, why):
-                    run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+                    run_main('restore', '--import', str(path), '--target', 'scratch', 'apply')
                 self.assertEqual((L.PROFILE / 'Default/Cookies').read_text(), COOKIE)
                 self.assertEqual(B.CREDENTIAL_FILE.read_text(), 'OLD-CRED\n')
-                self.assertFalse([p for p in L.DATA.iterdir() if p.name.startswith('.restore-')])
+                self.assertEqual(self.scratch(), [])
                 self.assertFalse((L.DATA / 'restore-rollback').exists())
                 self.assertFalse(any(p.name.startswith('.keyring.cred') for p in B.CREDENTIAL_FILE.parent.iterdir()))
 
@@ -1218,9 +1226,10 @@ class RestoreTests(unittest.TestCase):
                 path = self.malformed(tar_bytes(data))
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out), self.assertRaisesRegex(P.Refused, 'did not verify'):
-                    P.main(['restore', '--import', str(path), '--target', 'live', 'apply'])
+                    P.main(['restore', '--import', str(path), '--target', 'scratch', 'apply'])
                 self.assertIn(why, out.getvalue())
                 self.assertEqual(B.CREDENTIAL_FILE.read_text(), 'OLD-CRED\n')
+                self.assertEqual(self.scratch(), [])
                 self.assertFalse((L.DATA / 'restore-rollback').exists())
                 self.assertFalse((P.transport_dir() / 'transport.key').exists(), 'it decrypted: the key is spent')
 
@@ -1241,7 +1250,7 @@ class RestoreTests(unittest.TestCase):
                             raise OSError(28, 'No space left on device')
                     return real(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
                 with patch.object(P, 'rename_new', rename), self.assertRaisesRegex(P.Refused, 'everything it moved is back'):
-                    run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+                    self.run_live_import(path)
                 self.assertEqual(len(moves), 2 * n - 1, 'n moves tried, the n - 1 done undone')
                 self.assertEqual(moves[n:], [(dst, src) for src, dst in reversed(moves[:n - 1])])
                 self.assertEqual((L.PROFILE / 'Default/Cookies').read_text(), COOKIE)
@@ -1267,7 +1276,7 @@ class RestoreTests(unittest.TestCase):
                     raise OSError(28, 'No space left on device')
             return real(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
         with patch.object(P, 'rename_new', rename), self.assertRaisesRegex(ValueError, 'could not put back') as e:
-            run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+            self.run_live_import(path)
         self.assertNotIsInstance(e.exception, model.Refused)
         self.assertEqual(json.loads(P.records().read_text().splitlines()[-1])['result'], 'incomplete')
 
@@ -1281,6 +1290,47 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(list(P.STATE.glob('keyring-check-*')), [], 'the throwaway copy is gone')
         for argv, env in self.m.spawned:
             self.assertNotIn(SECRET.decode(), ' '.join(argv) + json.dumps(env))
+
+    def test_live_restore_refuses_at_once_with_and_without_apply_before_touching_transport_key(self):
+        """--target live refuses at once, with and without apply, for main, named viewer and named instances, before touching any file, transport key or service."""
+        from test_browser_tls import doc
+        path = self.imported()
+        self.m.events.clear()
+        for label, enable_named, extra in (
+            ('main', False, ()),
+            ('named-viewer', True, ()),
+            *[('instance-' + name, False, ('--instance', name)) for name in P.instances.NAMES if name != 'main'],
+        ):
+            if enable_named:
+                settings = ui_settings.PATH
+                settings.parent.mkdir(parents=True, exist_ok=True)
+                settings.write_text(ui_settings.render(doc()))
+            for argv in (
+                ('restore', *extra, '--import', str(path), '--target', 'live'),
+                ('restore', *extra, '--import', str(path), '--target', 'live', 'apply'),
+            ):
+                with self.subTest(browser=label, argv=argv), \
+                        patch.object(P, 'restore_import', side_effect=AssertionError('entered restore_import')), \
+                        patch.object(P, 'transport', side_effect=AssertionError('touched transport key')), \
+                        patch.object(P, 'destroy_transport', side_effect=AssertionError('destroyed transport key')), \
+                        patch.object(P, 'open_import', side_effect=AssertionError('opened import file')), \
+                        patch.object(P, 'unit_running', side_effect=AssertionError('checked live services')), \
+                        patch.object(P, 'systemctl', side_effect=AssertionError('touched systemctl')), \
+                        self.assertRaisesRegex(P.Refused, '#398|switched off|disabled'):
+                    run_main(*argv)
+        for argv in (('restore', '--target', 'live'), ('restore', '--import', '', '--target', 'live')):
+            with self.subTest(argv=argv), \
+                    patch.object(P, 'restore_import', side_effect=AssertionError('entered restore_import')), \
+                    self.assertRaises(P.Refused):
+                run_main(*argv)
+        self.assertEqual(self.m.events, [], 'refusing live import must not touch any service')
+        self.assertTrue((P.transport_dir() / 'transport.key').exists(), 'transport key stays untouched')
+        code, out = run_main('restore', '--import', str(path), '--target', 'scratch')
+        self.assertEqual(code, 0)
+        self.assertIn('✓ contents', out)
+        code, out = run_main('restore', '--import', str(path), '--target', 'scratch', 'apply')
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.scratch()), 1)
 
 
 FAKE_CREDS = r'''#!PYTHON -I
@@ -1562,7 +1612,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.m.settings['state_repo'] = ''
         with patch.object(P, 'destroy_transport') as destroy:
             for args in (('backup', 'apply'), ('backup', '/mnt/example.age', 'apply'),
-                         ('restore', '--import-prepare'), ('restore', '--import', 'file', '--target', 'live', 'apply')):
+                         ('restore', '--import-prepare'), ('restore', '--import', 'file', '--target', 'scratch', 'apply')):
                 with self.subTest(args=args), self.assertRaisesRegex(P.Refused, 'state_repo'):
                     run_main(*args)
         destroy.assert_not_called()

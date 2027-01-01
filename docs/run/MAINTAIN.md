@@ -733,6 +733,8 @@ Gateway operators maintain that machine independently. Use the restricted client
 | `sudo omctl host update apply --all` | both | restarted |
 | `sudo omctl host update apply --missing` | only declared packages and tools that are absent | keeps running |
 
+**Chromium upgrades:** Until #398 is fixed, a Chromium upgrade runs only the supervised way, arranged with the OS lead. Do not run `omctl host update apply --system`, `omctl host update apply --all`, or `pacman -Syu` outside that supervised upgrade.
+
 Each runs the release first, in the same command; `omctl host update plan --system` shows it
 first. On dev, add `--commit FULL_COMMIT` as for a release. `--only` is the exception: it runs no
 release and needs no commit, because no checkout code runs (`omctl host update plan --only
@@ -1672,7 +1674,11 @@ OS_RELEASE_TEXT="$(cat release-text.md)" python3 tools/build-release.py render-n
   --tag v0.6.631 --prev-tag v0.6.630 --headline 'A shorter release page'
 ```
 
-Omit `--prev-tag` for the first public release.
+Omit `--prev-tag` for the first public release. To preview an urgent release, add
+`--urgent-reason 'Repair the update lock'` to the command above. Ship takes the reason
+from the pre-release and keeps the `Urgent:` line between the release link and the
+headline. Leave that prefix out of the headline. Ship checks the reason before
+publishing and reads it back afterward.
 
 Cut publishes a pre-release. Installation is a separate step. See
 [Install a release on dev](#install-a-release-on-dev).

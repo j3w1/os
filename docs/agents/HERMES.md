@@ -1037,6 +1037,54 @@ the import preview says when a release no longer holds the recorded bytes:
 `payload/*.tar.zst.age` of the revision, plus `EXPORT.json`. Any machine where you hold the identity
 can do it; `Export-HermesRestore.ps1` is the reviewed form.
 
+### Prove the newest backup from your workstation
+
+One command reads the newest backup on `main` of the backup repository back and restores nothing. With another
+`branch` in the settings, it does not prove the backups there. Run it in the unpacked OS release folder, on any
+workstation; replace `dev-server` with the name you use with `ssh`, and `OWNER/REPO` with the backup repository.
+
+```powershell
+pwsh -NoProfile -File .\machines\windows\Export-HermesRestore.ps1 -ReadBack -Server dev-server -Repository OWNER/REPO
+```
+
+It asks for `Identity`, the path of your recovery identity file, unless you add `-Identity`. The key stays on your
+workstation. The server reads every file into a private folder, compares it and removes the folder. The last line is
+`PASSED: 1,157 files read back and compared` (with your number) or `FAILED at:` and the step; no key and no file name
+of the backup is shown, so a failure gives only its step and a general reason. A backup in the older form is refused.
+
+You can paste each answer with surrounding spaces and one pair of quotes. The window names each step and shows
+the size of each file before copying it. If a copy fails, it retries only that file after 5 seconds and then after
+15 seconds, for three attempts in total. Each attempt gets a minute plus enough time for 32 KiB per second.
+Short SSH commands, including cleanup, get one minute each. The server comparison gets 30 minutes. These limits
+cover the local SSH and SCP processes and their output, not a sleeping PC or the Git download. A timeout can
+leave a command running on the server. Check any reported folder before removing it.
+
+After a run, a failure or Ctrl+C the script tries to remove its own files on both machines. It uses two transfer
+folders, one on the server and one on your workstation. When it cannot remove one of them, for example because the
+connection is gone, it tries to name it; the backup payloads there are encrypted, while the export metadata
+(`EXPORT.json`) remains readable.
+
+It does not name a third folder. If it ends with `FAILED at: exporting on this PC` or you pressed Ctrl+C, open the
+temporary folder of Windows (`%TEMP%`) and remove only an `om-hermes-export-<guid>` folder that you confirm is an
+abandoned clone from your run — leave any active export or uncertain folder alone. That clone is a download of the
+backup repository: it holds no key, but it can hold readable notes of older backups.
+
+The one-time key stays on the server, for root only, and ends by itself within 24 hours. Each run makes a new one,
+which replaces the key of a manual export you have not imported yet: that export then has to be made again.
+
+- If the login over `ssh` fails, on any workstation, you see `Reason: ssh could not reach the server or log in.` and
+  then `FAILED at:` with the step, normally `asking the server for a one-time key`. Run `ssh dev-server` in the same
+  window, with your own name for the server: it shows the real message, which the script hides. When that login works,
+  leave it with `exit` and start the command again. When it does not, check that Tailscale is connected on this
+  workstation, then follow [Workstation SSH client](../run/SSH.md#workstation-ssh-client-any-registered-workstation).
+  Never accept a changed host key just to get in.
+- The server must have the OS version that knows version 3 copies, and must allow your account `sudo` without a
+  password; the script never asks for one.
+- If Windows says that `pwsh` is not recognized, install PowerShell 7 with `winget install --id Microsoft.PowerShell`
+  and open a new window.
+- Hosted Linux tests use an invented key and stand-ins for `ssh` and `scp`. Hosted Windows tests simulate a stalled
+  connection, an input wait and a child holding a pipe open. Only your own run proves the real backup and connection.
+
 ### Put a restored copy in place
 
 A version 3 copy stays in its new folder. Putting it into the live Hermes is a case for the OS lead until the safe

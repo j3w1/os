@@ -1665,20 +1665,10 @@ sudo omctl host browser restore --import ~/Downloads/browser-import.age --target
 - The Password Manager's accounts live in the shared root broker's local store, with optional Infisical sync,
   outside the browser profile. A browser restore neither restores nor migrates those accounts.
 
-**Replacing the live profile.** Stop OM Browser and the sockets that would start its controller
-(`sudo systemctl stop om-browser.slice om-browser-controller.socket om-browser-ui.socket om-browser-ui-tls.socket om-browser-tls.socket om-browser-tls.service om-browser-tls-renew.service om-browser-tls-renew.timer`), prepare and
-re-encrypt again, then `sudo omctl host browser restore --import FILE --target live apply`.
-Live import needs exclusive access to the browser runtime directory. A missing directory, a running
-browser or session, a concurrent backup or import, or an unanswered service check stops the operation.
-It asks `RESTORE-BROWSER` and checks again before placement. After decryption the transport key is spent.
-It then moves the current profile and session to
-`~/.local/share/om-browser/restore-rollback/<UTC time>/` (never deleted), places the restored ones as yours,
-keeps the current credential as `keyring.cred.before-restore-<UTC time>` and makes a new one from the restored
-secret. If either saved name is taken, both use the same numbered suffix. A failed swap attempts
-to reverse the moves without overwriting files. After a hard stop or power loss, inspect the saved
-state and credential before retrying. Start with `sudo omctl host browser start apply`
-(on a rebuilt machine, run `setup apply` too if it has not run yet: it keeps a restored profile and credential),
-then `sudo omctl host browser viewer enable apply` if the private name was on.
+**Replacing the live profile.** `sudo omctl host browser restore --import FILE --target live` is switched off
+until #398 is fixed. It refuses at once, with and without `apply`, before touching the transport key, opening
+the import file, or touching any service. Backups, listing, and `--target scratch` (preview and `apply`) work
+as before.
 
 Before placing the verified live import, restore updates the download and Save As
 folders in `Default/Preferences` if they point to the former `Downloads/ce-browser`

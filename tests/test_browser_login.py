@@ -1200,6 +1200,8 @@ class CodeOnlyTests(Case):
         self.world(body, tabs={'T1': 'blank'})
 
     def test_initial_field_wait_stops_when_browser_control_changes(self):
+        import idle_clock
+
         async def body(w):
             self.add_page(w, fields=[], signals={})
             reads = 0
@@ -1212,10 +1214,51 @@ class CodeOnlyTests(Case):
                     self.add_page(w)
 
             w.site.hooks['page.login_fields'] = take_over
-            result = await w.login(w.session(), tab='T1', task_label='reauthorize')
+            with idle_clock.asleep(asyncio.get_running_loop()):
+                result = await w.login(w.session(), tab='T1', task_label='reauthorize')
+            self.assertEqual(reads, 2)
             self.assertEqual((result['outcome'], result['signal']), ('cancelled', 'flow_revoked'))
             self.assertEqual(w.relay.asked(), [])
         self.world(body, tabs={'T1': 'blank'})
+
+    def test_initial_field_timeout_checks_control_while_second_read_is_pending(self):
+        async def body(w):
+            self.add_page(w, fields=[], signals={})
+            loop = asyncio.get_running_loop()
+            stalled = loop.create_future()
+            call, timeout = w.ctl.engine.call, asyncio.timeout
+            deadline = timeout(None)
+            reads = 0
+
+            async def read(op, params=None, **kwargs):
+                nonlocal reads
+                if op == 'page.login_fields':
+                    reads += 1
+                    if reads == 2:
+                        if takeover:
+                            loop.call_soon(w.ctl.control.takeover, 'owner')
+                        deadline.reschedule(loop.time())
+                        return await stalled
+                return await call(op, params, **kwargs)
+
+            # Drive the real timeout at the pending read, independent of host scheduling.
+            def controlled_timeout(delay):
+                return deadline if delay == login.SETTLE_TIMEOUT else timeout(delay)
+
+            with patch.object(w.ctl.engine, 'call', read), patch.object(asyncio, 'timeout', controlled_timeout):
+                result = await w.login(w.session(), tab='T1', task_label='reauthorize')
+            self.assertEqual(reads, 2)
+            self.assertTrue(deadline.expired())
+            self.assertTrue(stalled.cancelled())
+            self.assertEqual((result['outcome'], result['signal']), expected)
+            self.assertEqual(w.site.fills, [])
+            self.assertEqual(w.site.submits, [])
+            self.assertEqual(w.relay.asked(), [])
+            self.assertEqual(w.vault.calls, [])
+
+        for takeover, expected in ((True, ('cancelled', 'flow_revoked')), (False, ('no_login_form', 'no_login_field'))):
+            with self.subTest(takeover=takeover):
+                self.world(body, tabs={'T1': 'blank'})
 
     def test_a_visible_code_can_use_its_saved_account_if_the_document_stays_loading(self):
         async def body(w):

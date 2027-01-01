@@ -850,6 +850,9 @@ after ten minutes, unowned issues and unowned pull requests without checks. A jo
 it has no running worker, active check on its head, or open card. Changing a note or wait does
 not earn a second notice. Messages start with `Watch: Standstill`. After an hour without a
 complete check, Watch reports the gap to the lead and Director, then reports recovery.
+A standstill notice with an uncertain receipt holds its items across recipient changes for 24 hours
+from its first send attempt. Queueing alone starts no clock. After a day Watch may repeat a still-current
+notice. Older attempted rows without a timestamp start the day at first observation.
 
 #### Work requests
 
@@ -940,8 +943,11 @@ the result is uncertain, inspect the role record before resuming the retained se
 [bring-back](#switch-or-bring-back-roles).
 
 Retirement requests closure of a recorded terminal that Orca shows connected before marking
-the role retired. `reestablish` requires explicit retirement and positive exit proof, preserves
-the old routes in history, and launches the replacement itself; do not start it again.
+the role retired. `reestablish` accepts a parked or retired lead or a retired Director.
+First verify that the old session has ended. OS cannot confirm this in every case.
+When the retained Run is missing, `reestablish` creates a new Run and saves the previous
+and current runtime bindings in history. It starts a fresh session itself. The old conversation is not continued.
+Do not start the role again.
 `status` is read-only;
 a transient read failure invalidates route proof without changing a known
 running/parked lifecycle. A status read that overlaps another read which recorded a failure refuses
@@ -1221,9 +1227,13 @@ previous holder is positively absent. If the program exited but its tab is still
 `bring-back` without closing the tab. OS uses the same exit evidence as a switch and checks that no
 process still holds the session or terminal. If the old pane is still listed, Orca must confirm its exit
 again before OS takes the Run. Hold on a live or reused handle, unreadable or changed binding,
-or retired Run. A missing retained Run holds the launch, including `reestablish`. Recoverable
-replacement needs native support for persisting the exact request before dispatch. First Run
-creation uses the existing start path. That path has no native request staging for a lost reply.
+or retired Run.
+
+For a parked lead, `resume` and `bring-back` hold when Orca reports `run_not_found`
+and the complete terminal inventory comes from the same runtime. If the inventory lists
+the old handle or any tab in the role worktree, the commands tell you to inspect it first.
+Otherwise they suggest `sudo omctl tasks roles lead PROJECT reestablish apply --json`.
+First Run creation uses the existing start path. That path has no native request staging for a lost reply.
 
 When `resume` or `bring-back` sees the exact recorded pane connected, OS inspects host `/proc`
 under Orca's pinned service PID rather than treating a connected terminal as a live agent:
@@ -1333,9 +1343,10 @@ details as warnings. An unfenced provider must exit normally before j3w1 resumes
 session with `adopt-this-tab`. For a foreign provider session, inspect which session occupies the
 role worktree before recovering the retained session. Operations that close a terminal still verify
 the exact target.
-A lead whose retained Run is missing can still report `BACK` with a Run warning when its process
-is verified. Without process proof, the missing Run makes the report incomplete with
-`rebind_native_unavailable` and the underlying `run_not_found` readback.
+If Orca confirms a missing Run for a verified live lead, the report shows `HELD`.
+For a running lead without process proof, a confirmed missing Run makes the report incomplete
+with `rebind_native_unavailable` and `run_not_found`. A parked lead's status alone does not
+tell you whether its Run still exists.
 For a Pod coordinator, each `TWIN` row names an extra proved coordinator pane and the current Run
 holder, with their handles, pane keys and incarnations. A pane with missing or contradictory
 evidence may leave the objective row `UNKNOWN`. See [coordinator wakes and seat reporting](../agents/ORCA.md#coordinator-wakes-and-seat-reporting).
@@ -1404,7 +1415,7 @@ holds this explicit choice instead of silently starting fresh. OS sends no
 provider input, interrupts no work and writes no global settings file. In-tab
 `/effort` also saves a global default, so it is not this per-session procedure.
 Plain resume preserves the last verified choice; a new lead starts on the
-default. Explicit reestablishment keeps its retirement and exit prerequisites.
+default. `reestablish` starts a fresh session.
 
 On Claude, standing launches for the Director, `os` lead and `pod` lead also pass
 `--autocompact 330k`. That uses Claude Code's `--autocompact <auto|tokens>` flag (`330000`
@@ -1640,6 +1651,11 @@ output with `orca_cli_no_dead_agent_prune`. Retiring those rows requires an Orca
 session by ID after verifying it has no place or live process ([Orca #62600](https://github.com/stablyai/orca/issues/62600)).
 The roles report uses connected terminal panes as its live inventory. A Pod job that a standing role runs on its own
 Run and in its own folder has no row of its own: the row of that role names it (`jobs`).
+A verified coordinator shows its job count (`job_count`). A job alone on a verified vacant Run
+with a PR, recorded waits and no unaccepted assignments shows the PR and those waits as written.
+An uncertain holder still needs inspection. The card check retains its shared-folder block.
+For a parked lead the report shows whether its Run exists, ended, is missing or could not be read.
+Inspect any pending operation or uncertain retirement even when Orca is offline.
 When resuming after an idle
 seat on an unavailable step or a last-turn provider quota or content refusal, `resume` cleanly retires the idle/refused pane first,
 opens the replacement on the next eligible step in the same worktree with no card, verifies the replacement pane is
@@ -1658,6 +1674,13 @@ explicit owner words, leaving the prior pane untouched; on success, it closes th
 starts one replacement pane on the named route on the same objective and Run, verifies the live receipt containing route,
 `lead_route_switch` reason, reserved tier, lead Run, and owner evidence, and delivers `pod resume` plus
 `pod record --decision` in the continuation prompt (unless `--no-prompt` is passed).
+Record each pending owner card with `pod record --wait owner:REQUEST` on the job that asked.
+On a switch, the result and resume prompt list those IDs, including the other jobs in a
+`--whole-seat` switch. A restarted coordinator sees them again when it resumes. Read Run mail
+for the answer before acting. An ID alone grants no approval. For a whole-seat switch, verified text
+jobs count as Standard when comparing jobs. The holder keeps its reserved tier. Restore unreadable
+Pod source and retry `--whole-seat`. If Standard and Complex jobs share the Run, finish the jobs
+of one tier before switching the rest.
 A step of the seat's own chain needs no approval. `--words` given there may be general ("run all work at full speed")
 and are recorded as said; general words that say anything more are refused, so leave them out. For a route outside the
 chain they must name this coordinator and the route. Never reword them. A refusal, a condition, or
@@ -1742,8 +1765,13 @@ Run this command from the Director seat once for each approved Lab workspace:
 /usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch close-analyst --workspace id:WORKSPACE --words 'j3w1 authorization'
 ```
 
-Use the full native workspace selector and j3w1's actual words. The command verifies the Analyst,
-Designer and Challenger bindings, closes their terminals by exact handle, removes the workspace row,
+Use the full native workspace selector and j3w1's actual words. Before closing any tab, the command
+checks the first five lines of an existing `PLAN.md`. If it flags a status line, correct the named
+line and retry with the same approval. An open plan needs no `Status:` line. The marker
+writer reads and validates the plan again after the seat closes.
+
+The command verifies the Analyst, Designer and Challenger bindings, closes their terminals by
+exact handle, removes the workspace row,
 drops the Pod seat objective, then writes a `Status: Closed (YYYY-MM-DD, analyst closed)` marker at
 the top of `~/evidence/PROJECT/analysts/TASK/PLAN.md` when that file exists. It copies
 the Analyst's transcript to `transcripts/` in that folder; `transcript` in the reply names the copy or
@@ -1756,13 +1784,20 @@ inspect it, save its work and close it first. Then repeat the close with the sam
 
 For older retired plans whose Analyst workspace was already closed before `close-analyst` wrote the
 marker, j3w1 can run the one-time backfill to plan first and then apply markers (marker only; never
-deletes or moves evidence, and never touches plans with a live Analyst workspace). Closing assumes
-no live Analyst editor; a non-locking concurrent writer is out of scope:
+deletes or moves evidence, and never touches plans with a live Analyst workspace).
 
 ```sh
 /usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch backfill-closed-plans
 /usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch backfill-closed-plans apply
 ```
+
+`close-analyst` and `backfill-closed-plans apply` keep a save made at the moment OS exchanges
+the plan and the marked file.
+On a conflict, inspect the paths in the error before retrying. If two edits overlap or the
+command stops during the exchange, a `.PLAN.md.*` file may contain an edit. Compare it with
+`PLAN.md` and keep the intended changes. OS ignores these files on later runs. If the filesystem
+does not support atomic exchange, OS refuses the write and leaves the plan unchanged.
+A program that keeps the old file open can still lose writes made after OS checks that file.
 
 ##### Start an Analyst
 
@@ -2468,13 +2503,25 @@ sweep sends the running Director one alert per card (`final-refused-answer:REQUE
 When delivery proves the recorded sender terminal is permanently absent from Orca's complete local
 terminal census (`terminal show` absence and a complete local `terminal list` both carrying the same
 Orca `runtimeId`, never on a missing, unreadable or incomplete census and never for a live sender),
-delivery stops retrying and marks the answer **orphaned** (`delivery.final = true`, `delivery.orphaned`
+delivery marks the answer **orphaned** (`delivery.final = true`, `delivery.orphaned`
 holding the census exit proof). A frozen `unknown` send attempt whose Orca `request-show` receipt
 positively proves no message was sent can enter the same orphaned lifecycle; uncertain delivery stays
 fenced. Watch tracks orphaned alerts separately (`orphaned-answer:REQUEST`), reports an orphaned answer
 once (`orphaned answer REQUEST`) and then stays quiet; ending the orphaned answer immediately stops all
 alerts and clears any pending retry.
-An orphaned ordinary answered card (including photo-only answers) can be ended in two ways, both of
+An operator close counts only for the exact handle and incarnation, disconnected, unwritable and
+orphaned, with the same complete census proof of absence. The relay rechecks unsent ordinary answers
+when the coordinator changes tabs. Exactly one open job in the original repository must name the card
+in its owner wait, on the original Run. The new holder must be in the original seat's worktree.
+A verified answer less than a day old can follow it. This gives a late reply a full day from the answer
+while leaving older instructions for manual review. A card bound to a closed job needs no mail.
+For an unbound card, automatic retirement requires a complete list showing no open job on the
+original Run or in its folder. The folder name alone cannot identify the asking job. A prior send
+with no receipt stays on its original reconciliation path. Only the recipient acknowledges delivery.
+Sign-ins, phone starts, confirmations, follow-ups, session-bound answers and standing roles keep
+their existing rules.
+
+Two manual options remain for orphaned ordinary answers (including photo-only answers), both of
 which bind standing roles to their fenced provider process, fail closed on a missing or unreadable Orca
 census, and never retire a live sender:
 - A verified successor seat for the same role (`director` or repository `lead`, proven by `source.role_seat`
@@ -3310,6 +3357,15 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   there and the command to read them; it never quotes them. Former terminals of a running coordinator come from the launch
   receipts of the same worktree and objective, the newest eight. Those receipts are in the cache folder
   `~/.cache/om/claude-status`: once they are deleted, Watch no longer knows the old terminals.
+  After three consecutive failed reads, `monitor/watch` names one failing mailbox and its cause.
+  An earlier problem takes priority. A failure stays visible for one hour after the last failed read,
+  even if a scan skips that mailbox.
+  A successful read clears the warning and resets the count. Watch forgets the count after seven days without a read.
+  Watch reads the least recently checked addresses first across Runs and terminals.
+  With less than two seconds left it defers the next read without counting a failure.
+  A parked lead receives no standstill mail. Watch sends findings about its open jobs to the Director.
+  If the terminal list is unavailable, reminders for previously read questions from senders without a Run
+  wait for a complete read. Unread mail remains visible.
 - **An idle agent with unread mail.** A running lead, or the coordinator of an objective Pod lists as
   open, whose mail has been unread for ten minutes while its terminal has shown no output for ten
   minutes: one mail per stuck episode to the next role up (a coordinator's repository lead; a lead's
@@ -3349,9 +3405,11 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   its original Run. Once the 4,096 retained episode marks are full, Watch reports the limit and
   keeps the marks to prevent duplicate notices.
 - **An agent's own one-shot wake.** `omctl tasks wake --at 2026-11-14T09:00:00+08:00` (an explicit
-  timezone, within seven days) or `omctl tasks wake --ci-run 123456789 [--repo OWNER/REPO]` (a GitHub
+  timezone, within seven days), `omctl tasks wake --ci-run 123456789 [--repo OWNER/REPO]` (a GitHub
   Actions run in the caller's registered repository, or an explicit registered OS project/repository via
-  `--repo`) submits `work.wake` over the authenticated native Orca admission socket into `watch.json`. When
+  `--repo`), or `omctl tasks wake --dispatch ctx_… [--title TEXT]` (one helper Dispatch; separate cap of eight waiting
+  helper wakes per Run, reporting `done`, `failed`, `did not start`, `stopped without a report`, `ended, reason unknown`, or
+  `end unknown, look at it` at seven days) submits `work.wake` over the authenticated native Orca admission socket into `watch.json`. When
   the time has come or the CI run has completed with any conclusion (success, failure, cancelled, or
   otherwise), Watch mails the caller's own bound Orca Run once via direct Orca orchestration mail
   (`service:ce-dev`); CI completion wakes send `--type handoff` with run id, SHA (read in the status call),

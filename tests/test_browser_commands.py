@@ -86,6 +86,27 @@ class RefusalExitTests(unittest.TestCase):
             self.assertEqual(code, 3, err)
             self.assertIn('Run this command with sudo.', err)
 
+    def test_live_restore_is_refused_through_cli_for_every_instance_before_touching_anything(self):
+        cases = [
+            ('restore', '--import', '/x.age', '--target', 'live'),
+            ('restore', '--import', '/x.age', '--target', 'live', 'apply'),
+        ]
+        for name in om_browser_preserve.instances.NAMES:
+            if name != 'main':
+                cases.append(('restore', '--instance', name, '--import', '/x.age', '--target', 'live'))
+                cases.append(('restore', '--instance', name, '--import', '/x.age', '--target', 'live', 'apply'))
+        for argv in cases:
+            with self.subTest(argv=argv), \
+                    patch.object(om_browser_preserve, 'require_host'), \
+                    patch.object(om_browser_preserve, 'restore_import', side_effect=AssertionError('ran restore_import')), \
+                    patch.object(om_browser_preserve, 'transport', side_effect=AssertionError('touched transport')), \
+                    patch.object(om_browser_preserve, 'destroy_transport', side_effect=AssertionError('destroyed transport')), \
+                    patch.object(om_browser_preserve, 'open_import', side_effect=AssertionError('opened import')), \
+                    patch.object(B, 'run', side_effect=AssertionError('ran service command')):
+                code, err = self.run_cli(*argv)
+            self.assertEqual(code, 3, err)
+            self.assertIn('switched off until #398', err)
+
     def test_setup_refusing_a_foreign_profile_is_a_refusal(self):
         with Home() as h:
             h.programs()

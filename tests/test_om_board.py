@@ -19692,6 +19692,44 @@ assert.ok(omittedHtml.includes('Weekly delivery counters unavailable.'));
             )
             self.assertEqual(proc.returncode, 0, f'Node dashboard check failed:\n{proc.stdout}\n{proc.stderr}')
 
+    def test_board_and_live_feed_readers_treat_operator_like_coordinator(self):
+        from om_work import board, live_feed
+
+        for prefix in ('Coordinator', 'Operator'):
+            self.assertEqual(board._tab_role({'tab_title': f'{prefix} │ neon/med │ #42'}), 'coordinator')
+            self.assertEqual(live_feed._resolve_worker_tab_role(title=f'{prefix} │ neon/med │ #42'), 'Coordinator')
+            self.assertEqual(live_feed._resolve_worker_tab_role(stated=prefix.lower()), 'Coordinator')
+        self.assertEqual(board._AGENTS_LOG_ROLE_MAP['operator'], 'coordinator')
+        self.assertEqual(live_feed._infer_role(stated='Operator'), 'coordinator')
+        self.assertEqual(live_feed._infer_role(stated='Coordinator'), 'coordinator')
+
+    def test_coordinator_objective_facts_preserves_running_prefix_without_spurious_rename(self):
+        from om_pod_reads import Row
+        from om_work import board
+
+        for prefix in ('Coordinator', 'Operator'):
+            wt = f'/home/j3w1/worktrees/demo/issue-42-{prefix.lower()}'
+            row42 = Row(objective='issue-42', repository='j3w1/demo', worktree=wt, branch='agent/x',
+                        run='run_1', target='main', opened='2026-12-01T00:00:00Z')
+            pane = {'handle': 'term_1', 'worktreePath': wt, 'title': f'{prefix} │ neon/med │ #42'}
+            renamed = []
+            facts = {}
+            board._coordinator_objective_facts(
+                {'n1': pane}, [row42], {}, facts,
+                lambda _r: 'term_1', lambda _row: (1, 42), lambda _p: 'demo',
+                lambda proj, p, title: renamed.append((proj, p['handle'], title)),
+            )
+            self.assertEqual(renamed, [])
+            self.assertEqual(facts['n1']['tab_title'], f'{prefix} │ neon/med │ #42')
+
+            board._coordinator_objective_facts(
+                {'n1': pane}, [row42], {}, facts,
+                lambda _r: 'term_1', lambda _row: (1, 99), lambda _p: 'demo',
+                lambda proj, p, title: renamed.append((proj, p['handle'], title)),
+            )
+            self.assertEqual(renamed, [('demo', 'term_1', f'{prefix} │ neon/med │ #99')])
+            self.assertEqual(facts['n1']['tab_title'], f'{prefix} │ neon/med │ #99')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1208,6 +1208,330 @@ class ParserTests(unittest.TestCase):
             self.parse('restore', '--import', '/x', '--target', 'elsewhere')
 
 
+#: ssh and scp as the script calls them: each hands its words to the test, which answers as the server.
+CALL = """#!/usr/bin/python3 -I
+import json, os, pathlib, socket, sys
+with socket.socket(socket.AF_UNIX) as s:
+    s.connect(str(pathlib.Path(sys.argv[0]).with_name('answer')))
+    s.sendall(json.dumps([pathlib.Path(sys.argv[0]).name, os.getcwd(), *sys.argv[1:]]).encode() + b'\\n')
+    try:
+        reply = json.loads(s.makefile().readline())
+    except KeyboardInterrupt:
+        sys.exit(130)
+sys.stdout.write(reply['out'])
+sys.stderr.write(reply['err'])
+sys.exit(reply['rc'])
+"""
+
+
+@unittest.skipUnless(AGE, 'age, age-keygen and zstd are needed for the read-back tests')
+class ReadBackScriptTests(RecoveryRepoCase):
+    """Export-HermesRestore.ps1 -ReadBack in real PowerShell, with real git, LFS and age, an invented key and an
+    invented copy. Only ssh and scp are stand-ins, answered by the server's own code. This does not show Windows
+    itself, its ssh client, the owner's key or the size of a real copy."""
+
+    prepare_unit, tree, run_import = ImportTests.unit, ImportTests.tree, ImportTests.run_import
+
+    def setUp(self):
+        pwsh = os.environ.get('OM_PWSH') or shutil.which('pwsh')
+        if not pwsh:
+            self.skipTest('pwsh unavailable; the read-back script was not run (set OM_PWSH)')
+        super().setUp()
+        # A second publication: main's tip is not the only backup there.
+        (self.home / 'SOUL.md').write_text('the newer persona')
+        self.assertEqual(self.preserve(), 0)
+        self.newest = self.remote('rev-parse', 'main').strip()
+        self.assertNotEqual(self.newest, self.published())
+        self.pwsh, self.units, self.calls, self.break_at = pwsh, [], [], {}
+        self.options, self.sizes, self.interruptions = [], {}, 0
+        import om_hermes_update as upd
+        e = self.stack.enter_context
+        e(patch.object(hp, 'STATE', self.base / 'state'))
+        e(patch.object(hp, 'DEPLOY_KEY', self.base / 'owner.key'))
+        e(patch.object(hp, 'read_settings', side_effect=lambda: self.settings))
+        e(patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())))
+        e(patch.object(upd, 'as_hermes', side_effect=self.prepare_unit))
+        self.tools, self.pc = self.base / 'tools', self.base / 'pc'
+        self.tools.mkdir()
+        self.pc.mkdir()
+        for name in ('ssh', 'scp', 'delay'):
+            (self.tools / name).write_text(CALL)
+            (self.tools / name).chmod(0o700)
+
+    def server(self, words):
+        """One ssh or scp call, answered as the server would: (exit code, output, error)."""
+        name, cwd, *args = words
+        if name == 'delay':
+            self.calls.append('delay ' + args[0])
+            return 0, '', ''
+        options = []
+        while args[:1] == ['-o']:
+            options.append(args[1])
+            args = args[2:]
+        self.options.append((name, options))
+        if name == 'scp':
+            quiet, source, target = args
+            self.assertEqual((quiet, target.split(':')[0]), ('-q', 'dev-server'))
+            self.calls.append('scp ' + source)
+            local = pathlib.Path(cwd) / source
+            self.sizes[source] = local.stat().st_size
+            if self.interruptions and source.startswith('payload/'):
+                self.interruptions -= 1
+                with local.open('rb') as f:
+                    pathlib.Path(target.split(':', 1)[1]).write_bytes(f.read(self.sizes[source] // 2))
+                return 255, '', 'connection lost ZZMARK\n'
+            shutil.copyfile(pathlib.Path(cwd) / source, target.split(':', 1)[1])
+            return 0, '', ''
+        self.assertEqual(args[:2], ['-T', 'dev-server'])
+        self.assertEqual(len(args), 3)
+        command = args[2]
+        self.assertTrue(command.isascii() and '"' not in command and '\r' not in command and '\n' not in command, command)
+        self.calls.append(command)
+        for text, action in self.break_at.items():
+            if text in command:
+                changed = action(command)
+                if changed is not None:
+                    return changed
+        if command == 'sudo -n omctl host hermes restore --import-prepare':
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                return pr.import_prepare(), out.getvalue(), ''
+        if command.startswith('sudo '):
+            before, folder, *after = command.partition('--import ')[0], *command.partition('--import ')[2].split()
+            self.assertEqual((before, after), ('sudo -n omctl host hermes restore ', ['--target', 'scratch']), 'a preview only')
+            try:
+                code, out = self.run_import(folder, apply=False)
+                return code, out, ''
+            except pr.Refused as error:
+                return 1, '', str(error) + '\n'
+        p = subprocess.run(['/bin/sh', '-c', command], capture_output=True, text=True)
+        return p.returncode, p.stdout, p.stderr
+
+    def read_back(self, repository='j3w1/private-state', server='dev-server', identity=None):
+        import socket
+        import threading
+        settings = [w for w in pr.lfs_config('j3w1/private-state') if w != '-c']
+        env = {**os.environ, 'PATH': str(self.tools) + ':' + os.environ['PATH'], 'TMPDIR': str(self.pc), 'HOME': str(self.pc),
+               'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_COUNT': str(len(settings)),
+               'POWERSHELL_TELEMETRY_OPTOUT': '1'}
+        for n, word in enumerate(settings):
+            env['GIT_CONFIG_KEY_' + str(n)], env['GIT_CONFIG_VALUE_' + str(n)] = word.split('=', 1)
+        script = ROOT / 'machines/windows/Export-HermesRestore.ps1'
+        if self.interruptions:
+            # Record sleeps alongside the copy calls, without waiting or changing the shipped script.
+            env['READ_BACK_SCRIPT'] = str(script)
+            script = self.tools / 'record-delays.ps1'
+            script.write_text("""param([switch]$ReadBack, [string]$Server, [string]$Repository, [string]$Url, [string]$Identity)
+function Start-Sleep([int]$Seconds) { & "$PSScriptRoot/delay" $Seconds }
+& $env:READ_BACK_SCRIPT @PSBoundParameters
+exit $LASTEXITCODE
+""")
+        result = {}
+        with socket.socket(socket.AF_UNIX) as door:
+            door.bind(str(self.tools / 'answer'))
+            door.listen()
+            door.settimeout(0.2)
+            self.process = subprocess.Popen(
+                [self.pwsh, '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
+                 str(script), '-ReadBack', '-Server', server,
+                 '-Repository', repository, '-Url', 'file://' + str(self.bare),
+                 '-Identity', identity if identity is not None else str(self.base / 'owner.key')],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+            waiting = threading.Thread(target=lambda: result.update(out=self.process.communicate(timeout=240)[0]))
+            waiting.start()
+            while waiting.is_alive():
+                try:
+                    line, _ = door.accept()
+                except TimeoutError:
+                    continue
+                with line:
+                    rc, out, err = self.server(json.loads(line.makefile().readline()))
+                    with contextlib.suppress(OSError):
+                        line.sendall(json.dumps({'rc': rc, 'out': out, 'err': err}).encode() + b'\n')
+        (self.tools / 'answer').unlink()
+        return self.process.returncode, result.get('out', '')
+
+    def folder(self):
+        return next(c for c in self.calls if c.startswith('mkdir ')).split()[1].rpartition('/')[0]
+
+    def assert_nothing_left(self, out):
+        self.assertFalse(os.path.lexists(self.folder()), out)
+        self.assertEqual([p.name for p in self.pc.iterdir() if 'hermes' in p.name], [], out)
+        self.assertFalse(st.RESTORE_TMP.exists())
+        self.assertFalse(pr.scratch_root().exists())
+
+    def export(self, command):
+        return json.loads((pathlib.Path(command.split('--import ')[1].split()[0]) / pr.EXPORT).read_text())
+
+    def test_one_command_reads_the_newest_backup_back(self):
+        live, sent = self.tree(self.home), []
+        self.break_at = {'--target scratch': lambda c: sent.append(self.export(c))}
+        code, out = self.read_back()
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out.rstrip().splitlines()[-1], r'^PASSED: [1-9][0-9,]* files read back and compared$')
+        self.assertEqual([doc['revision'] for doc in sent], [self.newest], 'the tip of main, not an older backup')
+        self.assertIn('ends by itself within 24 hours', out)
+        self.assertNotIn('AGE-SECRET-KEY', out)
+        for name in ('SOUL.md', 'state.db', 'sessions/saved'):
+            self.assertNotIn(name, out)
+        self.assertEqual([c for c in self.calls if 'rm -r' in c or ' apply' in c], [])
+        self.assertEqual(self.tree(self.home), live)
+        self.assert_nothing_left(out)
+
+    def test_pasted_answers_keep_spaces_inside_the_path(self):
+        key = self.base / 'key with spaces'
+        shutil.copyfile(self.base / 'owner.key', key)
+        code, out = self.read_back(identity=f'  "{key}"  ', repository=" 'j3w1/private-state' ", server=' "dev-server" ')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn(str(key), out)
+        self.assert_nothing_left(out)
+
+    def test_interrupted_file_restarts_without_repeating_the_other_files(self):
+        self.interruptions = 1
+        code, out = self.read_back()
+        self.assertEqual(code, 0, out)
+        self.assertIn('PASSED:', out)
+        self.assertNotIn('ZZMARK', out)
+        sources = [c[4:] for c in self.calls if c.startswith('scp ')]
+        self.assertEqual(sources, [pr.EXPORT, sources[1], *list(self.sizes)[1:]])
+        self.assertTrue(sources[1].startswith('payload/'))
+        self.assert_retry_delays(out, [5])
+        self.assertEqual([line for line in out.splitlines() if line.startswith('Copying ')],
+                         [f'Copying {i} of {len(self.sizes)} ({size} bytes)' for i, size in enumerate(self.sizes.values(), 1)])
+        for name, options in self.options:
+            self.assertEqual(options, ['ServerAliveInterval=15', 'ServerAliveCountMax=4'], name)
+        self.assert_nothing_left(out)
+
+    def assert_retry_delays(self, out, delays):
+        first = next(c for c in self.calls if c.startswith('scp payload/'))
+        self.assertEqual([c for c in self.calls if c == first or c.startswith('delay ')],
+                         [first] + [c for seconds in delays for c in (f'delay {seconds}', first)])
+        self.assertEqual([line for line in out.splitlines() if line.startswith('Copy failed.')],
+                         [f'Copy failed. Trying file 2 again in {seconds} seconds.' for seconds in delays])
+
+    def test_three_broken_copies_stop_and_clean_up_or_name_the_leftover(self):
+        for disconnected in (False, True):
+            with self.subTest(disconnected=disconnected):
+                self.calls.clear()
+                self.interruptions = 4
+                if disconnected:
+                    self.break_at = {'rm -f ': lambda c: (255, '', 'still down ZZMARK\n')}
+                code, out = self.read_back()
+                folder = pathlib.Path(self.folder())
+                self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+                copies = [c for c in self.calls if c.startswith('scp payload/')]
+                self.assertEqual(len(copies), 3, out)
+                self.assertEqual(len(set(copies)), 1)
+                self.assert_retry_delays(out, [5, 15])
+                self.assertFalse(any('--target scratch' in c for c in self.calls))
+                self.assertEqual((code, out.rstrip().splitlines()[-1]), (1, 'FAILED at: copying to the server'), out)
+                self.assertIn('after 3 attempts', out)
+                self.assertNotIn('PASSED', out)
+                self.assertNotIn('ZZMARK', out)
+                if disconnected:
+                    self.assertTrue((folder / copies[0][4:]).is_file())
+                    self.assertIn('Left on the server, encrypted: ' + str(folder), out)
+                else:
+                    self.assert_nothing_left(out)
+
+    def test_an_extra_blank_line_is_not_a_single_folder_reply(self):
+        self.break_at = {'mktemp': lambda c: (0, '/tmp/hermes-read-back.Abcdef0123\r\n\r\n', '')}
+        code, out = self.read_back()
+        self.assertEqual((code, out.rstrip().splitlines()[-1]), (1, 'FAILED at: copying to the server'), out)
+        self.assertIn('The server did not make the folder', out)
+        self.assertFalse(any('Abcdef0123' in c for c in self.calls))
+
+    def test_a_failure_names_its_step_and_leaves_nothing(self):
+        def spoil(command):
+            part = pathlib.Path(command.split('--import ')[1].split()[0]) / 'payload/personal.tar.zst.age'
+            data = part.read_bytes()
+            part.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+
+        def other_print(command):
+            return 0, self.proof('a' * 64) + self.READ + '\n', ''
+
+        def phrase_in_a_name(command):
+            digest_ = digest(pathlib.Path(command.split('--import ')[1].split()[0]) / pr.EXPORT)
+            return 0, self.proof(digest_) + '  no release ships    skills/x' + self.READ + '\n', ''
+        for text, action, step in (('--target scratch', spoil, 'reading back on the server'),
+                                   ('--target scratch', other_print, 'reading back on the server'),
+                                   ('--target scratch', phrase_in_a_name, 'reading back on the server'),
+                                   ('--target scratch', lambda c: (1, 'ZZMARK\n', 'refused: ZZMARK\n'), 'reading back on the server'),
+                                   ('--import-prepare', lambda c: (1, '', 'sudo: a password is required\n'),
+                                    'asking the server for a one-time key'),
+                                   ('mktemp', lambda c: (0, '/home/x\n', ''), 'copying to the server')):
+            with self.subTest(step=step, action=getattr(action, '__name__', '')):
+                self.calls.clear()
+                self.break_at = {text: action}
+                code, out = self.read_back()
+                self.assertEqual(code, 1, out)
+                self.assertEqual(out.rstrip().splitlines()[-1], 'FAILED at: ' + step)
+                self.assertNotIn('PASSED', out)
+                self.assertNotIn('ZZMARK', out, 'what the server prints is not shown')
+                self.assertNotIn('/home/x', ' '.join(self.calls), 'a folder this run did not make is never touched')
+                if any(c.startswith('mkdir ') for c in self.calls):
+                    self.assert_nothing_left(out)
+                self.assertEqual([p.name for p in self.pc.iterdir() if 'hermes' in p.name], [], out)
+
+    READ = '  Read back            3 files, 0 links and 1 databases, exactly as backed up'
+
+    def proof(self, value):
+        return '  Export SHA-256       ' + value + ' (compare with what Export-HermesRestore.ps1 printed)\n'
+
+    def test_a_backup_in_the_older_form_is_refused_on_the_pc(self):
+        manifest = {**json.loads(self.remote('show', 'main:manifest.json')), 'schema_version': 2}
+        env = {**os.environ, **pr.git_env(), 'GIT_INDEX_FILE': str(self.base / 'older.index')}
+
+        def bare(*args, text=None):
+            return subprocess.run(['git', '--git-dir', str(self.bare), '-c', 'user.name=t', '-c', 'user.email=t@x', *args], env=env,
+                                  input=text, capture_output=True, text=True, check=True).stdout.strip()
+        bare('read-tree', 'main')
+        bare('update-index', '--add', '--cacheinfo', '100644,' + bare('hash-object', '-w', '--stdin', text=json.dumps(manifest)) + ',manifest.json')
+        bare('update-ref', 'refs/heads/main', bare('commit-tree', bare('write-tree'), '-p', 'main', '-m', 'older form'))
+        code, out = self.read_back()
+        self.assertEqual((code, out.rstrip().splitlines()[-1]), (1, 'FAILED at: exporting on this PC'), out)
+        self.assertIn('older form', out)
+        self.assertEqual([c for c in self.calls if 'mktemp' in c or 'scp' in c], [], 'nothing went to the server')
+
+    def test_a_wrong_repository_ends_like_every_failure(self):
+        code, out = self.read_back(repository='someone/else')
+        self.assertEqual((code, out.rstrip().splitlines()[-1]), (1, 'FAILED at: checking what was entered'), out)
+        self.assertEqual(self.calls, [])
+
+    def test_a_folder_the_pc_cannot_remove_stops_neither_the_server_cleanup_nor_the_result(self):
+        self.break_at = {'--target scratch': lambda c: self.pc.chmod(0o500)}
+        try:
+            code, out = self.read_back()
+        finally:
+            self.pc.chmod(0o700)                # before the fixture removes its folders
+        self.assertFalse(os.path.lexists(self.folder()), out)
+        self.assertIn('Left on this PC, encrypted: ' + str(self.pc), out)
+        self.assertRegex(out.rstrip().splitlines()[-1], '^PASSED: ')
+        self.assertEqual(code, 0, out)
+
+    def test_a_file_that_is_not_ours_keeps_the_folder(self):
+        def lay(command):
+            (pathlib.Path(command.split('--import ')[1].split()[0]) / 'theirs').write_text('x')
+        self.break_at = {'--target scratch': lay}
+        code, out = self.read_back()
+        folder = pathlib.Path(self.folder())
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([p.name for p in folder.iterdir()], ['theirs'], out)
+        self.assertIn(str(folder), out)
+
+    def test_an_abort_leaves_nothing(self):
+        import signal
+
+        def abort(command):
+            os.killpg(self.process.pid, signal.SIGINT)
+            return 130, '', ''
+        self.break_at = {'--target scratch': abort}
+        _, out = self.read_back()                       # the code is PowerShell's own after Ctrl+C: 0
+        self.assertEqual(out.rstrip().splitlines()[-1], 'FAILED at: reading back on the server', out)
+        self.assertNotIn('PASSED', out)
+        self.assert_nothing_left(out)
+
+
 class ExportScriptTests(unittest.TestCase):
     """machines/windows/Export-HermesRestore.ps1 cannot run here (no pwsh); its contract with dev is checked
     from the text: what it writes is what read_export accepts, and the plaintext never reaches disk."""

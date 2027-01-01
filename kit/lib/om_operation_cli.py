@@ -14,20 +14,37 @@ from om_telegram_relay import exchange
 LIMIT = 1024 * 1024
 
 
+def register_dispatch_wake(dispatch_id, *, title=None, timeout=180):
+    """Register a one-shot helper end-notice wake for the caller's own bound Orca Run."""
+    request = {'v': 1, 'op': 'work.wake', 'dispatch': dispatch_id,
+               'sender': {'handle': os.environ.get('ORCA_TERMINAL_HANDLE'), 'pane': os.environ.get('ORCA_PANE_KEY')}}
+    if isinstance(title, str) and title.strip():
+        request['title'] = title.strip()
+    return exchange(SOCKET, request, timeout=timeout)
+
+
 def wake_main(argv=None):
     parser = argparse.ArgumentParser(prog='omctl tasks wake')
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument('--at')
     choice.add_argument('--ci-run')
+    choice.add_argument('--dispatch')
     parser.add_argument('--repo')
+    parser.add_argument('--title')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
     if args.repo is not None and not args.ci_run:
         parser.error('--repo applies only with --ci-run')
+    if args.title is not None and not args.dispatch:
+        parser.error('--title applies only with --dispatch')
     request = {'v': 1, 'op': 'work.wake', 'sender': {'handle': os.environ.get('ORCA_TERMINAL_HANDLE'),
                'pane': os.environ.get('ORCA_PANE_KEY')}}
     if args.at:
         request['at'] = args.at
+    elif args.dispatch:
+        request['dispatch'] = args.dispatch
+        if args.title is not None:
+            request['title'] = args.title
     else:
         request['ci_run'] = args.ci_run
         if args.repo is not None:
@@ -37,11 +54,13 @@ def wake_main(argv=None):
     except (OSError, ValueError):
         reply = {'ok': False, 'message': 'No answer from OS. Run the same command again: it says whether the '
                                          'wake is already waiting, and never records it twice.'}
+    fired = ('That helper wake already fired; its one mail to your Run is not sent again.' if args.dispatch else
+             'That wake already fired: this attempt of the CI run completed and its one mail to your Run '
+             'is not sent again. Nothing was recorded; read the run, or set the wake again after a re-run.')
     words = {'recorded': 'Wake recorded; OS mails your Run when it is due.',
              'waiting': 'That wake was already waiting; nothing changed.',
              'sending': 'That wake is due; its mail to your Run is being sent now.',
-             'fired': 'That wake already fired: this attempt of the CI run completed and its one mail to your Run '
-                      'is not sent again. Nothing was recorded; read the run, or set the wake again after a re-run.'}
+             'fired': fired}
     print(json.dumps(reply, ensure_ascii=False) if args.json else
           (words.get(reply.get('state'), 'Wake ' + str(reply.get('state'))) if reply.get('ok')
            else reply.get('message', 'Wake refused.')))

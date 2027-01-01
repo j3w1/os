@@ -1582,6 +1582,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
 
     def test_director_close_removes_exact_lab_seat_then_drops_and_can_retry(self):
         import om_roles_thin as roles
+        from om_work.analyst_plans import MAX_LINE, MAX_PLAN_BYTES
 
         with tempfile.TemporaryDirectory() as tmp:
             h = self._harness(tmp)
@@ -1747,6 +1748,29 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 drift = None
                 h['terms'][self.TERM_B] = designer_terminal
                 self.assertEqual(effects, [])
+                # The normal close below starts with the Challenger. A bad plan must leave all three panes alone.
+                plan = h['home'] / 'evidence' / record['studied_repo'] / 'analysts' / record['task_slug'] / 'PLAN.md'
+                plan.parent.mkdir(parents=True, exist_ok=True)
+                shape = 'Status: Closed (YYYY-MM-DD, reason)'
+                for header, size, expected in (
+                    (b'Status: **READY**\n\n\nStatus: Closed (2025-01-01, done)\n', 0, ('line 1', 'line 4', shape)),
+                    (b'Status: ' + b'x' * MAX_LINE + b'\n', MAX_PLAN_BYTES + 1, ('line 1', shape)),
+                    (b'Plan\n\n\n\n\n', MAX_PLAN_BYTES + 1, ('plan_too_large', str(MAX_PLAN_BYTES))),
+                ):
+                    with self.subTest(expected=expected, size=size):
+                        with plan.open('wb') as out:
+                            out.write(header)
+                            if size:
+                                out.truncate(size)
+                        with self.assertRaisesRegex(launch.Refused, 'analyst_close_plan_marker_failed') as held:
+                            launch.close_analyst(selector, words, native=native, pod_runner=pod_runner)
+                        self.assertEqual(effects, [])
+                        self.assertIn(workspace_id, workspaces)
+                        self.assertEqual(seat['state'], 'open')
+                        self.assertEqual(receipt.read_bytes(), saved_receipt)
+                        for part in (str(plan), *expected):
+                            self.assertIn(part, held.exception.detail)
+                plan.unlink()
                 transfer_designer_after_close = True
                 with self.assertRaisesRegex(launch.Refused, 'analyst_close_helper_unproved'):
                     launch.close_analyst(selector, words, native=native, pod_runner=pod_runner)
@@ -1861,6 +1885,41 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     patch.object(om_pod_reads, 'read_objective_log',
                                  return_value={'unsettled_assignments': [], 'accepted_dispatches': []}), \
                     patch.object(om_pod_reads, 'read_folder_objective_binding', side_effect=h['read_binding']):
+                # A bad header must stop the first close before even recording an attempt.
+                original = plan_file.read_bytes()
+                malformed = original + b'Status: **READY**\n'
+                plan_file.write_bytes(malformed)
+                with self.assertRaisesRegex(launch.Refused, 'analyst_close_plan_marker_failed') as early:
+                    launch.close_analyst(selector, 'j3w1 approved close', native=native, pod_runner=pod_runner)
+                self.assertIn(self.TERM_A, h['terms'])
+                self.assertIn(workspace_id, workspaces)
+                self.assertEqual(seat['state'], 'open')
+                self.assertTrue(receipt.exists())
+                self.assertFalse((receipt.parent / launch._ANALYST_CLOSE_PENDING).exists())
+                self.assertEqual(plan_file.read_bytes(), malformed)
+                self.assertIn(str(plan_file), early.exception.detail)
+                self.assertIn('line 4', early.exception.detail)
+                self.assertIn('Status: Closed (YYYY-MM-DD, reason)', early.exception.detail)
+                self.assertNotIn('READY', early.exception.detail)
+
+                # A concurrent edit after preflight must still fail the final marker write.
+                def edit_after_drop(args, *, cwd):
+                    result = pod_runner(args, cwd=cwd)
+                    plan_file.write_bytes(malformed)
+                    return result
+
+                plan_file.write_bytes(original)
+                with self.assertRaisesRegex(launch.Refused, 'analyst_close_plan_marker_failed') as late:
+                    launch.close_analyst(selector, 'j3w1 approved close', native=native, pod_runner=edit_after_drop)
+                self.assertEqual(late.exception.detail, early.exception.detail)
+                self.assertNotIn(self.TERM_A, h['terms'])
+                self.assertNotIn(workspace_id, workspaces)
+                self.assertEqual(seat['state'], 'dropped')
+                self.assertTrue(receipt.exists())
+                self.assertEqual(plan_file.read_bytes(), malformed)
+
+                # The same close finishes after correction, even with the seat already gone.
+                plan_file.write_bytes(original)
                 closed = launch.close_analyst(selector, 'j3w1 approved close', native=native, pod_runner=pod_runner)
                 self.assertEqual(closed['state'], 'dropped')
                 written = plan_file.read_text(encoding='utf-8')
@@ -6072,7 +6131,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A, 'POD_STATE_HOME': str(pod_state)}, clear=False), \
                     patch.object(launch, '_is_registered_repo', side_effect=lambda r: r in ('demo', 'other-repo')), \
-                    patch.object(launch, 'analyst_pane_matches', return_value=True):
+                    patch.object(launch, 'analyst_pane_matches', return_value=True), \
+                    patch('om_operation_cli.register_dispatch_wake', return_value={'ok': True, 'state': 'recorded', 'wake': 'wake:test'}):
                 # a179.5: Missing/no terminal MUST refuse BEFORE any plan/brief read or Pod preview/dispatch!
                 with patch.dict(os.environ, {}, clear=False), \
                         patch.object(launch, '_read_plan_receipt', side_effect=AssertionError('must not read plan before seat proof')):
@@ -8859,7 +8919,8 @@ class Item44ReviewA189RegressionTests(unittest.TestCase):
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A, 'POD_STATE_HOME': str(pod_state)}, clear=False), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'analyst_pane_matches', return_value=True), \
-                    patch.object(launch, 'read_analyst_launch', side_effect=lambda *a, **k: state['rec']):
+                    patch.object(launch, 'read_analyst_launch', side_effect=lambda *a, **k: state['rec']), \
+                    patch('om_operation_cli.register_dispatch_wake', return_value={'ok': True, 'state': 'recorded', 'wake': 'wake:test'}):
                 # 1. Delivery flip during dry-run (both initial rewrite and later JSONL entry) MUST fail closed with ZERO real dispatch!
                 for label, mutator, expected_code in (
                     ('delivery_flip_initial', lambda: write_own_log(delivery='merge'), 'analyst_pod_open_failed'),
@@ -21774,7 +21835,7 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
     def _run_seat(self, *, whole_seat=True, write_fails=False, closed_objective=None, tiers=None,
                   worker_screen=None, recheck_closed=None, only_primary=False, opened_late=False,
                   launch_fails=False, prompt_fails=False, receipt_fails=False, send_prompt=True,
-                  create_error=None):
+                  create_error=None, text_jobs=(), reserved=None, cards=(), issue_texts=None):
         import om_core as c
         import om_quota_handoff as qh
         import om_roles_thin as roles_thin
@@ -21871,6 +21932,19 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
                     om_pod_reads.Row(objective='issue-253', repository='os',
                                      worktree=str(seat_wts['issue-253']), run='run_1095')]
             tier_of = tiers or {}
+            original_tier = launch._coordinator_objective_tier_inputs
+            def tier(path, status):
+                if status['objective'] not in text_jobs:
+                    texts = (issue_texts or {}).get(status['objective'], ())
+                    return tier_of.get(status['objective'], 'standard' if tiers is None else None), texts
+                log = dict(worktree=str(path), repository=f'{c.OWNER}/os', state='open', run='run_1095',
+                           source=dict(kind='text', text='Check the reports'))
+                with patch.object(om_pod_reads, 'read_objective_log', return_value=log):
+                    return original_tier(path, status)
+            for status in statuses.values():
+                if status['objective'] in text_jobs:
+                    status['source'] = 'Check the reports'
+            statuses[str(wt)]['waits'] = [dict(type='owner', value=card, at=1) for card in cards]
             if only_primary:
                 rows = rows[:1]
             late = om_pod_reads.Row(objective='issue-260', repository='os', worktree=str(job_wt), run='run_1095')
@@ -21891,8 +21965,12 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
                     patch.object(launch, '_run_pod', side_effect=run_pod), \
                     patch.object(roles_thin, 'write_status_file', side_effect=write_status), \
                     patch.object(launch, '_coordinator_objective_tier_inputs',
-                                 side_effect=lambda w, st: (tier_of.get(st['objective']), ())), \
+                                 side_effect=tier), \
                     patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                if reserved:
+                    old_route = launch._CoordinatorRecoveryRoute(roles_thin.COORDINATOR_ROUTES_BY_TIER[reserved][1],
+                                                                reserved_tier=reserved)
+                    fails.enter_context(patch.object(launch, '_latest_stored_coordinator_receipt_route', return_value=old_route))
                 if launch_fails:
                     fails.enter_context(patch.object(launch, '_launch_coordinator_pane',
                                                      side_effect=launch.Refused('coordinator_launch_unproved')))
@@ -21911,7 +21989,8 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
                                                      return_value=(None, 'receipt_missing')))
                 try:
                     res = launch.resume_coordinator(
-                        wt, route='antigravity/gemini-4-neon/medium', native=native_seat, whole_seat=whole_seat,
+                        wt, route='antigravity/gemini-4-neon/' + ('high' if reserved == 'complex' else 'medium'),
+                        native=native_seat, whole_seat=whole_seat,
                         send_prompt=send_prompt,
                         pod_status_reader=status_reader,
                         pod_config_reader=lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT)),
@@ -21922,6 +22001,67 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
                     res = exc
             return res, events, closed, created, sent, {'wt': str(wt), 'job': str(job_wt),
                                                         **{k: str(v) for k, v in seat_wts.items()}}
+
+    def test_whole_seat_needs_evidence_then_accepts_verified_text_and_keeps_reservation(self):
+        jobs = ('issue-1095', *self.SEAT)
+        refusal, _, closed, created, _, _ = self._run_seat(tiers={})
+        self.assertIsInstance(refusal, launch.Refused)
+        self.assertIn('source', refusal.detail)
+        self.assertEqual((closed, created), ([], []))
+        for reserved in ('standard', 'complex'):
+            with self.subTest(reserved):
+                result, _, _, _, sent, _ = self._run_seat(text_jobs=jobs, reserved=reserved)
+                self.assertTrue(result['ok'], result)
+                self.assertEqual(result['selection']['reserved_tier'], reserved)
+                prompt = next(text for _, text in sent if 'pod resume' in text)
+                for job in jobs:
+                    self.assertIn('pod resume --objective ' + job, prompt)
+
+    def test_text_job_can_move_with_standard_but_not_complex_issue(self):
+        result, *_ = self._run_seat(text_jobs=self.SEAT)
+        self.assertIsInstance(result, dict, getattr(result, 'detail', result))
+        self.assertTrue(result['ok'])
+        refusal, _, closed, created, _, _ = self._run_seat(text_jobs=('issue-1095',),
+                                                           tiers=dict.fromkeys(self.SEAT, 'complex'))
+        self.assertIsInstance(refusal, launch.Refused)
+        self.assertIn('finish', refusal.detail.lower())
+        self.assertEqual((closed, created), ([], []))
+
+    def test_unconfirmed_switch_keeps_owner_waits_in_the_result(self):
+        cards = ['oq-' + 'a' * 24]
+        for fault in ('prompt_fails', 'receipt_fails'):
+            with self.subTest(fault):
+                result, *_ = self._run_seat(cards=cards, **{fault: True})
+                self.assertFalse(result['ok'])
+                self.assertEqual(result['owner_waits'], cards)
+
+    def test_whole_seat_lists_owner_waits_without_answer_text(self):
+        original = launch._read_seat_status
+        ids = ['oq-' + char * 24 for char in 'ab']
+        def read(row, *args, **kwargs):
+            status = original(row, *args, **kwargs)
+            if row.objective in self.SEAT:
+                status['waits'] = [dict(type='owner', value=ids[self.SEAT.index(row.objective)], at=1)]
+            return status
+        with patch.object(launch, '_read_seat_status', side_effect=read):
+            result, _, _, _, sent, _ = self._run_seat()
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['owner_waits'], ids)
+        for ident in ids:
+            self.assertIn(ident, next(text for _, text in sent if 'pod resume' in text))
+
+    def test_unlabelled_complex_sibling_holds_whole_seat_before_close(self):
+        refusal, _, closed, created, _, _ = self._run_seat(issue_texts={'issue-251': ('A sibling', 'Tier: Complex')})
+        self.assertIsInstance(refusal, launch.Refused)
+        self.assertEqual(refusal.code, 'coordinator_complex_label_required')
+        self.assertEqual((closed, created), ([], []))
+
+    def test_unknown_tier_refusal_explains_how_to_restore_source(self):
+        refusal, _, closed, created, _, _ = self._run_seat(tiers={'issue-1095': 'standard'})
+        self.assertIsInstance(refusal, launch.Refused)
+        self.assertIn('Restore readable Pod source and retry', refusal.detail)
+        self.assertIn('without --whole-seat', refusal.detail)
+        self.assertEqual((closed, created), ([], []))
 
     def test_whole_seat_moves_every_objective_into_the_job_worktree(self):
         res, events, closed, created, sent, wts = self._run_seat()
@@ -22142,6 +22282,26 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
         prompt = next(text for h, text in sent if h == 'term_new1095' and 'pod resume' in text)
         self.assertIn('orca orchestration worker-stop --dispatch ID', prompt)
         self.assertIn('answer what it waits on or re-dispatch', prompt)
+
+    def test_operator_is_never_a_worker_title_and_owner_words_match_coordinator_strictly(self):
+        import om_core
+        route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+        worktree = om_core.HOME / 'worktrees/demo/issue-42'
+        self.assertFalse(launch.is_worker_title('Coordinator │ neon/med │ #42'))
+        self.assertFalse(launch.is_worker_title('Operator │ neon/med │ #42'))
+        for word in ('coordinator', 'operator'):
+            with self.subTest(word=word):
+                self.assertTrue(launch._validate_owner_words_for_switch(f'switch the #42 {word} to neon medium', route, worktree))
+                self.assertTrue(launch._validate_owner_words_for_switch(f'switch the {word} to neon medium for #42 ({word.title()} switch)', route, worktree))
+                self.assertTrue(launch._validate_owner_words_for_switch(f'use neon medium for the #42 {word}', route, worktree))
+                self.assertTrue(launch._valid_card_subject_for_worktree(f'{word.title()} route switch', worktree))
+                self.assertTrue(launch._valid_card_subject_for_worktree(f'#42 {word.title()} route switch', worktree))
+                self.assertTrue(launch._is_valid_switch_answer(f'Switch the {word} to neon medium', route, worktree=worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'the #42 {word} says switch to neon medium', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'should we switch the #42 {word} to neon medium?', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'do not switch the #42 {word} to neon medium', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'switch other-repo {word} to neon medium', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'switch #999 {word} to neon medium', route, worktree))
 
 
 if __name__ == '__main__':
