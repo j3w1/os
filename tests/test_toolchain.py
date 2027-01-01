@@ -2,10 +2,10 @@
 import ast
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 import pathlib
-import shlex
 import shutil
 import stat
 import subprocess
@@ -1342,21 +1342,22 @@ class PodImportTests(unittest.TestCase):
             launcher = pathlib.Path(om_core.pod_bin(home))
             self.assertEqual(launcher, home / '.local/bin/pod')
             launcher.parent.mkdir(parents=True)
-            launcher.write_text(
-                '#!/bin/sh\n'
-                '# pod-launcher/v1\n'
-                f'if [ ! -x {shlex.quote(sys.executable)} ] || [ ! -f {shlex.quote(str(installed_root / "scripts/pod.py"))} ]; then\n'
-                '  exit 2\n'
-                'fi\n'
-                f'exec {shlex.quote(sys.executable)} -I {shlex.quote(str(installed_root / "scripts/pod.py"))} "$@"\n',
-                encoding='utf-8',
+            installer_spec = importlib.util.spec_from_file_location(
+                'pod_fixture_installer', installed_root / 'installer.py',
             )
+            self.assertIsNotNone(installer_spec)
+            self.assertIsNotNone(installer_spec.loader)
+            fixture_installer = importlib.util.module_from_spec(installer_spec)
+            installer_spec.loader.exec_module(fixture_installer)
+            self.assertNotIn('pod', sys.modules)
+            launcher_bytes = fixture_installer._launcher_template(fixture_installer._python(), installed_root)
+            self.assertIn(b'# pod-launcher/v1\n', launcher_bytes)
+            launcher.write_bytes(launcher_bytes)
             os.chmod(launcher, 0o755)
 
             env = {
                 k: v for k, v in os.environ.items()
-                if k not in ('POD_CONFIG_HOME', 'POD_STATE_HOME', 'POD_CACHE_HOME',
-                             'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME')
+                if not k.startswith(('POD_', 'XDG_')) and k not in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME')
             }
             env['HOME'] = str(home)
             # Deliberately put kit/lib on PYTHONPATH to verify neither the launcher nor the profile drill is shadowed.
