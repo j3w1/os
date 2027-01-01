@@ -117,9 +117,12 @@ def read(lead, director=None, *, db=None, ask_id=None, live_terminals=None):
         if (live_terminals is None
                 and any(row['state'] in ('open', 'held') and not row['has_run'] for row in rows)):
             terminals = _live_terminals()
-            if terminals is not None:
-                for row in rows:
-                    if row['state'] in ('open', 'held') and not row['has_run'] and row['sender'] not in terminals:
+            for row in rows:
+                if row['state'] in ('open', 'held') and not row['has_run']:
+                    if terminals is None:
+                        # No proof of a reply address. Preserve unread previews and the original question state.
+                        row['sender_unverified'] = row['read'] or row['state'] == 'held'
+                    elif row['sender'] not in terminals:
                         row['state'] = 'settled'
         return rows
     return None
@@ -136,7 +139,7 @@ def due_at(row, shown):
 
 
 def unanswered(rows):
-    return [row for row in rows if row['state'] in ('open', 'held')]
+    return [row for row in rows if row['state'] in ('open', 'held') and not row.get('sender_unverified')]
 
 
 def overdue(rows, shown, now):

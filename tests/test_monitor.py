@@ -3838,6 +3838,193 @@ class DirectorToldTests(WatchCase):
         self.assertIn('Nothing for you to do.', self.texts()[0])
 
 
+class WatchMailboxReceiptTests(WatchCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(RoleRecords, 'inspect_rows', side_effect=lambda: {
+            'ok': True, 'errors': [], 'rows': self.roles}))
+        self.enterContext(patch.object(self.monitor, '_director_mail_runs', return_value=('run_director', 'run_director')))
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg_delivered'}
+
+    def fail_inbox(self, address):
+        original = self.orca.orca
+        def lookup(*words, **kwargs):
+            if words[:4] == ('orchestration', 'inbox', '--terminal', address):
+                return {'ok': False, 'code': 'orca_timeout'}
+            return original(*words, **kwargs)
+        self.enterContext(patch.object(self.orca, 'orca', side_effect=lookup))
+
+    def test_final_afk_wakes_with_absent_receipts_keep_their_dropped_marks(self):
+        def prepare(native, watch, save, letter, now, epoch, *args, active, **kwargs):
+            active['checked'] = True
+            for kind in ('select', 'claim'):
+                key = f'pod-afk-{kind}:fixture'
+                if key not in watch['rows']:
+                    row = dict(letter('run_coord', 'Pod AFK ' + kind, 'fixture'), mark=key, afk_meta={'late': True})
+                    save('rows', key, row)
+                active['rows'][key] = 'run:run_coord'
+        with patch.object(self.monitor, '_wake_pod_afk_cards', side_effect=prepare), \
+                patch.object(self.monitor, '_pod_afk_mail_still_valid', return_value=True) as valid, \
+                patch.object(self.monitor, 'answer_alert_receipt', return_value=None) as receipt:
+            self.outcome.return_value = {'state': 'failed', 'code': 'operation_unknown'}
+            self.watch(1)
+            self.assertEqual(len(self.record()['rows']), 2)
+            valid.return_value = False
+            self.watch(1)
+            self.assertEqual(len(self.record()['rows']), 2)
+            receipt.return_value = False
+            self.watch(1)
+        self.assertFalse(self.record()['rows'])
+        for kind in ('select', 'claim'):
+            self.assertIn(f'pod-afk-{kind}-dropped:fixture', self.record()['seen'])
+        self.assertEqual(self.outcome.call_count, 2)
+
+    def test_mailbox_problem_survives_parking_without_sending_a_warning(self):
+        self.roles[1]['runtime_history'] = [{'prior': {'run': 'run_former'}}]
+        self.fail_inbox('run:run_former')
+        self.assertNotIn('problem', self.watch(1))
+        self.assertNotIn('problem', self.watch(1))
+        for state in ('running', 'parked', 'running'):
+            self.roles[1]['state'] = state
+            self.assertIn('run:run_former unreadable three times', self.watch(1)['problem'])
+        self.outcome.assert_not_called()
+        self.assertFalse(self.record()['rows'])
+
+    def test_closed_job_warning_expires_after_an_hour_but_retains_its_count(self):
+        self.fail_inbox('term_former')
+        with patch.object(self.monitor, '_former_coordinator_terminals', return_value={'term_former': 'run_coord'}) as former:
+            for _ in range(3):
+                result = self.watch(1)
+            self.assertIn('term_former', result['problem'])
+            former.return_value = {}
+            self.assertIn('term_former', self.watch(600)['problem'])
+            self.assertNotIn('problem', self.watch(51 * 60))
+            self.assertEqual(self.record()['replaced_mail_reads']['term_former'][1], 3)
+            self.fail_inbox('term_other')
+            former.return_value = {'term_other': 'run_coord'}
+            for _ in range(3):
+                result = self.watch(1)
+            self.assertIn('term_other', result['problem'])
+
+    def test_recent_warning_survives_discovery_gaps_and_fresh_failures_renew_it(self):
+        self.fail_inbox('term_former')
+        with patch.object(self.monitor, '_former_coordinator_terminals', return_value={'term_former': 'run_coord'}) as former:
+            for _ in range(3):
+                self.watch(1)
+            former.return_value = None
+            self.assertIn('term_former', self.watch(300)['problem'])
+            with patch.object(RoleRecords, 'inspect_rows', return_value={'ok': False, 'rows': []}):
+                self.assertIn('term_former', self.watch(300)['problem'])
+            former.return_value = {'term_former': 'run_coord'}
+            self.assertIn('term_former', self.watch(2 * 3600)['problem'])
+            self.assertEqual(self.record()['replaced_mail_reads']['term_former'][1], 4)
+
+    def test_failed_read_does_not_delay_another_mailbox_or_overwrite_an_existing_problem(self):
+        self.roles[1]['runtime_history'] = [{'prior': {'run': 'run_former', 'terminal': 'term_old'}}]
+        self.fail_inbox('run:run_former')
+        self.watch(1)
+        self.watch(1)
+        self.orca.letter('term_old', age=1800)
+        with patch.object(self.monitor, 'lead_asks_watch', side_effect=OSError('fixture')):
+            third = self.watch(1)
+        self.assertEqual(third['problem'], 'Lead asks OSError')
+        self.assertEqual(third['mailed'], 1)
+        self.assertIn('term_old', self.outcome.call_args.args[3])
+        self.assertIn('run:run_former unreadable three times', self.watch(1)['problem'])
+        self.assertEqual(self.outcome.call_count, 1)
+
+    def test_interrupted_second_mailbox_keeps_first_success_and_rotation(self):
+        from ce_hermes_broker import ReadCleanupUnknown
+
+        self.roles[1].update(state='parked', runtime_history=[{'prior': {'run': 'run_former', 'terminal': 'term_old'}}])
+        original = self.orca.orca
+        self.fail_inbox('run:run_former')
+        self.watch(1)
+        self.watch(1)
+        before = self.record()['replaced_mail_reads']
+        order = []
+        def interrupt(*words, **kwargs):
+            if words[:3] == ('orchestration', 'inbox', '--terminal'):
+                order.append(words[3])
+                if words[3] == 'term_old':
+                    raise ReadCleanupUnknown('fixture.service')
+            return original(*words, **kwargs)
+        with patch.object(self.orca, 'orca', side_effect=interrupt):
+            result = self.watch(1)
+        self.assertIn('ReadCleanupUnknown', result['problem'])
+        self.assertEqual(order, ['run:run_former', 'term_old'])
+        after = self.record()['replaced_mail_reads']
+        self.assertEqual(after['term_old'], before['term_old'])
+        self.assertGreater(after['run:run_former'][0], before['run:run_former'][0])
+        self.assertEqual(after['run:run_former'][1:], [0, ''])
+        self.assertNotIn('problem', self.watch(1))
+        self.assertEqual(self.record()['replaced_mail_reads']['run:run_former'][1], 1)
+
+    def test_later_follow_up_error_does_not_hide_a_mailbox_problem(self):
+        self.roles[1]['runtime_history'] = [{'prior': {'run': 'run_former'}}]
+        self.fail_inbox('run:run_former')
+        self.watch(1)
+        self.watch(1)
+        with patch('ce_telegram_results.ResultStore.overdue_follow_ups', side_effect=OSError('fixture')) as later:
+            result = self.watch(1)
+        later.assert_called_once()
+        self.assertIn('run:run_former unreadable three times (time limit)', result['problem'])
+
+    def test_retired_mailbox_warnings_never_replay_on_upgrade(self):
+        self.roles[1]['runtime_history'] = [{'prior': {'run': 'run_old', 'terminal': 'term_old'}}]
+        def queue(watch):
+            for box in ('run:run_old', 'term_old'):
+                key = 'replaced-mail:unreadable:' + box
+                ref = st.digest([key, 'run_lead'])[7:39]
+                row = dict(state='sending', to='run:run_lead', epoch=self.epoch, ref=ref, mark=key,
+                           subject=mon.watch_subject('Replaced mailbox could not be read: ' + box, ref),
+                           body=f'Replaced mailbox {box} could not be read (unread count unknown).')
+                if box == 'term_old':
+                    row['send'] = dict(v=2, to=row['to'], subject=row['subject'], sender=fam.SERVICE_SENDER,
+                                       text_sha256=fam._sha(row['body']), retry_request=mon.watch_request(ref))
+                watch['rows'][key] = row
+        mon.watch_change(self.store, queue)
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=None) as receipt:
+            self.watch(1)
+            self.watch(1)
+        self.outcome.assert_not_called()
+        receipt.assert_not_called()
+        self.assertFalse(self.record()['rows'])
+
+    def test_transient_receipt_error_preserves_streak_and_other_addresses(self):
+        from test_former_coordinator_mail_199 import FormerCoordinatorMailTests
+        import ce_roles_thin as roles
+        fixture = FormerCoordinatorMailTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        old = fixture.receipt('term_old', run='run_coord')
+        fixture.receipt('term_peer', run='run_coord')
+        fixture.receipt('term_coord', run='run_coord')
+        fixture.open_tab('term_coord', 'run_coord')
+        self.fail_inbox('term_old')
+        self.watch(1)
+        self.watch(1)
+        self.outcome.assert_not_called()
+        real = roles.read_status_entry
+        def flaky(directory, name):
+            if name == old.name:
+                raise OSError('temporary read failure')
+            return real(directory, name)
+        self.orca.calls.clear()
+        with patch.object(roles, 'read_status_entry', side_effect=flaky):
+            self.watch(1)
+        self.assertTrue(any('term_peer' in call for call in self.orca.calls))
+        listdir = os.listdir
+        def directory_gap(directory):
+            if isinstance(directory, int) and os.path.samestat(os.fstat(directory), old.parent.stat()):
+                raise OSError('directory unavailable')
+            return listdir(directory)
+        with patch.object(roles.os, 'listdir', side_effect=directory_gap):
+            self.watch(1)
+        self.assertIn('term_old unreadable three times', self.watch(1)['problem'])
+        self.outcome.assert_not_called()
+
+
 class WatchStandstillTests(WatchCase):
     def add_idle_pane(self, role):
         handle = role['terminal']
@@ -4609,6 +4796,172 @@ class WatchStandstillTests(WatchCase):
             self.watch(3600)
         self.assertIn('missing lead', self.notices('run_director')[0])
         self.assertFalse(self.notices())
+
+    def test_only_a_typed_issue_source_claims_work(self):
+        self.assertEqual(mon.standstill_logs(6)['jobs'][0][4], 12)
+        for text in ('Part 1b of #12. Also see #45.', 'Fixture #12 (Sample job) part 1b.',
+                     'Part 2 of j3w1/fixture#12', 'Part 2 of elsewhere/demo#12', 'See #12 and #45',
+                     'Part 1 of #12 and part 2 of #45', 'Update docs after part 1 of #12 (API changes) lands'):
+            with self.subTest(text=text):
+                self.logs[0]['source'] = dict(kind='text', text=text)
+                self.assertIsNone(mon.standstill_logs(6)['jobs'][0][4])
+
+    def test_unsettled_standstill_retries_once_after_a_day_even_for_an_undated_row(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        self.outcome.side_effect = [{'state': 'failed', 'code': 'operation_unknown'},
+                                    {'state': 'verified', 'message': 'msg_after_a_day'}]
+        key = 'standstill:fixture:lead'
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=False):
+            self.watch(0)
+            marks = self.record()['rows'][key]['standstill_marks']
+            mon.watch_change(self.store, lambda w: w['rows'][key].pop('checked', None))
+            self.roles[1]['state'] = 'parked'
+            self.watch(1)
+            self.watch(23 * 3600)
+            self.assertFalse(self.notices('run_director'))
+            self.assertIn(key, self.record()['rows'])
+            self.watch(2 * 3600)
+            self.assertEqual(len(self.notices('run_director')), 1)
+            self.assertTrue(set(marks) <= self.record()['seen'].keys())
+            self.watch(3600)
+        self.assertEqual(self.outcome.call_count, 2)
+        self.assertFalse(self.record()['rows'])
+
+    def test_standstill_pending_receipt_on_the_same_target_expires_after_a_day(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        self.outcome.side_effect = [{'state': 'failed', 'code': 'operation_unknown'},
+                                    {'state': 'verified', 'message': 'msg_fresh'}]
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=None):
+            self.watch(0)
+            self.watch(23 * 3600)
+            self.assertEqual(self.outcome.call_count, 1)
+            self.watch(2 * 3600)
+            self.assertEqual(self.outcome.call_count, 2)
+            self.watch(3600)
+        self.assertEqual(self.outcome.call_count, 2)
+        self.assertFalse(self.record()['rows'])
+
+    def test_interrupted_receipt_read_freezes_both_replay_errors_before_parking(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        key = 'standstill:fixture:lead'
+        for code in ('operation_unknown', 'request_mismatch'):
+            with self.subTest(code=code):
+                self.roles[1]['state'] = 'running'
+                self.logs[0]['accepted_dispatches'].append('ctx_' + code)
+                self.outcome.reset_mock()
+                self.outcome.side_effect = [{'state': 'uncertain'}, {'state': 'failed', 'code': code}]
+                self.watch(3601)
+                with patch.object(self.monitor, 'answer_alert_receipt', side_effect=OSError('read deadline')):
+                    self.watch(1)
+                row = self.record()['rows'][key]
+                self.assertEqual(row['send']['disposition'], 'operation_unknown')
+                self.roles[1]['state'] = 'parked'
+                with patch.object(self.monitor, 'answer_alert_receipt', return_value=False) as receipt:
+                    self.watch(1)
+                    self.assertEqual(self.record()['rows'][key]['send'], row['send'])
+                    receipt.return_value = True
+                    self.watch(1)
+                self.assertNotIn(key, self.record()['rows'])
+                self.assertTrue(set(row['standstill_marks']) <= self.record()['seen'].keys())
+                self.assertEqual(self.outcome.call_count, 2)
+
+    def test_delayed_first_attempt_gets_a_full_day_before_retry(self):
+        # Both passes must render the same date, or the replacement text creates a new row.
+        self.clock.advance(3 * 3600)
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        key = 'standstill:fixture:lead'
+        original = self.monitor.watch_mail
+        def short_budget(*args, **kwargs):
+            return original(*args, **dict(kwargs, deadline=time.monotonic() + 1))
+        with patch.object(self.monitor, 'watch_mail', side_effect=short_budget):
+            self.watch(0)
+        self.assertFalse(self.record()['rows'][key].get('send'))
+        self.assertNotIn('checked', self.record()['rows'][key])
+        self.outcome.side_effect = [{'state': 'failed', 'code': 'operation_unknown'},
+                                    {'state': 'verified', 'message': 'msg_after_delay'}]
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=False):
+            self.watch(2 * 3600)
+            self.assertEqual(self.record()['rows'][key]['checked'], self.clock())
+            self.roles[1]['state'] = 'parked'
+            self.watch(23 * 3600)
+            self.assertFalse(self.notices('run_director'))
+            self.watch(2 * 3600)
+        self.assertEqual(len(self.notices('run_director')), 1)
+        self.assertEqual(self.outcome.call_count, 2)
+
+    def test_last_moment_parking_preserves_the_attempt_until_a_late_receipt(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        self.outcome.return_value = {'state': 'uncertain'}
+        self.watch(0)
+        key = 'standstill:fixture:lead'
+        marks = self.record()['rows'][key]['standstill_marks']
+        original = self.monitor.watch_mail
+        def park_before_final_check(native, name, *args, **kwargs):
+            if name == key:
+                self.roles[1]['state'] = 'parked'
+            return original(native, name, *args, **kwargs)
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=None) as receipt:
+            with patch.object(self.monitor, 'watch_mail', side_effect=park_before_final_check):
+                self.watch(1)
+            self.assertIn(key, self.record()['rows'])
+            self.watch(1)
+            self.assertFalse(self.notices('run_director'))
+            receipt.return_value = True
+            self.watch(1)
+        self.assertTrue(set(marks) <= self.record()['seen'].keys())
+        self.roles[1]['state'] = 'running'
+        self.watch(3600)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertFalse(self.notices('run_director'))
+
+    def test_uncertain_standstill_receipt_follows_the_item_across_parking(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        self.outcome.return_value = {'state': 'uncertain'}
+        self.watch(0)
+        self.assertEqual(len(self.notices()), 1)
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=None) as receipt:
+            self.roles[1]['state'] = 'parked'
+            self.watch(1)
+            self.assertFalse(self.notices('run_director'))
+            receipt.return_value = True
+            self.watch(1)
+            self.assertFalse(self.notices('run_director'))
+            self.roles[1]['state'] = 'running'
+            self.watch(3600)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertFalse(self.record()['rows'])
+
+    def test_unparking_does_not_repeat_director_item_when_receipt_arrives(self):
+        self.roles[1]['state'] = 'parked'
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        self.outcome.return_value = {'state': 'uncertain'}
+        self.watch(0)
+        self.assertEqual(len(self.notices('run_director')), 1)
+        self.roles[1]['state'] = 'running'
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=True):
+            self.watch(1)
+        self.assertFalse(self.notices())
+        self.assertFalse(self.record()['rows'])
+
+    def test_parked_lead_has_no_missing_alarm_but_quiet_jobs_still_reach_director(self):
+        self.watch(0)
+        self.roles[1]['state'] = 'parked'
+        self.watch(3600)
+        self.assertFalse(self.notices())
+        notices = self.notices('run_director')
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn('task · last Pod record', notices[0])
+        self.assertNotIn('missing lead', notices[0])
+        self.watch(3600)
+        self.assertEqual(self.notices('run_director'), notices)
+
+    def test_parked_lead_without_open_work_needs_no_standstill_notice(self):
+        self.watch(0)
+        self.roles[1]['state'] = 'parked'
+        self.logs.clear()
+        self.orca.objectives.clear()
+        self.watch(3600)
+        self.assertFalse(self.notices() or self.notices('run_director'))
 
     def test_missing_lead_is_not_a_success_and_recovery_reaches_director(self):
         self.watch(0)
@@ -5886,6 +6239,21 @@ class WatchLeadAskBackstopTests(WatchCase):
         self.assertIn('msg_overdue', self.outcome.call_args.args[3])
         self.assertEqual(self.record()['rows'], {})
         self.assertFalse((self.store.root / 'watch.json.unreadable').exists())
+
+    def test_unknown_sender_at_final_read_defers_but_does_not_settle_notice(self):
+        self.ask('msg_direct', read=True, sender_run=None, has_run=False)
+        def uncertain(lead, director, *, ask_id=None):
+            rows = self.snapshot(lead, director, ask_id=ask_id)
+            if ask_id:
+                rows[0]['sender_unverified'] = True
+            return rows
+        self.read_asks.side_effect = uncertain
+        self.watch(1200)
+        self.outcome.assert_not_called()
+        self.assertIn('lead-ask:overdue:msg_direct', self.record()['rows'])
+        self.read_asks.side_effect = self.snapshot
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg-receipt'}
+        self.assertEqual(self.watch(1)['mailed'], 1)
 
     def test_answer_between_queueing_and_delivery_prevents_send(self):
         self.ask('msg_race')

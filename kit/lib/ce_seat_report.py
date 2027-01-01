@@ -167,6 +167,9 @@ def _read_run(guard: _NativeGuard, run_id: str, expected_runtime: str | None, ca
         return done(_run_entry('unreadable', 'read_cleanup_unknown'))
     run_rt = pod_fam._reply_runtime(reply)
     if not run_rt:
+        # Orca outages have no verified runtime. Keep the reason without inferring Run absence.
+        if reply.get('outage') is True and reply.get('code') in pod_fam.OUTAGE:
+            return done(_run_entry('unreadable', reply['code']))
         return done(_run_entry('unreadable', 'run_runtime_missing'))
     if expected_runtime is not None and run_rt != expected_runtime:
         return done(_run_entry('mixed_runtime', 'mixed_runtime', run_rt))
@@ -328,6 +331,33 @@ def _classify_live_tabs(kind: str, seat_id: str, label: str, agent_tabs: list[di
                  next_step='Inspect tab identity and Run holder in Orca; do not close blind.', **run_meta)
 
 
+def _parked_run_observation(row, run_reader, term_problem):
+    """Read once before any tab, process or pending-operation decision."""
+    run_id = row.get('run')
+    if term_problem:
+        info = _run_entry('unreadable', term_problem)
+    elif not isinstance(run_id, str) or not roles.RUN.fullmatch(run_id):
+        info = _run_entry('unreadable', 'run_missing_in_record')
+    else:
+        info = run_reader(run_id)
+    state, holder = info['state'], info['coordinator_handle']
+    if state == 'live':
+        detail = (f'Another tab ({holder}) holds the retained Run.' if holder and holder != row.get('terminal')
+                  else 'Retained Run exists.')
+    elif state == 'ended':
+        detail = ('Retained Run is gone (run_not_found).' if info['code'] == 'run_not_found'
+                  else f"Retained Run ended ({info['code'] or 'run_ended'}).")
+    else:
+        detail = f"Retained Run state is unknown ({info['code'] or state})."
+    return info, detail
+
+
+def _interrupted_role_hint(row):
+    if row.get('pending'):
+        return 'Inspect pending operation before taking recovery action.'
+    return 'Inspect the uncertain retirement before recovering this role.'
+
+
 def _classify_role(row: dict, terminals, all_handles: set[str], inv_problem: str | None, run_reader,
                    registered_projects) -> dict:
     role, project = row['role'], row.get('project') or 'os'
@@ -363,10 +393,10 @@ def _classify_role(row: dict, terminals, all_handles: set[str], inv_problem: str
     rec_absent = bool(rec_handle and rec_handle not in all_handles)
     if row.get('pending'):
         return _seat(role, seat_id, label, 'HELD', reason='operation_pending', handles=all_wt_handles,
-                     next_step='Inspect pending operation before taking recovery action.', **common)
+                     next_step=_interrupted_role_hint(row), **common)
     if row.get('retire_close'):
         return _seat(role, seat_id, label, 'HELD', reason='retirement_unverified', handles=all_wt_handles,
-                     next_step='Inspect the uncertain retirement before recovering this role.', **common)
+                     next_step=_interrupted_role_hint(row), **common)
     if rec_state in ('parked', 'retired'):
         if len(agent_tabs) >= 2:
             return _seat(role, seat_id, label, 'DUPLICATE', reason=f'unexpected_tabs_in_{rec_state}_role',
@@ -1146,10 +1176,14 @@ def _proved_standing_seat(record, native_terms, run_reader, current_reader, *, t
             'rebind_session_mismatch': 'Inspect the provider in the role worktree and identify its session.',
             'role_process_duplicate': 'Inspect the two live providers before recovering the retained session.',
         }.get(error.code)
+        detail = error.message
+        if role == 'lead' and record['state'] == 'parked' and error.code == 'rebind_launch_unverified':
+            detail = 'The provider launch could not be verified.'
+            next_step = 'Inspect the unfenced provider tab in Orca.'
         return _seat(role, 'director' if role == 'director' else f'lead:{project}', roles.label(role, project),
                      'DUPLICATE' if error.code == 'role_process_duplicate' else 'UNKNOWN',
                      project=project, worktree=record['worktree'], run=record['run'],
-                     route=roles.admitted_route(record), reason=error.code, detail=error.message, next_step=next_step)
+                     route=roles.admitted_route(record), reason=error.code, detail=detail, next_step=next_step)
     if observed is None:
         return None
     role, project = record['role'], record['project']
@@ -1157,6 +1191,7 @@ def _proved_standing_seat(record, native_terms, run_reader, current_reader, *, t
     pane = native_terms.get(handle) or {}
     run = run_reader(record['run'])
     warnings = roles.role_layout_warnings(record, dict(observed, handle=handle), pane, run['coordinator_handle'],
+                                         inspect_only=record['state'] == 'parked' or run['state'] != 'live',
                                          generation=run['generation'], run_pane_key=run['pane_key'])
     seat = _seat(role, 'director' if role == 'director' else f'lead:{project}', roles.label(role, project), 'BACK',
                  project=project, worktree=record['worktree'], run=record['run'], record_state=record['state'],
@@ -1269,6 +1304,8 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
             if isinstance(projects, list):
                 registered_projects = projects
     for row in sorted(role_scan['rows'], key=lambda r: (0 if r['role'] == 'director' else 1, str(r.get('project') or ''))):
+        parked = (_parked_run_observation(row, run_reader, term_problem)
+                  if row['role'] == 'lead' and row.get('state') == 'parked' else None)
         process_proof = roles.settled_standing_role(row) and (
             row['role'] == 'director' or row['project'] in (registered_projects or ()))
         seat = (_proved_standing_seat(row, native_terms, run_reader, current_reader, term_problem=term_problem)
@@ -1282,6 +1319,28 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
                 else:
                     seat.update(status='HELD', reason='rebind_process_unverified',
                                 next_step='Inspect the provider. The role has no verified live OS process.')
+        if parked:
+            info, detail = parked
+            # Registry and terminal failures can return before _classify_role inspects an interrupted operation.
+            if row.get('pending') or row.get('retire_close'):
+                seat['next_step'] = _interrupted_role_hint(row)
+            seat.update(record_state='parked', run=row.get('run'), run_state=info['state'], run_holder=info['coordinator_handle'],
+                        run_generation=info['generation'], command=None,
+                        detail=' '.join(filter(None, (seat.get('detail'), detail))))
+            # Include retained panes for inspection. Only connected agents count as duplicates.
+            listed = [t['handle'] for t in terminals or ()
+                      if t['handle'] == row.get('terminal') or _same_path(t['worktree'], row['worktree'])]
+            if listed:
+                seat['handles'] = list(dict.fromkeys(seat['handles'] + listed))
+                if seat['reason'] not in ('unexpected_tab_in_parked_role', 'unexpected_tabs_in_parked_role',
+                                          'rebind_launch_unverified'):
+                    seat['next_step'] = ' '.join(filter(None, (seat.get('next_step'), 'Inspect the tab in Orca.')))
+            if info['state'] in ('unreadable', 'mixed_runtime'):
+                seat['status'] = 'UNKNOWN'
+                if seat['reason'] in (None, 'role_parked', 'unexpected_tab_in_parked_role', 'unexpected_tabs_in_parked_role'):
+                    seat['reason'] = info['code'] or 'run_unreadable'
+            if for_card and seat['next_step']:
+                seat['detail'] += ' ' + seat['next_step']
         if for_card:
             seat['recorded_handle'] = row.get('terminal')
         seats.append(seat)
@@ -1383,12 +1442,24 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
 
     coord_rows, same_seat = _one_row_per_coordinator(
         coord_rows, role_runs_by_id.keys() | analyst_runs_by_id.keys(), run_reader, worktrees)
+    # Only a verified vacant Run can yield its folder to another coordinator.
+    # The wait text describes the job, never the identity of the holder.
+    waiting_runs = set()
+    for obj in coord_rows:
+        if (not for_card and obj.run and obj.pr and not obj.problem and not obj.unaccepted and obj.waits
+                and terminals is not None and worktrees is not None and term_rt
+                and obj.run not in role_runs_by_id and obj.run not in analyst_runs_by_id
+                and sum(r.run == obj.run for r in coord_rows) == 1
+                and (obj.repository, obj.objective) not in same_seat):
+            info = run_reader(obj.run)
+            if info['state'] == 'live' and info['coordinator_handle'] is None:
+                waiting_runs.add(obj.run)
     wt_objectives: dict[str, list[ce_pod_reads.Row]] = {}
     run_objectives: dict[str, list[ce_pod_reads.Row]] = {}
     for obj in sorted(coord_rows, key=lambda o: (o.repository, o.objective)):
         if obj.problem is None:
             wt_key = _norm_path(obj.worktree)
-            if wt_key and obj.run:      # A job without a Run claims no folder: it is no coordinator (#1304).
+            if wt_key and obj.run and obj.run not in waiting_runs:
                 wt_objectives.setdefault(wt_key, []).append(obj)
             if obj.run:
                 run_objectives.setdefault(obj.run, []).append(obj)
@@ -1403,9 +1474,9 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
             'run': row.run,
         }
 
-    card_workers = {} if for_card else None
+    card_workers = {}  # Exact worker bindings also explain tabs beside a waiting job.
     mail_reader = lambda run_id, handle: _peek_coordinator_unread_mail(guard, run_id, handle)
-    for obj in sorted(coord_rows, key=lambda o: (o.repository, o.objective)):
+    for obj in sorted(coord_rows, key=lambda o: (o.run in waiting_runs, o.repository, o.objective)):
         wt_key = _norm_path(obj.worktree)
         wt_group = wt_objectives.get(wt_key, ()) if wt_key and obj.run else ()
         is_ambiguous_wt = len(wt_group) > 1
@@ -1424,15 +1495,33 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
             if is_ambiguous_run else []
         )
         others = same_seat.get((obj.repository, obj.objective))
-        seats.extend(dict(seat, detail='; '.join(filter(None, (seat['detail'], 'also holds ' + ', '.join(others)))))
-                     if others else seat for seat in (_check_coordinator_launch(row, obj, launch_census) for row in _coordinator_rows(
-            obj, terminals, native_terms, term_problem, worktrees, wt_problem, run_reader, worker_lookup,
-            ambiguous_wt=is_ambiguous_wt,
-            ambiguous_run=is_ambiguous_run,
-            mail_reader=mail_reader, card_workers=card_workers,
-            wt_conflicts=wt_conflicts,
-            run_conflicts=run_conflicts,
-        )))
+        if obj.run in waiting_runs:
+            # A shared folder is safe only when every connected agent belongs to a proved peer.
+            peers = {s['handle']: s['seat'] for s in seats if s['kind'] == 'coordinator' and s['status'] == 'BACK'
+                     and _same_path(s['worktree'], wt_key)}
+            tabs = [t for t in terminals if t['connected'] and t['agent'] and _same_path(t['worktree'], wt_key)]
+            if (not is_ambiguous_wt
+                    and all(t['handle'] in peers or card_workers.get(t['handle']) in peers.values() for t in tabs)
+                    and sum(w['host_id'] == 'local' and not w['is_archived'] and _same_path(w['path'], wt_key)
+                            for w in worktrees) <= 1):
+                project = obj.repository.rpartition('/')[2]
+                waits = ', '.join(f'{w.type}:{w.value}' for w in obj.waits)
+                seats.append(_seat('coordinator', f'coordinator:{obj.repository}:{obj.objective}',
+                                   f'{obj.objective} · Waiting · PR #{obj.pr} · {waits}', 'HELD',
+                                   reason='waiting_without_agent', project=project, worktree=wt_key, run=obj.run,
+                                   objective=obj.objective, run_state='live', run_generation=run_reader(obj.run)['generation']))
+                continue
+        for row in _coordinator_rows(
+                obj, terminals, native_terms, term_problem, worktrees, wt_problem, run_reader, worker_lookup,
+                ambiguous_wt=is_ambiguous_wt, ambiguous_run=is_ambiguous_run,
+                mail_reader=mail_reader, card_workers=card_workers,
+                wt_conflicts=wt_conflicts, run_conflicts=run_conflicts):
+            seat = _check_coordinator_launch(row, obj, launch_census)
+            if others:
+                seat['detail'] = '; '.join(filter(None, (seat['detail'], 'also holds ' + ', '.join(others))))
+            if seat['status'] == 'BACK':
+                seat['job_count'] = 1 + len(others or ())
+            seats.append(seat)
 
     analyst_seats = []
     live_by_plan: dict[tuple[str, str], set[str]] = {}
@@ -1485,7 +1574,11 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
     counts = {status: 0 for status in STATUSES}
     for item in seats:
         if ((mixed_rt or guard.halted) and item['kind'] == 'coordinator'
-                and (item['status'] in ('BACK', 'DUPLICATE') or item['owner'] is not None)):
+                and (item['status'] in ('BACK', 'DUPLICATE') or item['owner'] is not None
+                     or item['reason'] == 'waiting_without_agent')):
+            if item['reason'] == 'waiting_without_agent':
+                item['label'] = f"coordinator {item['project']} {item['objective']}"
+            item.pop('job_count', None)
             handles = list(dict.fromkeys(item['handles'] + ([item['handle']] if item['handle'] else [])))
             item.update(status='UNKNOWN', reason='mixed_runtime' if mixed_rt else 'read_cleanup_unknown',
                         handles=handles, owner=None, handle=None, pane_key=None, incarnation=None,
@@ -1660,6 +1753,8 @@ def format_report(report: dict) -> str:
             parts.append('handles=' + ','.join(seat['handles']) + ' (inspect only)')
         if seat.get('run'):
             parts.append(f"run={seat['run']}")
+        if seat.get('job_count'):
+            parts.append(f"job_count={seat['job_count']}")
         if seat.get('jobs'):
             parts.append('jobs=' + ','.join(seat['jobs']))
         if seat.get('owner'):
@@ -1677,8 +1772,12 @@ def format_report(report: dict) -> str:
             parts.append(seat['detail'])
         if seat.get('launch_settings') == 'unknown' and not unproven_back:
             parts.append('launch settings unverified')
+        parked_lead = seat['kind'] == 'lead' and seat.get('record_state') == 'parked'
+        if parked_lead:
+            parts.append('parked')
         if seat.get('detail') and (seat.get('reason') == 'rebind_native_unavailable'
-                                   or (seat['status'] == 'UNKNOWN' and seat['kind'] == 'coordinator')):
+                                   or (seat['status'] == 'UNKNOWN' and seat['kind'] == 'coordinator')
+                                   or (parked_lead and seat['status'] != 'DRIFTED')):
             parts.append(f"detail={seat['detail']}")
         if seat.get('next_step'):
             parts.append(f"next: {seat['next_step']}")
