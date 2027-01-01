@@ -29,7 +29,7 @@ regenerate with `python3 tools/render-model-strategy.py`, and release.
 | os and pod leads | `claude/claude-opus-5-6/medium` |
 | All other repository leads | `claude/claude-sonnet-5-6/medium` |
 | Analyst | `claude/claude-opus-5-6/high` → `antigravity/gemini-4-neon/high` → `codex/gpt-6.3-astra/high` |
-| Coordinator | `antigravity/gemini-4-neon/medium` → `codex/gpt-6.2-sol/medium` → `claude/claude-opus-5-6/medium` |
+| Coordinator | `antigravity/gemini-4-neon/medium` → `codex/gpt-6.3-astra/medium` → `claude/claude-opus-5-6/medium` |
 | Coordinator (Complex) | `antigravity/gemini-4-neon/high` → `codex/gpt-6.3-astra/high` → `claude/claude-opus-5-6/high` |
 | Hermes (OM Hermes) | `codex/gpt-6.2-sol/low` (no fallback; pinned to Codex subscription) |
 
@@ -42,7 +42,7 @@ regenerate with `python3 tools/render-model-strategy.py`, and release.
 | `build-deep` | `implement` | `codex/gpt-6.3-astra/high` → `antigravity/gemini-4-neon/high` → `claude/claude-opus-5-6/high` |  |
 | `ui-light` | `implement` | `antigravity/claude-opus-5-5/medium` → `claude/claude-sonnet-5-6/medium` → `codex/gpt-6.3-astra/medium` → `antigravity/gemini-helium/high` |  |
 | `ui-design` | `implement` | `codex/gpt-6.3-astra/high` → `claude/claude-opus-5-6/high` → `antigravity/claude-opus-5-5/high` → `antigravity/gemini-4-neon/high` |  |
-| `review-fast` | `review` | `codex/gpt-6.2-sol/medium` → `antigravity/gemini-4-neon/medium` → `claude/claude-sonnet-5-6/high` | `claude/claude-sonnet-5-6/high` → `antigravity/gemini-4-neon/medium` |
+| `review-fast` | `review` | `codex/gpt-6.3-astra/medium` → `antigravity/gemini-4-neon/medium` → `claude/claude-sonnet-5-6/high` | `claude/claude-sonnet-5-6/high` → `antigravity/gemini-4-neon/medium` |
 | `review-deep` | `review` | `codex/gpt-6.3-astra/high` → `antigravity/gemini-4-neon/high` → `claude/claude-opus-5-6/high` | `claude/claude-opus-5-6/high` → `antigravity/gemini-4-neon/high` |
 | `challenger` | `investigate` | `codex/gpt-6.3-astra/high` → `antigravity/gemini-4-neon/high` → `claude/claude-opus-5-6/high` |  |
 
