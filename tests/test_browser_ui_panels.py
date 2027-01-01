@@ -398,7 +398,14 @@ PANELS_DRIVER = r"""
       // Upload on pick: no Upload button, the progress line shows and the list is read again.
       let uploads = 0;
       await page.route('**/api/files/upload', (route) => { uploads++; return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, complete: true, name: 'order-photos.zip' }) }); });
-      await page.locator('#files-root #pick').setInputFiles({ name: 'order-photos.zip', mimeType: 'application/zip', buffer: Buffer.alloc(2048) });
+      await Promise.all([
+        page.waitForResponse((res) =>
+          new URL(res.url()).pathname === '/api/files/upload'
+          && res.request().method() === 'POST'
+          && res.request().headers()['x-om-filename'] === 'order-photos.zip'
+        ),
+        page.locator('#files-root #pick').setInputFiles({ name: 'order-photos.zip', mimeType: 'application/zip', buffer: Buffer.alloc(2048) }),
+      ]);
       await page.waitForFunction(() => document.querySelector('#files-root #uploads').textContent.includes('order-photos.zip'));
       report['files-' + name].uploads = uploads;
       report['files-' + name].uploadLine = await page.locator('#files-root #uploads').textContent();
