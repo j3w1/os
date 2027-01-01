@@ -14,19 +14,22 @@ existing locking (`om_core.lock`) and atomic JSON read/write (`om_admin_store`) 
 """
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 from decimal import Decimal, InvalidOperation
 import json
 import math
+import os
 import pathlib
 import subprocess
 import time
 
 import om_admin_store as st
 import om_core as c
-from om_shared_fmt import CHINA, TIME_FORWARD_SKEW
+from om_shared_fmt import CHINA, MONTHS, TIME_FORWARD_SKEW
 
 SCHEMA = 'ce-orca-quota/v1'
+VIEW_SCHEMA = 'ce-quota-view/v1'
 CACHE_SCHEMA = 'ce-orca-quota-cache/v2'
 HISTORY_SCHEMA = 'ce-orca-quota-history/v1'
 SOURCE = 'orca-account-list'
@@ -47,6 +50,12 @@ LOCK_NAME = 'orca-quota.lock'
 PROVIDERS = ('claude', 'codex', 'antigravity')
 POOLS = ('claude-max', 'codex', 'agy-gemini', 'agy-claude')
 AGY_POOLS = ('agy-gemini', 'agy-claude')
+_POOL_PAUSE_TARGETS = {
+    'claude-max': ('claude', 'claude-max'),
+    'codex': ('codex',),
+    'agy-gemini': ('antigravity', 'agy-gemini'),
+    'agy-claude': ('antigravity', 'agy-claude'),
+}
 
 FRESH_WINDOW_S = 600
 DEFAULT_CACHE_TTL_S = 60
@@ -281,6 +290,7 @@ def _missing_provider(name: str, *, code: str = 'missing') -> dict:
         'weekly': None,
     }
     if name == 'claude':
+        base['session'] = None
         base['fable_weekly'] = None
     elif name == 'codex':
         base['session'] = None
@@ -305,6 +315,7 @@ def _parse_claude(raw, *, now: float, fresh_window_s: float) -> dict:
     norm_status = _normalize_provider_status(status_raw)
     state, stale, code, age_s = _provider_freshness(status_raw, updated_at, now=now, fresh_window_s=fresh_window_s)
     weekly = _parse_window(raw.get('weekly'), now=now, updated_at=updated_at, expected_minutes=WEEKLY_WINDOW_MINUTES)
+    session = _parse_window(raw.get('session'), now=now, updated_at=updated_at, expected_minutes=SESSION_WINDOW_MINUTES) if 'session' in raw else None
     fable_weekly = _parse_window(raw.get('fableWeekly'), now=now, updated_at=updated_at, expected_minutes=WEEKLY_WINDOW_MINUTES)
     available = state == 'ok' and weekly is not None and not weekly['expired']
     if state == 'ok' and weekly is None:
@@ -322,6 +333,7 @@ def _parse_claude(raw, *, now: float, fresh_window_s: float) -> dict:
         'fresh_until': updated_at + fresh_window_s if updated_at is not None else None,
         'age_s': age_s,
         'weekly': weekly,
+        'session': session,
         'fable_weekly': fable_weekly,
     }
 
@@ -533,7 +545,7 @@ def _build_pools(providers: dict) -> dict:
     codex = providers['codex']
     agy = providers['antigravity']
     pools = {
-        'claude-max': _pool_entry('claude-max', claude, weekly=claude.get('weekly')),
+        'claude-max': _pool_entry('claude-max', claude, weekly=claude.get('weekly'), session=claude.get('session')),
         'codex': _pool_entry(
             'codex', codex, weekly=codex.get('weekly'), session=codex.get('session'),
             extra={'reset_credits': codex.get('reset_credits'), 'extra_usage': codex.get('extra_usage')},
@@ -785,10 +797,9 @@ def _cache_provider(name: str, provider: dict) -> dict | None:
         'updatedAt': _cache_ms(provider.get('updated_at')),
         'weekly': _cache_window(provider.get('weekly'), antigravity=name == 'antigravity'),
     }
+    raw['session'] = _cache_window(provider.get('session'), antigravity=name == 'antigravity')
     if name == 'claude':
         raw['fableWeekly'] = _cache_window(provider.get('fable_weekly'))
-    else:
-        raw['session'] = _cache_window(provider.get('session'), antigravity=name == 'antigravity')
     credits = provider.get('reset_credits')
     if name == 'codex' and isinstance(credits, dict):
         expires = credits.get('next_expires_at')
@@ -2020,3 +2031,240 @@ def read_daily_usage(*, now: float | None = None, state_dir: pathlib.Path | str 
             samples, quota_snapshot, now=ts, fresh_window_s=fresh_window_s,
         )
     return out
+
+
+def local_pod_config(*, timeout: float = 10.0) -> dict | None:
+    """Run one unprivileged local ``pod config --json`` read for pause state."""
+    if not _finite_number(timeout) or not AGY_TIMEOUT_MIN_S <= timeout <= AGY_TIMEOUT_MAX_S:
+        raise ValueError('local_pod_config timeout must be a finite number in 0.001..60 seconds.')
+    try:
+        proc = subprocess.run(
+            [c.pod_bin(), 'config', '--json'],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=str(c.HOME),
+            timeout=float(timeout),
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode != 0:
+        return None
+    raw = proc.stdout
+    if not isinstance(raw, (bytes, bytearray)) or not raw.strip() or len(raw) > LOCAL_OUTPUT_MAX_BYTES:
+        return None
+    try:
+        payload = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _format_china_reset(resets_at: float | None, now: float) -> str:
+    if not _epoch_seconds(resets_at):
+        return 'UNKNOWN'
+    try:
+        at = dt.datetime.fromtimestamp(float(resets_at), CHINA)
+        today = dt.datetime.fromtimestamp(float(now), CHINA)
+    except (ValueError, OverflowError, OSError):
+        return 'UNKNOWN'
+    days = (at.date() - today.date()).days
+    if days == 0:
+        return at.strftime('%H:%M')
+    if -7 < days < 7:
+        return f'{_CHINA_DOW[at.weekday()]} {at.strftime("%H:%M")}'
+    return f'{MONTHS[at.month - 1]} {at.day}'
+
+
+def _format_age(age_s: float | None) -> str:
+    if not _finite_number(age_s) or float(age_s) < -TIME_FORWARD_SKEW:
+        return 'UNKNOWN'
+    secs = int(max(0.0, float(age_s)))
+    if secs < 60:
+        return f'{secs}s'
+    if secs < 3600:
+        return f'{secs // 60}m'
+    if secs < 86400:
+        hours, rem = divmod(secs, 3600)
+        mins = rem // 60
+        return f'{hours}h {mins}m' if mins else f'{hours}h'
+    days, rem = divmod(secs, 86400)
+    hours = rem // 3600
+    return f'{days}d {hours}h' if hours else f'{days}d'
+
+
+def _format_percent(value: float) -> str:
+    if abs(value - round(value)) < 1e-9:
+        return f'{int(round(value))}%'
+    return f'{round(value, 1):.1f}%'
+
+
+def _window_summary(window: dict | None, *, fresh: bool, now: float) -> dict:
+    if not fresh or not isinstance(window, dict) or window.get('expired') is True:
+        return {
+            'status': 'UNKNOWN',
+            'remaining_percent': None,
+            'reset_china': 'UNKNOWN',
+            'resets_at': None,
+        }
+    rem = window.get('remaining_percent')
+    if not _finite_number(rem) or not (0 <= float(rem) <= 100):
+        return {
+            'status': 'UNKNOWN',
+            'remaining_percent': None,
+            'reset_china': 'UNKNOWN',
+            'resets_at': None,
+        }
+    resets_at = window.get('resets_at')
+    return {
+        'status': 'ok',
+        'remaining_percent': float(rem),
+        'reset_china': _format_china_reset(resets_at, now),
+        'resets_at': float(resets_at) if _epoch_seconds(resets_at) else None,
+    }
+
+
+def build_quota_report(snapshot: dict | None, holds: dict | None, *, now: float | None = None) -> dict:
+    """Build the sanitized agent quota view from one ``om_orca_quota`` snapshot and Pod holds."""
+    if now is not None:
+        ts = float(now)
+    elif isinstance(snapshot, dict) and _epoch_seconds(snapshot.get('read_at')):
+        ts = float(snapshot['read_at'])
+    else:
+        ts = time.time()
+    snap = snapshot if isinstance(snapshot, dict) else _error_snapshot(now=ts, state='error', code='read_failed')
+    pools_in = snap.get('pools') if isinstance(snap.get('pools'), dict) else {}
+    holds_ok = isinstance(holds, dict) and holds.get('ok') is True
+    paused_set = set(holds.get('paused_agents') or ()) if holds_ok else set()
+
+    pools_out = {}
+    for pool in POOLS:
+        entry = pools_in.get(pool) if isinstance(pools_in.get(pool), dict) else {}
+        entry_state = entry.get('state') if isinstance(entry.get('state'), str) else 'missing'
+        stale = bool(entry.get('stale', True))
+        code = entry.get('code') if isinstance(entry.get('code'), str) else None
+        updated_at = entry.get('updated_at')
+        age_s = round(ts - float(updated_at), 3) if _epoch_seconds(updated_at) else None
+        if age_s is not None and age_s < -TIME_FORWARD_SKEW:
+            age_s = None
+        age_text = _format_age(age_s)
+
+        reading_fresh = not stale and entry_state in ('ok', 'expired')
+        weekly = _window_summary(entry.get('weekly'), fresh=reading_fresh, now=ts)
+        five_hour = _window_summary(entry.get('session'), fresh=reading_fresh, now=ts)
+
+        if entry_state == 'ok' and not stale and weekly['status'] == 'ok':
+            view_state = 'ok'
+        elif stale and age_s is not None:
+            view_state = 'stale'
+        else:
+            view_state = 'UNKNOWN'
+
+        if holds_ok:
+            is_paused: bool | None = any(t in paused_set for t in _POOL_PAUSE_TARGETS[pool])
+            pause_state = 'paused' if is_paused else 'not_paused'
+        else:
+            is_paused = None
+            pause_state = 'UNKNOWN'
+
+        pools_out[pool] = {
+            'pool': pool,
+            'state': view_state,
+            'stale': stale,
+            'code': code,
+            'age_s': age_s,
+            'age': age_text,
+            'paused': is_paused,
+            'pause_state': pause_state,
+            'weekly': weekly,
+            'five_hour': five_hour,
+        }
+
+    return {
+        'schema': VIEW_SCHEMA,
+        'ok': bool(snap.get('ok')) and holds_ok,
+        'read_at': ts,
+        'pod_holds_ok': holds_ok,
+        'pools': pools_out,
+    }
+
+
+def read_quota_report(*, now: float | None = None, timeout: float = DEFAULT_TIMEOUT_S,
+                      runner=None, agy_runner=None, pod_config_reader=None) -> dict:
+    """Read live AI quotas via ``fetch_rate_limits`` and Pod pauses without sudo."""
+    import om_quota_handoff as qh
+
+    deadline = time.monotonic() + float(timeout)
+
+    def _rem(cap: float = AGY_TIMEOUT_MAX_S) -> float:
+        return max(AGY_TIMEOUT_MIN_S, min(cap, deadline - time.monotonic()))
+
+    if runner is not None:
+        snapshot = fetch_rate_limits(now=now, timeout=timeout, runner=runner, agy_runner=agy_runner)
+    elif os.geteuid() != 0:
+        snapshot = fetch_rate_limits(
+            now=now,
+            timeout=timeout,
+            runner=lambda: local_orca_account_list(timeout=_rem()),
+            agy_runner=(
+                agy_runner if agy_runner is not None
+                else (lambda: local_agy_usage(timeout=_rem()))
+            ),
+        )
+    else:
+        snapshot = fetch_rate_limits(now=now, timeout=timeout, agy_runner=agy_runner)
+
+    ts = float(snapshot['read_at']) if _epoch_seconds(snapshot.get('read_at')) else (
+        time.time() if now is None else float(now)
+    )
+    raw_pod = pod_config_reader() if callable(pod_config_reader) else local_pod_config(timeout=_rem(10.0))
+    holds = qh.parse_pod_config_holds(
+        raw_pod,
+        expected_path=c.HOME / '.config/pod/config.yaml',
+        now=ts,
+    )
+    return build_quota_report(snapshot, holds, now=ts)
+
+
+def format_quota_report(report: dict) -> str:
+    """Render one human-readable line per pool with China reset times and explicit UNKNOWNs."""
+    pools = report.get('pools') if isinstance(report.get('pools'), dict) else {}
+    lines = []
+    for pool in POOLS:
+        p = pools.get(pool) if isinstance(pools.get(pool), dict) else {}
+        weekly = p.get('weekly') if isinstance(p.get('weekly'), dict) else {}
+        five_hour = p.get('five_hour') if isinstance(p.get('five_hour'), dict) else {}
+        age = p.get('age') if isinstance(p.get('age'), str) and p.get('age') else 'UNKNOWN'
+        stale_with_age = bool(p.get('stale')) and age != 'UNKNOWN'
+
+        if weekly.get('status') == 'ok' and _finite_number(weekly.get('remaining_percent')):
+            w_txt = f"{_format_percent(float(weekly['remaining_percent']))} left (resets {weekly.get('reset_china') or 'UNKNOWN'})"
+        else:
+            w_txt = 'UNKNOWN (stale)' if stale_with_age else 'UNKNOWN'
+
+        if five_hour.get('status') == 'ok' and _finite_number(five_hour.get('remaining_percent')):
+            s_txt = f"{_format_percent(float(five_hour['remaining_percent']))} left (resets {five_hour.get('reset_china') or 'UNKNOWN'})"
+        else:
+            s_txt = 'UNKNOWN'
+
+        age_txt = f'{age} (stale)' if stale_with_age else age
+        paused = p.get('paused')
+        paused_txt = 'yes' if paused is True else 'no' if paused is False else 'UNKNOWN'
+        lines.append(f'{pool:<11} weekly: {w_txt}  5h: {s_txt}  age: {age_txt}  paused: {paused_txt}')
+    return '\n'.join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point for ``omctl agents quota``."""
+    parser = argparse.ArgumentParser(
+        prog='omctl agents quota',
+        description='Read AI plan quotas and Pod pauses for every pool.',
+    )
+    parser.add_argument('--json', action='store_true', dest='as_json', help='Emit machine-readable JSON.')
+    args = parser.parse_args(argv)
+    report = read_quota_report()
+    if args.as_json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print(format_quota_report(report))
+    return 0

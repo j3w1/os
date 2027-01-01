@@ -41,7 +41,7 @@ GROUPS = {
         test_network test_site_routes
     """.split(),
     'Watch, seats & host': """
-        test_afk test_agent test_agent_questions test_agents_survive_step2a_1325 test_analyst_plans
+        test_afk test_agent test_agent_questions test_agents_quota test_agents_survive_step2a_1325 test_analyst_plans
         test_analysts_return_1304 test_claude_link test_closed_tab_1370 test_codex_clipboard
         test_codex_gemini_analysts_1305 test_coordinator_launch test_coordinator_recovery_1166
         test_coordinators_return_1304 test_fallback_drill test_former_coordinator_mail_199
