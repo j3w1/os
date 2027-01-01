@@ -773,6 +773,7 @@ def _check_capabilities(job):
             return 'fail', 'capabilities_admission_failed'
 
         lane_completed = False
+        lane_held = False
         try:
             tx = Transaction.load()
             rec = lane.load()
@@ -785,6 +786,7 @@ def _check_capabilities(job):
                 reason = settled.get('reason') or ''
                 unrelated = (settled.get('record') or {}).get('unrelated_failed_units') or []
                 held = settled.get('status') == 'HOLD'
+                lane_held = held
             elif tx is not None and lane.INSTALL_LANE_ENABLED:
                 res = lane.verify_installed(tx, check_admission=check_admission)
                 passed = res.get('outcome') == 'pass'
@@ -802,10 +804,12 @@ def _check_capabilities(job):
         if not passed and pending_recover is None:
             detail = cap_result.get('message') if reason in ('capabilities_admission_failed', 'capabilities_admission_unreadable') else reason
             print(detail or 'Unified release verdict failed.', file=sys.stderr, flush=True)
-            if held:
+            if lane_held:
                 _save(job, state='held', retry=None,
                       first_failure=(detail or reason or 'verdict_held')[:300],
                       lane_note=f"Lane settled HOLD ({reason or 'verdict_held'}). Fix the cause and re-run sudo omctl host update apply.")
+            elif held:
+                _save(job, state='held', first_failure=(detail or reason or 'verdict_held')[:300])
             return 1
         if passed and tx is not None:
             tx.seat_admission_peer = None

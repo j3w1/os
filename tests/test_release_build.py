@@ -1323,8 +1323,14 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertNotIn('permissions', jobs['release_return'])
         self.assertIn('release_return', jobs['verify']['needs'])
         self.assertFalse(trial['needed']({'README.md', 'docs/run/MAINTAIN.md'}))
-        for paths in (None, set(), {'kit/lib/om_release_lane.py'}, {'kit/lib/om_core.py'},
-                      {'kit/lib/om_install.py'}, {'tools/try-release-return.py'}):
+        expected_triggers = {
+            'kit/lib/om_core.py', 'kit/lib/om_install.py', 'kit/lib/om_installed_release.py',
+            'kit/lib/om_kit.py', 'kit/lib/om_release.py', 'kit/lib/om_release_jobs.py',
+            'kit/lib/om_release_lane.py', 'kit/lib/om_retention.py',
+            'tools/try-release-return.py', '.github/workflows/pr.yml',
+        }
+        self.assertTrue(expected_triggers <= set(trial['PATHS']))
+        for paths in (None, set(), {'README.md', 'kit/lib/om_release_jobs.py'}, *({p} for p in sorted(expected_triggers))):
             self.assertTrue(trial['needed'](paths), paths)
         for path in trial['PATHS']:
             self.assertTrue((ROOT / path).is_file(), path)
@@ -1341,24 +1347,21 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
                     self.assertEqual(done.returncode == 0, (required, result) in {('true', 'success'), ('false', 'skipped')})
 
     def test_release_return_trial_refuses_non_hosted_runners_and_unsafe_inner_hosts_168(self):
-        # 1. Outer launcher refuses outside github-hosted runner (including self-hosted with GITHUB_ACTIONS=true)
-        for env_extra in ({}, {'GITHUB_ACTIONS': 'true'}, {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'self-hosted'}):
+        # 1. Outer launcher refuses unless BOTH GITHUB_ACTIONS=true and RUNNER_ENVIRONMENT=github-hosted
+        for env_extra in (
+            {},
+            {'GITHUB_ACTIONS': 'true'},
+            {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'self-hosted'},
+            {'RUNNER_ENVIRONMENT': 'github-hosted'},
+            {'GITHUB_ACTIONS': 'false', 'RUNNER_ENVIRONMENT': 'github-hosted'},
+        ):
             with self.subTest(outer_env=env_extra):
                 env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), **env_extra}
                 done = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/try-release-return.py'), '--case', 'box4'],
                                       env=env, capture_output=True, text=True)
                 self.assertNotEqual(done.returncode, 0)
                 self.assertIn('Refused:', done.stderr)
-        # 2. Inner mode refuses without the disposable container marker or when an installation already exists
-        env_hosted = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
-                      'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted'}
-        done_inner = subprocess.run(
-            [sys.executable, '-B', str(ROOT / 'tools/try-release-return.py'), '--inside-container', '--case', 'box4'],
-            env=env_hosted, capture_output=True, text=True,
-        )
-        self.assertNotEqual(done_inner.returncode, 0)
-        self.assertIn('Refused:', done_inner.stderr)
-        # 3. _require_disposable_container() refuses when marker is missing or existing install/settings exist
+        # 2. _require_disposable_container() isolates every guard independently
         import runpy
         trial = runpy.run_path(str(ROOT / 'tools/try-release-return.py'))
         guard = trial['_require_disposable_container']
@@ -1369,25 +1372,68 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
             existing_inst = base / 'om'
             existing_settings = base / 'settings.toml'
             dockerenv.write_text('')
-            with (patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted'}),
+            marker.write_text('')
+            hosted = {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted'}
+            # Baseline: all prerequisites satisfied -> passes
+            with (patch.dict(os.environ, hosted, clear=True),
                   patch('os.geteuid', return_value=0),
                   patch.object(pathlib.Path, 'read_text', return_value='systemd\n')):
-                # Missing marker -> refused
+                guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+            # Missing .dockerenv with marker present -> refused
+            dockerenv.unlink()
+            with (patch.dict(os.environ, hosted, clear=True),
+                  patch('os.geteuid', return_value=0),
+                  patch.object(pathlib.Path, 'read_text', return_value='systemd\n')):
+                with self.assertRaises(SystemExit) as ctx_docker:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('container marker', str(ctx_docker.exception))
+            dockerenv.write_text('')
+            # Missing marker with .dockerenv present -> refused
+            marker.unlink()
+            with (patch.dict(os.environ, hosted, clear=True),
+                  patch('os.geteuid', return_value=0),
+                  patch.object(pathlib.Path, 'read_text', return_value='systemd\n')):
                 with self.assertRaises(SystemExit) as ctx_marker:
                     guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
                 self.assertIn('container marker', str(ctx_marker.exception))
-                # Present marker + existing installed dir -> refused
-                marker.write_text('')
+            marker.write_text('')
+            # Non-root -> refused
+            with (patch.dict(os.environ, hosted, clear=True),
+                  patch('os.geteuid', return_value=1000),
+                  patch.object(pathlib.Path, 'read_text', return_value='systemd\n')):
+                with self.assertRaises(SystemExit) as ctx_root:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('requires root', str(ctx_root.exception))
+            # Non-systemd PID 1 -> refused
+            with (patch.dict(os.environ, hosted, clear=True),
+                  patch('os.geteuid', return_value=0),
+                  patch.object(pathlib.Path, 'read_text', return_value='bash\n')):
+                with self.assertRaises(SystemExit) as ctx_pid1:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('systemd as PID 1', str(ctx_pid1.exception))
+            # Existing installed dir, dangling installed symlink, existing settings, dangling settings symlink -> refused
+            with (patch.dict(os.environ, hosted, clear=True),
+                  patch('os.geteuid', return_value=0),
+                  patch.object(pathlib.Path, 'read_text', return_value='systemd\n')):
                 existing_inst.mkdir()
                 with self.assertRaises(SystemExit) as ctx_inst:
                     guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
                 self.assertIn('existing OS installation', str(ctx_inst.exception))
-                # Present marker + existing settings file -> refused
                 existing_inst.rmdir()
+                existing_inst.symlink_to(base / 'dangling-om')
+                with self.assertRaises(SystemExit) as ctx_inst_link:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('existing OS installation', str(ctx_inst_link.exception))
+                existing_inst.unlink()
                 existing_settings.write_text('')
                 with self.assertRaises(SystemExit) as ctx_set:
                     guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
                 self.assertIn('existing OS installation', str(ctx_set.exception))
+                existing_settings.unlink()
+                existing_settings.symlink_to(base / 'dangling-settings')
+                with self.assertRaises(SystemExit) as ctx_set_link:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('existing OS installation', str(ctx_set_link.exception))
 
     def test_the_orca_stop_trial_uses_the_real_stop_settings_and_never_a_real_orca_212(self):
         import runpy

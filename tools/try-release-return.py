@@ -376,10 +376,12 @@ def run_case_box4(work_root: pathlib.Path) -> None:
         broken_omctl.chmod(0o755)
 
         trace: list[tuple[str, str]] = []
+        stage_seen: list[str] = []
         real_fsync_tree = inst.fsync_tree
         real_exchange = inst.exchange_dirs
         real_fsync_dir = inst.fsync_directory
-        real_retain = inst._retain_prior
+        real_path_rename = pathlib.Path.rename
+        real_os_rename = inst.os.rename
 
         def obs_fsync_tree(path):
             trace.append(('fsync_tree', str(path)))
@@ -393,9 +395,17 @@ def run_case_box4(work_root: pathlib.Path) -> None:
             trace.append(('fsync_directory', str(path)))
             return real_fsync_dir(path)
 
-        def obs_retain(retired_p, backup_p):
-            trace.append(('retain_prior', str(backup_p)))
-            return real_retain(retired_p, backup_p)
+        def obs_path_rename(self_p, target_p):
+            res = real_path_rename(self_p, target_p)
+            if stage_seen and str(self_p) == stage_seen[0] and pathlib.Path(target_p).name.startswith('.om-old-'):
+                trace.append(('retire_rename', f'{self_p}->{target_p}'))
+            return res
+
+        def obs_os_rename(src_p, dst_p):
+            res = real_os_rename(src_p, dst_p)
+            if pathlib.Path(dst_p).parent == rollback and pathlib.Path(dst_p).name.startswith('kit-'):
+                trace.append(('backup_rename', f'{src_p}->{dst_p}'))
+            return res
 
         with (patch.object(lane, 'INSTALL_LANE_ENABLED', True),
               patch.object(inst, 'KIT', src_v2_root / 'kit'),
@@ -405,35 +415,58 @@ def run_case_box4(work_root: pathlib.Path) -> None:
               patch.object(inst, 'fsync_tree', side_effect=obs_fsync_tree),
               patch.object(inst, 'exchange_dirs', side_effect=obs_exchange),
               patch.object(inst, 'fsync_directory', side_effect=obs_fsync_dir),
-              patch.object(inst, '_retain_prior', side_effect=obs_retain)):
+              patch.object(pathlib.Path, 'rename', obs_path_rename),
+              patch.object(inst.os, 'rename', side_effect=obs_os_rename)):
             prepared = lane.prepare(tx)
 
             def on_before_exchange(stage_p):
+                stage_seen.append(str(stage_p))
                 lane.record_candidate(prepared, stage_p)
                 trace.append(('record_candidate', str(stage_p)))
 
             backup = inst._sync_source('dev', before_exchange=on_before_exchange)
 
-    fsync_stage_i = next((i for i, (ev, _) in enumerate(trace) if ev == 'fsync_tree'), None)
-    record_cand_i = next((i for i, (ev, _) in enumerate(trace) if ev == 'record_candidate'), None)
+    assert len(stage_seen) == 1, f'Expected single stage path, got {stage_seen}'
+    stage_str = stage_seen[0]
+    fsync_stage_i = next((i for i, (ev, arg) in enumerate(trace) if ev == 'fsync_tree' and arg == stage_str), None)
+    record_cand_i = next((i for i, (ev, arg) in enumerate(trace) if ev == 'record_candidate' and arg == stage_str), None)
     exchange_i = next((i for i, (ev, _) in enumerate(trace) if ev == 'exchange_dirs'), None)
+    retire_i = next((i for i, (ev, _) in enumerate(trace) if ev == 'retire_rename'), None)
+    backup_rename_i = next((i for i, (ev, _) in enumerate(trace) if ev == 'backup_rename'), None)
     parent_after_ex_i = next(
-        (i for i, (ev, arg) in enumerate(trace) if exchange_i is not None and i > exchange_i
+        (i for i, (ev, arg) in enumerate(trace)
+         if exchange_i is not None and retire_i is not None and exchange_i < i < retire_i
          and ev == 'fsync_directory' and arg == str(installed.parent)),
         None,
     )
-    retain_i = next((i for i, (ev, _) in enumerate(trace) if ev == 'retain_prior'), None)
-    rollback_flush_i = next(
-        (i for i, (ev, arg) in enumerate(trace) if retain_i is not None and i > retain_i
+    parent_after_retire_i = next(
+        (i for i, (ev, arg) in enumerate(trace)
+         if retire_i is not None and backup_rename_i is not None and retire_i < i < backup_rename_i
+         and ev == 'fsync_directory' and arg == str(installed.parent)),
+        None,
+    )
+    rollback_after_backup_i = next(
+        (i for i, (ev, arg) in enumerate(trace)
+         if backup_rename_i is not None and i > backup_rename_i
          and ev == 'fsync_directory' and arg == str(rollback)),
         None,
     )
-    assert None not in (fsync_stage_i, record_cand_i, exchange_i, parent_after_ex_i, retain_i, rollback_flush_i), (
-        f'Missing production flush step in _sync_source trace: {trace}'
+    parent_after_backup_i = next(
+        (i for i, (ev, arg) in enumerate(trace)
+         if backup_rename_i is not None and i > backup_rename_i
+         and ev == 'fsync_directory' and arg == str(installed.parent)),
+        None,
     )
-    assert fsync_stage_i < record_cand_i < exchange_i < parent_after_ex_i < retain_i < rollback_flush_i, (
-        f'Production flush order violated in _sync_source trace: {trace}'
-    )
+    assert None not in (
+        fsync_stage_i, record_cand_i, exchange_i, parent_after_ex_i,
+        retire_i, parent_after_retire_i, backup_rename_i,
+        rollback_after_backup_i, parent_after_backup_i,
+    ), f'Missing required production flush/rename step in _sync_source trace: {trace}'
+    assert (
+        fsync_stage_i < record_cand_i < exchange_i < parent_after_ex_i
+        < retire_i < parent_after_retire_i < backup_rename_i
+        < rollback_after_backup_i and backup_rename_i < parent_after_backup_i
+    ), f'Production flush order violated in _sync_source trace: {trace}'
     assert backup is not None and backup.parent == rollback and backup.is_dir(), f'Expected retained prior in {rollback}, got {backup}'
     assert not list(installed.parent.glob('.om-old-*')), 'Leftover .om-old-* after retention'
     assert (installed / 'VERSION').read_text(encoding='utf-8').strip() == '0.6.901'
