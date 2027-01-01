@@ -22520,9 +22520,11 @@ class AstraMediumRoutingTests(unittest.TestCase):
                     patch.object(launch, 'direct_worktree', return_value=('os', 'issue-393')), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch('om_roles_thin.agent_executable', return_value='/usr/bin/codex'), \
-                    patch.object(launch, '_launch_coordinator_pane', return_value={'terminal': binding}) as launched:
+                    patch.object(launch, '_launch_coordinator_pane',
+                                 return_value={'terminal': binding, 'route': sol_med}) as launched:
                 res = launch.start_guarded_coordinator(
                     wt, sol_med, issue_number=393, lead_run='run_lead', prepare_only=True, lock_held=True,
+                    native=lambda *a, **k: {'wait': {'satisfied': True}},
                 )
             self.assertTrue(res['ok'])
             self.assertEqual(res['route'], sol_med)
