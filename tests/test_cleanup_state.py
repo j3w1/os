@@ -1601,11 +1601,12 @@ class FinishedJobCleanupTests(unittest.TestCase):
         _tc_git(self.root, 'branch', 'om/pod-key', 'main')
         _tc_git(self.root, 'push', 'origin', 'om/pod-key')
         self.pod_reply = _tc_pod_ok([{
-            'objective': 'case-job', 'repository': 'Alex--Demo', 'worktree': '',
+            'objective': 'case-job', 'repository': 'Alex--Demo', 'worktree': str(self.wt_parent / 'other-case-wt'),
             'branch': 'om/pod-key', 'run': 'run_k', 'pr': None, 'target': 'main',
             'opened': '2027-01-01T00:00:00Z', 'unaccepted': [],
         }])
         report = tc.run_cleanup(projects=['demo'], apply=True, runner=self.make_runner())
+        self.assertEqual(report['projects']['demo']['errors'], [])
         self.assertIn('om/pod-key', self._local_branches())
         kept = {row['item']: row['reason'] for row in report['projects']['demo']['kept']}
         self.assertIn('open Pod objective case-job', kept['branch:om/pod-key'])
