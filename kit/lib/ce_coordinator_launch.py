@@ -13536,7 +13536,10 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
             # Only a verified text source returns no tier with a source string. Keep the holder’s reservation.
             primary = issue_tier or ('standard' if isinstance(status.get('source'), str) else None)
             for row, seat_status in seat:
-                seat_tier, _ = _coordinator_objective_tier_inputs(pathlib.Path(row.worktree), seat_status)
+                seat_path = pathlib.Path(row.worktree)
+                seat_tier, seat_texts = _coordinator_objective_tier_inputs(seat_path, seat_status)
+                if seat_texts:
+                    _require_coordinator_complex_label(seat_tier, *seat_texts, project=direct_worktree(seat_path)[0])
                 if seat_tier is None and isinstance(seat_status.get('source'), str):
                     seat_tier = 'standard'
                 if seat_tier != primary:
