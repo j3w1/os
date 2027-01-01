@@ -3611,9 +3611,18 @@ def _recover_analyst_locked(adapter, runtime, rec, *, session, status_root, proc
             if not isinstance(close_reply, dict) or close_reply.get('ok') is not True:
                 raise Refused('analyst_attempt_pending')
             inv_after, _ = roles.recovery_inventory(adapter, runtime)
-            if (any(r.get('handle') == fresh_row['handle'] for r in inv_after)
-                    or roles.live_terminal(adapter, fresh_row['handle'], runtime) is not None):
+            if any(r.get('handle') == fresh_row['handle'] for r in inv_after):
                 raise Refused('analyst_attempt_pending')
+            left = roles.live_terminal(adapter, fresh_row['handle'], runtime)
+            if left is not None:
+                closed_reason = roles.operator_closed_reason(
+                    left, fresh_row['handle'],
+                    incarnation=fresh_row.get('incarnationId'),
+                    pane_key=f"{fresh_row['tabId']}:{fresh_row['leafId']}",
+                    session=session, worktree=old['worktreePath'], proc=proc,
+                )
+                if closed_reason is not None:
+                    raise Refused('analyst_attempt_pending')
             record_close(fresh_row['handle'])
 
         # If an earlier OS-created launching attempt left a disconnected empty tab, prove it unused and close it.

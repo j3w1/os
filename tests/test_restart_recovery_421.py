@@ -169,6 +169,47 @@ class AnalystEmptyTabCleanupTests(AnalystDesk):
         self.assertNotIn('term_empty', res['items'][0].get('closed_restored_tabs', []))
         self.assertTrue(self.attempt.exists())
 
+    def test_operator_close_row_after_terminal_close_counts_as_closed(self):
+        self.desk.panes.clear()
+
+        def failing_create(words):
+            pane = self.desk.pane('term_empty', ANALYST_ROOT, worktreeId=self.rec['workspace_id'],
+                                  tabId='tab-empty', leafId='leaf-empty', incarnationId='inc-empty',
+                                  ptyId='pty-empty', agentIdentity=None, connected=False)
+            return self.desk.reply(terminal=pane)
+
+        closed_handles = set()
+
+        def close_to_operator_row(words):
+            h = words[words.index('--terminal') + 1]
+            self.desk.panes.pop(h, None)
+            closed_handles.add(h)
+            return self.desk.reply(close={})
+
+        def show_with_operator_row(words):
+            h = words[words.index('--terminal') + 1]
+            if h in closed_handles:
+                return self.desk.reply(terminal={
+                    'handle': h, 'incarnationId': 'inc-empty', 'orphaned': True,
+                    'connected': False, 'writable': False, 'executionHostId': 'local',
+                    'exitCause': {'kind': 'operator_close'},
+                })
+            pane = self.desk.panes.get(h)
+            return self.desk.reply(terminal=pane) if pane is not None else self.desk.refuse('terminal_handle_stale')
+
+        self.desk.before[('terminal', 'create')] = failing_create
+        self.desk.before[('terminal', 'close')] = close_to_operator_row
+        self.desk.before[('terminal', 'show')] = show_with_operator_row
+        with (patch.object(roles, 'prove_tab_unused'),
+              patch.object(roles, '_wait_seat_ready')):
+            res = coord.relink_restored_analysts(
+                native=self.desk, status_root=self.base.path.parent.parent, proc=self.base.proc,
+                effect_check=lambda: None,
+            )
+        self.assertEqual(res['items'][0]['code'], 'analyst_attempt_pending')
+        self.assertIn('term_empty', res['items'][0].get('closed_restored_tabs', []))
+        self.assertFalse(self.attempt.exists())
+
     def test_recorded_os_created_empty_tab_closed_on_next_pass_while_unknown_tab_still_holds(self):
         self.desk.panes.clear()
         pane = self.desk.pane('term_prevempty', ANALYST_ROOT, worktreeId=self.rec['workspace_id'],
