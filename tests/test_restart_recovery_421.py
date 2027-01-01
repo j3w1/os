@@ -147,6 +147,28 @@ class AnalystEmptyTabCleanupTests(AnalystDesk):
         self.assertFalse(self.attempt.exists())
         prove_unused.assert_called()
 
+    def test_failed_terminal_close_keeps_attempt_and_does_not_record_close(self):
+        self.desk.panes.clear()
+
+        def failing_create(words):
+            pane = self.desk.pane('term_empty', ANALYST_ROOT, worktreeId=self.rec['workspace_id'],
+                                  tabId='tab-empty', leafId='leaf-empty', incarnationId='inc-empty',
+                                  ptyId='pty-empty', agentIdentity=None, connected=False)
+            return self.desk.reply(terminal=pane)
+
+        self.desk.before[('terminal', 'create')] = failing_create
+        self.desk.before[('terminal', 'close')] = lambda _words: self.desk.refuse('orca_timeout')
+        with (patch.object(roles, 'prove_tab_unused'),
+              patch.object(roles, '_wait_seat_ready')):
+            res = coord.relink_restored_analysts(
+                native=self.desk, status_root=self.base.path.parent.parent, proc=self.base.proc,
+                effect_check=lambda: None,
+            )
+        self.assertEqual(res['items'][0]['code'], 'analyst_attempt_pending')
+        self.assertIn('term_empty', self.desk.panes)
+        self.assertNotIn('term_empty', res['items'][0].get('closed_restored_tabs', []))
+        self.assertTrue(self.attempt.exists())
+
     def test_recorded_os_created_empty_tab_closed_on_next_pass_while_unknown_tab_still_holds(self):
         self.desk.panes.clear()
         pane = self.desk.pane('term_prevempty', ANALYST_ROOT, worktreeId=self.rec['workspace_id'],
