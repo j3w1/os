@@ -1058,7 +1058,7 @@ def main(argv=None) -> int:
     return 0
 
 
-def _apply_worktree(cmd, project, task, parent, display, no_parent=False):
+def _apply_worktree(cmd, project, task, parent, display, no_parent=False, *, final_check=None):
     from om_orca_names import created
 
     dest = HOME / 'worktrees' / project / task
@@ -1076,6 +1076,8 @@ def _apply_worktree(cmd, project, task, parent, display, no_parent=False):
             # Final mutation-boundary refresh: re-verify release jobs, Pod objectives,
             # live Orca terminals/cwds and live Orca agents immediately before git worktree remove.
             assert_not_in_use(dest)
+            if final_check is not None:
+                final_check()
             try:
                 execute(cmd)
             except subprocess.CalledProcessError:

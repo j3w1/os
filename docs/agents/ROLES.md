@@ -831,6 +831,20 @@ an audit or a separate approval. A measurement or probe that registers an Orca f
   refs/remotes/origin/TARGET`; `git branch --unset-upstream NAME` if its upstream is that same target; and, only for a
   verified stale lock owned by the acting party—never a foreign, unknown or `Pod job open` lock—`git worktree unlock
   FOLDER` (leave foreign or unknown locks for their owner).
+- `omctl tasks clean [PROJECT] [apply] [--json]` previews or clears clearly finished delivered task folders by hand as
+  the owner account (never as root). Preview is the default; manual `apply` requires a named `PROJECT`, prints the
+  preview first, removes at most 5 folders per run and stops reporting what remains. A folder goes only when all hold:
+  its latest Pod objective ended by delivery with no open Pod objective on that folder, branch, target or pull request
+  and no second worktree for the same pull request; the branch is not head or base of any open pull request; the pull
+  request is merged and its head commit is exact folder `HEAD` (an open issue does not block a merged pull request);
+  `git status` including ignored files is completely empty with no hidden index flags, submodules, Git locks or
+  in-progress Git operations; no live Orca agent, terminal, process or Unix socket uses the folder; and it is not a
+  canonical checkout, `lead`, `director`, `analysts` or reserved role seat. Removal closes only a verified single-pane
+  ended coordinator tab (multi-pane, unverified, live, foreign or late tabs stay along with their folder; if a tab was
+  closed and the folder then stays, it is reported with no repair), removes the folder through `omctl tasks remove`'s
+  path, and deletes only the local branch if it still points at that exact commit. Anything else—including GitHub
+  branches, branches without folders, unmerged PRs, ignored files and submodules—is left alone with its reason; any
+  failed or incomplete Git, GitHub, Pod, Orca or `/proc` read removes nothing.
 - Start a new task from the reviewed base on main.
 - A lead removes the worktrees, branches, scratch and evidence of its repository's completed work without backups or
   confirmation; this never covers live or open work. The keep list is in
