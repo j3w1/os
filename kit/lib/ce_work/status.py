@@ -1800,9 +1800,12 @@ class Sources:
             if row.get('epoch') == epoch and (
                     row.get('run') == item['run'] or row.get('to') == 'run:' + item['run']):
                 if row.get('state') == 'waiting' and (_dated(row.get('due')) or
-                        isinstance(row.get('ci_run'), str) and _dated(row.get('expires')) and row['expires'] > now):
+                        (isinstance(row.get('ci_run'), str)
+                         or isinstance(row.get('dispatch'), str) and bool(row['dispatch']))
+                        and _dated(row.get('expires')) and row['expires'] > now):
                     return True
-                if row.get('state') == 'sending' and str(row.get('subject', '')).startswith('OS Watch: your wake · '):
+                if row.get('state') == 'sending' and str(row.get('subject', '')).startswith(
+                        ('OS Watch: your wake · ', 'OS Watch: helper ended · ')):
                     return True
                 return None
         for manifest in self.recovery_records:
