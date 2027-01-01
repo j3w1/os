@@ -1,7 +1,7 @@
 """Read-only finished-job cleanup list: report delivered, merged, clean task folders (#438 part 1)."""
 from __future__ import annotations
 
-import argparse, collections, json, os, pathlib, re, sqlite3, stat, subprocess, sys, time
+import argparse, collections, datetime, json, os, pathlib, re, sqlite3, stat, subprocess, sys, time
 from typing import Any
 
 if __name__ == '__main__':
@@ -20,6 +20,11 @@ _GIT_ENV_STRIP = frozenset({'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_O
 _PROTECTED = ('os/', 'release/', 'train/')
 
 class ReadError(ValueError): pass   # failed or incomplete Git/GitHub/Pod/Orca/proc read
+
+def _parse_utc(value: Any) -> datetime.datetime | None:
+    if not isinstance(value, str) or not ISO_UTC_RE.fullmatch(value): return None
+    try: return datetime.datetime.fromisoformat(value)
+    except ValueError: return None
 
 def _run(argv: list[str], *, env: dict[str, str] | None = None) -> tuple[int, str, str]:
     try:
@@ -84,6 +89,7 @@ def folder_procs(target: str, *, proc=None) -> dict[str, Any]:
 def _same_path(a: Any, b: pathlib.Path) -> bool: return isinstance(a, str) and a.startswith('/') and os.path.realpath(a) == os.path.realpath(str(b))
 def _hit(value: Any, dest: pathlib.Path) -> bool: return isinstance(value, str) and wt._path_matches(value, dest)
 def _claim_paths(log: dict[str, Any]) -> list[str]: return [p for p in (log.get('worktree'), *(log.get('folders') or ())) if isinstance(p, str) and p.startswith('/')]
+def _log_prs(log: dict[str, Any]) -> set[int]: return {p for p in (log.get('pr'), *(log.get('pending_merge_prs') or ()), *(m.get('pr') for m in log.get('merges', ()))) if type(p) is int}
 
 def _protected_branch(branch: str | None, roles: dict[str, Any], default_br: str | None, target_br: str | None = None) -> bool:
     import om_coordinator_launch as launch
@@ -119,8 +125,7 @@ def _local_check(root: pathlib.Path, dest: pathlib.Path, sha: str, branch: str) 
         gd = (gd if gd.is_absolute() else (dest / gd)).resolve()
         wt_admin, common = (root / '.git' / 'worktrees').resolve(), (root / '.git').resolve()
         if not gd.is_dir() or wt_admin not in gd.parents: raise ReadError(f'Worktree gitdir outside repository in {dest.name}.')
-        bl_raw = pathlib.Path((gd / 'gitdir').read_text(encoding='utf-8').strip())
-        cdir_raw = pathlib.Path((gd / 'commondir').read_text(encoding='utf-8').strip())
+        bl_raw, cdir_raw = pathlib.Path((gd / 'gitdir').read_text(encoding='utf-8').strip()), pathlib.Path((gd / 'commondir').read_text(encoding='utf-8').strip())
         backlink = (bl_raw if bl_raw.is_absolute() else (gd / bl_raw)).resolve()
         cdir = (cdir_raw if cdir_raw.is_absolute() else (gd / cdir_raw)).resolve()
         if backlink != (dest / '.git').resolve() or cdir != common: raise ReadError(f'Worktree .git backlink or commondir mismatch in {dest.name}.')
@@ -140,8 +145,9 @@ def _local_check(root: pathlib.Path, dest: pathlib.Path, sha: str, branch: str) 
 def _is_ended_coordinator(row: dict[str, Any], dest: pathlib.Path, pres: list[dict], cwd_map: dict) -> bool:
     import om_admin_fam_pod as afp, om_coordinator_launch as launch, om_roles_thin as rt
     tid, lid, handle = row.get('tabId'), row.get('leafId'), row['handle']
-    if (not afp.is_processless_disconnected_terminal(row) or row.get('verdict') != 'exited' or row.get('writable') is not False
-            or not isinstance(tid, str) or not tid or not isinstance(lid, str) or not lid or not _same_path(row.get('worktreePath'), dest)
+    if (not {'ptyId', 'incarnationId', 'writable', 'verdict'}.issubset(row) or not afp.is_processless_disconnected_terminal(row)
+            or row.get('verdict') != 'exited' or row.get('writable') is not False or not isinstance(tid, str) or not tid
+            or not isinstance(lid, str) or not lid or not _same_path(row.get('worktreePath'), dest)
             or any(p.get('pane') == f'{tid}:{lid}' for p in cwd_map.get(handle, ()))): return False
     in_pres = any(x.get('role') == 'coordinator' and _same_path(x.get('worktree'), dest) and x.get('terminal') == handle for x in pres)
     try:
@@ -156,14 +162,14 @@ def _inspect_orca(dest: pathlib.Path, pres: list[dict]) -> str | None:
     terms = _orca('terminal', 'list', '--environment', 'local', '--limit', str(onames.ORCA_SNAPSHOT_LIMIT)).get('result')
     rows = terms.get('terminals') if isinstance(terms, dict) else None
     if (not isinstance(rows, list) or type(terms.get('totalCount')) is not int or terms.get('truncated') is not False
-            or terms.get('hasMore') is not False or not sr._valid_inventory_paging(terms, rows) or not afp.complete_local_scope(terms.get('hostScope') or {})
+            or not sr._valid_inventory_paging(terms, rows) or not afp.complete_local_scope(terms.get('hostScope') or {})
             or any(not isinstance(r, dict) or not isinstance(r.get('handle'), str) or not r['handle'] for r in rows) or len({r['handle'] for r in rows}) != len(rows)):
         raise ReadError('Orca terminal list is incomplete, malformed or has duplicate handles.')
     cwd_map = _state('terminal-cwds').get('terminals')
     if not isinstance(cwd_map, dict) or any(not isinstance(h, str) or not isinstance(ps, list) or any(not isinstance(i, dict) or not isinstance(i.get('cwd'), str) or not i['cwd'].startswith('/') for i in ps) for h, ps in cwd_map.items()):
         raise ReadError('Orca terminal process cwds malformed.')
-    try: saved = prune.saved_panes()
-    except (ValueError, OSError, sqlite3.Error) as exc: raise ReadError(f'Orca saved layout unreadable: {exc}') from None
+    try: saved = prune.owner_saved_panes()
+    except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as exc: raise ReadError(f'Orca saved layout unreadable: {exc}') from None
     tab_counts = collections.Counter(r['tabId'] for r in rows if isinstance(r.get('tabId'), str) and r['tabId'])
     skip_handles: set[str] = set()
     for r in rows:
@@ -179,14 +185,14 @@ def _inspect_orca(dest: pathlib.Path, pres: list[dict]) -> str | None:
     if any(tid not in skip_tabs and _hit(wt_id.partition('::')[2].split('::workspace:', 1)[0], dest) for tid, (wt_id, _ls) in saved['tabs'].items()):
         return 'saved Orca tab on folder without matching ended coordinator'
     kept = [r for r in rows if r['handle'] not in skip_handles]
-    trimmed = {'terminals': kept, 'totalCount': len(kept), 'hasMore': False, 'truncated': False, 'hostScope': terms['hostScope']}
+    trimmed = {'terminals': kept, 'totalCount': len(kept), 'truncated': False, 'hostScope': terms['hostScope']}
     try: wt.assert_not_in_use(dest, pod_runner=_pod_all, orca_runner=lambda: trimmed, cwd_runner=lambda: cwd_map, agent_runner=lambda: _orca('agent', 'list', '--environment', 'local').get('result'))
     except ValueError as exc:
         if ' is still in use by ' in (msg := str(exc)) and ' Also: ' not in msg: return msg.split(' is still in use by ', 1)[1].split('. ', 1)[0]
         raise ReadError(msg) from None
     return None
 
-def _snapshot(repo: str, root: pathlib.Path) -> dict[str, Any]:
+def _snapshot(repo: str, root: pathlib.Path, wt_rows: list[dict[str, Any]]) -> dict[str, Any]:
     slug, roles, pres_d = _origin_slug(root), _state('role-reservations', repo), _state('presentation', repo)
     if not isinstance(roles.get('roles'), dict) or not isinstance(roles.get('branches'), dict) or not isinstance(pres_d.get('records'), list): raise ReadError('Role or presentation state malformed.')
     try:
@@ -194,13 +200,12 @@ def _snapshot(repo: str, root: pathlib.Path) -> dict[str, Any]:
         pod_logs, probs = pod_reads.read_all_objective_logs(pod_reads.pod_objectives_home(home=c.HOME, env={}), owner_uid=uid)
     except (pod_reads.Problem, KeyError, OSError, ValueError) as exc: raise ReadError(f'Pod objective logs unreadable: {exc}') from None
     if probs: raise ReadError(f"Pod objective logs have problems ({probs[0].get('code', 'unreadable')}).")
-    open_pod = []
-    for env in [wt._canonical_pod_env()] + ([alt] if os.geteuid() != 0 and (alt := wt._caller_alt_pod_env()) else []):
-        try:
-            for row in pod_reads.objectives(*_pod_all(env)):
-                if row.problem is not None: raise ReadError(f'Pod objective {row.objective} unreadable: {row.problem}')
-                open_pod.append(row)
-        except (pod_reads.Problem, ValueError, TypeError) as exc: raise ReadError(f'Pod status unreadable: {exc}') from None
+    alt_pod, open_pod = (os.geteuid() != 0 and wt._caller_alt_pod_env() is not None), []
+    try:
+        for row in pod_reads.objectives(*_pod_all(wt._canonical_pod_env())):
+            if row.problem is not None: raise ReadError(f'Pod objective {row.objective} unreadable: {row.problem}')
+            open_pod.append(row)
+    except (pod_reads.Problem, ValueError, TypeError) as exc: raise ReadError(f'Pod status unreadable: {exc}') from None
     repo_meta = _gh(f'repos/{slug}', paginate=False)
     gh_def = repo_meta.get('default_branch') if isinstance(repo_meta, dict) else None
     if not isinstance(gh_def, str) or not gh_def: raise ReadError('GitHub repository default branch unreadable.')
@@ -210,55 +215,62 @@ def _snapshot(repo: str, root: pathlib.Path) -> dict[str, Any]:
     pr_rows = _gh(f'repos/{slug}/pulls?state=open&per_page=100', paginate=True)
     if any(not isinstance(p, dict) or type(p.get('number')) is not int or p.get('state') != 'open' or not isinstance(p.get('head'), dict) or not isinstance(p.get('base'), dict) or not isinstance(p['head'].get('ref'), str) or not p['head']['ref'] or not isinstance(p['base'].get('ref'), str) or not p['base']['ref'] for p in pr_rows):
         raise ReadError('Open PR list malformed.')
-    return {'slug': slug, 'default_br': default_br, 'roles': roles, 'pres': pres_d['records'], 'pod_logs': pod_logs,
-            'open_pod': open_pod, 'wt_rows': _worktrees(root), 'open_h': {p['head']['ref']: p['number'] for p in pr_rows}, 'open_b': {p['base']['ref']: p['number'] for p in pr_rows}}
+    return {'slug': slug, 'default_br': default_br, 'alt_pod': alt_pod, 'roles': roles, 'pres': pres_d['records'], 'pod_logs': pod_logs,
+            'open_pod': open_pod, 'wt_rows': wt_rows, 'open_h': {p['head']['ref']: p['number'] for p in pr_rows}, 'open_b': {p['base']['ref']: p['number'] for p in pr_rows}}
 
-def _evaluate(root: pathlib.Path, dest: pathlib.Path, wt_row: dict, snap: dict) -> dict[str, Any]:
+def _evaluate(root: pathlib.Path, dest: pathlib.Path, wt_row: dict, snap: dict) -> tuple[dict[str, Any], str | None]:
     br, sha, slug_key = str(wt_row.get('branch', '')).removeprefix('refs/heads/') or None, wt_row['HEAD'], pod_reads.key(snap['slug']).lower()
     entry: dict[str, Any] = {'folder': dest.name, 'job': None, 'branch': br, 'commit': sha, 'pr': None, 'merge_commit': None, 'status': 'stays', 'reason': ''}
-    stay, same_repo = (lambda m: {**entry, 'reason': m}), (lambda v: bool(v) and pod_reads.key(str(v)).lower() == slug_key)
-    if snap['default_br'] is None: return stay('repository default branch could not be verified')
+    stay, same_repo = (lambda m: ({**entry, 'reason': m}, None)), (lambda v: bool(v) and pod_reads.key(str(v)).lower() == slug_key)
+    wt_logs = [l for l in snap['pod_logs'] if any(_hit(p, dest) for p in _claim_paths(l))]
+    opened_map = [(l, _parse_utc(l.get('opened'))) for l in wt_logs]
+    top = None
+    if wt_logs and all(dt is not None for _, dt in opened_map):
+        tops = [l for l, dt in opened_map if dt == max(d for _, d in opened_map if d is not None)]
+        if len(tops) == 1: top = tops[0]
+    entry['job'] = top.get('objective') if top is not None else (wt_logs[0].get('objective') if len(wt_logs) == 1 else None)
+    if snap['alt_pod']: return stay('unclear: alternate Pod state home is configured')
+    if snap['default_br'] is None: return stay('unclear: repository default branch could not be verified')
     if not br: return stay('detached HEAD (no branch)')
     if _protected_branch(br, snap['roles'], snap['default_br']): return stay(f'protected or default branch ({br})')
     if br in snap['open_h'] or br in snap['open_b']: return stay(f"open PR #{snap['open_h'].get(br) or snap['open_b'].get(br)} uses branch")
-    wt_logs = [l for l in snap['pod_logs'] if any(_hit(p, dest) for p in _claim_paths(l))]
     if not wt_logs: return stay('no Pod objective for folder')
     if any(l.get('state') == 'open' for l in wt_logs): return stay('Pod objective still open')
-    if any(not isinstance(l.get('opened'), str) or not pod_reads._LOG_ENTRY_AT.fullmatch(l['opened']) for l in wt_logs): return stay('missing or invalid Pod objective creation timestamp')
-    tops = [l for l in wt_logs if l['opened'] == max(x['opened'] for x in wt_logs)]
-    if len(tops) != 1: return stay('ambiguous Pod objective creation order')
-    top = tops[0]
-    entry['job'] = top.get('objective')
+    if any(dt is None for _, dt in opened_map): return stay('unclear: missing or invalid Pod objective creation timestamp')
+    if top is None: return stay('unclear: ambiguous Pod objective creation order')
     if not _same_path(top.get('worktree'), dest): return stay('folder is not primary worktree of latest Pod objective')
-    if top.get('state') != 'closed' or top.get('dropped') is not False or top.get('seat') or top.get('delivery') == 'none' or not same_repo(top.get('repository')) or top.get('branch') != br or not top.get('merges'):
+    if top.get('state') != 'closed' or top.get('dropped') is not False or top.get('seat') or top.get('delivery') == 'none' or not same_repo(top.get('repository')) or top.get('branch') != br or not top.get('merges') or top.get('pending_merge_prs'):
         return stay('Pod objective not ended by delivery')
     prs = {p for p in (top.get('pr'), *(m.get('pr') for m in top['merges'])) if type(p) is int}
-    if len(prs) != 1: return stay('missing or conflicting PR evidence in Pod log')
-    entry['pr'] = pr_num = next(iter(prs))
-    heads = {m.get('head') for m in top['merges'] if isinstance(m.get('head'), str) and m['head']}
-    if len(heads) > 1 or (heads and next(iter(heads)) != sha): return stay('Pod merge intent head differs from folder HEAD')
+    heads = {m.get('head') for m in top['merges'] if isinstance(m.get('head'), str) and OID_RE.fullmatch(m['head'])}
     targets = {t for t in (top.get('target'), *(m.get('target') for m in top['merges'])) if isinstance(t, str) and t}
-    if len(targets) > 1: return stay('conflicting target branch in Pod log')
-    if _protected_branch(br, snap['roles'], snap['default_br'], next(iter(targets), None)): return stay(f'branch matches declared target ({br})')
+    if len(prs) != 1 or heads != {sha} or len(targets) != 1 or any(not (isinstance(m.get('head'), str) and m['head'] == sha and isinstance(m.get('target'), str) and m['target']) for m in top['merges']):
+        return stay('unclear: incomplete or conflicting Pod merge evidence')
+    entry['pr'], target_br = (pr_num := next(iter(prs))), next(iter(targets))
+    if _protected_branch(br, snap['roles'], snap['default_br'], target_br): return stay(f'branch matches declared target ({br})')
     blk = (next((r.objective for r in snap['open_pod'] if _hit(r.worktree, dest) or (same_repo(r.repository) and (br in (r.branch, r.target) or r.pr == pr_num))), None)
            or next((l.get('objective') for l in snap['pod_logs'] if l.get('state') == 'open' and same_repo(l.get('repository'))
-                    and (br in (l.get('branch'), l.get('target')) or pr_num in {l.get('pr'), *(m.get('pr') for m in l.get('merges', ()))} or any(_hit(p, dest) for p in _claim_paths(l)))), None))
+                    and (br in (l.get('branch'), l.get('target')) or pr_num in _log_prs(l) or any(_hit(p, dest) for p in _claim_paths(l)))), None))
     if blk: return stay(f'open Pod objective {blk}')
     other_wts = [pathlib.Path(r['worktree']) for r in snap['wt_rows'] if not _same_path(r['worktree'], dest)]
-    if any(same_repo(l.get('repository')) and (l.get('objective') == entry['job'] or pr_num in {l.get('pr'), *(m.get('pr') for m in l.get('merges', ()))})
+    if any(same_repo(l.get('repository')) and (l.get('objective') == entry['job'] or pr_num in _log_prs(l))
            and any(_hit(p, ow) for p in _claim_paths(l) for ow in other_wts) for l in snap['pod_logs']):
         return stay(f'another worktree also belongs to PR #{pr_num}')
-    pr = _gh(f"repos/{snap['slug']}/pulls/{pr_num}", paginate=False)
-    if not isinstance(pr, dict) or pr.get('number') != pr_num or pr.get('state') not in ('open', 'closed') or not isinstance(pr.get('head'), dict) or not OID_RE.fullmatch(str(pr['head'].get('sha', ''))) or 'merged_at' not in pr:
-        raise ReadError(f'Pull request #{pr_num} response malformed.')
-    if pr['state'] != 'closed' or not isinstance(pr['merged_at'], str) or not ISO_UTC_RE.fullmatch(pr['merged_at']): return stay(f'PR #{pr_num} is not merged')
-    if pr['head']['sha'] != sha: return stay(f'PR #{pr_num} head differs from folder HEAD ({sha[:12]})')
-    mc = pr.get('merge_commit_sha') or next((m.get('merge_commit') for m in top['merges'] if m.get('merge_commit')), None)
-    entry['merge_commit'] = mc if isinstance(mc, str) and OID_RE.fullmatch(mc) else None
-    if wt_row.get('locked'): return stay(f"Git worktree locked ({wt_row['locked'] if isinstance(wt_row['locked'], str) else 'locked'})")
-    if holder := _inspect_orca(dest, snap['pres']): return stay(holder)
-    if reason := _local_check(root, dest, sha, br): return stay(reason)
-    return {**entry, 'status': 'can_go'}
+    try:
+        pr = _gh(f"repos/{snap['slug']}/pulls/{pr_num}", paginate=False)
+        if not isinstance(pr, dict) or pr.get('number') != pr_num or pr.get('state') not in ('open', 'closed') or not isinstance(pr.get('head'), dict) or not isinstance(pr.get('base'), dict) or not OID_RE.fullmatch(str(pr['head'].get('sha', ''))) or not isinstance(pr['base'].get('ref'), str) or not pr['base']['ref'] or 'merged_at' not in pr:
+            raise ReadError(f'Pull request #{pr_num} response malformed.')
+        if pr['state'] != 'closed' or _parse_utc(pr['merged_at']) is None: return stay(f'PR #{pr_num} is not merged')
+        if pr['base']['ref'] != target_br: return stay(f"unclear: PR #{pr_num} base ({pr['base']['ref']}) differs from target ({target_br})")
+        if pr['head']['sha'] != sha: return stay(f'PR #{pr_num} head differs from folder HEAD ({sha[:12]})')
+        mc = pr.get('merge_commit_sha') or next((m.get('merge_commit') for m in top['merges'] if m.get('merge_commit')), None)
+        entry['merge_commit'] = mc if isinstance(mc, str) and OID_RE.fullmatch(mc) else None
+        if wt_row.get('locked'): return stay(f"Git worktree locked ({wt_row['locked'] if isinstance(wt_row['locked'], str) else 'locked'})")
+        if holder := _inspect_orca(dest, snap['pres']): return stay(holder)
+        if reason := _local_check(root, dest, sha, br): return stay(reason)
+        return {**entry, 'status': 'can_go'}, None
+    except (ReadError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        return {**entry, 'reason': str(exc)}, f'worktree:{dest.name}: {exc}'
 
 def list_cleanup(*, projects: list[str] | None = None) -> dict[str, Any]:
     import om_coordinator_launch as launch
@@ -267,20 +279,27 @@ def list_cleanup(*, projects: list[str] | None = None) -> dict[str, Any]:
         rep: dict[str, Any] = {'project': repo, 'items': [], 'errors': []}
         res['projects'][repo] = rep
         try:
-            rn = wt.registered(repo)
-            root = wt.roots(rn)[0]
+            rn, root = wt.registered(repo), wt.roots(wt.registered(repo))[0]
             if not root.is_dir(): continue
-            snap = _snapshot(rn, root)
+            wt_rows = _worktrees(root)
         except (ReadError, ValueError, OSError, subprocess.SubprocessError) as exc:
             rep['errors'].append(str(exc))
             continue
-        for row in snap['wt_rows']:
+        task_rows = []
+        for row in wt_rows:
             dest, br = pathlib.Path(row['worktree']), str(row.get('branch', '')).removeprefix('refs/heads/') or None
-            if dest == root or dest.parent != c.HOME / 'worktrees' / rn or dest.name in ('lead', 'director', 'analysts') or str(dest) in snap['roles']['roles'] or launch.reserved_role_worktree_reason(dest, branch=br, worktrees_root=c.HOME / 'worktrees'): continue
-            try: rep['items'].append(_evaluate(root, dest, row, snap))
-            except (ReadError, ValueError, OSError, subprocess.SubprocessError) as exc:
-                rep['errors'].append(f'worktree:{dest.name}: {exc}')
-                rep['items'].append({'folder': dest.name, 'job': None, 'branch': br, 'commit': row['HEAD'], 'pr': None, 'merge_commit': None, 'status': 'stays', 'reason': str(exc)})
+            if dest == root or dest.parent != c.HOME / 'worktrees' / rn or dest.name in ('lead', 'director', 'analysts') or launch.reserved_role_worktree_reason(dest, branch=br, worktrees_root=c.HOME / 'worktrees'): continue
+            task_rows.append((dest, br, row))
+        try: snap = _snapshot(rn, root, wt_rows)
+        except (ReadError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            rep['errors'].append(str(exc))
+            rep['items'].extend({'folder': d.name, 'job': None, 'branch': b, 'commit': r['HEAD'], 'pr': None, 'merge_commit': None, 'status': 'stays', 'reason': str(exc)} for d, b, r in task_rows)
+            continue
+        for dest, br, row in task_rows:
+            if str(dest) in snap['roles']['roles']: continue
+            item, err = _evaluate(root, dest, row, snap)
+            rep['items'].append(item)
+            if err: rep['errors'].append(err)
     return res
 
 def hourly_round(*, round_path: pathlib.Path | None = None, now: float | None = None, write_round: bool = True) -> dict[str, Any]:

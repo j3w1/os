@@ -1874,6 +1874,8 @@ class _ObjectiveFolder:
                         slot['merge_commit'] = entry['merge_commit']
                 else:
                     slot['effect'] = entry.get('effect')
+                    if 'pr' in entry and entry['pr'] is not None and type(entry['pr']) is not int:
+                        raise Problem('pod_log_unreadable', 'Pod effect pr field must be an integer.')
                     for k in ('pr', 'head', 'target'):
                         if k in entry: slot[k] = entry[k]
 
@@ -1931,8 +1933,10 @@ class _ObjectiveFolder:
             'repository': repo,
             'worktree': wt,
             'folders': list(self.obj.get('folders') or ()),
-            'merges': [{'pr': s.get('pr'), 'head': s.get('head'), 'target': s.get('target'),
-                        'merge_commit': s.get('merge_commit')} for s in merges if s['outcome_seen'] and s['merged']],
+            'merges': [{'pr': s.get('pr') if type(s.get('pr')) is int else None, 'head': s.get('head'),
+                        'target': s.get('target'), 'merge_commit': s.get('merge_commit')}
+                       for s in merges if s['outcome_seen'] and s['merged']],
+            'pending_merge_prs': [s['pr'] for s in merges if not s['outcome_seen'] and type(s.get('pr')) is int],
             'branch': branch,
             'target': self.obj.get('target'),
             'run': run_id,

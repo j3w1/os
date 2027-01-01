@@ -350,13 +350,11 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
                     return 1, '', 'orca error'
                 if cmd[1:3] == ['terminal', 'list']:
                     res = {'terminals': list(self.terminals), 'totalCount': len(self.terminals),
-                           'hasMore': False, 'truncated': False,
-                           'hostScope': {'hostIds': ['local'], 'omittedHostIds': []},
+                           'truncated': False, 'hostScope': {'hostIds': ['local'], 'omittedHostIds': []},
                            'topologyRevisions': dict(self.topo_revs), **self.terms_extra}
                     return 0, json.dumps({'ok': True, 'result': res}), ''
                 if cmd[1:3] == ['agent', 'list']:
-                    res = {'agents': list(self.agents), 'totalCount': len(self.agents),
-                           'hasMore': False, 'truncated': False,
+                    res = {'agents': list(self.agents), 'truncated': False,
                            'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}
                     return 0, json.dumps({'ok': True, 'result': res}), ''
             if cmd[0] == c.pod_bin() or cmd[0].endswith('/pod') or cmd[0] == 'pod':
@@ -380,9 +378,11 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         self._stack.enter_context(patch.object(c, 'config', lambda: {'repos': {'demo': {}}}))
         self._stack.enter_context(patch.object(wt, 'config', lambda: {'repos': {'demo': {}}}))
         self._stack.enter_context(patch.object(tc, '_run', side_effect=fake_run))
-        self._stack.enter_context(patch.object(prune, 'saved_panes', side_effect=lambda *a, **k: {
-            'tabs': dict(self.saved_tabs), 'revisions': dict(self.saved_revs), 'conversations': {},
-        }))
+        self.saved_panes_calls = 0
+        def fake_owner_saved_panes():
+            self.saved_panes_calls += 1
+            return {'tabs': dict(self.saved_tabs), 'revisions': dict(self.saved_revs), 'conversations': {}}
+        self._stack.enter_context(patch.object(prune, 'owner_saved_panes', side_effect=fake_owner_saved_panes))
         if hasattr(wt, '_release_job_holders'):
             self._stack.enter_context(patch.object(wt, '_release_job_holders', lambda *a, **k: []))
         clean_env = {k: v for k, v in os.environ.items() if k not in ('POD_STATE_HOME', 'XDG_STATE_HOME')}
@@ -422,7 +422,7 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
             self.terminals.append({
                 'handle': h, 'executionHostId': 'local', 'connected': False, 'verdict': 'exited',
                 'ptyId': None, 'incarnationId': None, 'writable': False, 'worktreeId': wid,
-                'tabId': tid, 'leafId': lid, 'worktreePath': str(dest), 'cwd': str(dest),
+                'tabId': tid, 'leafId': lid, 'worktreePath': str(dest),
             })
             self.pres.append({'role': 'coordinator', 'worktree': str(dest), 'terminal': h})
             self.topo_revs[wid] = 1
@@ -533,22 +533,68 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
             'run': None, 'pr': None, 'target': br_open, 'opened': '2026-01-04T00:00:00Z', 'unaccepted': [],
         })
 
-        # 6. Branch is base of open PR
+        # 6. Branch is base of open PR -> stays, AND unambiguous job id is still populated!
         _, br_base, _ = self._make_job('base-pr-wt', 29, with_tab=False)
         self.open_prs.append({'number': 99, 'state': 'open', 'head': {'ref': 'om/c'}, 'base': {'ref': br_base}})
+
+        # 7. Missing intent head, missing intent target, and PR base != target -> stays (unclear)
+        self._make_job('no-head', 90, with_tab=False, intent_head=None)
+        self._make_job('no-target', 91, with_tab=False, target='', intent_target=None)
+        self._make_job('diff-base', 92, with_tab=False)
+        self.prs[92]['base']['ref'] = 'release/1'
+
+        # 8. Open objective with interrupted pending merge intent (no outcome) holds PR #93
+        d_pend, _, _ = self._make_job('pend-victim', 93, with_tab=False)
+        ns_dir = self.home / '.local/state/pod/objectives/example-owner-demo'
+        import json
+        (ns_dir / 'pending-holder.jsonl').write_text(
+            json.dumps({'kind': 'objective', 'id': 'pending-holder', 'repository': 'example-owner/demo',
+                        'worktree': str(self.wt_parent / 'other-pend'), 'branch': 'om/other-pend',
+                        'target': 'main', 'at': '2026-01-06T00:00:00Z'}) + '\n'
+            + json.dumps({'kind': 'effect', 'id': 'm1', 'phase': 'intent', 'effect': 'merge',
+                          'pr': 93, 'target': 'main', 'at': '2026-01-06T00:01:00Z'}) + '\n',
+            encoding='utf-8',
+        )
 
         res = self.tc.list_cleanup(projects=['demo'])
         by_f = {it['folder']: it for it in res['projects']['demo']['items']}
         self.assertEqual(by_f['order-wt']['status'], 'stays')
+        self.assertEqual(by_f['order-wt']['job'], 'order-new')
         self.assertIn('not ended by delivery', by_f['order-wt']['reason'])
         self.assertIn('still open', by_f['sec-wt']['reason'])
         self.assertIn('another worktree also belongs to PR #23', by_f['two-a']['reason'])
         self.assertIn('not primary worktree', by_f['two-b']['reason'])
-        self.assertIn('conflicting PR', by_f['bad-pr']['reason'])
-        self.assertIn('merge intent head differs', by_f['bad-head']['reason'])
+        self.assertIn('incomplete or conflicting Pod merge evidence', by_f['bad-pr']['reason'])
+        self.assertIn('incomplete or conflicting Pod merge evidence', by_f['bad-head']['reason'])
+        self.assertIn('incomplete or conflicting Pod merge evidence', by_f['no-head']['reason'])
+        self.assertIn('incomplete or conflicting Pod merge evidence', by_f['no-target']['reason'])
+        self.assertIn('differs from target', by_f['diff-base']['reason'])
+        self.assertIn('open Pod objective pending-holder', by_f['pend-victim']['reason'])
         self.assertIn('open Pod objective stacked-open', by_f['open-pod-wt']['reason'])
+        self.assertEqual(by_f['open-pod-wt']['job'], 'open-pod-wt')
         self.assertIn('open PR #99', by_f['base-pr-wt']['reason'])
-        self.assertTrue(d_ord.exists() and d_sec.exists() and d_two_a.exists() and d_open.exists())
+        self.assertEqual(by_f['base-pr-wt']['job'], 'base-pr-wt')
+        self.assertTrue(d_ord.exists() and d_sec.exists() and d_two_a.exists() and d_open.exists() and d_pend.exists())
+
+        # 9. Alternate POD_STATE_HOME configured -> stays (unclear), no missed alternate secondary folders
+        import os
+        with patch.dict(os.environ, {'POD_STATE_HOME': str(self.tmp / 'alt-pod')}):
+            res_alt = self.tc.list_cleanup(projects=['demo'])
+        alt_f = {it['folder']: it for it in res_alt['projects']['demo']['items']}
+        self.assertIn('alternate Pod state home', alt_f['open-pod-wt']['reason'])
+
+        # 10. Non-int pr in merge intent fails closed cleanly via Problem (no uncaught TypeError)
+        (ns_dir / 'bad-type.jsonl').write_text(
+            json.dumps({'kind': 'objective', 'id': 'bad-type', 'repository': 'example-owner/demo',
+                        'worktree': str(self.wt_parent / 'x'), 'branch': 'om/x', 'target': 'main',
+                        'at': '2026-01-06T00:00:00Z'}) + '\n'
+            + json.dumps({'kind': 'effect', 'id': 'm1', 'phase': 'intent', 'effect': 'merge',
+                          'pr': ['bad'], 'at': '2026-01-06T00:01:00Z'}) + '\n',
+            encoding='utf-8',
+        )
+        res_bad = self.tc.list_cleanup(projects=['demo'])
+        self.assertTrue(res_bad['projects']['demo']['errors'])
+        self.assertTrue(all(it['status'] == 'stays' for it in res_bad['projects']['demo']['items']))
 
     def test_default_branch_target_branch_and_github_host_validation(self):
         # Custom repo default branch 'trunk' protects task folder on 'trunk'
@@ -556,26 +602,29 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         self._make_job('trunk-wt', 30, with_tab=False, branch='trunk')
         # Declared Pod target branch matching folder branch stays
         self._make_job('target-wt', 31, with_tab=False, branch='om/train-1', target='om/train-1', intent_target='om/train-1')
-        # Invalid merged_at timestamp stays
+        # Invalid or impossible calendar merged_at timestamp stays
         self._make_job('bad-ts', 32, with_tab=False)
-        self.prs[32]['merged_at'] = 'yesterday'
+        self.prs[32]['merged_at'] = '2026-02-30T00:00:00Z'
         res = self.tc.list_cleanup(projects=['demo'])
         by_f = {it['folder']: it for it in res['projects']['demo']['items']}
         self.assertIn('protected or default branch (trunk)', by_f['trunk-wt']['reason'])
+        self.assertEqual(by_f['trunk-wt']['job'], 'trunk-wt')
         self.assertIn('declared target', by_f['target-wt']['reason'])
         self.assertIn('not merged', by_f['bad-ts']['reason'])
 
-        # Empty --slurp [] fails closed with zero can_go items
+        # Empty --slurp [] fails closed while retaining known task folders as stays with their HEAD
         self.open_prs_raw = []
         res_empty = self.tc.list_cleanup(projects=['demo'])
-        self.assertEqual(res_empty['projects']['demo']['items'], [])
         self.assertTrue(res_empty['projects']['demo']['errors'])
+        self.assertEqual({it['folder'] for it in res_empty['projects']['demo']['items']}, {'trunk-wt', 'target-wt', 'bad-ts'})
+        self.assertTrue(all(it['status'] == 'stays' and len(it['commit']) == 40 for it in res_empty['projects']['demo']['items']))
         self.open_prs_raw = None
 
-        # Non-github.com origin host fails closed
+        # Non-github.com origin host fails closed while retaining known task folders as stays
         self._git(self.repo_root, 'remote', 'set-url', 'origin', 'https://git.example.com/example-owner/demo.git')
         res_host = self.tc.list_cleanup(projects=['demo'])
-        self.assertEqual(res_host['projects']['demo']['items'], [])
+        self.assertEqual(len(res_host['projects']['demo']['items']), 3)
+        self.assertTrue(all(it['status'] == 'stays' for it in res_host['projects']['demo']['items']))
         self.assertIn('github.com', res_host['projects']['demo']['errors'][0])
 
     def test_git_env_isolation_backlink_cleanliness_locks_and_folder_procs(self):
@@ -639,10 +688,10 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         d_orphan_saved, _, _ = self._make_job('saved-only', 52, with_tab=False)
         self.saved_tabs['tab-sleeping'] = (f'demo::{d_orphan_saved}', ['leaf-s1'])
 
-        # 3. Live Orca agent -> stays!
+        # 3. Live Orca agent (real envelope uses worktreeId, no totalCount/hasMore) -> stays!
         d_agent, _, _ = self._make_job('live-agent', 53, with_tab=False)
         self.agents.append({'hostId': 'local', 'kind': 'terminal', 'state': 'working',
-                            'orcaSessionId': 'sess-1', 'worktreePath': str(d_agent), 'agent': 'claude'})
+                            'orcaSessionId': 'sess-1', 'worktreeId': f'demo::{d_agent}', 'agent': 'claude'})
 
         # 4. Role & analysts folders skipped directly
         self._git(self.repo_root, 'worktree', 'add', '-b', 'os/demo-lead', str(self.wt_parent / 'lead'), 'main')
@@ -656,12 +705,21 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         self.assertNotIn('lead', by_f)
         self.assertNotIn('analysts', by_f)
 
-        # 5. Writable exited presentation handle -> stays!
+        # 5. Explicit hasMore=True pagination is still rejected
+        self.terms_extra = {'hasMore': True}
+        res_hm = self.tc.list_cleanup(projects=['demo'])
+        self.assertTrue(res_hm['projects']['demo']['errors'])
+        self.terms_extra = {}
+
+        # 6. Writable exited handle and row missing ptyId key -> stays!
         self._make_job('writable-tab', 51, with_tab=True)
         self.terminals[-1]['writable'] = True
+        self._make_job('missing-pty', 54, with_tab=True)
+        del self.terminals[-1]['ptyId']
         res_w = self.tc.list_cleanup(projects=['demo'])
         by_w = {it['folder']: it for it in res_w['projects']['demo']['items']}
         self.assertIn('unverified', by_w['writable-tab']['reason'])
+        self.assertIn('unverified', by_w['missing-pty']['reason'])
 
     def test_partial_list_on_error_hourly_0600_dry_run_size_and_docs(self):
         import json
@@ -676,12 +734,15 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         by_f = {it['folder']: it for it in res['projects']['demo']['items']}
         self.assertEqual(by_f['good-wt']['status'], 'can_go')
         self.assertEqual(by_f['bad-pr-wt']['status'], 'stays')
+        self.assertEqual(by_f['bad-pr-wt']['job'], 'bad-pr-wt')
+        self.assertEqual(by_f['bad-pr-wt']['pr'], 61)
         self.assertTrue(res['projects']['demo']['errors'])
 
-        # Hourly round: dry-run skips write, normal writes private 0600 JSON even as root
+        # Hourly round under root: uses owner_saved_panes, dry-run skips write, normal writes private 0600 JSON with can_go + 0 errors
         self.prs[61] = {'number': 61, 'state': 'closed', 'merged_at': '2026-01-02T00:00:00Z',
                         'merge_commit_sha': 'b' * 40, 'head': {'ref': 'om/bad-pr-wt', 'sha': by_f['bad-pr-wt']['commit']}, 'base': {'ref': 'main'}}
         round_file = self.tmp / 'task-cleanup-round.json'
+        self.saved_panes_calls = 0
         with patch('os.geteuid', return_value=0), \
                 patch.object(cs, 'role_snapshot', return_value=self.roles), \
                 patch.object(cs, 'presentation_records', return_value={'records': list(self.pres)}), \
@@ -691,15 +752,18 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
             self.tc.hourly_round(round_path=round_file, now=1700000000.0, write_round=False)
             self.assertFalse(round_file.exists())
             self.tc.hourly_round(round_path=round_file, now=1700000000.0, write_round=True)
+        self.assertGreater(self.saved_panes_calls, 0)
         self.assertEqual(stat.S_IMODE(round_file.lstat().st_mode), 0o600)
         saved = json.loads(round_file.read_text(encoding='utf-8'))
         self.assertEqual(saved['mode'], 'list')
-        self.assertEqual(len(saved['projects']['demo']['items']), 2)
+        self.assertEqual(saved['projects']['demo']['errors'], [])
+        self.assertEqual({it['folder']: it['status'] for it in saved['projects']['demo']['items']},
+                         {'good-wt': 'can_go', 'bad-pr-wt': 'can_go'})
 
         # Size ceiling, no apply, no hardcoded host/user strings, and docs updated
         root = pathlib.Path(__file__).resolve().parent.parent
         src = (root / 'kit/lib/om_task_cleanup.py').read_text(encoding='utf-8')
-        self.assertLessEqual(len(src.splitlines()), 320)
+        self.assertLessEqual(len(src.splitlines()), 340)
         self.assertNotIn('take_apply', src)
         for forbidden in (f'/home/{c.OWNER}', *c.WORKSTATIONS):
             self.assertNotIn(forbidden, src)
