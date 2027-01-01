@@ -251,6 +251,107 @@ class AfkUnitTests(unittest.TestCase):
                 self.service.internal(closed_req, who, self.peer)
         self.assertEqual(cards.get(eligible['id'])['afk_delegated_window'], result['window']['id'])
 
+    def test_select_pod_afk_refusal_names_exact_condition_without_card_content(self):
+        secret_question = 'UNIQUE-CARD-QUESTION-CONTENT-183'
+        secret_option = 'One more round'
+        secret_ref = 'unique-card-ref-183'
+        lead = {'handle': 'term_lead', 'worktreePath': '/home/j3w1/worktrees/os/lead',
+                'executionHostId': 'local'}
+        director = {'handle': 'term_director', 'worktreePath': '/home/j3w1/worktrees/os/director',
+                    'executionHostId': 'local'}
+        lead_record = {'role': 'lead', 'project': 'os', 'state': 'running',
+                       'terminal': 'term_lead', 'run': 'run_lead'}
+        self.service.admin.ready = lambda: True
+        self.service.admin.registered = {'os'}
+        self.service.native = mock.Mock()
+        cards = self.service.requests
+        binding = {'objective': 'issue-183', 'kind': 'review-cap', 'excluded': [],
+                   'failed_reviews': ['j3w1--os/issue-183#1']}
+
+        def make_card(ref, *, pod_binding=binding, opener='term_original'):
+            return cards.create(
+                thread={'project': 'os', 'task': 'issue-183', 'route': 'standalone'},
+                source={'kind': 'orca', 'answer_run': 'run_job', 'observed': {'handle': opener}},
+                reference=ref, question=secret_question,
+                options=[secret_option, 'Park'], recommend=0, epoch=1, revision='1',
+                _pod_card=pod_binding,
+            )
+
+        eligible = make_card(secret_ref)
+        ineligible = make_card('ineligible-183', pod_binding=None)
+        own = make_card('own-183', opener='term_lead')
+        touched = make_card('touched-183')
+        with_question = make_card('question-183')
+        other_selected = make_card('other-seat-183')
+        self.now += oq.POD_AFK_DELAY
+        afk.transition(self.store, now=self.now, source='switch', words='AFK')
+        window = self.window()
+        cards.claim_card(touched['id'])
+        touched = cards.bind_card(touched['id'], nonce=touched['card']['nonce'], message_id=101,
+                                  owner=owner_fixtures.OWNER, destination_verified=True)
+        cards.card_followup(
+            nonce=touched['card']['nonce'], message_id=101, owner=owner_fixtures.OWNER, action='q',
+            source={'kind': 'telegram', 'update_id': 501, 'message_id': 101, 'date': int(self.now)},
+        )
+        cards.claim_card(with_question['id'])
+        with_question = cards.bind_card(with_question['id'], nonce=with_question['card']['nonce'], message_id=102,
+                                        owner=owner_fixtures.OWNER, destination_verified=True)
+        cards.record_discussion(
+            nonce=with_question['card']['nonce'], message_id=102, owner=owner_fixtures.OWNER, answer='Why?',
+            source={'kind': 'telegram', 'update_id': 502, 'message_id': 102, 'date': int(self.now)},
+        )
+        self.assertIsNotNone(cards.select_pod_afk(
+            other_selected['id'], revision='1', window_id=window['id'],
+            selector=director['handle'], epoch=1, check=lambda _row: None,
+        ))
+
+        base = {'v': 1, 'op': 'owner.afk.select', 'id': eligible['id'], 'sender': self.sender,
+                'revision': '1', 'window': window['id']}
+        who = {'kind': 'orca-question'}
+        cases = (
+            ('missing_card', {**base, 'id': 'oq-' + 'f' * 24}, 'not found'),
+            ('other_revision', {**base, 'revision': '2'}, 'revision'),
+            ('not_eligible', {**base, 'id': ineligible['id']}, 'not eligible'),
+            ('own_card', {**base, 'id': own['id']}, 'opened'),
+            ('touched_card', {**base, 'id': touched['id']}, 'touched'),
+            ('open_question', {**base, 'id': with_question['id']}, 'open question'),
+            ('other_window', {**base, 'window': 'old-window'}, 'AFK window'),
+            ('selected_by_other_seat', {**base, 'id': other_selected['id']}, 'Another seat'),
+        )
+        seen_messages = {}
+        with (mock.patch.object(oq, 'verify_sender', return_value=lead),
+              mock.patch.object(oq, 'answer_run', return_value='run_lead'),
+              mock.patch.object(oq, '_verified_role_record_locked',
+                                return_value=(lead_record, lead['worktreePath'], [lead_record])),
+              mock.patch.object(self.store, 'foreign', return_value=False),
+              mock.patch('om_admin_callers._verified_standing_caller'),
+              mock.patch('om_roles_thin.settled_standing_role', return_value=True)):
+            for name, payload, expected in cases:
+                with self.subTest(case=name):
+                    with self.assertRaises(oq.Refused) as cm:
+                        self.service.internal(payload, who, self.peer)
+                    message = str(cm.exception)
+                    self.assertIn(expected, message)
+                    for leaked in (secret_question, secret_option, secret_ref, 'issue-183'):
+                        self.assertNotIn(leaked, message)
+                    seen_messages[name] = message
+            # AFK switched off also names the off state distinctly.
+            afk.transition(self.store, now=self.now + 1, source='switch')
+            with self.subTest(case='afk_off'):
+                with self.assertRaises(oq.Refused) as cm:
+                    self.service.internal(base, who, self.peer)
+                message = str(cm.exception)
+                self.assertIn('off', message)
+                for leaked in (secret_question, secret_option, secret_ref, 'issue-183'):
+                    self.assertNotIn(leaked, message)
+        # All 7 distinct conditions produce distinct refusal causes.
+        distinct_groups = {
+            seen_messages['missing_card'], seen_messages['other_revision'], seen_messages['not_eligible'],
+            seen_messages['own_card'], seen_messages['touched_card'], seen_messages['other_window'],
+            seen_messages['selected_by_other_seat'],
+        }
+        self.assertEqual(len(distinct_groups), 7)
+
     def test_afk_select_cli_validates_arguments_and_sends_request(self):
         sent = []
 
@@ -2028,6 +2129,94 @@ class TelegramAfkTests(relay_fixtures.RelayCase):
         poll = self.fake.called('getUpdates')[-1].fields
         self.assertEqual(poll['timeout'], 5)
         self.assertEqual(poll['offset'], observed + 1)
+
+    def _afk_prompt_sends(self):
+        return [
+            call for call in self.fake.called('sendMessage')
+            if any(
+                button.get('text') == 'Switch AFK mode on'
+                for row in (call.fields.get('reply_markup') or {}).get('inline_keyboard', ())
+                for button in row
+            )
+        ]
+
+    def test_single_word_afk_prompts_with_button_and_owner_tap_starts_afk(self):
+        for word in ('afk', 'AFK', 'Afk', '  afk  ', '\nAFK\n'):
+            with self.subTest(word=word):
+                before = len(self._afk_prompt_sends())
+                self.clock.advance(2)
+                with mock.patch.object(self.relay, '_route') as route:
+                    uid = self.fake.message(relay_fixtures.OWNER, word)['update_id']
+                    self.relay.poll_once()
+                route.assert_not_called()
+                self.assertIn(uid, self.relay._handled)
+                self.assertNotIn(uid, self.relay._ingress)
+                self.assertFalse(self.read()['active'])
+                prompts = self._afk_prompt_sends()
+                self.assertEqual(len(prompts), before + 1)
+                keyboard = prompts[-1].fields['reply_markup']['inline_keyboard']
+                self.assertEqual(keyboard, [[{'text': 'Switch AFK mode on', 'callback_data': 'ce2:afk:on'}]])
+        last_prompt_id = max(mid for chat, mid in self.fake.messages if chat == relay_fixtures.OWNER)
+        prompt_msg = self.fake.messages[(relay_fixtures.OWNER, last_prompt_id)]
+        self.clock.advance(2)
+        self.fake.callback(relay_fixtures.OWNER, prompt_msg, 'ce2:afk:on')
+        self.relay.poll_once()
+        self.assertTrue(self.read()['active'])
+        self.assertEqual(self.read()['source'], 'telegram')
+        edits = self.fake.called('editMessageText')
+        self.assertTrue(edits)
+        self.assertEqual(edits[-1].fields['message_id'], last_prompt_id)
+        self.assertEqual(edits[-1].fields['reply_markup'], {'inline_keyboard': []})
+
+    def test_longer_messages_containing_afk_do_not_prompt_or_start_afk(self):
+        for text in ('going afk', 'afk now', 'i am afk', 'afk?', 'afk.', 'afk!', 'maybe afk later'):
+            with self.subTest(text=text):
+                self.clock.advance(2)
+                self.send(text)
+                self.assertFalse(self.read()['active'])
+        self.assertEqual(self._afk_prompt_sends(), [])
+
+    def test_only_verified_owner_can_prompt_or_start_afk_via_button(self):
+        # Non-owner, forwarded and edited "afk" messages never prompt or start AFK.
+        self.fake.message(relay_fixtures.STRANGER, 'afk')
+        self.fake.forwarded(relay_fixtures.OWNER, 'afk')
+        self.fake.message(relay_fixtures.OWNER, 'afk', kind='edited_message')
+        self.relay.poll_once()
+        self.assertEqual(self._afk_prompt_sends(), [])
+        self.assertFalse(self.read()['active'])
+        # Protected-input reply with "afk" stays protected and never sends an AFK button.
+        card = self.password_card()
+        self.fake.reply(relay_fixtures.OWNER, 'afk', card)
+        self.relay.poll_once()
+        self.assertEqual(self._afk_prompt_sends(), [])
+        self.assertFalse(self.read()['active'])
+        # Owner gets a real prompt message; unverified or forged callbacks cannot start AFK.
+        self.clock.advance(2)
+        self.send('afk')
+        self.assertEqual(len(self._afk_prompt_sends()), 1)
+        prompt_id = max(mid for chat, mid in self.fake.messages if chat == relay_fixtures.OWNER)
+        prompt_msg = self.fake.messages[(relay_fixtures.OWNER, prompt_id)]
+        wrong_chat = {**prompt_msg, 'chat': {'id': relay_fixtures.STRANGER, 'type': 'private'}}
+        wrong_sender = {**prompt_msg, 'from': {'id': relay_fixtures.STRANGER, 'is_bot': True}}
+        forwarded_msg = {**prompt_msg, 'forward_date': int(self.clock())}
+        for label, actor, msg, data, extra in (
+            ('stranger', relay_fixtures.STRANGER, prompt_msg, 'ce2:afk:on', {}),
+            ('wrong_chat', relay_fixtures.OWNER, wrong_chat, 'ce2:afk:on', {}),
+            ('wrong_sender', relay_fixtures.OWNER, wrong_sender, 'ce2:afk:on', {}),
+            ('forwarded', relay_fixtures.OWNER, forwarded_msg, 'ce2:afk:on', {}),
+            ('inline', relay_fixtures.OWNER, prompt_msg, 'ce2:afk:on', {'inline_message_id': 'im-1'}),
+            ('wrong_action', relay_fixtures.OWNER, prompt_msg, 'ce2:afk:off', {}),
+        ):
+            with self.subTest(case=label):
+                self.clock.advance(2)
+                self.fake.callback(actor, msg, data, **extra)
+                self.relay.poll_once()
+                self.assertFalse(self.read()['active'])
+        # Verified owner tapping the real button switches AFK mode on.
+        self.clock.advance(2)
+        self.fake.callback(relay_fixtures.OWNER, prompt_msg, 'ce2:afk:on')
+        self.relay.poll_once()
+        self.assertTrue(self.read()['active'])
 
 
 if __name__ == '__main__':

@@ -2748,7 +2748,10 @@ confirmation card. AFK mode has no time limit (no 09:00 automatic end) and stays
 reboots and installs until j3w1 ends it.
 
 In the verified Telegram chat, only an exact whole message of “AFK mode” or “AFK mode on”
-(any case, optional surrounding blanks and at most one trailing `.` or `!`) starts AFK.
+(any case, optional surrounding blanks and at most one trailing `.` or `!`) starts AFK
+directly. Sending “afk” alone (any upper or lower case, optional surrounding blanks) is
+answered by OS itself with one button, **Switch AFK mode on**; only the verified owner can
+start AFK mode this way, and any longer message containing “afk” changes nothing.
 “going to sleep”, “good night”, and sentences that only mention or ask about AFK (such as
 “if i enable afk mode ...?”) change nothing. Send “im back”, “I'm back”, “I’m back”,
 “AFK mode off” or “AFK off” (any case, optional surrounding blanks and at most one trailing
