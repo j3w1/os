@@ -4299,20 +4299,15 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                 patch.object(roles_thin, 'CLAUDE_STATUS_DIR', self.root / 'status-393-upg'), \
                 patch.object(launch, 'boot_id', return_value='boot-1104'):
-            # Simulate pre-upgrade receipt (no 'tier', reserved_tier='standard') and pre-upgrade restart record (tier=None).
-            receipt_path = launch.coordinator_status_path(wt, new['handle'])
-            receipt_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            receipt_path.parent.chmod(0o700)
-            started = {
-                'schema': launch.COORDINATOR_RECORD_SCHEMA, 'role': 'coordinator', 'route': astra,
-                'placement': placement, 'terminal': new,
-                'pty': {'tty': 1, 'dev': 1, 'ino': 21, 'session': {'pid': 21, 'start_ticks': '2'}},
-                'parent': {'pid': 10, 'start_ticks': '1'}, 'process': {'pid': 21, 'start_ticks': '2'},
-                'executable': str(codex_bin), 'boot_id': 'boot-1104', 'nonce': 'a' * 32,
-                'exception_card': None, 'reserved_tier': 'standard', 'objective': objective, 'run': run,
-            }
-            receipt_path.write_text(json.dumps(started, sort_keys=True) + '\n')
-            receipt_path.chmod(0o600)
+            # Simulate pre-upgrade receipt writer (no 'tier', reserved_tier='standard') and pre-upgrade restart record (tier=None).
+            with patch.object(roles_thin, 'COORDINATOR_ROUTES_BY_TIER', {'standard': (), 'complex': ()}):
+                started = json.loads(launch.write_coordinator_launch(
+                    launch.coordinator_status_path(wt, new['handle']), new,
+                    {'pid': 21, 'start_ticks': '2'}, {'pid': 10, 'start_ticks': '1'}, astra, placement,
+                    {'tty': 1, 'dev': 1, 'ino': 21, 'session': {'pid': 21, 'start_ticks': '2'}}, str(codex_bin),
+                    reserved_tier='standard', objective=objective, run=run,
+                )[1])
+            self.assertNotIn('tier', started)
             digest = sr.watch_receipt_digest(started)
             self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             self.state_dir.chmod(0o700)
