@@ -36,21 +36,26 @@ is a `omctl` command.
 2. Keep each workstation's SSH key for dev separate from its key for edge. Never copy private keys or
    Tailscale state between machines. Keep the existing router and VPN policy.
 3. Download a published release archive on your workstation. Open `https://github.com/j3w1/os/releases`,
-   choose the published release (version `0.6.N`, tag `v0.6.N`), note its full commit id, and download its
-   release archive (not GitHub's raw source archive of a commit on `main`, which does not carry the
-   release's fresh `SHA256SUMS`):
+   choose the published release (version `0.6.N`, tag `v0.6.N`), note its full commit id and the
+   `os-VERSION.tar.gz` SHA-256 digest shown on the release page, and download that release archive
+   (not GitHub's raw source archive of a commit on `main`, which does not carry the release's fresh
+   `SHA256SUMS`):
 
    ```text
    https://github.com/j3w1/os/releases/download/vVERSION/os-VERSION.tar.gz
    ```
 
-   It saves as `os-VERSION.tar.gz` in your workstation's `Downloads`. Keep the version for step 4 and the
-   full commit id for step 9. Unpack the archive to use the Windows scripts from your workstation.
+   It saves as `os-VERSION.tar.gz` in your workstation's `Downloads`. Keep the version and release-page
+   SHA-256 for step 4, and the full commit id for step 9. Check the archive's SHA-256 against the
+   release page before unpacking it to use the Windows scripts from your workstation:
 
    ```powershell
    $Version = 'VERSION'
    $Downloads = Join-Path $env:USERPROFILE 'Downloads'
-   tar -xzf (Join-Path $Downloads "os-$Version.tar.gz") -C $Downloads
+   $Archive = Join-Path $Downloads "os-$Version.tar.gz"
+   Get-FileHash -LiteralPath $Archive -Algorithm SHA256
+   # Stop if the SHA-256 differs from the os-VERSION.tar.gz digest on the GitHub release page.
+   tar -xzf $Archive -C $Downloads
    Set-Location (Join-Path $Downloads "os-$Version")
    ```
 
@@ -137,7 +142,7 @@ Use the archive from step 1 to bootstrap a fresh VM without signing into GitHub.
    scp $Archive YOUR_MACHINE_NAME:/tmp/os-source.tar.gz
    ```
 
-   Keep the SHA-256 printed on the workstation for the next step.
+   Confirm the SHA-256 still matches the release page and keep those 64 digits for the next step.
 
 2. **SSH into dev**. Replace `WORKSTATION_SHA256` with those 64 digits. This must start
    with a fresh directory. If it exists or any step fails, stop and inspect the failure.
