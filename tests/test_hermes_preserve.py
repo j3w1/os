@@ -2667,7 +2667,8 @@ class ReadableCopyTests(PreserveRepoCase):
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             ready = proc.stdout.readline().strip()
-            self.assertEqual(ready, 'READY', proc.stderr.read())
+            if ready != 'READY':
+                self.fail(f'expected READY, got {ready!r}: {proc.stderr.read()}')
             self.assertTrue(list(self.work_root.iterdir()), 'working folder exists while run is active')
             proc.send_signal(signal.SIGTERM)
             proc.wait(timeout=15)
