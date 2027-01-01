@@ -871,8 +871,7 @@ def _require_compatible_installer(tree):
     # Unmarked releases predate the move and cannot be installed in this layout.
     layouts = [line for line in lines if line.lstrip().startswith(b'INSTALL_LAYOUT')]
     if layouts != [f"INSTALL_LAYOUT = '{INSTALL_LAYOUT}'".encode()]:
-        raise ValueError("Incompatible OS layout. Follow the manual migration in MAINTAIN.md "
-                         "and run move-layout.py from a verified release. "
+        raise ValueError("Incompatible OS layout. Follow the manual migration in MAINTAIN.md. "
                          "Run no other update meanwhile.")
     if b'LOCKED_RELEASE_BASE = True' not in lines:
         raise ValueError('Use the verified manual procedure in MAINTAIN.md. Run no other update meanwhile.')

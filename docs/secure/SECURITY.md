@@ -1879,7 +1879,6 @@ target’s `kit/lib/om_release.py`. The single line `INSTALL_LAYOUT = 'om'`
 identifies the expected OS folders, accounts and services. An absent, different,
 malformed or repeated declaration stops automatic handover. The previous updater
 reads a separate data declaration in the old location and refuses this layout.
-Use the [manual layout move](../run/MAINTAIN.md#move-the-installed-layout).
 
 The second declaration is `LOCKED_RELEASE_BASE = True`. A missing marker
 requires the [manual procedure](../run/MAINTAIN.md#first-switch-and-manual-upgrades)

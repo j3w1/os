@@ -85,8 +85,6 @@ INSTALLER_FILE_PATTERNS = (
     'machines/**',
     'tools/verify-release.py',
     'tools/make-manifest.py',
-    'tools/move-layout.py',
-    'tools/move_agents.py',
     'tools/build-release.py',
     'docs/agents/ROLES.md',
     'docs/run/ADMIN.md',
@@ -122,7 +120,7 @@ REPO_PART_RE = re.compile(r'^[A-Za-z0-9._-]+$')
 
 LAYOUT_TRANSITION_NOTICE = (
     'Important: This version is not installed by the normal update. '
-    'It needs the planned layout move (`tools/move-layout.py`), '
+    'It needs the manual steps in MAINTAIN.md, '
     'after rehearsing with this exact published archive (`REHEARSAL.md`). '
     'Do not offer this release on an ordinary install card.'
 )
