@@ -655,8 +655,23 @@ def slice_facts() -> dict:
 GLYCIN_CONF_DIR = Path('/usr/share/glycin-loaders/2+/conf.d')
 
 
-def file_dialog_icon_loader_status(*, icon_path: Path | None = None, glycin_conf_dir: Path | None = None) -> dict:
-    """Verify GTK file-dialog ICNS fallback still decodes without glycin after Arch updates (#420)."""
+def _read_regular_nofollow(path: Path, limit: int) -> bytes:
+    """Read a regular non-symlink file up to limit+1 bytes; raises OSError/PermissionError on failure."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError('not a regular file')
+        return os.read(fd, limit + 1)
+    finally:
+        os.close(fd)
+
+
+def file_dialog_icon_loader_status(*, icon_path: Path | None = None, glycin_conf_dir: Path | None = None,
+                                   running: bool = False, staged_root: Path | None = None) -> dict:
+    """Verify GTK file-dialog ICNS fallback still decodes without glycin after Arch updates (#420).
+    When the browser is running, also verify the staged runtime files match our expected bytes without
+    ever passing a browser-writable file to libgdk_pixbuf as root."""
     conf_dir = glycin_conf_dir if glycin_conf_dir is not None else GLYCIN_CONF_DIR
     if conf_dir.is_dir():
         try:
@@ -667,6 +682,19 @@ def file_dialog_icon_loader_status(*, icon_path: Path | None = None, glycin_conf
                                 'detail': f'glycin ({conf.name}) claims image/x-icns; do not use Save as / Open file'}
         except OSError as exc:
             return {'ok': None, 'state': 'not-inspectable', 'detail': f'cannot inspect glycin config: {exc}'}
+    if running:
+        root = launch.gtk_theme_root() if staged_root is None else staged_root
+        try:
+            for dest, expected in launch.gtk_staged_files(root).items():
+                if _read_regular_nofollow(dest, len(expected)) != expected:
+                    return {'ok': False, 'state': 'missing-staged',
+                            'detail': 'staged GTK file-dialog icons altered for running browser; do not use Save as / Open file'}
+        except PermissionError:
+            return {'ok': None, 'state': 'not-inspectable',
+                    'detail': f'staged GTK icons in {root} are root-only; run with sudo'}
+        except OSError:
+            return {'ok': False, 'state': 'missing-staged',
+                    'detail': 'staged GTK file-dialog icons missing for running browser; do not use Save as / Open file'}
     if icon_path is not None and not icon_path.is_file():
         return {'ok': False, 'state': 'missing-icon',
                 'detail': 'shipped ICNS fallback icon missing; do not use Save as / Open file'}
@@ -757,7 +785,8 @@ def status_model() -> dict:
         'controller': controller,
         'controller_restarts': om_release.browser_controller_restarts(),
         'x_binds': x_bind_facts(units),
-        'file_dialog_icons': file_dialog_icon_loader_status(),
+        'file_dialog_icons': file_dialog_icon_loader_status(
+            running=units.get(paths().BROWSER_UNIT, {}).get('active') == 'active'),
         'agents': agents_status(),
         'preservation': preservation(),
     }

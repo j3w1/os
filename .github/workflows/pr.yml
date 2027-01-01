@@ -135,7 +135,7 @@ jobs:
             -v "$GITHUB_WORKSPACE:/work:ro" \
             archlinux:base \
             bash -euo pipefail -c '
-              pacman -Sy --noconfirm --needed \
+              pacman -Syu --noconfirm --needed \
                 python python-gobject gtk3 gdk-pixbuf2 glycin bubblewrap \
                 xorg-server-xvfb shared-mime-info adwaita-icon-theme
               python3 -B /work/tools/try-browser-file-dialog.py

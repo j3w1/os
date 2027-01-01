@@ -315,6 +315,43 @@ class TemplateTests(unittest.TestCase):
             self.assertEqual((missing['ok'], missing['state']), (False, 'missing-icon'))
             self.assertIn('do not use Save as / Open file', missing['detail'])
 
+            # Running browser with missing or altered staged files must warn.
+            missing_staged = B.file_dialog_icon_loader_status(
+                glycin_conf_dir=empty_conf, running=True, staged_root=pathlib.Path(tmp) / 'no-gtk')
+            self.assertEqual((missing_staged['ok'], missing_staged['state']), (False, 'missing-staged'))
+            self.assertIn('do not use Save as / Open file', missing_staged['detail'])
+
+            staged = L.ensure_gtk_icns_theme(pathlib.Path(tmp) / 'staged-gtk')
+            icon_file = staged / 'data/icons/om-minimal/16x16/status/image-missing.png'
+            icon_file.write_bytes(b'tampered')
+            altered = B.file_dialog_icon_loader_status(
+                glycin_conf_dir=empty_conf, running=True, staged_root=staged)
+            self.assertEqual((altered['ok'], altered['state']), (False, 'missing-staged'))
+            self.assertIn('do not use Save as / Open file', altered['detail'])
+
+            # Valid staged files pass the staged check and reach the pixbuf check.
+            L.ensure_gtk_icns_theme(staged)
+            with patch('ctypes.CDLL', side_effect=OSError('no pixbuf in test')):
+                ok_staged = B.file_dialog_icon_loader_status(
+                    glycin_conf_dir=empty_conf, running=True, staged_root=staged)
+            self.assertEqual(ok_staged['state'], 'not-inspectable')
+
+        # Staging failure in run_browser must warn and continue, never block browser startup.
+        import asyncio
+        logs = []
+        stop = asyncio.Event()
+        with patch.object(L, 'read_settings', return_value=L.DEFAULT_SETTINGS), \
+                patch.object(L, 'preflight', return_value={'installed': '1.0'}), \
+                patch.object(L, 'wait_for_closed_window', side_effect=lambda _s: asyncio.sleep(0)), \
+                patch.object(L, 'remove_socket'), \
+                patch.object(L, 'labs_experiments', return_value=[]), \
+                patch.object(L, 'ensure_gtk_icns_theme', side_effect=OSError('No space left on device')), \
+                patch.object(L, 'log', logs.append), \
+                patch.object(L, 'spawn', side_effect=RuntimeError('reached-spawn')):
+            with self.assertRaisesRegex(RuntimeError, 'reached-spawn'):
+                asyncio.run(L.run_browser(stop))
+        self.assertTrue(any('Could not stage GTK file-dialog icons' in m for m in logs), logs)
+
         with Home() as h:
             self.ready(h)
             m = self.model(h)

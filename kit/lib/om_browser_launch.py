@@ -143,19 +143,25 @@ def gtk_theme_root() -> Path:
     return paths().RUNTIME / 'gtk'
 
 
+def gtk_staged_files(root: Path | None = None) -> dict[Path, bytes]:
+    """Expected staged GTK file-dialog theme files and their exact bytes."""
+    base = gtk_theme_root() if root is None else root
+    theme = base / 'data/icons/om-minimal'
+    files = {
+        base / 'config/gtk-3.0/settings.ini': _GTK_SETTINGS_INI.encode(),
+        theme / 'index.theme': _GTK_INDEX_THEME.encode(),
+    }
+    for rel in _ICNS_ICONS:
+        files[theme / '16x16' / rel] = build_icns(rel)
+    return files
+
+
 def ensure_gtk_icns_theme(root: Path | None = None) -> Path:
     """Stage the minimal ICNS-backed GTK 3 icon theme and settings.ini in the browser runtime dir."""
     base = gtk_theme_root() if root is None else root
-    cfg = base / 'config/gtk-3.0'
-    theme = base / 'data/icons/om-minimal'
-    cfg.mkdir(parents=True, exist_ok=True)
-    write_private(cfg / 'settings.ini', _GTK_SETTINGS_INI.encode(), 0o600)
-    theme.mkdir(parents=True, exist_ok=True)
-    write_private(theme / 'index.theme', _GTK_INDEX_THEME.encode(), 0o600)
-    for rel in _ICNS_ICONS:
-        dest = theme / '16x16' / rel
+    for dest, data in gtk_staged_files(base).items():
         dest.parent.mkdir(parents=True, exist_ok=True)
-        write_private(dest, build_icns(rel), 0o600)
+        write_private(dest, data, 0o600)
     return base
 #: Root-owned launcher settings (setup writes the default). Absent means the default.
 SETTINGS = instances.MAIN.settings
@@ -2263,7 +2269,10 @@ async def run_browser(stop: asyncio.Event) -> int:
     flags = labs_experiments()
     if flags:
         log('<4>chrome://flags entries in the profile become switches at this start: ' + ', '.join(flags))
-    ensure_gtk_icns_theme()
+    try:
+        ensure_gtk_icns_theme()
+    except OSError as error:
+        log('<4>Could not stage GTK file-dialog icons (' + str(error) + '); Save as / Open file may fail.')
     cmd_r, cmd_w = os.pipe2(os.O_CLOEXEC)
     out_r, out_w = os.pipe2(os.O_CLOEXEC)
     cmd_r, cmd_w, out_r, out_w = (_high(fd) for fd in (cmd_r, cmd_w, out_r, out_w))

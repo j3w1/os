@@ -27,7 +27,6 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 PATHS = frozenset({
     'kit/lib/om_browser_launch.py',
     'kit/lib/om_browser.py',
-    'kit/lib/om_release.py',
     'kit/templates/om-browser.service',
     'tools/try-browser-file-dialog.py',
     '.github/workflows/pr.yml',
@@ -112,8 +111,8 @@ print('GTK3_A2_OK', saved)
 
 
 def needed(paths) -> bool:
-    """Run the Arch container trial when browser GTK/launcher/unit/CI files change."""
-    return not paths or any(p in PATHS or p.startswith('kit/browser/gtk/') for p in paths)
+    """Run the Arch container trial when browser launcher/doctor/unit/CI files change."""
+    return not paths or bool(PATHS & set(paths))
 
 
 def main() -> int:
