@@ -973,8 +973,7 @@ def codex_load_set(old, load_set):
 
     def owner(part):
         return ''.join(line for line in part if not line.startswith(CODEX_MARKER)
-                       and line.rstrip('\r\n') not in (AGENT_POLICY_REFERENCE,
-                           AGENT_POLICY_REFERENCE.replace('/etc/om/', '/etc/ce-dev/')))
+                       and line.rstrip('\r\n') != AGENT_POLICY_REFERENCE)
 
     prefix = owner(before)
     if prefix and not prefix.endswith(('\n', '\r')):
@@ -1013,8 +1012,6 @@ def agent_question_policy():
     if not isinstance(env,dict):
         raise ValueError('Invalid Claude env settings; preserved without writing.')
     # Another value j3w1 chose stays. A running session keeps the folder it started with.
-    if env.get('CLAUDE_CODE_TMPDIR') == str(HOME/'.cache/ce-dev/claude'):
-        env = {key: value for key, value in env.items() if key != 'CLAUDE_CODE_TMPDIR'}
     env={'CLAUDE_CODE_TMPDIR':str(HOME/'.cache/om/claude'),**env}
     updated=dict(old,env=env,hooks=dict(hooks,PreToolUse=groups+[mail_settings(),settings()]))
     for path in (claude,codex):path.parent.mkdir(parents=True,exist_ok=True)
@@ -1108,8 +1105,7 @@ def profile_text(env):
             +'# Keep OS command adapters available when an agent shell resets PATH.\n'
             +'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ -n "${ORCA_AGENT_SESSION_ID:-}" ] '
             +'|| [ -n "${ORCA_STRUCTURED_SESSION:-}" ] || [ "${OM_CONTEXT:-}" = coding ] '
-            +'|| [ "${CE_CONTEXT:-}" = coding ] || [ -n "${OM_AGENT_UNIT:-}" ] '
-            +'|| [ -n "${CE_AGENT_UNIT:-}" ]; then\n'
+            +'|| [ -n "${OM_AGENT_UNIT:-}" ]; then\n'
             +f'  export PATH="{INSTALLED / "orca-terminal"}:$PATH"\n'
             +f'  if [ -n "${{BASH_ENV:-}}" ] && [ "${{BASH_ENV}}" != "{INSTALLED / "templates" / "orca-bash-env.sh"}" ]; then\n'
             +'    export OM_SEND_GUARD_ORIG_BASH_ENV="${BASH_ENV}"\n'
