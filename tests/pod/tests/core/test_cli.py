@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from pod import cli, commands, log
 from tests.core.support import CoreCase
-from tests.support import ROOT
+from tests.support import POD_PACKAGE_ROOT, ROOT
 
 
 class CliTests(CoreCase):
@@ -421,13 +421,13 @@ class CliTests(CoreCase):
 
 class GuideTests(CoreCase):
     def test_the_guide_says_where_open_findings_are_shown(self):
-        guide = (ROOT / "skills/pod/SKILL.md").read_text(encoding="utf-8")
+        guide = (POD_PACKAGE_ROOT / "SKILL.md").read_text(encoding="utf-8")
         row = next(line for line in guide.splitlines() if line.startswith("| `pod status` |"))
         self.assertIn("open findings", row)
 
     def test_every_command_and_flag_the_guide_names_exists(self):
         """The guide leaves the rare cases to `--help`, so what it does name has to be there."""
-        guide = (ROOT / "skills/pod/SKILL.md").read_text(encoding="utf-8")
+        guide = (POD_PACKAGE_ROOT / "SKILL.md").read_text(encoding="utf-8")
         subs = next(item for item in cli.parser()._actions if item.choices and "open" in item.choices).choices
         named = [(name, flag) for span in re.findall(r"`pod ([^`]+)`", guide) if (name := span.split()[0]) in subs
                  for flag in re.findall(r"--[a-z-]+", span)]
@@ -442,7 +442,7 @@ class GuideTests(CoreCase):
                 self.assertIn(moved, " ".join(subs[name].format_help().split()))
 
     def test_the_guide_is_short_and_moved_rare_cases_stay_in_help(self):
-        guide = (ROOT / "skills/pod/SKILL.md").read_text(encoding="utf-8")
+        guide = (POD_PACKAGE_ROOT / "SKILL.md").read_text(encoding="utf-8")
         flat = " ".join(guide.split())
         self.assertLessEqual(len(guide.splitlines()), 80)
         self.assertIn("## Review", guide)
@@ -471,14 +471,14 @@ class ArchitectureTests(CoreCase):
 
     def test_the_replaced_modules_and_the_inventory_are_gone(self):
         for name in self.GONE:
-            self.assertFalse((ROOT / "skills" / "pod" / f"{name}.py").exists(), name)
+            self.assertFalse((POD_PACKAGE_ROOT / f"{name}.py").exists(), name)
         for name in ("docs/spec", "docs/pod-spec.md", "docs/pod-coverage.json", "docs/validation.md", "tools/suite_lanes.py",
                      "tools/isolate.py", "tests/suite_lanes.json"):
             self.assertFalse((ROOT / name).exists(), name)
 
     def test_the_core_never_reads_records_written_by_0_21(self):
         import re
-        users = [module.name for module in (ROOT / "skills" / "pod").glob("*.py")
+        users = [module.name for module in POD_PACKAGE_ROOT.glob("*.py")
                  if re.search(r"from \. import .*\bexport\b|from \.export\b|import pod\.export", module.read_text())]
         self.assertEqual(users, [])
 

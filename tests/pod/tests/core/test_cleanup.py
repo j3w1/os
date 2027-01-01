@@ -7,7 +7,7 @@ from pathlib import Path
 from pod import cli, commands, gate, proof
 from pod.state import fold
 from tests.core.test_gate import GateCase
-from tests.support import ROOT
+from tests.support import POD_PACKAGE_ROOT
 
 
 class CleanupCase(GateCase):
@@ -330,10 +330,10 @@ class CleanupSmallnessTests(CleanupCase):
         self.assertNotIn("cleanup", cli.parser()._subparsers._group_actions[0].choices)
 
     def test_it_is_one_small_module_over_orca_and_git_with_no_host_dependency_and_no_state_of_its_own(self):
-        text = (ROOT / "skills/pod/cleanup.py").read_text()
+        text = (POD_PACKAGE_ROOT / "cleanup.py").read_text()
         self.assertLess(len(text.splitlines()), 140)
         self.assertNotRegex(text, r"ce-devbox|ce_|subprocess|open\(|json|class |--force\b(?!:)")
-        self.assertEqual(sorted(path.name for path in (ROOT / "skills/pod").glob("*cleanup*")), ["cleanup.py"])
+        self.assertEqual(sorted(path.name for path in POD_PACKAGE_ROOT.glob("*cleanup*")), ["cleanup.py"])
         self.worker({"src/a.py": "a\n"}, paths=["src"])
         self.finished()
         gate.deliver(self.repo, None)

@@ -310,10 +310,10 @@ def parse_tag_number(tag: str) -> int | None:
 
 
 def is_full_green_run(jobs: list[dict]) -> bool:
-    """Cut requires exactly one successful job per subject, static checks and the inventory."""
+    """Cut requires exactly one successful job per subject, static checks, Pod checks and the inventory."""
     groups = runpy.run_path(str(pathlib.Path(__file__).with_name('ci-groups.py')))['GROUPS']
-    expected = {'static', 'Check the full test inventory', *groups}
-    if not jobs or len(jobs) != 10 or len(expected) != 10:
+    expected = {'static', 'Check the full test inventory', 'Pod checks', *groups}
+    if not jobs or len(jobs) != 11 or len(expected) != 11:
         return False
     for job in jobs:
         if (not isinstance(job, dict) or job.get('status') != 'completed'

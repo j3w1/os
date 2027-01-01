@@ -8,7 +8,7 @@ import unittest
 from pod import bundle
 from pod.errors import PodError
 from pod.skill_validation import main, validate_installed, validate_skill
-from tests.install.install_support import BUNDLE, FIXTURE_SKILL, ROOT, fixture_skill
+from tests.install.install_support import BUNDLE, FIXTURE_SKILL, fixture_skill
 from tests.support import PodCase
 
 
@@ -97,8 +97,9 @@ class SkillValidationTests(PodCase):
             return change
         self.refused(link("../VERSION"), "link or a special file")
         self.refused(link("../../VERSION"), "link or a special file")
-        self.assertEqual(os.readlink(BUNDLE / "VERSION"), "../../VERSION")
-        self.assertTrue((ROOT / "VERSION").is_file())
+        self.assertFalse((BUNDLE / "VERSION").is_symlink())
+        self.assertTrue((BUNDLE / "VERSION").is_file())
+        self.assertEqual(validate_skill(BUNDLE)["version"], (BUNDLE / "VERSION").read_text(encoding="ascii").strip())
 
     def test_the_launcher_imports_nothing_of_the_package_before_its_check(self):
         def change(skill):

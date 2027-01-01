@@ -161,3 +161,16 @@ jobs:
         if: ${{ !cancelled() && steps.inventory.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: *inventory
+
+  pod:
+    name: Pod checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *python
+      - *node
+      - name: Install zsh for Pod installer shell tests
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends zsh
+      - name: Run Pod static checks, suites and clean installed smoke
+        run: python3 -B tests/pod/run_pod_checks.py --jobs 4

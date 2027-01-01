@@ -1,98 +1,84 @@
-"""The hosted workflow's shape, and j3w1's Python decision: one latest stable CPython per run."""
+"""OS hosted CI and Cut wiring for Pod checks (replaces standalone Pod workflow checks)."""
 
+from __future__ import annotations
+
+import importlib.util
 from pathlib import Path
 import re
-import subprocess
-import sys
-import tempfile
-import textwrap
+import runpy
 import unittest
 
-from tests.support import ROOT
-
-TEXT = (ROOT / ".github/workflows/ci.yml").read_text()
+from tests.support import OS_ROOT, POD_TEST_ROOT
 
 
-class WorkflowTests(unittest.TestCase):
-    def test_the_hosted_workflow_resolves_one_stable_python_once_and_runs_every_job_on_it(self):
-        # Resolved once, from the stable selector, never a prerelease or a pinned minor.
-        self.assertEqual(TEXT.count('python-version: "3.x"'), 1)
-        self.assertEqual(TEXT.count("check-latest: true"), 1)
-        self.assertIn("allow-prereleases: false", TEXT)
-        self.assertEqual(re.findall(r'python-version: (.*)', TEXT),
-                         ['"3.x"'] + ["${{ needs.python.outputs.version }}"] * 3)
-        self.assertNotRegex(TEXT, r"matrix\.python|python: \"")
-        self.assertNotRegex(TEXT, r"3\.1\d")
-        # Every job needs the resolution job and proves it runs the resolved interpreter.
-        self.assertEqual(TEXT.count("needs: python"), 3)
-        self.assertEqual(TEXT.count("The resolved interpreter is the one running"), 3)
+def _load_runner():
+    path = POD_TEST_ROOT / "run_pod_checks.py"
+    spec = importlib.util.spec_from_file_location("pod_ci_runner_check", path)
+    if spec is None or spec.loader is None:
+        raise AssertionError(f"Could not load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
-    def test_three_plain_jobs_stand_behind_the_one_required_check(self):
-        self.assertIn("needs: [python, core, models, install]", TEXT)
-        self.assertEqual(re.findall(r"python -m unittest discover -s (\S+) -t \.", TEXT),
-                         ["tests/core", "tests/models", "tests/install"])
-        self.assertNotRegex(TEXT, r"matrix|shard|bubblewrap|suite_lanes|paths-ignore|paths:")
-        for job in ("core", "models", "install"):
-            self.assertIn(f'test "${{{{ needs.{job}.result }}}}" = success', TEXT)
-        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", TEXT)
 
-    def test_every_test_directory_belongs_to_a_job(self):
-        found = sorted(path.name for path in (ROOT / "tests").iterdir() if path.is_dir() and any(path.glob("test_*.py")))
-        self.assertEqual(found, ["core", "install", "models"])
+class OsWorkflowWiringTests(unittest.TestCase):
+    def setUp(self):
+        self.main_yml = (OS_ROOT / ".github/workflows/main.yml").read_text(encoding="utf-8")
+        self.pr_yml = (OS_ROOT / ".github/workflows/pr.yml").read_text(encoding="utf-8")
+        self.build_release = runpy.run_path(str(OS_ROOT / "tools/build-release.py"))
+        self.ci_groups = runpy.run_path(str(OS_ROOT / "tools/ci-groups.py"))
 
-    def test_pr_test_growth_notice_reports_over_150_net_lines_and_never_fails(self):
-        self.assertIn("fetch-depth: 2", TEXT)
-        match = re.search(
-            r"- name: Note large test growth\n"
-            r"        if: github\.event_name == 'pull_request'\n"
-            r"        run: \|\n"
-            r"          python - <<'PY' \|\| true\n"
-            r"(?P<code>.*?)\n"
-            r"          PY\n",
-            TEXT,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(match)
-        script = textwrap.dedent(match.group("code"))
-        git_cfg = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-                   "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
+    def test_main_workflow_runs_required_pod_checks_job(self):
+        # Dedicated `pod:` job named `Pod checks` runs unconditionally (no `if:` skip) on Main and PRs.
+        match = re.search(r"^  pod:\n(?P<body>(?:    .*\n|\n)*)", self.main_yml, re.MULTILINE)
+        self.assertIsNotNone(match, "Missing `pod` job in .github/workflows/main.yml")
+        body = match.group("body")
+        self.assertIn("    name: Pod checks\n", body)
+        self.assertNotRegex(body, re.compile(r"^    if:", re.MULTILINE),
+                            "Pod checks job must never be conditionally skipped")
+        self.assertIn("python3 -B tests/pod/run_pod_checks.py", body)
+        self.assertIn("zsh", body)
 
-        def run_notice(cwd: Path) -> subprocess.CompletedProcess[str]:
-            return subprocess.run([sys.executable, "-c", script], cwd=cwd, capture_output=True, text=True, check=False)
+    def test_pr_aggregate_requires_checks_workflow_including_pod_checks(self):
+        self.assertIn("uses: ./.github/workflows/main.yml", self.pr_yml)
+        self.assertIn("name: PR checks passed", self.pr_yml)
+        self.assertIn('CHECKS: ${{ needs.checks.result }}', self.pr_yml)
+        self.assertIn('test "$CHECKS" = success', self.pr_yml)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            with self.subTest("non_git"):
-                proc = run_notice(repo)
-                self.assertEqual(proc.returncode, 0)
-                self.assertEqual(proc.stdout.strip(), "")
+    def test_cut_requires_pod_checks_job(self):
+        groups = self.ci_groups["GROUPS"]
+        full_jobs = [
+            {"name": "static", "status": "completed", "conclusion": "success"},
+            *({"name": name, "status": "completed", "conclusion": "success"} for name in groups),
+            {"name": "Pod checks", "status": "completed", "conclusion": "success"},
+            {"name": "Check the full test inventory", "status": "completed", "conclusion": "success"},
+        ]
+        is_full = self.build_release["is_full_green_run"]
+        self.assertTrue(is_full(full_jobs))
+        without_pod = [job for job in full_jobs if job["name"] != "Pod checks"]
+        self.assertFalse(is_full(without_pod))
+        for bad_conclusion in ("failure", "skipped", "cancelled"):
+            with self.subTest(conclusion=bad_conclusion):
+                altered = without_pod + [{"name": "Pod checks", "status": "completed", "conclusion": bad_conclusion}]
+                self.assertFalse(is_full(altered))
+        substituted = without_pod + [{"name": "Other checks", "status": "completed", "conclusion": "success"}]
+        self.assertFalse(is_full(substituted))
 
-            subprocess.run(["git", *git_cfg, "init", "-q"], cwd=repo, check=True)
-            (repo / "tests").mkdir()
-            (repo / "skills").mkdir()
-            (repo / "tests/a.py").write_text("a\n" * 10, encoding="utf-8")
-            subprocess.run(["git", *git_cfg, "add", "."], cwd=repo, check=True)
-            subprocess.run(["git", *git_cfg, "commit", "-q", "-m", "base"], cwd=repo, check=True)
-            with self.subTest("no_parent"):
-                proc = run_notice(repo)
-                self.assertEqual(proc.returncode, 0)
-                self.assertEqual(proc.stdout.strip(), "")
+    def test_every_pod_test_directory_and_module_matches_checked_in_inventory(self):
+        runner = _load_runner()
+        tests_root = POD_TEST_ROOT / "tests"
+        found_dirs = sorted(p.name for p in tests_root.iterdir() if p.is_dir() and any(p.glob("test_*.py")))
+        self.assertEqual(found_dirs, sorted(runner.EXPECTED_MODULES))
+        for suite, expected in runner.EXPECTED_MODULES.items():
+            on_disk = tuple(sorted(p.stem for p in (tests_root / suite).glob("test_*.py")))
+            self.assertEqual(on_disk, expected, f"Suite {suite} module inventory mismatch")
 
-            (repo / "tests/a.py").write_text("a\n" * 160, encoding="utf-8")
-            subprocess.run(["git", *git_cfg, "commit", "-q", "-am", "at 150"], cwd=repo, check=True)
-            with self.subTest("within_limit"):
-                proc = run_notice(repo)
-                self.assertEqual(proc.returncode, 0)
-                self.assertEqual(proc.stdout.strip(), "")
-
-            (repo / "tests/a.py").write_text("a\n" * 155 + "b\n" * 160, encoding="utf-8")
-            (repo / "skills/x.py").write_text("x\n" * 200, encoding="utf-8")
-            subprocess.run(["git", *git_cfg, "add", "."], cwd=repo, check=True)
-            subprocess.run(["git", *git_cfg, "commit", "-q", "-m", "over 150"], cwd=repo, check=True)
-            with self.subTest("over_limit"):
-                proc = run_notice(repo)
-                self.assertEqual(proc.returncode, 0)
-                lines = proc.stdout.strip().splitlines()
-                self.assertEqual(len(lines), 1)
-                self.assertTrue(lines[0].startswith("::notice::"))
-                self.assertIn("155", lines[0])
+    def test_os_test_discovery_neither_collects_nor_rejects_nested_pod_tests(self):
+        os_runner = runpy.run_path(str(OS_ROOT / "tools/run-tests.py"))
+        discovered = set(os_runner["modules"]())
+        # None of the nested tests/pod/tests/** modules are collected as top-level OS modules.
+        self.assertFalse(any("pod/tests" in name for name in discovered))
+        self.assertNotIn("test_accept", discovered)
+        self.assertNotIn("test_bundle_parity", discovered)
+        # OS group ownership check remains clean with tests/pod/** present.
+        self.ci_groups["check_groups"](self.ci_groups["GROUPS"], discovered)

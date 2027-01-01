@@ -1,5 +1,6 @@
 """One bundle, derived from the package directory, with one authored version."""
 
+import json
 import os
 import subprocess
 import unittest
@@ -33,14 +34,18 @@ class BundleTests(PodCase):
         self.assertIsNone(bundle.digest(root))
 
     def test_one_authored_version(self):
-        """The root VERSION is authored; the bundle links to it, so the two cannot drift."""
-        text = (ROOT / "VERSION").read_text(encoding="ascii")
+        """The OS-bundled VERSION is a regular file matching the toolchain pin, with no second authored version."""
+        version_file = BUNDLE / "VERSION"
+        self.assertFalse(version_file.is_symlink())
+        self.assertTrue(version_file.is_file())
+        text = version_file.read_text(encoding="ascii")
         self.assertRegex(text, r"\A\d+\.\d+\.\d+\n\Z")
-        self.assertEqual(os.readlink(BUNDLE / "VERSION"), "../../VERSION")
         self.assertEqual(bundle.version(), text.strip())
+        toolchain = json.loads((ROOT / "kit/templates/toolchain.json").read_text(encoding="utf-8"))
+        self.assertEqual(toolchain["pod"]["version"], text.strip())
         listed = subprocess.run(["git", "-C", str(ROOT), "grep", "-n", "-E",
                                  r"__version__ = \"[0-9]|^version = |(^|[[:space:]])version: \"?[0-9]",
-                                 "--", ".", ":!tests"], capture_output=True, text=True)
+                                 "--", "kit/lib/pod"], capture_output=True, text=True)
         self.assertEqual(listed.stdout, "", "a second authored version appeared")
 
     def test_front_matter_is_plain_values_and_one_level_mappings(self):

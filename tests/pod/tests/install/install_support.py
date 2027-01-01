@@ -24,9 +24,11 @@ import termios
 import threading
 import time
 
-ROOT = Path(__file__).resolve().parents[2]
-BUNDLE = ROOT / "skills/pod"
-VERSION = (ROOT / "VERSION").read_text().strip()
+from tests.support import INSTALL_SCRIPT, OS_ROOT, POD_PACKAGE_ROOT
+
+ROOT = OS_ROOT
+BUNDLE = POD_PACKAGE_ROOT
+VERSION = (BUNDLE / "VERSION").read_text(encoding="ascii").strip()
 
 
 @contextmanager
@@ -43,23 +45,31 @@ def restore_child_signals() -> None:
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 
-def source_names() -> list[str]:
-    """What an install needs from the working tree: the bootstrap, VERSION and the skill directory."""
-    names = ["install.sh", "VERSION"]
+def _source_map() -> dict[str, Path]:
+    """Map archive-relative paths to the frozen fixture installer and the OS Pod package."""
+    mapping = {"install.sh": INSTALL_SCRIPT, "VERSION": BUNDLE / "VERSION"}
     for directory, subdirs, files in os.walk(BUNDLE):
         subdirs[:] = [name for name in subdirs if name != "__pycache__"]
-        names += [(Path(directory) / name).relative_to(ROOT).as_posix() for name in files
-                  if not name.endswith((".pyc", ".pyo"))]
-    return sorted(names)
+        for name in files:
+            if not name.endswith((".pyc", ".pyo")):
+                path = Path(directory) / name
+                mapping["skills/pod/" + path.relative_to(BUNDLE).as_posix()] = path
+    return mapping
+
+
+def source_names() -> list[str]:
+    """What an install needs from the working tree: the bootstrap fixture, VERSION and the skill directory."""
+    return sorted(_source_map())
 
 
 def archive_tree(target: Path, *, changes: dict[str, bytes | None] | None = None) -> Path:
-    """Archive the working tree under one tar root, keeping VERSION's link; None removes a file."""
+    """Archive the Pod package and frozen installer under one tar root; None removes a file."""
     changes = dict(changes or {})
+    sources = _source_map()
     with tarfile.open(target, "w:gz") as archive:
-        for name in sorted(set(source_names()) | set(changes)):
+        for name in sorted(set(sources) | set(changes)):
             if name not in changes:
-                archive.add(ROOT / name, arcname="pod-source/" + name, recursive=False)
+                archive.add(sources[name], arcname="pod-source/" + name, recursive=False)
             elif changes[name] is not None:
                 entry = tarfile.TarInfo("pod-source/" + name)
                 entry.size, entry.mode = len(changes[name]), 0o644
@@ -122,7 +132,7 @@ def sandbox(root: Path) -> tuple[dict[str, str], Path]:
 
 
 def run_install(env: dict[str, str], *, timeout: float = 60) -> subprocess.CompletedProcess:
-    return subprocess.run(["sh", str(ROOT / "install.sh")], env=env, cwd=Path(env["HOME"]).parent / "work",
+    return subprocess.run(["sh", str(INSTALL_SCRIPT)], env=env, cwd=Path(env["HOME"]).parent / "work",
                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
 
 
@@ -152,7 +162,7 @@ def run_install_pty(env: dict[str, str], *, timeout: float = 60) -> tuple[int, b
     if pid == 0:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
         os.chdir(work)
-        os.execve("/bin/sh", ["sh", str(ROOT / "install.sh")], env)
+        os.execve("/bin/sh", ["sh", str(INSTALL_SCRIPT)], env)
     output = bytearray()
     deadline = time.monotonic() + timeout
     status = None

@@ -2,7 +2,6 @@ from unittest.mock import patch
 
 from pod import commands, gitio
 from tests.core.support import CoreCase, ROUTES
-from tests.support import ROOT
 
 PROFILES = ("profiles:\n  review-fast: review claude/opus/high\n  review-deep: review codex/sol/high\n"
             "default_profiles:\n  review: review-fast\nreview_agents: [codex, claude]\n")
@@ -264,8 +263,9 @@ class ReviewDepthTests(FirstReviewTests):
         self.assertIn("review_risk must be one command", started["note"])
 
     def test_the_repositorys_own_command_is_light_only_for_its_text(self):
-        rules = (ROOT / ".pod/config.yaml").read_text()
-        self.rule(next(line.partition(": ")[2] for line in rules.splitlines() if line.startswith("review_risk: ")))
+        # Frozen Pod review_risk command (OS keeps review_risk off in .pod/config.yaml until separately activated).
+        self.rule("git diff --quiet --ignore-submodules=none \"$POD_BASE\" \"$POD_COMMIT\" -- . "
+                  "':!VERSION' ':!README.md' ':!docs' ':!skills/pod/references' && echo review-fast || echo review-deep")
         self.commit({"src/a.py": None, "docs/a.md": "a\n", "README.md": "two\n", "VERSION": "1\n"})
         self.assertEqual(self.ask(dry_run=True)["profile"], "review-fast")
         for name in ("skills/pod/proof.py", "skills/pod/gate.py", "skills/pod/state.py", "skills/pod/github.py",

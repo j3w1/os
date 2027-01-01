@@ -36,6 +36,7 @@ def _full_jobs():
     return [
         {'name': 'static', 'status': 'completed', 'conclusion': 'success'},
         *[{'name': name, 'status': 'completed', 'conclusion': 'success'} for name in tool('ci-groups').GROUPS],
+        {'name': 'Pod checks', 'status': 'completed', 'conclusion': 'success'},
         {'name': 'Check the full test inventory', 'status': 'completed', 'conclusion': 'success'},
     ]
 
@@ -64,7 +65,7 @@ class SelectGreenCommitTests(unittest.TestCase):
     def test_cut_needs_each_named_job_once_and_green(self):
         names = ['static', 'Layout & theme', 'Pages & panels', 'Dashboard & system', 'Phone & viewer',
                  'Browser engine & routes', 'Watch, seats & host', 'Telegram, cards & settings',
-                 'Install, Windows & tools', 'Check the full test inventory']
+                 'Install, Windows & tools', 'Pod checks', 'Check the full test inventory']
         jobs = [dict(name=name, status='completed', conclusion='success') for name in names]
         self.assertTrue(build_release.is_full_green_run(jobs))
         for i, name in enumerate(names):
@@ -73,6 +74,7 @@ class SelectGreenCommitTests(unittest.TestCase):
                 self.assertFalse(build_release.is_full_green_run(rest))
                 self.assertFalse(build_release.is_full_green_run(jobs + [jobs[i]]))
                 self.assertFalse(build_release.is_full_green_run(rest + [dict(jobs[i], conclusion='failure')]))
+                self.assertFalse(build_release.is_full_green_run(rest + [dict(jobs[i], conclusion='skipped')]))
                 self.assertFalse(build_release.is_full_green_run(rest + [dict(jobs[i], name='Affected modules')]))
 
     def test_selects_newest_green_main_commit_starting_at_630(self):

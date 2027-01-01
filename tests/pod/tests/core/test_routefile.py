@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from pod import routefile
 from pod.errors import PodError
-from tests.support import PodCase, ROOT
+from tests.support import POD_IMPORT_PARENT, PodCase
 
 FULL = """schema: pod/v2
 routes:
@@ -164,7 +164,7 @@ class RouteFileTests(PodCase):
                 "bad = [m for m in sys.modules if m.split('.')[0] in ('curses', 'urllib', 'html', 'http', 'yaml') "
                 "or m.startswith('pod.models')]; print(bad); raise SystemExit(bool(bad))")
         done = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True,
-                              env={"PYTHONPATH": str(ROOT / "skills"), "PATH": "/usr/bin:/bin"})
+                              env={"PYTHONPATH": str(POD_IMPORT_PARENT), "PATH": "/usr/bin:/bin"})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_profiles_and_paused_agents_parse_under_pod_v2(self):

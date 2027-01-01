@@ -12,7 +12,7 @@ from unittest.mock import patch
 from pod import paths, routefile
 from pod.models import cli, registry
 from tests.models.support import ModelCase, ROUTES
-from tests.support import ROOT
+from tests.support import POD_IMPORT_PARENT
 
 
 class CliCase(ModelCase):
@@ -593,7 +593,7 @@ class IsolationTests(CliCase):
                 "('curses', 'urllib', 'html', 'http', 'socket', 'ssl', 'zlib') or name.startswith('pod.models'))\n"
                 "print(bad)")
         result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                                env={"PYTHONPATH": str(ROOT / "skills"), "PATH": "/usr/bin:/bin"})
+                                env={"PYTHONPATH": str(POD_IMPORT_PARENT), "PATH": "/usr/bin:/bin"})
         self.assertEqual((result.returncode, result.stdout.strip()), (0, "[]"), result.stderr)
 
     def test_the_plain_paths_never_load_curses(self):
@@ -604,7 +604,7 @@ class IsolationTests(CliCase):
                 "print('curses' in sys.modules, file=sys.stderr)")
         import os
         result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                                env={**os.environ, "PYTHONPATH": str(ROOT / "skills")})
+                                env={**os.environ, "PYTHONPATH": str(POD_IMPORT_PARENT)})
         self.assertEqual((result.returncode, result.stderr.strip()), (0, "False"), result.stderr)
         self.assertIn("Registry:", result.stdout)
 

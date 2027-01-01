@@ -5,7 +5,8 @@ import unittest
 from contextlib import contextmanager
 import tempfile
 
-from tools.source_audit import audit_source
+from tools.source_audit import audit_pod_source, audit_source
+from tests.support import OS_ROOT
 
 
 @contextmanager
@@ -196,5 +197,16 @@ class TrackedSourceAuditTests(unittest.TestCase):
             self.assertEqual(audit_source(root), [])
 
     def test_repository_tracked_source_is_clean(self):
-        root = Path(__file__).resolve().parents[2]
-        self.assertEqual(audit_source(root), [])
+        self.assertEqual(audit_pod_source(OS_ROOT), [])
+        with fixture() as empty_root:
+            tracked(empty_root, {"tests/pod/marker.txt": b"clean\n"})
+            findings = audit_pod_source(empty_root)
+            self.assertTrue(any("Pod package is missing" in row for row in findings), findings)
+        with fixture() as bad_root:
+            tracked(bad_root, {
+                "kit/lib/pod/__init__.py": b"",
+                "kit/lib/pod/setup.py": b"# forbidden\n",
+                "tests/pod/marker.txt": b"clean\n",
+            })
+            findings = audit_pod_source(bad_root)
+            self.assertTrue(any(row.startswith("kit/lib/pod/setup.py") for row in findings), findings)

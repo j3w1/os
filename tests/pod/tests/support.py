@@ -7,7 +7,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parent.parent
+POD_TEST_ROOT = Path(__file__).resolve().parent.parent
+OS_ROOT = Path(__file__).resolve().parents[3]
+POD_IMPORT_PARENT = OS_ROOT / "kit/lib"
+POD_PACKAGE_ROOT = POD_IMPORT_PARENT / "pod"
+INSTALL_SCRIPT = POD_TEST_ROOT / "fixtures/install.sh"
+ROOT = OS_ROOT
 
 
 class PodCase(unittest.TestCase):

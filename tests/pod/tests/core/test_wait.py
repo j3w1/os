@@ -9,8 +9,9 @@ from unittest.mock import patch
 
 from pod import cli, commands, log, orca, state
 from tests.core.support import CoreCase, ROUTES
+from tests.support import POD_IMPORT_PARENT
 
-SKILLS = str(Path(__file__).resolve().parents[2] / "skills")
+SKILLS = str(POD_IMPORT_PARENT)
 
 
 class WaitTests(CoreCase):

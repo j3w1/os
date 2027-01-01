@@ -81,11 +81,18 @@ AUTOMATION_STEP = (
 # Tracked paths that would mean Pod is being packaged or published again.
 PUBLICATION_PATHS = ("release/", "CHANGELOG", "pyproject.toml", "setup.py", "setup.cfg",
                      "MANIFEST.in", "install.py", "skills/pod/setup.py",
-                     "skills/pod/release.py", "dist/", "build/")
+                     "skills/pod/release.py", "kit/lib/pod/setup.py",
+                     "kit/lib/pod/release.py", "dist/", "build/")
 PACKAGE_SUFFIXES = (".whl", ".tar.gz", ".tgz", ".egg", ".zip")
-# The guard names its own patterns, so exactly these two files are exempt from every table
+# The guard names its own patterns, so exactly these files are exempt from every table
 # but FORBIDDEN.
-GUARD_FILES = frozenset({"tools/source_audit.py", "tests/install/test_source_audit.py"})
+GUARD_FILES = frozenset({
+    "tools/source_audit.py",
+    "tests/install/test_source_audit.py",
+    "tests/pod/tools/source_audit.py",
+    "tests/pod/tests/install/test_source_audit.py",
+})
+OS_POD_SUBTREES = ("kit/lib/pod", "tests/pod")
 
 
 def _fixture(name: str) -> bool:
@@ -122,10 +129,12 @@ def _publication_path(name: str) -> bool:
             or (name.startswith(".github/workflows/") and "release" in name.lower()))
 
 
-def audit_source(root: pathlib.Path) -> list[str]:
-    """Scan every tracked file; sanitized fixtures are held to the same leak rule."""
-    completed = subprocess.run(["git", "-C", str(root), "ls-files", "-z"],
-                               capture_output=True, check=False)
+def audit_source(root: pathlib.Path, *, paths: tuple[str, ...] = ()) -> list[str]:
+    """Scan every tracked file (or the named subtrees); sanitized fixtures are held to the same leak rule."""
+    argv = ["git", "-C", str(root), "ls-files", "-z"]
+    if paths:
+        argv += ["--", *paths]
+    completed = subprocess.run(argv, capture_output=True, check=False)
     if completed.returncode:
         return ["tracked source inventory is unavailable"]
     findings = []
@@ -155,12 +164,33 @@ def audit_source(root: pathlib.Path) -> list[str]:
     return findings
 
 
+def audit_pod_source(root: pathlib.Path) -> list[str]:
+    """Audit Pod's tracked subtrees inside j3w1/os (`kit/lib/pod` and `tests/pod`), failing if absent."""
+    if not (root / "kit/lib/pod/__init__.py").is_file():
+        return ["kit/lib/pod :: Pod package is missing"]
+    completed = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "--", *OS_POD_SUBTREES],
+        capture_output=True, check=False,
+    )
+    if completed.returncode:
+        return ["tracked source inventory is unavailable"]
+    tracked = [raw.decode("utf-8", "replace") for raw in completed.stdout.split(b"\0") if raw]
+    if not any(name.startswith("kit/lib/pod/") for name in tracked):
+        return ["kit/lib/pod :: no tracked Pod package files found"]
+    if not any(name.startswith("tests/pod/") for name in tracked):
+        return ["tests/pod :: no tracked Pod test files found"]
+    return audit_source(root, paths=OS_POD_SUBTREES)
+
+
 def main(argv: list[str]) -> int:
     root = pathlib.Path(argv[1]) if len(argv) == 2 else pathlib.Path(".")
     if len(argv) > 2:
         print("Name at most one repository root.")
         return 2
-    findings = audit_source(root)
+    if (root / "kit/lib/pod").exists() or (root / "tests/pod").exists():
+        findings = audit_pod_source(root)
+    else:
+        findings = audit_source(root)
     if findings:
         print("Tracked source must not carry these:")
         for finding in findings:

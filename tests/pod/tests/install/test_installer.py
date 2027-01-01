@@ -18,8 +18,9 @@ import unittest
 from unittest.mock import patch
 
 from pod.installer import bundle_digest, bundle_files
-from tests.install.install_support import (BUNDLE, ROOT, VERSION, archive_tree, doctor, ignored_sigint, local_server,
-                                           restore_child_signals, run_install, run_install_pty, run_pod, sandbox)
+from tests.install.install_support import (BUNDLE, INSTALL_SCRIPT, VERSION, archive_tree, doctor, ignored_sigint,
+                                           local_server, restore_child_signals, run_install, run_install_pty, run_pod,
+                                           sandbox)
 
 SKILL = "skills/pod/SKILL.md"
 REGISTRY = "skills/pod/models/registry.json"
@@ -652,7 +653,7 @@ class UpdateAndRecoveryTests(InstallerCase):
         started = self.root / "npx-started"
         env = {**self.env, "POD_TEST_NPX_MODE": "sleep", "POD_TEST_NPX_STARTED": str(started)}
         with ignored_sigint():
-            first = subprocess.Popen(["sh", str(ROOT / "install.sh")], env=env, cwd=self.root / "work",
+            first = subprocess.Popen(["sh", str(INSTALL_SCRIPT)], env=env, cwd=self.root / "work",
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                      start_new_session=True, preexec_fn=restore_child_signals)
         try:
@@ -727,7 +728,7 @@ class BootstrapTests(InstallerCase):
             self.uninstalled()
 
     def test_no_prefix_of_the_piped_script_can_install_or_report_success(self):
-        script = (ROOT / "install.sh").read_bytes()
+        script = INSTALL_SCRIPT.read_bytes()
         self.assertEqual((script[:1], script[-1:]), (b"{", b"}"))
         length = len(script)
         prefixes = sorted(set(range(1, min(80, length))) | set(range(80, length, max(1, length // 160)))
