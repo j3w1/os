@@ -355,6 +355,32 @@ class AnalystPlanTests(unittest.TestCase):
                 if when == 'after publish':
                     self.assertEqual(plan.read_bytes(), b'Second edit\n')
 
+    def test_389_save_immediately_after_exchange_reports_conflict(self):
+        from ce_manage import _renameat2_exchange
+
+        _, plan, close = self._publication_plan()
+        edit = b'Editor saved after the exchange\n'
+
+        def save_after_exchange(*args):
+            _renameat2_exchange(*args)
+            plan.write_bytes(edit)
+
+        with patch('ce_manage._renameat2_exchange', save_after_exchange):
+            with self.assertRaisesRegex(ValueError, 'plan_modified_concurrently'):
+                close()
+        self.assertEqual(plan.read_bytes(), edit)
+        self.assertEqual(list(plan.parent.iterdir()), [plan])
+
+    def test_mark_plan_closed_retries_at_the_plan_size_limit(self):
+        _, plan, close = self._publication_plan()
+        with plan.open('wb') as out:
+            out.write(b'Workboard: 1 / x\n\n\n\n\n')
+            out.truncate(analyst_plans.MAX_PLAN_BYTES)
+
+        self.assertEqual(close(), 'marked')
+        self.assertGreater(plan.stat().st_size, analyst_plans.MAX_PLAN_BYTES)
+        self.assertEqual(close(), 'already_closed')
+
     def test_389_interrupted_exchange_leaves_an_ignored_displaced_plan(self):
         import ce_manage
 
@@ -386,6 +412,12 @@ class AnalystPlanTests(unittest.TestCase):
                 self.assertEqual(plan.read_bytes(), b'Original plan\n')
                 self.assertEqual(list(plan.parent.iterdir()), [plan])
 
+    def test_389_guide_describes_the_exchange_and_remaining_open_file_limit(self):
+        guide = ' '.join((support.ROOT / 'docs/run/ADMIN.md').read_text(encoding='utf-8').split())
+        self.assertNotIn('a non-locking concurrent writer is out of scope', guide)
+        self.assertIn('keep a save made at the moment OS exchanges the plan and the marked file', guide)
+        self.assertIn('keeps the old file open can still lose writes made after OS checks that file', guide)
+
     def test_1200_mark_plan_closed_updates_workboard_and_rejects_concurrent_edit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -408,7 +440,7 @@ class AnalystPlanTests(unittest.TestCase):
                 'Workboard: 2 / closed · note\nDispatcher: run:r1\nTouches: os#10\n',
             )
 
-            # Concurrent edit between read and os.replace must fail closed and preserve the edit.
+            # Concurrent edit between read and publication must fail closed and preserve the edit.
             folder2 = root / 'os' / 'analysts' / 'raced-plan'
             folder2.mkdir(parents=True)
             plan2 = folder2 / 'PLAN.md'
