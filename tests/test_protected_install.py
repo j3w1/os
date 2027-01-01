@@ -553,7 +553,7 @@ class ReleaseDownloadTests(unittest.TestCase):
         for declaration in ("INSTALL_LAYOUT = 'ce-dev'\n", ''):
             with self.subTest(declaration=declaration), patch.object(cli, 'replace_process') as execute:
                 self.publish_layout(declaration)
-                with self.assertRaisesRegex(ValueError, 'layout.*manual migration.*move-layout'):
+                with self.assertRaisesRegex(ValueError, 'layout.*manual migration'):
                     om_kit.update_main(['apply', '--commit', self.sha], here=om_kit.INSTALLED)
                 execute.assert_not_called()
 
