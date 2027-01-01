@@ -170,6 +170,13 @@ def options(table, args):
 PULL_REQUEST_AUTHORS = {(flag, 'pull_request_creation_policy=' + value) for flag in ('--field', '--raw-field')
                         for value in ('all', 'collaborators_only')}
 RULESET = r'POST rulesets|PUT rulesets/\d+'
+STATUS = r'POST statuses/[0-9a-f]{40}'
+STATUS_OWNER = 'j3w1'
+STATUS_CONTEXT = 'Pod gate'
+STATUS_STATES = frozenset(('success', 'failure'))
+STATUS_DESCRIPTION_MAX = 140
+STATUS_FIELDS = frozenset(('state', 'context', 'description'))
+STATUS_ALLOWED = frozenset(('--method', '--raw-field', '--jq', '--silent', '--include', '--hostname'))
 REST = {
     r'POST issues|PATCH issues/\d+': 'title body state state_reason labels assignees milestone',
     r'POST pulls|PATCH pulls/\d+': 'title body head base state draft maintainer_can_modify',
@@ -182,7 +189,42 @@ REST = {
     r'PUT actions/permissions/workflow': 'default_workflow_permissions can_approve_pull_request_reviews',
     r'PUT actions/permissions/fork-pr-contributor-approval': 'approval_policy',
     RULESET: 'name target enforcement bypass_actors conditions rules',
+    STATUS: 'state context description',
 }
+
+
+def check_pod_gate_status(endpoint, repo, pairs):
+    """Validate POST repos/j3w1/<name>/statuses/<40 hex> for Pod gate marks.
+
+    Pod sends only -X POST with -f (--raw-field) for state, context and
+    description; --field (-F), --input, @file and headers are refused so the
+    exact strings checked here are the bytes sent to gh.
+    """
+    owner, _, name = repo.partition('/')
+    if (endpoint.startswith('/')
+            or owner != STATUS_OWNER
+            or not re.fullmatch(r'[A-Za-z0-9._-]+', name)
+            or name in ('.', '..')):
+        raise Refused(OPAQUE)
+    if sum(1 for k, _ in pairs if k == '--method') > 1:
+        raise Refused(OPAQUE)
+    if {k for k, _ in pairs} - STATUS_ALLOWED:
+        raise Refused(OPAQUE)
+    if any(k == '--hostname' and v != 'github.com' for k, v in pairs):
+        raise Refused(UNKNOWN)
+    values = {}
+    for k, v in pairs:
+        if k != '--raw-field':
+            continue
+        field, sep, rhs = v.partition('=')
+        if not sep or field not in STATUS_FIELDS or field in values:
+            raise Refused(OPAQUE)
+        values[field] = rhs
+    if (values.get('context') != STATUS_CONTEXT
+            or values.get('state') not in STATUS_STATES
+            or 'description' not in values
+            or len(values['description']) > STATUS_DESCRIPTION_MAX):
+        raise Refused(OPAQUE)
 
 
 def no_dups(items):
@@ -279,6 +321,8 @@ def gh_args(gh, args, exec_env=None):
         if not permitted:  # A template source need not be the destination.
             raise Refused(OPAQUE)
         nested = bool(re.fullmatch(RULESET, route))
+        if re.fullmatch(STATUS, route):
+            check_pod_gate_status(endpoint, match[1], pairs)
         if all_private(gh, pairs, [], None if match[1] == '{owner}/{repo}' else match[1]):
             return args
         if nested and ('--input' not in flags or {'--field', '--raw-field'} & flags.keys()):
