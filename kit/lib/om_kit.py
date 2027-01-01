@@ -232,12 +232,13 @@ def integrity(root: pathlib.Path | None = None):
     if INSTALL_FILES.exists():
         import socket
         from om_core import HOSTS
+        retired_docker = getattr(sys.modules.get('om_install'), 'RETIRED_DOCKER_DAEMON', '/etc/docker/daemon.json')
         host = socket.gethostname().split('.')[0]
         is_dev = next((r for r, name in HOSTS.items() if name == host), 'dev') == 'dev'
         try:
             for fn, sha in json.loads(INSTALL_FILES.read_text()).items():
                 p = pathlib.Path(fn)
-                if ((fn == '/etc/docker/daemon.json' and is_dev) or not p.is_file()
+                if ((fn == retired_docker and is_dev) or not p.is_file()
                         or hashlib.sha256(p.read_bytes()).hexdigest() != sha):
                     fail.append('Managed configuration changed: ' + fn)
         except PermissionError:

@@ -26,12 +26,12 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 IMAGE = 'archlinux:base'
-TRIAL_HOST = 'forge'
-TRIAL_USER = 'alex'
+TRIAL_HOST = 'os-trial'
 TRIAL_UNIT = 'om-trial-box4.service'
 
 #: A change to one of these runs the container trial on PRs.
@@ -75,8 +75,46 @@ def _chmod_tree(root: pathlib.Path) -> None:
             path.chmod(0o644)
 
 
+def _render_trial_settings(work_root: pathlib.Path) -> tuple[str, str, str]:
+    """Build container-only settings.toml matching built-in account defaults with trial.invalid host values."""
+    work_lib = str(work_root / 'kit/lib')
+    sys.path.insert(0, work_lib)
+    try:
+        import om_settings
+
+        fixed = om_settings.fallback_values()
+        data = tomllib.loads((work_root / 'settings.example.toml').read_text(encoding='utf-8'))
+        for name in ('owner_name', 'linux_user', 'home', 'github_user'):
+            data[name] = fixed[name]
+        data.update(
+            machine_name=TRIAL_HOST,
+            domain='trial.invalid',
+            web_address='dev.trial.invalid',
+            workstations=['trial-one', 'trial-two'],
+            dev_lan='198.18.0.10',
+            esxi_lan='198.18.0.11',
+            public_ipv4='203.0.113.10',
+        )
+        data['preview']['address'] = 'dev.trial.invalid'
+        data['tailscale']['login'] = 'operator@trial.invalid'
+        data['gateway'].update(enabled=True, lan='198.18.0.12')
+        om_settings.check_not_invented(data)
+        om_settings.validate(data)
+    finally:
+        if work_lib in sys.path:
+            sys.path.remove(work_lib)
+        sys.modules.pop('om_settings', None)
+    lines = [f'{key} = {json.dumps(value)}' for key, value in data.items() if not isinstance(value, dict)]
+    for section, fields in data.items():
+        if isinstance(fields, dict):
+            lines.append(f'[{section}]')
+            for key, value in fields.items():
+                lines.append(f'{key} = {json.dumps(value)}')
+    return '\n'.join(lines) + '\n', str(fixed['linux_user']), str(fixed['home'])
+
+
 def prepare_container_host(work_root: pathlib.Path) -> None:
-    """Seed minimal OS host directories, settings.toml, and invented owner account inside the container."""
+    """Seed minimal OS host directories, settings.toml, and trial owner account inside the container."""
     for folder in (
         pathlib.Path('/etc/om'),
         pathlib.Path('/var/lib/om'),
@@ -87,12 +125,12 @@ def prepare_container_host(work_root: pathlib.Path) -> None:
         folder.mkdir(parents=True, exist_ok=True)
         folder.chmod(0o755)
 
-    # Create the invented owner account named by settings.example.toml if absent.
-    if subprocess.run(['id', '-u', TRIAL_USER], capture_output=True).returncode != 0:
-        subprocess.run(['useradd', '-m', '-d', f'/home/{TRIAL_USER}', TRIAL_USER], check=True)
+    settings_text, user, home = _render_trial_settings(work_root)
+    if subprocess.run(['id', '-u', user], capture_output=True).returncode != 0:
+        subprocess.run(['useradd', '-m', '-d', home, user], check=True)
 
     settings_dst = pathlib.Path('/etc/om/settings.toml')
-    shutil.copyfile(work_root / 'settings.example.toml', settings_dst)
+    settings_dst.write_text(settings_text, encoding='utf-8')
     os.chown(settings_dst, 0, 0)
     settings_dst.chmod(0o644)
 
@@ -251,7 +289,7 @@ def run_case_box4(work_root: pathlib.Path) -> None:
     assert settled['status'] == 'HOLD', f'Expected HOLD with AUTO_RETURN_ENABLED=False, got {settled}'
     assert settled['reason'] == 'auto_return_disabled', f'Unexpected HOLD reason: {settled["reason"]!r}'
     assert lane.load()['highest_attempted_version'] == '0.6.901'
-    assert not rel.SWEEP_READY.exists(), 'release-sweep-ready.json must not exist after HOLD'
+    assert not rel.RECORD.with_name(rel.SWEEP_READY_NAME).exists(), 'release-sweep-ready.json must not exist after HOLD'
 
     # 4. Manual restore from the retained v1 copy WITHOUT relying on the candidate command.
     rec = lane.load()

@@ -2483,7 +2483,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
             tx_path = base / 'tx.json'
-            sweep_path = base / 'sweep.json'
+            sweep_path = tx_path.with_name(om_release.SWEEP_READY_NAME)
             rec_path = base / 'release-lane.json'
             jobs_dir = base / 'jobs'
             jobs_dir.mkdir()
@@ -2520,7 +2520,6 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                 tx_obj.rollback_retention = {'removed': [], 'bytes_removed': 0, 'blocked': []}
 
             with (patch.object(om_release, 'RECORD', tx_path),
-                  patch.object(om_release, 'SWEEP_READY', sweep_path),
                   patch.object(om_release, 'record_rollback_retention', side_effect=fake_retention),
                   patch.object(jobs, '_directory', return_value=jobs_dir),
                   patch.object(jobs, 'management_lock'),
