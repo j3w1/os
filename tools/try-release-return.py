@@ -763,7 +763,7 @@ def run_case_box7(work_root: pathlib.Path) -> None:
     install_kit_tree(src_kit, installed, version='0.6.901', commit='b' * 40, break_omctl=True)
     with patch.object(lane, 'INSTALL_LANE_ENABLED', True):
         lane.record_candidate(prepared, installed)
-        lane.record_backup(prepared, snap)
+        lane.bind(prepared)
 
     # Enable automatic return ONLY inside this disposable container via in-process patch (never an env var).
     with (patch.object(lane, 'INSTALL_LANE_ENABLED', True),

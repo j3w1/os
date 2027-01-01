@@ -2614,6 +2614,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
     def test_ordinary_install_lane_off_check_capabilities_preserves_record_under_management_lock(self):
         import contextlib
         import io
+        import os
         import om_release_jobs as jobs
         import om_release_lane as lane
 
