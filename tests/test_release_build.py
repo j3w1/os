@@ -1399,7 +1399,7 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
             marker.write_text('')
             # Non-root -> refused
             with (patch.dict(os.environ, hosted, clear=True),
-                  patch('os.geteuid', return_value=1000),
+                  patch('os.geteuid', return_value=os.getuid() or 1001),
                   patch.object(pathlib.Path, 'read_text', return_value='systemd\n')):
                 with self.assertRaises(SystemExit) as ctx_root:
                     guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
