@@ -109,11 +109,9 @@ _OWNER_REFUSAL_RE = re.compile(
     re.I,
 )
 _OWNER_WORDS_REFUSAL_RE = re.compile(
-    r"^(?:nope|nah|do\s+not|don['\u2019]?t)\b|"
-    r"^(?:no|never|cancel|stop)(?=$|\s*[.,;:!?]|"
-    r"\s+(?:it|that|this|thanks?|thank\s+you|way|go|deal|need|"
-    r"(?:the|any|all)\s+(?:\w+\s+){0,2}(?:switch(?:es)?|changes?|moves?|resumes?)|switch(?:ing)?)\b)|"
-    r"^never\s+use\b|"
+    r"^(?!(?:stop\s+using|no\s+more\s+(?!(?:switch(?:es|ing)?|changes?|moves?|resumes?)\b)|"
+    r"never\s+mind|no\s+(?:limits?|limitations?|restrictions?))\b.*\b(?:use|switch|move|run|resume)\b)"
+    r"(?:no|nope|nah|never|cancel|stop|do\s+not|don['\u2019]?t)\b|"
     r"\b(?:do\s+not|don['\u2019]?t|never|not)\s+(?:switch|change|move|run|resume|use\s+this)\b",
     re.I,
 )
