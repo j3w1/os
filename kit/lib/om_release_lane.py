@@ -909,9 +909,10 @@ def _inode(path):
 def recovery_step(record):
     """Observe which side of the single exchange ran, including its journal gap."""
     restore, snapshot = record['restore'], _snapshot(record)
-    if restore['failed_path'] != str(snapshot) or restore['runner_path'] != str(snapshot):
+    if restore['failed_path'] != str(snapshot) or restore['runner_path'] not in (str(snapshot), str(INSTALLED)):
         raise Unreadable('recovery_paths')
-    if _inode(INSTALLED) == restore['candidate_inode'] and claimed_identity(INSTALLED) == record['candidate'] and \
+    if restore['runner_path'] == str(snapshot) and \
+            _inode(INSTALLED) == restore['candidate_inode'] and claimed_identity(INSTALLED) == record['candidate'] and \
             _inode(snapshot) == restore['prior_inode'] and identity(snapshot) == record['prior']:
         return 'restore_intent_recorded'
     if _inode(INSTALLED) == restore['prior_inode'] and identity(INSTALLED) == record['prior'] and \

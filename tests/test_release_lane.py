@@ -2190,9 +2190,12 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 '    os.replace(t, p)\n'
             )
             (snapshot / 'lib/om_install.py').write_text(
-                'import os, pathlib\n'
+                'import json, os, pathlib\n'
                 'ALIASES = ("omctl",)\n'
                 'def require_docker_free_kit(*a, **k): return None\n'
+                'def _raise_walk_error(error): raise error\n'
+                'def verify_kit_manifest(root):\n'
+                '    return json.loads((pathlib.Path(root) / "source-manifest.json").read_text())\n'
                 'def exchange_dirs(a, b):\n'
                 '    a, b = pathlib.Path(a), pathlib.Path(b)\n'
                 '    tmp = a.parent / (a.name + ".swap-tmp")\n'
@@ -2346,6 +2349,13 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 self.assertEqual((bad['status'], bad['code']), ('RESTORE', 'recovery_runner_path_mismatch'))
                 self.assertIn(str(installed / 'lib/om_release_lane.py'), bad['recovery_command'] or '')
                 self.assertEqual(lane.load()['status'], 'RESTORE')
+
+                # 1b. Also verify recovery_step accepts runner_path == INSTALLED after handoff checkpoint
+                rec_after_handoff = lane.load()
+                rec_after_handoff['restore']['state'] = 'restored_unaccepted'
+                rec_after_handoff['restore']['runner_path'] = str(installed)
+                lane.save(rec_after_handoff)
+                self.assertEqual(lane.recovery_step(lane.load()), 'restored_unaccepted')
 
                 # 2. run_pending_recover invokes INSTALLED (not snapshot) when step is restored_unaccepted
                 called_with = []
