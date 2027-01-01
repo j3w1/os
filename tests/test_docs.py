@@ -2694,6 +2694,20 @@ class AnalystStandardDocTests(unittest.TestCase):
         self.assertIn('This applies to any agent that publishes', roles)
         self.assertIn('/usr/local/lib/ce-dev/docs/agents/ROLES.md#names-and-presentation', analyst)
 
+    def test_theme_release_rule_and_lock_note(self):
+        roles = (ROOT / 'docs/agents/ROLES.md').read_text()
+        section = roles.split('## Names and presentation\n', 1)[1].split('\n## ', 1)[0]
+        analyst = (ROOT / 'kit/templates/roles/analyst.md').read_text()
+        designer = next(line for line in analyst.splitlines() if line.startswith('| Designer |'))
+        self.assertIn('https://github.com/j3w1/theme/releases', section)
+        self.assertIn('highest stable version', ' '.join(section.split()))
+        for brief in (section, designer):
+            self.assertIn('agents/consume.md#0-choose-and-resolve-the-release-first', brief)
+            for field in ('job type', 'current release', 'pin', 'guide', 'screen pattern', 'expected evidence'):
+                self.assertIn(field, ' '.join(brief.split()))
+        notice = (ROOT / 'NOTICE.md').read_text()
+        self.assertRegex(notice, r'theme\.lock\.json\).*runs today.*new designs')
+
     def test_analyst_lifecycle_and_admin_start_section_match_the_standard(self):
         analyst = ' '.join((ROOT / 'kit/templates/roles/analyst.md').read_text().split())
         roles = ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split())

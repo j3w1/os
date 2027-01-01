@@ -1323,6 +1323,13 @@ Use another theme only when j3w1 names it.
 This applies to any agent that publishes, including
 Analyst plans, Director decision pages, lead pages, explainers, Designer mockups and UI-builder output.
 
+Before dispatching design work, find the highest stable version published on [j3w1/theme releases](https://github.com/j3w1/theme/releases)
+and [resolve its tag to the full commit SHA](https://github.com/j3w1/theme/blob/v5.6.0/agents/consume.md#0-choose-and-resolve-the-release-first).
+A local checkout or lock cannot prove which release is current. Use the current release for new work
+and fresh redesigns. Keep the app’s compatible pin for small changes.
+Analyst and Designer briefs state the job type, compare the current release with the app’s pin (if any),
+link to the guide at the chosen commit and name the screen pattern and expected evidence.
+
 Names and parents follow the [Sidebar rule](ORCA.md#sidebar). A name never repeats its parent or container. Director and lead worktrees remain reserved, including
 while parked. A blocked closure retains resources. No agent tab opens on a canonical checkout; OS's short-lived
 relay is the sole exception. Links, comments, honest status and Needs you attention follow current records; delivered
