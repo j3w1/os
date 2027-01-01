@@ -111,6 +111,8 @@ class RemovedCapacityServiceTests(unittest.TestCase):
         self.assertIn('.gemini', inst.ENTRIES)
         self.assertIn('.local/share/agy', inst.RETIRED_PROFILES)
         self.assertNotIn('.local/share/agy', inst.PROFILES)
+        self.assertIn('.local/state/ce-devbox/reports', inst.RETIRED_PROFILES)
+        self.assertNotIn('.local/state/ce-devbox/reports', inst.PROFILES)
 
     def test_no_release_document_stages_the_removed_capacity_service(self):
         import om_release
