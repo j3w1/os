@@ -957,7 +957,11 @@ no lane verification, baseline, binding or journal. This lane covers dev and the
 
 Use `sudo omctl host update apply` to install and run the unified post-exchange verdict
 automatically (`release-sweep-ready.json` is written only after the verdict passes). Automatic
-return stays off by default (`AUTO_RETURN_ENABLED = False`). Detached release job units always set
+return (`AUTO_RETURN_ENABLED = False`) and boot resume (`BOOT_RESUME_ENABLED = False`) stay off by
+default; `om-release-recover.service` is installed dormant (never enabled or started by ordinary
+installs), performs a clean no-op while `BOOT_RESUME_ENABLED` is `False`, and when enabled makes
+at most one bounded resume attempt for an existing `RESTORE` transaction without overwriting
+missing or broken `/etc/om/settings.toml`. Detached release job units always set
 `RuntimeMaxSec=7200` (even while both switches are off). After a `HOLD`, fix the underlying cause
 and re-run `sudo omctl host update apply` (or follow a tagged retry if reported); `recover --transaction`
 is strictly for an active `RESTORE` record (see below).
@@ -997,12 +1001,15 @@ no maintenance/reboot, no irreversible `GENERATED_CONFIG` / `admin-migrate` / `r
 
 ### Clearing a `HOLD` vs continuing an existing `RESTORE`
 
-- **Settled readable `HOLD` (has `restore: null`):** Fix the underlying cause (for example restart
-  a failed service or remove a verified `.om-old-*` leftover), then re-run
-  `sudo omctl host update apply`. Re-running on the same installed version skips `promote-source`
-  (no second exchange), archives the `HOLD`, re-runs the unified verdict on the installed candidate,
-  and writes `release-sweep-ready.json` when it passes. Do **not** run `recover --transaction` on a
-  `HOLD` (`recover` only runs on an active `RESTORE` record).
+- **Settled readable `HOLD` (ordinarily `restore: null`; `HOLD boot_resume_exhausted` retains
+  `restore` for diagnosis):** Fix the underlying cause (for example restart a failed service or
+  remove a verified `.om-old-*` leftover). For `HOLD boot_resume_exhausted`, check which side of
+  the exchange is currently live (`/usr/local/lib/om/VERSION` and `/usr/local/lib/om/release.json`)
+  and repair any interrupted services or `/etc/om/settings.toml` before proceeding. Then re-run
+  `sudo omctl host update apply` (re-running on the same installed version skips `promote-source`,
+  archives the `HOLD`, re-runs the unified verdict on the installed copy, and writes
+  `release-sweep-ready.json` when it passes). Do **not** run `recover --transaction` on any settled
+  `HOLD` (`recover` refuses settled records and only runs on an active `RESTORE` record).
 - **Active `RESTORE` (created only when automatic return saved a `RESTORE` intent and was
   interrupted or hit `lock_busy`):** Run the recorded command from the kept prior copy:
 

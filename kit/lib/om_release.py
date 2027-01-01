@@ -703,6 +703,7 @@ def generated_documents(role) -> dict:
         for stem in ('om-preview-local-expire', 'om-project-audit', 'om-disk-hygiene', 'om-root-hygiene'):
             for ext in ('service', 'timer'):
                 docs['/etc/systemd/system/' + stem + '.' + ext] = (templates / (stem + '.' + ext)).read_text()
+        docs['/etc/systemd/system/' + inst.RELEASE_RECOVERY_UNIT] = (templates / inst.RELEASE_RECOVERY_UNIT).read_text()
         docs.update(inst.hermes_documents(templates))
         docs.update(inst.secrets_documents(templates))
         docs.update(inst.admin_documents(templates))
