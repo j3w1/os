@@ -131,7 +131,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl host context` | Execution context: uid, NNP, cgroup, mounts. | `--json`, `--pid <number>`, `--check-sudo` | either |
 | `omctl host db` | Optional loopback development databases. (plan then `apply`) | — | sudo |
 | `omctl host disk` | Home data disk verification and handover retirement. (plan then `apply`) | — | sudo |
-| `omctl host hermes` | OM Hermes: the OM Hermes service, its chat and preservation. (plan then `apply`) | `--json`, `--project <name>`, `--task <name>`, `--import-prepare`, `--import <dir>`, `--target <where>` | either |
+| `omctl host hermes` | OM Hermes: the service, its chat and preservation. (plan then `apply`) | `--json`, `--project <name>`, `--task <name>`, `--import-prepare`, `--import <dir>`, `--target <where>` | either |
 | `omctl host limits` | Shared workload slice limits. (plan then `apply`) | — | either |
 | `omctl host orca` | Orca lifecycle, policy, pairing and updates. (plan then `apply`) | `--json`, `--mobile` | either |
 | `omctl host rebuild` | How far this machine is from a finished rebuild, stage by stage. | `--role <role>`, `--json` | either |
@@ -345,7 +345,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl tasks roles temporary` | View active seat-route exceptions and Pod temporary rules, or record one. (mutating verb) | `--json`, `--record`, `--role <role>`, `--seat <id>`, `--route <agent/model/effort>`, `--issue <owner/repo#N>`, `--reason <text>` | sudo |
 | `omctl tasks show-request` | Read an answered ordinary request as its verified sender or current role seat. | `--json` | j3w1 |
 | `omctl tasks start-ready` | Preview or start ready issues and control Watch during restart windows. (mutating verb) | `--dry-run`, `--issue <number>`, `--freeze-window <name>`, `--cleanup-window <name>`, `--release-window <name>` | j3w1 |
-| `omctl tasks status` | The generated OS status status view, read from its cache. | `--json` | j3w1 |
+| `omctl tasks status` | The generated OS status view, read from its cache. | `--json` | j3w1 |
 | `omctl tasks wake` | Mail this agent’s own Run once: at a time, or when a CI run or helper ends. (mutating verb) | `--at <ISO-8601-time>`, `--ci-run <ID>`, `--repo <repository>`, `--dispatch <ID>`, `--title <text>`, `--json` | j3w1 |
 
 **Common tasks**
@@ -370,7 +370,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Read an answered ordinary request as its verified sender or current role seat. | `omctl tasks show-request oq-0123456789abcdef01234567 --json` |
 | Record a nonsecret result for 30s Telegram pickup, or check a draft locally. | `omctl tasks result tg-12345 'Done: check passed.' --json` |
 | Open questions, results owed, unknown deliveries and Workboard steps. | `omctl tasks needs-you --json` |
-| The generated OS status status view, read from its cache. | `omctl tasks status` |
+| The generated OS status view, read from its cache. | `omctl tasks status` |
 | Read or toggle AFK mode; stays on until j3w1 ends it. | `omctl tasks afk status --json` |
 | Retire a resolved question, or take over or retire an orphaned answer. | `omctl tasks resolve-request oq-0123456789abcdef01234567 --json` |
 | Retire a historical question or bulk OS notices from the owner SSH session. | `sudo omctl tasks retire-request plan oq-0123456789abcdef01234567 --json` |
@@ -1729,7 +1729,7 @@ omctl tasks needs-you --json
 
 #### tasks status
 
-The generated OS status status view, read from its cache.
+The generated OS status view, read from its cache.
 
 ```bash
 omctl tasks status [OPTIONS]
@@ -2522,7 +2522,7 @@ sudo omctl host orca update apply
 
 #### host hermes
 
-OM Hermes: the OM Hermes service, its chat and preservation.
+OM Hermes: the service, its chat and preservation.
 
 ```bash
 omctl host hermes ACTION [REVISION] [OPTIONS] [apply]
@@ -2619,7 +2619,7 @@ again; restore --target scratch verifies an import in a root-only folder (--targ
 
 **ACTION=viewer** — The private viewer: its Tailscale Serve mapping and, with a private name, its TLS terminator and certificates: status, enable, disable, renew. Plan, then apply. Supports JSON. Options: `--instance <name>`, `--json`, `--force`. status reads tailscale and the settings (the certificate store only with sudo); enable, disable and renew apply need sudo. Serve mode needs tailnet HTTPS certificates (Tailscale admin console). Enable refuses conflicts and Funnel. With the private name in the settings ("names"), enable checks the viewer certificate and listener, then maps the port to it; disable removes only the viewer mapping, in either form, stops the terminator and the renewal, and keeps /etc/om/browser-ui.json and the certificates; renew (the daily timer) renews the private name's certificate when it is due, or with --force.
 
-**ACTION=backup** — Encrypt the profile, session and key store secret to your recovery recipient; publish to the state repository (branch om-browser), or write DEST. Plan, then apply. Options: `--instance <name>`. Needs sudo, also for the plan. Manual only. Without DEST it publishes to the om-browser branch of the state repository through Hermes's deploy key, keeping room for Hermes's own preservation in the LFS cap; with DEST it writes one new encrypted file there.
+**ACTION=backup** — Encrypt the profile, session and key store secret to your recovery recipient; publish to the state repository (branch ce-browser), or write DEST. Plan, then apply. Options: `--instance <name>`. Needs sudo, also for the plan. Manual only. Without DEST it publishes to the ce-browser branch of the state repository through Hermes's deploy key, keeping room for Hermes's own preservation in the LFS cap; with DEST it writes one new encrypted file there.
 
 **ACTION=restore** — List published backups; import one re-encrypted on your workstation into scratch (--target live is switched off until #398). Plan, then apply. Options: `--instance <name>`, `--payload <name>`, `--import-prepare`, `--import <file>`, `--target <where>`. Needs sudo. The age identity never comes to this machine: --import-prepare makes a one-use transport key, machines/windows/Export-BrowserRestore.ps1 re-encrypts a backup to it on your workstation, and --import FILE --target scratch apply verifies it in a root-only folder; --target live is switched off until #398.
 
