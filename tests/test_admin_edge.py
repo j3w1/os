@@ -1118,7 +1118,8 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
         # Real credential delivery of both 'step' and 'edge-archive'.
         unit = op['steps'][-1]['unit']
         delivered_step = json.loads(cred.deliver(unit, 'step', store=self.store).decode('utf-8'))
-        delivered_archive = cred.deliver(unit, 'edge-archive', store=self.store)
+        with patch.object(cred, 'STAGED_OWNER', os.geteuid()):
+            delivered_archive = cred.deliver(unit, 'edge-archive', store=self.store)
         self.assertEqual(delivered_archive, data)
 
         # Real edge_release_step with delivered step + archive.
@@ -1164,13 +1165,13 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
         bad_op['args']['archive_sha256'] = 'e' * 64
         with self.assertRaises(adm.Refusal) as err:
             self.admin.effect_binding(bad_op, cap)
-        self.assertEqual(err.exception.code, 'binding')
+        self.assertEqual(err.exception.code, 'card_changed')
 
         # Expired tap refused by effect_binding.
         self.now += decisions.CONFIRM_TAP_SECONDS + 10
         with self.assertRaises(adm.Refusal) as err:
             self.admin.effect_binding(op, cap)
-        self.assertEqual(err.exception.code, 'binding')
+        self.assertEqual(err.exception.code, 'card_changed')
         self.now = time.time()
 
         # Mark op unknown (blocking edge:nginx lock), then lift via admin.resolve card and admit next install cleanly.
