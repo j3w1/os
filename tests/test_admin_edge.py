@@ -908,18 +908,18 @@ class _FakeReleaseTransport:
             raise item
         return item
 
-    def preflight(self, version, commit):
-        self.calls.append(('preflight', version, commit))
+    def preflight(self, version, commit, attempt_id=None):
+        self.calls.append(('preflight', version, commit, attempt_id))
         return self._preflight
 
-    def install_release(self, release, test_host, test_target, before_version):
-        self.calls.append(('install', release['version'], test_host, test_target, before_version))
+    def install_release(self, release, test_host, test_target, before_version, attempt_id=None):
+        self.calls.append(('install', release['version'], test_host, test_target, before_version, attempt_id))
         if isinstance(self._install, BaseException):
             raise self._install
         return self._install
 
-    def read_status(self, version, commit):
-        self.calls.append(('status', version, commit))
+    def read_status(self, version, commit, attempt_id=None):
+        self.calls.append(('status', version, commit, attempt_id))
         return self._status
 
 
@@ -989,10 +989,24 @@ class EdgeReleaseOrchestrationAndRemoteScriptTests(unittest.TestCase):
                 fake_sc.chmod(0o755)
             env = {'PATH': '/usr/bin:/bin', 'OM_EDGE_RELEASES_ROOT': str(releases), 'OM_EDGE_STATE_DIR': str(state_dir),
                    'OM_EDGE_CONFIG_DIR': str(cfg_dir), 'OM_EDGE_ROUTE_LOCK': str(route_lock), 'OM_EDGE_SYSTEMCTL': str(fake_sc)}
-            rel_id, unit = edge._remote_ids('0.1.4', EDGE_RELEASE_COMMIT)
+            attempt1, attempt2 = 'op-111111111111', 'op-222222222222'
+            rel_id, unit = edge._remote_ids('0.1.4', EDGE_RELEASE_COMMIT, attempt1)
 
             set_systemctl('echo "LoadState=not-found"; echo "ActiveState=inactive"; exit 0')
             self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id, unit], env)['state'], 'ready')
+
+            # Same-release retry with a new attempt_id succeeds preflight even when an earlier attempt rolled back.
+            old_dir = releases / rel_id
+            old_dir.mkdir()
+            (old_dir / 'status.json').write_text(json.dumps({
+                'schema': 1, 'attempt_id': attempt1, 'commit': EDGE_RELEASE_COMMIT, 'state': 'rolled_back',
+                'before_version': '0.1.2', 'target_version': '0.1.4', 'after_version': '0.1.2'}))
+            rel_id2, unit2 = edge._remote_ids('0.1.4', EDGE_RELEASE_COMMIT, attempt2)
+            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id2, unit2], env)['state'], 'ready')
+            # Same attempt_id still returns exists.
+            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id, unit], env)['state'], 'exists')
+            (old_dir / 'status.json').unlink()
+            old_dir.rmdir()
 
             # Held tls_lock -> busy.
             with open(tls_lock, 'rb') as f:
@@ -1010,44 +1024,88 @@ class EdgeReleaseOrchestrationAndRemoteScriptTests(unittest.TestCase):
             self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id, unit], env)['state'], 'busy')
 
             # Running status.json + nonzero systemctl show -> stays unknown (never falsely treated as stopped/interrupted!).
-            prior = releases / '0.1.3-111111111111'
+            prior = releases / '0.1.3-111111111111-op-000000000001'
             prior.mkdir()
-            (prior / 'status.json').write_text(json.dumps({'schema': 1, 'state': 'running', 'stage': 'switch-on', 'changed': True}))
+            (prior / 'status.json').write_text(json.dumps({'schema': 1, 'attempt_id': 'op-000000000001',
+                                                           'state': 'running', 'stage': 'switch-on', 'changed': True}))
             set_systemctl('exit 1')
             self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id, unit], env)['state'], 'unknown')
-            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['status', '0.1.3-111111111111', 'ce-edge-release-0.1.3-111111111111.service'], env)['state'], 'unknown')
+            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['status', prior.name, f'ce-edge-release-{prior.name}.service'], env)['state'], 'unknown')
 
             # Running status.json + affirmative inactive unit -> interrupted (blocks next install).
             set_systemctl('echo "LoadState=loaded"; echo "ActiveState=inactive"; exit 0')
             self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id, unit], env)['state'], 'interrupted')
-            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['status', '0.1.3-111111111111', 'ce-edge-release-0.1.3-111111111111.service'], env)['state'], 'interrupted')
+            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['status', prior.name, f'ce-edge-release-{prior.name}.service'], env)['state'], 'interrupted')
 
-    def test_remote_detached_runner_self_undoes_on_switch_on_failure_and_succeeds_when_clean(self):
+            # Nonzero systemd-run exit on install emits unknown (changed=True), never definite changed=False.
+            fake_srun = root / 'fake-systemd-run'
+            fake_srun.write_text('#!/bin/sh\nexit 1\n')
+            fake_srun.chmod(0o755)
+            data, sha = _make_release_archive()
+            inst_env = dict(env, OM_EDGE_RUNNER='print(1)\n', OM_EDGE_SYSTEMD_RUN=str(fake_srun))
+            inst_done = subprocess.run(
+                [sys.executable, '-I', '-c', edge._REMOTE_GATEWAY_SCRIPT, 'install', rel_id2, unit2,
+                 '0.1.4', EDGE_RELEASE_COMMIT, sha, '0.1.2', attempt2, SMOKE, LOCAL_TEST_TARGET],
+                input=data, capture_output=True, env=inst_env, timeout=15)
+            self.assertEqual(inst_done.returncode, 0, inst_done.stderr)
+            inst_out = json.loads(inst_done.stdout.decode('utf-8'))
+            self.assertEqual((inst_out['state'], inst_out['changed'], inst_out['error_code']),
+                             ('unknown', True, 'unit_launch_uncertain'))
+
+    def test_remote_detached_runner_self_undo_ownership_and_no_undo_on_status_write_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             state_dir = root / 'release-state'
             state_dir.mkdir()
-            for mode in ('fail_switch', 'succeed'):
+            attempt = 'op-111111111111'
+            for mode in ('fail_switch', 'succeed', 'status_write_fail', 'foreign_pending'):
                 base = root / f'base-{mode}'
                 pkg = base / 'ce-edge-0.1.4'
                 (pkg / 'scripts').mkdir(parents=True)
-                (pkg / 'scripts' / 'install.py').write_text(
-                    f'import pathlib; pathlib.Path({str(state_dir / "pending.json")!r}).write_text("{{}}")\n')
+                undo_marker = root / f'undo-{mode}.ran'
+                if mode == 'foreign_pending':
+                    # Another install created pending.json for 0.1.9 between preflight and install.py.
+                    (pkg / 'scripts' / 'install.py').write_text(
+                        f'import json, pathlib, sys; pathlib.Path({str(state_dir / "pending.json")!r}).write_text(json.dumps({{"version": "0.1.9"}})); sys.exit(1)\n')
+                else:
+                    (pkg / 'scripts' / 'install.py').write_text(
+                        f'import json, pathlib; pathlib.Path({str(state_dir / "pending.json")!r}).write_text(json.dumps({{"version": "0.1.4"}}))\n')
                 (pkg / 'scripts' / 'check.py').write_text('import sys; sys.exit(0)\n')
-                (pkg / 'scripts' / 'switch-on.py').write_text('import sys; sys.exit(1)\n' if mode == 'fail_switch' else 'import sys; sys.exit(0)\n')
+                if mode == 'fail_switch':
+                    (pkg / 'scripts' / 'switch-on.py').write_text('import sys; sys.exit(1)\n')
+                elif mode == 'status_write_fail':
+                    # switch-on succeeds, then base becomes read-only so writing final succeeded status fails.
+                    (pkg / 'scripts' / 'switch-on.py').write_text(f'import os; os.chmod({str(base)!r}, 0o500)\n')
+                else:
+                    (pkg / 'scripts' / 'switch-on.py').write_text('import sys; sys.exit(0)\n')
                 (pkg / 'scripts' / 'undo.py').write_text(
-                    f'import pathlib; pathlib.Path({str(state_dir / "pending.json")!r}).unlink(missing_ok=True); print("After undo: 0.1.2")\n')
+                    f'import pathlib; pathlib.Path({str(undo_marker)!r}).write_text("1"); '
+                    f'pathlib.Path({str(state_dir / "pending.json")!r}).unlink(missing_ok=True); print("After undo: 0.1.2")\n')
                 env = {'PATH': '/usr/bin:/bin', 'OM_EDGE_STATE_DIR': str(state_dir), 'OM_EDGE_PYTHON': sys.executable}
-                done = subprocess.run([sys.executable, '-I', '-c', edge._REMOTE_DETACHED_RUNNER,
-                                       str(base), str(pkg), '0.1.2', '0.1.4', SMOKE, LOCAL_TEST_TARGET],
-                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=15)
+                try:
+                    done = subprocess.run([sys.executable, '-I', '-c', edge._REMOTE_DETACHED_RUNNER,
+                                           str(base), str(pkg), '0.1.2', '0.1.4', EDGE_RELEASE_COMMIT, attempt, SMOKE, LOCAL_TEST_TARGET],
+                                          stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=15)
+                finally:
+                    os.chmod(base, 0o700)
+                    (state_dir / 'pending.json').unlink(missing_ok=True)
                 self.assertEqual(done.returncode, 0, done.stderr)
                 st_doc = json.loads((base / 'status.json').read_text('utf-8'))
                 if mode == 'fail_switch':
-                    self.assertEqual((st_doc['state'], st_doc['stage'], st_doc['after_version']), ('rolled_back', 'switch_on_failed', '0.1.2'))
-                    self.assertFalse((state_dir / 'pending.json').exists())
-                else:
-                    self.assertEqual((st_doc['state'], st_doc['after_version']), ('succeeded', '0.1.4'))
+                    self.assertEqual((st_doc['state'], st_doc['stage'], st_doc['after_version'], st_doc['attempt_id']),
+                                     ('rolled_back', 'switch_on_failed', '0.1.2', attempt))
+                    self.assertTrue(undo_marker.exists())
+                elif mode == 'succeed':
+                    self.assertEqual((st_doc['state'], st_doc['after_version'], st_doc['attempt_id']), ('succeeded', '0.1.4', attempt))
+                    self.assertFalse(undo_marker.exists())
+                elif mode == 'status_write_fail':
+                    # Bookkeeping write failure after successful switch-on MUST NOT undo!
+                    self.assertFalse(undo_marker.exists())
+                    self.assertEqual(st_doc['state'], 'running')
+                elif mode == 'foreign_pending':
+                    # Foreign pending.json MUST NOT trigger undo!
+                    self.assertFalse(undo_marker.exists())
+                    self.assertEqual((st_doc['state'], st_doc['error_code']), ('unknown', 'pending_owner_unclear'))
 
 
 class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
@@ -1084,7 +1142,15 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
     def test_end_to_end_owner_tap_card_rendering_delivery_step_and_readback(self):
         data, sha = _make_release_archive()
         rel_args = self._rel_args(sha)
-        proposed = self.propose('edge.release.install', rel_args, reason='Install verified ce-edge v0.1.4.', client_ref='edge-rel-1')
+
+        # Proposal works even when admission has PrivateNetwork=yes (local_ipv4_addresses() returns empty set).
+        with patch.object(edge, 'local_ipv4_addresses', return_value=set()):
+            # Reason containing test_hostname or test_target is refused before card creation.
+            for leaky in (f'Test on {SMOKE}', f'Target {LOCAL_TEST_TARGET}', f'IP {LOCAL_TEST_IP}'):
+                with self.assertRaises(adm.Refusal):
+                    self.propose('edge.release.install', rel_args, reason=leaky, client_ref='edge-rel-leak')
+            proposed = self.propose('edge.release.install', rel_args, reason='Install verified ce-edge v0.1.4.', client_ref='edge-rel-1')
+
         row = self.requests.get(proposed['card'])
         rendered = decisions.confirm_text(row['decision'])
         self.assertIn('v0.1.4', rendered)
@@ -1092,7 +1158,7 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
         self.assertIn(sha, rendered)
         self.assertNotIn(SMOKE, rendered)
         self.assertNotIn(LOCAL_TEST_TARGET, rendered)
-        self.assertIn('omctl admin ops', rendered)
+        self.assertIn('/var/lib/om/admin/owner-requests/', rendered)
 
         tapped = self.tap(self.shown(row['id']))
         self.assertTrue(decisions.authentic(tapped))
@@ -1135,8 +1201,9 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
             ex.DISPATCH.reset(tok)
         self.assertTrue(intent['dispatched'])
         self.assertEqual(res['native']['version'], '0.1.4')
+        self.assertEqual(fake_tx.calls[1], ('preflight', '0.1.4', EDGE_RELEASE_COMMIT, op_id))
 
-        # Real readback_step with delivered op_view when op is unknown.
+        # Real readback_step with delivered op_view: stale attempt_id stays unknown, matching attempt_id reconciles.
         def mark_unknown(o):
             o['state'] = 'unknown'
             o['steps'][-1]['state'] = 'unknown'
@@ -1145,11 +1212,28 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
         self.admin.launch_step(unknown_op, caps.get('edge.release.install'), kind='readback')
         rb_unit = self.store.read(op['id'])['steps'][-1]['unit']
         rb_step = json.loads(cred.deliver(rb_unit, 'step', store=self.store).decode('utf-8'))
-        rb_tx = _FakeReleaseTransport(healths=[{'version': '0.1.4'}],
-                                      status_reply={'schema': 1, 'state': 'succeeded', 'before_version': '0.1.2', 'target_version': '0.1.4'})
+        stale_tx = _FakeReleaseTransport(
+            healths=[{'version': '0.1.4'}],
+            status_reply={'schema': 1, 'attempt_id': 'op-999999999999', 'commit': EDGE_RELEASE_COMMIT,
+                          'state': 'succeeded', 'before_version': '0.1.2', 'target_version': '0.1.4'})
+        with patch.object(edge, 'SshReleaseTransport', return_value=stale_tx):
+            self.assertIsNone(ex.run_step(rb_step, read_credential=lambda name: KEY)['native']['outcome'])
+        rb_tx = _FakeReleaseTransport(
+            healths=[{'version': '0.1.4'}],
+            status_reply={'schema': 1, 'attempt_id': op['id'], 'commit': EDGE_RELEASE_COMMIT,
+                          'state': 'succeeded', 'before_version': '0.1.2', 'target_version': '0.1.4'})
         with patch.object(edge, 'SshReleaseTransport', return_value=rb_tx):
             rb_res = ex.run_step(rb_step, read_credential=lambda name: KEY)
         self.assertEqual(rb_res['native']['outcome'], 'succeeded')
+
+        # Host-network launcher refuses a non-local test_target before starting Step 1 or Step 2.
+        bad_args = dict(rel_args, test_target='198.51.100.99:18080')
+        bad_row = self.tap(self.shown(self.propose('edge.release.install', bad_args, reason='Bad target test.', client_ref='edge-rel-badip')['card']))
+        self.store.update(op['id'], lambda o: o.__setitem__('state', 'succeeded'))
+        bad_op_id = self.admin.admit_card(bad_row['id'])
+        bad_op = self.store.read(bad_op_id)
+        self.assertEqual(bad_op['state'], 'failed')
+        self.assertIn('test_target:', bad_op['verdict'])
 
     def test_card_binding_rejects_mismatched_args_and_expired_tap_and_admin_resolve_lifts_block(self):
         data, sha = _make_release_archive()
