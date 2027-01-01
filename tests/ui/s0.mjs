@@ -3,10 +3,10 @@
 //   node tests/ui/s0.mjs proof     everything below; exit 1 on any fault
 //   node tests/ui/s0.mjs serve [--port N]      the local fixture server only, for looking at the page by hand
 //
-// What it proves, offline, against the page the real server assembles (kit/lib/ce_browser_ui/server.py renders it; the fixture
+// What it proves, offline, against the page the real server assembles (kit/lib/om_browser_ui/server.py renders it; the fixture
 // server below only answers its requests):
 //   1  the fixture switch: the page and the Workboard read answer only when this server was started with
-//      CE_UI_V3_FIXTURE_MODE=test|dev-preview AND the request names ?fixture=v3.2.1; request headers never enable it;
+//      OM_UI_V3_FIXTURE_MODE=test|dev-preview AND the request names ?fixture=v3.2.1; request headers never enable it;
 //   2  the template loads only the carried files, in order, and nothing else is requested;
 //   3  the top bar measures 40 px at all four asserted screens. A 41 px bar fails.
 //   4  the date picker kit cell (closed, open, range, invalid, disabled) at all nine screens: the carried align-check.mjs run
@@ -41,8 +41,8 @@ const MIME = { '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; chars
 export const NATURAL_BAR = { mouse: 40, touch: 40 };
 export const BAR_LINKS = Object.freeze(['/', '/browser', '/phone']);
 const heightFault = (live, want) => live !== want ? `the bar is ${live} px tall, D80 says ${want}` : null;
-const TEMPLATE_ASSETS = ['ce-font.css', 'ce-ui.css', 'ce-ui.js', 'ce-site.js'];
-const PAGE_ASSETS = [...TEMPLATE_ASSETS, 'ce-work-pages.js', 'ce-work-read.js', 'fonts/SourceCodeVF-Upright.ttf.woff2'];
+const TEMPLATE_ASSETS = ['om-font.css', 'om-ui.css', 'om-ui.js', 'om-site.js'];
+const PAGE_ASSETS = [...TEMPLATE_ASSETS, 'om-work-pages.js', 'om-work-read.js', 'fonts/SourceCodeVF-Upright.ttf.woff2'];
 const REGISTRY_PAGE = '/s0/registry';
 const REGISTRY_MODULE = '/s0/registry.mjs';
 const UNTRUSTED_TEXT = '<script>unexpected()</script><img src=x onerror="unexpected()"> &';
@@ -52,7 +52,7 @@ export function renderRoute(route = ROUTE) {
   const code = `
 import json, sys
 sys.path.insert(0, ${JSON.stringify(join(REPO_ROOT, 'kit', 'lib'))})
-from ce_browser_ui import server, web
+from om_browser_ui import server, web
 assets = server.Assets()
 name = server.RENOVATION_ROUTES[${JSON.stringify(route)}]
 csp = dict(web.security_headers({'origin': ''}))['Content-Security-Policy']
@@ -75,8 +75,8 @@ function specimen(real) {
   const head = /<head>[\s\S]*?<\/head>/.exec(real.html)[0].replace('</head>', `<script>${frozenClockScript()}</script></head>`);
   const sprite = /<body>\s*(<svg[\s\S]*?<\/svg>)\s*<div class="vp"/.exec(real.html)[1];
   const content = /<div class="page">\n([\s\S]*?)\n<\/div>\n<\/div>\n<script src/.exec(real.html)[1];
-  const uiJs = /<script src="([^"]+ce-ui\.js)">/.exec(real.html)[1];
-  const siteJs = /<script src="([^"]+ce-site\.js)">/.exec(real.html)[1];
+  const uiJs = /<script src="([^"]+om-ui\.js)">/.exec(real.html)[1];
+  const siteJs = /<script src="([^"]+om-site\.js)">/.exec(real.html)[1];
   const frames = SCREENS.map(([w]) => {
     const touch = TOUCH.includes(w);
     const body = content.replaceAll('kit-d-', `kit-${w}-d-`).replaceAll('kit-date-title', `kit-${w}-title`);
@@ -105,7 +105,7 @@ export async function startServer({ env = process.env, port = 0, inbox } = {}) {
   const real = renderRoute();
   const cells = specimen(real);
   const registry = real.html
-    .replace('<div class="page">', '<div class="page"><div hidden data-ce-mount="test-component"></div>')
+    .replace('<div class="page">', '<div class="page"><div hidden data-om-mount="test-component"></div>')
     .replace('</body>', `<script type="module" src="${REGISTRY_MODULE}"></script></body>`);
   const rows = fixtureRows();
   const needsYou = {
@@ -154,7 +154,7 @@ export async function startServer({ env = process.env, port = 0, inbox } = {}) {
       return send(res, 200, 'application/json', JSON.stringify({ ok: true, board: inboxBoard }));
     }
     if (url.pathname === '/api/status') {
-      if (!fixtureGateStatus(env).allowed || req.headers['x-ce-csrf'] !== 'fixture-csrf') {
+      if (!fixtureGateStatus(env).allowed || req.headers['x-om-csrf'] !== 'fixture-csrf') {
         return send(res, 403, 'application/json', '{"error":"fixture refused"}');
       }
       return send(res, 200, 'application/json', '{"ok":true,"stop_control":{"available":true,"stopped":false}}');
@@ -244,7 +244,7 @@ export async function proof() {
       const get = async (server, path, headers = {}) => (await fetch(server.baseUrl + path, { headers, redirect: 'manual' })).status;
       const off = await startServer({ env: { ...process.env, [FIXTURE_ENV_VAR]: '' } });
       const odd = await startServer({ env: { ...process.env, [FIXTURE_ENV_VAR]: 'production' } });
-      const spoof = { 'X-Fixture': FIXTURE_VERSION, 'X-Forwarded-Host': 'localhost', Host: '127.0.0.1', 'X-CE-Fixture-Mode': 'test' };
+      const spoof = { 'X-Fixture': FIXTURE_VERSION, 'X-Forwarded-Host': 'localhost', Host: '127.0.0.1', 'X-OM-Fixture-Mode': 'test' };
       const got = {
         untrusted: await get(off, ROUTE + fixtureQuery), untrustedHeaders: await get(off, ROUTE, spoof), unknownMode: await get(odd, ROUTE + fixtureQuery),
         untrustedRead: await get(off, '/api/om?view=now'), noQuery: await get(srv, ROUTE), headersOnly: await get(srv, ROUTE, spoof),
@@ -293,7 +293,7 @@ export async function proof() {
         const readyBeforeDraw = await page.locator('html').getAttribute('data-ready');
         await page.evaluate(() => window.finishRender());
         await waitForPageReady(page);
-        const probe = page.locator('[data-ce-mount="test-component"]');
+        const probe = page.locator('[data-om-mount="test-component"]');
         await page.evaluate(() => window.CESite.mount(document.querySelector('[data-page-root]')));
         const draws = await probe.getAttribute('data-draws');
         const glyphs = await probe.locator('i.sg.g-ok').count();
@@ -415,7 +415,7 @@ export async function proof() {
         const res = await page.evaluate(() => {
           const S = window.CESite, hostile = '"><img src=x onerror="window.__pwn=1"><b>&', out = { faults: [] }, bad = m => out.faults.push(m);
           const throwsOn = (what, fn) => { try { fn(); bad(`${what}: a hostile value was accepted`); } catch (e) { if (!(e instanceof TypeError || e instanceof RangeError)) bad(`${what}: ${e}`); } };
-          const mounted = props => { const box = document.createElement('div'); document.body.append(box); const h = document.createElement('div'); h.dataset.ceMount = 'datePicker'; h.dataset.ceProps = JSON.stringify(props); box.append(h); S.mount(box); return box; };
+          const mounted = props => { const box = document.createElement('div'); document.body.append(box); const h = document.createElement('div'); h.dataset.omMount = 'datePicker'; h.dataset.omProps = JSON.stringify(props); box.append(h); S.mount(box); return box; };
           // datePicker: label, typed, invalid, help are escaped text; id, value, open, disabled are validated; nothing else is taken
           for (const [arg, pick] of [['label', b => b.querySelector('.t-date-label').textContent], ['typed', b => b.querySelector('.t-date-input').value],
             ['invalid', b => b.querySelector('.t-date-msg > span').textContent], ['help', b => b.querySelector('.t-date-help').textContent]]) {
@@ -563,8 +563,8 @@ export async function proof() {
             { id: 'kit-help-invalid', label: 'Invalid with help', help, typed: 'Foo 99', invalid: 'Use Mon D' },
           ]) {
             const slot = document.createElement('div');
-            slot.dataset.ceMount = 'datePicker';
-            slot.dataset.ceProps = JSON.stringify(props);
+            slot.dataset.omMount = 'datePicker';
+            slot.dataset.omProps = JSON.stringify(props);
             box.append(slot);
           }
           document.querySelector('.kit-pop-room').prepend(box);
@@ -597,8 +597,8 @@ export async function proof() {
           const box = document.createElement('div');
           box.id = 'kit-early-box';
           const slot = document.createElement('div');
-          slot.dataset.ceMount = 'datePicker';
-          slot.dataset.ceProps = JSON.stringify({ id: 'kit-early-0042', label: 'Booked through', value: '0042-03-15' });
+          slot.dataset.omMount = 'datePicker';
+          slot.dataset.omProps = JSON.stringify({ id: 'kit-early-0042', label: 'Booked through', value: '0042-03-15' });
           box.append(slot);
           document.querySelector('.kit-pop-room').prepend(box);
           window.CESite.mount(box);

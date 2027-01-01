@@ -1,0 +1,2 @@
+# OM Hermes service account: no sudo, no login shell, never in wheel. Managed by omctl.
+u om-hermes - "OM Hermes" /home/om-hermes /usr/bin/nologin

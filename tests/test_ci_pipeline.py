@@ -15,8 +15,8 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-import ce_ci_plan as shared_planner
-import ce_install
+import om_ci_plan as shared_planner
+import om_install
 
 from support import ROOT, tool
 
@@ -173,7 +173,7 @@ class GuidesOnlyTests(unittest.TestCase):
         self.root = pathlib.Path(d.name)
         (self.root / 'tests').mkdir()
         (self.root / 'kit/lib').mkdir(parents=True)
-        (self.root / 'kit/lib/ce_inventory.py').write_text("RUNTIME_POLICY_DOCUMENTS = ('agents/ROLES.md', 'run/ADMIN.md')\n")
+        (self.root / 'kit/lib/om_inventory.py').write_text("RUNTIME_POLICY_DOCUMENTS = ('agents/ROLES.md', 'run/ADMIN.md')\n")
         sources = {
             'test_every': "subprocess.run(['git', 'ls-files', '*.md'])",
             'test_named': "(ROOT / 'docs/run/SSH.md').read_text()",
@@ -200,7 +200,7 @@ class GuidesOnlyTests(unittest.TestCase):
     def test_seeded_secrets_reader_survives_the_local_serialization(self):
         (self.root / 'docs/secure').mkdir(parents=True)
         guide = self.root / 'docs/secure/SECRETS.md'
-        guide.write_text('## Password Manager\nce-dev secrets tree password-manager\n')
+        guide.write_text('## Password Manager\nomctl secrets tree password-manager\n')
         (self.root / 'tests/test_vault_cli.py').write_text(
             'from pathlib import Path\nclass CliTests:\n'
             '    def test_doc(self): (Path(__file__).resolve().parents[1] / "docs/secure/SECRETS.md").read_text()\n')
@@ -228,21 +228,21 @@ class GuidesOnlyTests(unittest.TestCase):
     def test_an_unreadable_installer_list_runs_the_whole_suite(self):
         for text in ('', 'RUNTIME_POLICY_DOCUMENTS = compute()\n', 'syntax error (\n'):
             with self.subTest(text=text):
-                (self.root / 'kit/lib/ce_inventory.py').write_text(text)
+                (self.root / 'kit/lib/om_inventory.py').write_text(text)
                 with self.assertRaises((SyntaxError, KeyError, ValueError)):
-                    shared_planner.installer_inputs(self.root / 'kit/lib/ce_inventory.py')
+                    shared_planner.installer_inputs(self.root / 'kit/lib/om_inventory.py')
                 self.assertEqual(self.modules(['docs/run/SSH.md']), ('all', []))
 
     def test_a_writable_classifier_is_refused_before_its_code_runs(self):
         from types import SimpleNamespace
         marker = self.root / 'executed'
-        source = self.root / 'lib/ce_ci_plan.py'
+        source = self.root / 'lib/om_ci_plan.py'
         source.parent.mkdir()
         source.write_text('from pathlib import Path\nPath(' + repr(str(marker)) + ').touch()\n')
         (self.root / 'templates').mkdir()
         rules = self.root / 'templates/verification-rules.json'
         rules.write_text('{}\n')
-        inventory = source.parent / 'ce_inventory.py'
+        inventory = source.parent / 'om_inventory.py'
         inventory.write_text('RUNTIME_POLICY_DOCUMENTS = ()\n')
         real_lstat, real_fstat = pathlib.Path.lstat, os.fstat
         selected = None
@@ -274,7 +274,7 @@ class GuidesOnlyTests(unittest.TestCase):
 
     def test_a_non_root_owned_classifier_is_refused_before_its_code_runs(self):
         marker = self.root / 'executed'
-        source = self.root / 'lib/ce_ci_plan.py'
+        source = self.root / 'lib/om_ci_plan.py'
         source.parent.mkdir()
         source.write_text('from pathlib import Path\nPath(' + repr(str(marker)) + ').touch()\n')
         with patch.object(CP, 'INSTALLED', self.root):
@@ -308,7 +308,7 @@ class LocalRouteTests(unittest.TestCase):
             'tests/test_b.py': "import unittest, pathlib\nROOT = pathlib.Path(__file__).resolve().parents[1]\n"
                                "class Readers(unittest.TestCase):\n"
                                "    def test_doc(self): (ROOT / 'docs/run/SSH.md').read_text()\n",
-            'kit/lib/ce_inventory.py': "RUNTIME_POLICY_DOCUMENTS = ('agents/ROLES.md',)\n", 'docs/run/SSH.md': 'one\n'})
+            'kit/lib/om_inventory.py': "RUNTIME_POLICY_DOCUMENTS = ('agents/ROLES.md',)\n", 'docs/run/SSH.md': 'one\n'})
         self.base = self.git('rev-parse', 'HEAD')
         self.commit('guide', {'docs/run/SSH.md': 'two\n'})
 
@@ -322,10 +322,10 @@ class LocalRouteTests(unittest.TestCase):
         self.git('commit', '-qm', message)
 
     def test_a_route_uses_the_installed_base_and_classifier_and_never_a_callers_shorter_base(self):
-        with patch.object(ce_install, 'as_owner', side_effect=lambda words: words), \
-                patch.object(ce_install, 'capture', side_effect=[
+        with patch.object(om_install, 'as_owner', side_effect=lambda words: words), \
+                patch.object(om_install, 'capture', side_effect=[
                     (0, self.base), (0, self.git('rev-parse', self.base + '^{tree}'))]):
-            record = ce_install.release_document(self.root)
+            record = om_install.release_document(self.root)
         rules = dict(shared_planner.read_rules(), always_run=['test_b'])
         # This is a mocked trusted adapter/record; it is never installed or claimed as native proof.
         with patch.multiple(CP, ROOT=self.root, INSTALLED=self.root), \
@@ -449,7 +449,7 @@ class SuiteRunnerTests(unittest.TestCase):
 
     def classes(self, name, sizes):
         """A module whose classes each record their setUpClass in one file, so a repeated setup is visible."""
-        body = 'import os, unittest\nLOG = os.environ.get("CE_TEST_SETUP_LOG", os.devnull)\n'
+        body = 'import os, unittest\nLOG = os.environ.get("OM_TEST_SETUP_LOG", os.devnull)\n'
         for c, size in enumerate(sizes):
             body += (f'class C{c}(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n'
                      f'        open(LOG, "a").write("C{c}\\n")\n'
@@ -521,7 +521,7 @@ class SuiteRunnerTests(unittest.TestCase):
         self.assertEqual(sorted(sum((u[1] for u in units if u[0].startswith('test_many[')), [])), sorted(ids))
         # Run every part for real: each class's setUpClass runs once and every test once.
         log = self.tests / 'setup.log'
-        with patch.dict(os.environ, {'CE_TEST_SETUP_LOG': str(log)}):
+        with patch.dict(os.environ, {'OM_TEST_SETUP_LOG': str(log)}):
             results = [RT.run_unit(u) for u in RT.processes(units, listed)]
         self.assertEqual([r['code'] for r in results], [0] * len(units))
         self.assertEqual(sum(r['ran'] for r in results), 13 + 8)
@@ -593,7 +593,7 @@ class SuiteRunnerTests(unittest.TestCase):
 
     def test_a_part_holding_several_classes_runs_each_setup_once(self):
         names = ['C1', 'C10', 'C1_x', 'D', 'C2']
-        body = 'import os, unittest\nLOG = os.environ.get("CE_TEST_SETUP_LOG", os.devnull)\n'
+        body = 'import os, unittest\nLOG = os.environ.get("OM_TEST_SETUP_LOG", os.devnull)\n'
         for n in names:
             body += (f'class {n}(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n'
                      f'        open(LOG, "a").write("{n}\\n")\n'
@@ -605,7 +605,7 @@ class SuiteRunnerTests(unittest.TestCase):
         self.assertGreater(max(len({i.rsplit('.', 1)[0] for i in p[1]}) for p in parts), 1)
         units = [(label, names_, seconds) for label, names_, seconds in parts]
         log = self.tests / 'setup.log'
-        with patch.dict(os.environ, {'CE_TEST_SETUP_LOG': str(log)}):
+        with patch.dict(os.environ, {'OM_TEST_SETUP_LOG': str(log)}):
             results = [RT.run_unit(u) for u in RT.processes(units, {'test_names': ids})]
         self.assertEqual([r['code'] for r in results], [0] * len(units))
         self.assertEqual(sum(r['ran'] for r in results), 10)

@@ -12,10 +12,10 @@ from unittest.mock import ANY, AsyncMock, Mock
 
 import support  # noqa: F401
 
-from ce_browser_ctl import Config, tools
-from ce_browser_ctl.control import Refused, Session
-from ce_browser_ctl.phone import Adb
-from ce_browser_ctl.server import Controller
+from om_browser_ctl import Config, tools
+from om_browser_ctl.control import Refused, Session
+from om_browser_ctl.phone import Adb
+from om_browser_ctl.server import Controller
 
 PNG = b'\x89PNG\r\n\x1a\n' + struct.pack('>I4sII', 13, b'IHDR', 12, 10)
 
@@ -214,7 +214,7 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_apk_is_pinned_through_transfer_and_closed_afterwards(self):
         await self.tool('connect')
-        root = self.phone.config.home / 'Downloads/ce-browser'
+        root = self.phone.config.home / 'Downloads/om-browser'
         root.mkdir(parents=True)
         apk = root / 'test.apk'
         apk.write_bytes(b'original')
@@ -237,7 +237,7 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_closes_the_pinned_apk_before_releasing_phone_input(self):
         await self.tool('connect')
-        root = self.phone.config.home / 'Downloads/ce-browser'
+        root = self.phone.config.home / 'Downloads/om-browser'
         root.mkdir(parents=True)
         apk = root / 'test.apk'
         apk.write_bytes(b'original')

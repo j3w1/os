@@ -5,19 +5,19 @@
 #   bash tests/run.sh tests    the unit suite only; options go to tools/run-tests.py
 #   bash tests/run.sh plan     which checks the changes since origin/main need (tools/ci-plan.py)
 #   bash tests/run.sh release [--base REF]  required final manifest/evidence checks before a PR
-# The unit tests are mocked; CE_LIVE_TESTS=1 adds the classes that inspect this machine. OM Browser's engine
+# The unit tests are mocked; OM_LIVE_TESTS=1 adds the classes that inspect this machine. OM Browser's engine
 # suite (node --test kit/browser/engine/test) runs inside them when its dependencies are installed
-# (tests/test_browser_engine_suite.py: CE_BROWSER_ENGINE_MODULES, or the tree a release installed).
+# (tests/test_browser_engine_suite.py: OM_BROWSER_ENGINE_MODULES, or the tree a release installed).
 # Prepare the manifest and paired evidence first; release checks never regenerate either.
 set -Eeuo pipefail
-unset CE_DEV_SUITE_LOCK_WAIT_US
+unset OM_SUITE_LOCK_WAIT_US
 ROOT=$(cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
 # Remove OS's agent-terminal wrapper directories from PATH so mocked git fixtures resolve system git (#1197).
 strip_wrapper_dirs() {
   [[ -n ${PATH+x} ]] || return 0
-  local installed='/usr/local/lib/ce-dev/orca-terminal'
+  local installed='/usr/local/lib/om/orca-terminal'
   local repo="$ROOT/kit/orca-terminal"
   local installed_real repo_real
   installed_real=$(cd -P -- "$installed" 2>/dev/null && pwd -P) || installed_real=$installed
@@ -101,7 +101,7 @@ whole_suite() {
 
 whole_suite_lock() {
   command -v flock >/dev/null 2>&1 || return 0
-  local lock=${CE_DEV_FULL_GATE_LOCK:-/tmp/ce-dev-full-gate.lock}   # one fixed path for every session kind
+  local lock=${OM_FULL_GATE_LOCK:-/tmp/om-full-gate.lock}   # one fixed path for every session kind
   if ! { exec 9>>"$lock"; } 2>/dev/null; then
     echo "run.sh: cannot open the whole-suite lock $lock; not starting an unlocked suite" >&2
     exit 2
@@ -115,10 +115,10 @@ whole_suite_lock() {
       exit 2
     fi
   fi
-  export CE_DEV_FULL_GATE_LOCK=$lock   # the run that holds the lock is the gate: run-tests.py keeps its priority
+  export OM_FULL_GATE_LOCK=$lock   # the run that holds the lock is the gate: run-tests.py keeps its priority
   lock_acquired=$(suite_uptime_cs) || lock_acquired=''
   if [[ -n $lock_started && -n $lock_acquired ]] && (( 10#$lock_acquired >= 10#$lock_started )); then
-    export CE_DEV_SUITE_LOCK_WAIT_US=$(((10#$lock_acquired - 10#$lock_started) * 10000))
+    export OM_SUITE_LOCK_WAIT_US=$(((10#$lock_acquired - 10#$lock_started) * 10000))
   fi
 }
 

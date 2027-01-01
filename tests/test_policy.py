@@ -4,10 +4,10 @@ import tempfile
 import unittest
 
 import support
-import ce_context as ctx
-import ce_core as c
-import ce_policy as p
-import ce_policy as pol
+import om_context as ctx
+import om_core as c
+import om_policy as p
+import om_policy as pol
 
 
 class PolicyTests(unittest.TestCase):
@@ -18,17 +18,17 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(p.orca_dropins(self.cfg), {})
             self.assertEqual(p.orca_dropins({'repos':['other'], 'writable_profiles':[]}), {})
         text=(support.ROOT/'kit/templates/orca-serve.service').read_text()
-        for kept in ('User=j3w1', 'Group=j3w1', 'Slice=ce-workloads.slice',
-                     'ExecStartPre=+/usr/local/lib/ce-dev/bin/ce-firewall-check dev',
+        for kept in ('User=j3w1', 'Group=j3w1', 'Slice=om-workloads.slice',
+                     'ExecStartPre=+/usr/local/lib/om/bin/om-firewall-check dev',
                      'Restart=on-failure', 'KillMode=process', 'TimeoutStopSec=60'):
             self.assertIn(kept, text)
         for forbidden in ('NoNewPrivileges', 'Protect', 'Private', 'CapabilityBoundingSet',
-                          'RestrictSUIDSGID', 'ReadWritePaths', 'InaccessiblePaths', 'BindPaths', 'ce-owner-pts'):
+                          'RestrictSUIDSGID', 'ReadWritePaths', 'InaccessiblePaths', 'BindPaths', 'om-owner-pts'):
             self.assertNotIn(forbidden, text)
 
     def test_coding_cannot_write_shadow_bin(self):
-        for forbidden in ['.local/bin','.local/state/ce-dev','.local/state/ce-dev/orca-bin','.ssh','.config',
-                          '.local/state/ce-dev/cleanup','.local/state/ce-dev/cleanup/runs']:
+        for forbidden in ['.local/bin','.local/state/om','.local/state/om/orca-bin','.ssh','.config',
+                          '.local/state/om/cleanup','.local/state/om/cleanup/runs']:
             with self.subTest(forbidden=forbidden),self.assertRaises(ValueError):p.agent_paths({'repos':['demo'],'writable_profiles':[forbidden]},c.HOME)
     def test_owner_workers_and_orca_drop_every_inherited_capability(self):
         # 0ff3a08's booted worker kept CapInh=f5ecbf7f: NNP and the implicit
@@ -54,8 +54,8 @@ class PolicyTests(unittest.TestCase):
     def test_extra_allowuser_rejected(self):self.assertIn('AllowUsers must contain exactly j3w1',p.sshd_violations('AllowUsers j3w1\nAllowUsers other\n'))
     def test_effective_legacy_orca_fails(self):self.assertTrue(p.isolation_violations({'NoNewPrivileges':'no','ProtectSystem':'no','ProtectHome':'no'}))
     def test_nnp_alone_not_certificate(self):self.assertEqual(ctx.classify('0::/random',1,1000),'RESTRICTED / UNCLASSIFIED')
-    def test_worker_mismatch(self):self.assertIn('MISMATCH',ctx.classify('0::/ce.slice/ce-workloads.slice/ce-agent-abc.service',0,1000))
-    def test_orca_native_distinct_scope(self):self.assertEqual(ctx.classify('0::/ce.slice/ce-workloads.slice/orca-serve.service',0,1000),ctx.ORCA_OWNER)
+    def test_worker_mismatch(self):self.assertIn('MISMATCH',ctx.classify('0::/om.slice/om-workloads.slice/om-agent-abc.service',0,1000))
+    def test_orca_native_distinct_scope(self):self.assertEqual(ctx.classify('0::/om.slice/om-workloads.slice/orca-serve.service',0,1000),ctx.ORCA_OWNER)
     def test_missing_process_unknown(self):
         with tempfile.TemporaryDirectory() as t:self.assertIn('error',ctx.inspect(999,pathlib.Path(t)))
 

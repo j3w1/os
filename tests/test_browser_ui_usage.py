@@ -24,9 +24,9 @@ BANNED_SINKS = ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'createContextua
 
 class UsageSourceTests(unittest.TestCase):
     def test_provider_identity_and_no_banned_sinks(self):
-        adapter = (STATIC / 'ce-usage.js').read_text()
+        adapter = (STATIC / 'om-page-usage.js').read_text()
         fragment = (RENOVATION / 'usage.html').read_text()
-        for name, text in (('ce-usage.js', adapter), ('usage.html', fragment)):
+        for name, text in (('om-page-usage.js', adapter), ('usage.html', fragment)):
             for api in BANNED_SINKS:
                 self.assertEqual(text.count(api), 0, f'{name} uses banned sink {api}')
         self.assertNotRegex(adapter, r'\bC\.esc\(')
@@ -42,10 +42,10 @@ class UsageSourceTests(unittest.TestCase):
         self.assertIn('site.nodes(', adapter)
 
     def test_usage_997_source_invariants(self):
-        css = (STATIC / 'ce-usage.css').read_text()
+        css = (STATIC / 'om-usage.css').read_text()
         self.assertNotIn('.uch-chart .fbar-val { display: none; }', css)
         self.assertIn('.uch-chart:not([data-usage-active="pct"]) .fbar-val { display: none; }', css)
-        adapter = (STATIC / 'ce-usage.js').read_text()
+        adapter = (STATIC / 'om-page-usage.js').read_text()
         self.assertIn("const SEAT_ORDER = ['analysts', 'leads', 'director'];", adapter)
         self.assertIn("fcDraw: fc === null ? null : (s.unit === 'pct' ? Math.round(fc) : fc)", adapter)
 
@@ -55,12 +55,12 @@ class UsageRouteTests(tbu.Harness):
         status, headers, body = await self.call('GET', '/usage')
         self.assertEqual(status, 200)
         self.assertEqual(headers['content-type'], ['text/html; charset=utf-8'])
-        self.assertIn(b'data-ce-mount="usage"', body)
-        self.assertIn(b'app/ce-font.css', body)
-        self.assertIn(b'app/ce-ui.css', body)
-        self.assertIn(b'app/ce-usage.css', body)
-        self.assertIn(b'app/ce-ui.js', body)
-        self.assertIn(b'app/ce-usage.js', body)
+        self.assertIn(b'data-om-mount="usage"', body)
+        self.assertIn(b'app/om-font.css', body)
+        self.assertIn(b'app/om-ui.css', body)
+        self.assertIn(b'app/om-usage.css', body)
+        self.assertIn(b'app/om-ui.js', body)
+        self.assertIn(b'app/om-page-usage.js', body)
         self.assertNotIn(b'app/om.css', body)
         self.assertNotIn(b'app/om-usage.js', body)
 

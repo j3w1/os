@@ -20,7 +20,7 @@ import unittest
 from unittest.mock import patch
 
 import support
-import ce_admin_store as st
+import om_admin_store as st
 
 
 def entries(cache):
@@ -502,7 +502,7 @@ import json
 import pathlib
 import sys
 sys.path.insert(0, sys.argv[1])
-import ce_admin_store as st
+import om_admin_store as st
 def peak_kib():
     for line in pathlib.Path('/proc/self/status').read_text().splitlines():
         if line.startswith('VmHWM:'):

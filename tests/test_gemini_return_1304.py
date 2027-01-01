@@ -13,13 +13,13 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
-import ce_admin_store as cl_store  # noqa: E402
-import ce_coordinator_launch as cl  # noqa: E402
-import ce_hermes_broker as broker  # noqa: E402
-import ce_orca_resume as resume  # noqa: E402
-import ce_pod_reads as pod_reads  # noqa: E402
-import ce_quota_handoff as qh  # noqa: E402
-import ce_roles_thin as roles  # noqa: E402
+import om_admin_store as cl_store  # noqa: E402
+import om_coordinator_launch as cl  # noqa: E402
+import om_hermes_broker as broker  # noqa: E402
+import om_orca_resume as resume  # noqa: E402
+import om_pod_reads as pod_reads  # noqa: E402
+import om_quota_handoff as qh  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
 import test_admin_pod as kernels  # noqa: E402
 import test_coordinator_recovery_1166 as desks  # noqa: E402
 

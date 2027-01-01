@@ -12,9 +12,9 @@ from unittest.mock import ANY, AsyncMock, Mock, patch
 
 import support  # noqa: F401
 
-from ce_browser_ctl.fold_adb import FoldAdb
-from ce_browser_ctl.control import Refused
-from ce_browser_ctl.tailnet import TailnetDialTimeout, TailnetTargetRefused
+from om_browser_ctl.fold_adb import FoldAdb
+from om_browser_ctl.control import Refused
+from om_browser_ctl.tailnet import TailnetDialTimeout, TailnetTargetRefused
 
 
 class FoldAdbTests(unittest.IsolatedAsyncioTestCase):
@@ -374,7 +374,7 @@ class FoldAdbTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         adb.process = Mock(poll=Mock(return_value=None))
 
-                with patch('ce_browser_ctl.fold_adb.json.dump', side_effect=stage):
+                with patch('om_browser_ctl.fold_adb.json.dump', side_effect=stage):
                     with self.assertRaises(Refused) as failure:
                         await adb.remember_debugging_port(38247)
                 self.assertEqual(failure.exception.details['phase'], 'remember_port')
@@ -439,7 +439,7 @@ class FoldAdbTests(unittest.IsolatedAsyncioTestCase):
                     yield reader, writer
 
                 adb.channel = channel
-                with patch('ce_browser_ctl.fold_adb.DISCOVERY_PORTS', (5900, 41992, 41993, 41994), create=True):
+                with patch('om_browser_ctl.fold_adb.DISCOVERY_PORTS', (5900, 41992, 41993, 41994), create=True):
                     self.assertIs(await adb.arm(None, pair_port=37121, code='482915'), expected)
                 self.assertTrue(adb.paired())
                 self.assertNotIn(5900, [entry.args[1] for entry in adb.dial.await_args_list])
@@ -502,7 +502,7 @@ class FoldAdbTests(unittest.IsolatedAsyncioTestCase):
 
         adb.host_reply = AsyncMock(side_effect=withhold_reply)
         deadline = asyncio.timeout
-        with patch('ce_browser_ctl.fold_adb.asyncio.timeout', side_effect=lambda _: deadline(0)), \
+        with patch('om_browser_ctl.fold_adb.asyncio.timeout', side_effect=lambda _: deadline(0)), \
                 self.assertRaises(Refused) as failed:
             await adb.arm(23456)
         adb.host_reply.assert_awaited_once_with('host:connect:127.0.0.1:12345')
@@ -512,7 +512,7 @@ class FoldAdbTests(unittest.IsolatedAsyncioTestCase):
         writer = Mock()
         adb = FoldAdb(self.config, '100.64.0.33', dial=AsyncMock(return_value=(None, writer)))
         adb.start_server = AsyncMock()
-        with patch('ce_browser_ctl.fold_adb.asyncio.start_server', side_effect=OSError), \
+        with patch('om_browser_ctl.fold_adb.asyncio.start_server', side_effect=OSError), \
                 self.assertRaises(Refused) as failed:
             await adb.arm(23456)
         self.assertEqual(failed.exception.details, {'stage': 'local_bridge', 'reason': 'io_error'})

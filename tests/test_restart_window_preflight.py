@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
-import ce_orca_maintenance as om
+import om_orca_maintenance as om
 from test_orca_maintenance import FOREGROUND_JOBS, Harness, stat_line
 
 
@@ -26,9 +26,9 @@ class WindowPreflight(Harness):
                 patch.object(om, 'not_running', return_value=False), \
                 patch.object(om, 'holds', return_value=[]), \
                 patch.object(om, '_inspect_maint_pod_hold', return_value={'state': 'none'}), \
-                patch('ce_orca.policy_state', return_value={'state': 'CURRENT'}), \
-                patch('ce_orca_update.discover', return_value={'version': 'v1'}), \
-                patch('ce_orca_update.public_state', return_value={}), \
+                patch('om_orca.policy_state', return_value={'state': 'CURRENT'}), \
+                patch('om_orca_update.discover', return_value={'version': 'v1'}), \
+                patch('om_orca_update.public_state', return_value={}), \
                 patch.object(om, '_version', return_value='v1'):
             return om.status_step({})['data']['inventory']
 

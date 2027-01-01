@@ -1,0 +1,59 @@
+[Unit]
+Description=@I_TEMPLATE_TITLE@ session: a private D-Bus session bus and the gnome-keyring Secret Service (managed by omctl)
+RequiresMountsFor=/home
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=j3w1
+Group=j3w1
+SupplementaryGroups=@I_GROUP@
+Slice=@I_SLICE@
+WorkingDirectory=/
+Environment=LANG=C.UTF-8
+# The key store password: created once by setup (systemd-creds encrypt, host key), root-held in
+# @I_CREDENTIAL_DIR@. systemd decrypts it into this unit's private credential folder; the launcher
+# hands it to gnome-keyring-daemon --unlock on stdin, so it is never in argv, the environment or a log.
+LoadCredentialEncrypted=keyring:@I_CREDENTIAL@
+# Ready only once the default Secret Service collection is unlocked; a collection that stays locked
+# is a refusal (exit 15): the credential no longer opens it, and nothing is ever replaced.
+ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-launch session@I_ARGV@
+Restart=on-failure
+RestartSec=3
+RestartPreventExitStatus=10 11 12 13 14 15 16 17 18
+KillMode=mixed
+TimeoutStopSec=30
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateTmp=yes
+PrivatePIDs=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=@I_RUNTIME@
+# The keyrings live in XDG_DATA_HOME of the @I_TEMPLATE_TITLE@ session, not in the owner's own keyring folder.
+BindPaths=-@I_DATA@/session
+InaccessiblePaths=-/run/dbus
+
+[Install]
+WantedBy=multi-user.target

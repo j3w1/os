@@ -19,17 +19,17 @@ from unittest.mock import patch
 
 import support
 
-import ce_admin_fam_pod as fam
-import ce_core
-import ce_orca
-import ce_orca_proc as op
-import ce_orca_update as u
-import ce_orca_window as w
-import ce_policy as pol
-import ce_retention as ret
-import ce_roles_thin as roles
+import om_admin_fam_pod as fam
+import om_core
+import om_orca
+import om_orca_proc as op
+import om_orca_update as u
+import om_orca_window as w
+import om_policy as pol
+import om_retention as ret
+import om_roles_thin as roles
 
-CG = '/ce.slice/ce-workloads.slice/orca-serve.service'
+CG = '/om.slice/om-workloads.slice/orca-serve.service'
 
 
 def _write_proc(proc: pathlib.Path, pid: int, *, parent: int = 1, ticks: int = 100,
@@ -160,7 +160,7 @@ class OpenDatabaseHoldersTests(unittest.TestCase):
 
 
 class KillModeProcessStopProofTests(unittest.TestCase):
-    """ce_orca_window and ce_orca_update stop proofs under KillMode=process vs KillMode=mixed."""
+    """om_orca_window and om_orca_update stop proofs under KillMode=process vs KillMode=mixed."""
 
     def test_window_service_state_and_ended_allow_survivors_under_killmode_process(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -286,29 +286,29 @@ class OldKillModeAndRestoreGuardTests(unittest.TestCase):
                      'ActiveEnterTimestampMonotonic': '1000000', 'KillMode': 'process'}
             # Case 1: generation file written by older OS release (no kill_mode recorded) -> old 'mixed'.
             gen_file.write_text(json.dumps({'schema_version': 1, 'generation': 'oldgen', 'invocation_id': 'inv-old'}))
-            with patch.object(ce_orca, 'GENERATION', gen_file), \
-                    patch.object(ce_orca, '_service_facts', return_value=facts):
-                self.assertEqual(ce_orca.running_kill_mode(), 'mixed')
+            with patch.object(om_orca, 'GENERATION', gen_file), \
+                    patch.object(om_orca, '_service_facts', return_value=facts):
+                self.assertEqual(om_orca.running_kill_mode(), 'mixed')
 
             # Case 2: generation file explicitly records kill_mode='process' for this invocation -> 'process'.
             gen_file.write_text(json.dumps({'schema_version': 1, 'generation': 'newgen',
                                             'invocation_id': 'inv-old', 'kill_mode': 'process'}))
-            with patch.object(ce_orca, 'GENERATION', gen_file), \
-                    patch.object(ce_orca, '_service_facts', return_value=facts):
-                self.assertEqual(ce_orca.running_kill_mode(), 'process')
+            with patch.object(om_orca, 'GENERATION', gen_file), \
+                    patch.object(om_orca, '_service_facts', return_value=facts):
+                self.assertEqual(om_orca.running_kill_mode(), 'process')
 
             # Case 3: no matching record, policy_state is PENDING_ACTIVATION -> 'mixed'.
             gen_file.unlink()
-            with patch.object(ce_orca, 'GENERATION', gen_file), \
-                    patch.object(ce_orca, '_service_facts', return_value=facts), \
-                    patch.object(ce_orca, 'policy_state', return_value={'state': 'PENDING_ACTIVATION'}):
-                self.assertEqual(ce_orca.running_kill_mode(), 'mixed')
+            with patch.object(om_orca, 'GENERATION', gen_file), \
+                    patch.object(om_orca, '_service_facts', return_value=facts), \
+                    patch.object(om_orca, 'policy_state', return_value={'state': 'PENDING_ACTIVATION'}):
+                self.assertEqual(om_orca.running_kill_mode(), 'mixed')
 
             # Case 4: fresh boot after unit installed, policy_state CURRENT and KillMode=process -> 'process'.
-            with patch.object(ce_orca, 'GENERATION', gen_file), \
-                    patch.object(ce_orca, '_service_facts', return_value=facts), \
-                    patch.object(ce_orca, 'policy_state', return_value={'state': 'CURRENT'}):
-                self.assertEqual(ce_orca.running_kill_mode(), 'process')
+            with patch.object(om_orca, 'GENERATION', gen_file), \
+                    patch.object(om_orca, '_service_facts', return_value=facts), \
+                    patch.object(om_orca, 'policy_state', return_value={'state': 'CURRENT'}):
+                self.assertEqual(om_orca.running_kill_mode(), 'process')
 
     def test_post_update_restore_guard_reports_loudly_and_mails_lead_once_without_rollback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -333,7 +333,7 @@ class OldKillModeAndRestoreGuardTests(unittest.TestCase):
                 'schemaVersion': 1, 'state': 'clean-exit', 'mode': {'kind': 'paused', 'reason': 'unclean_host_death'},
             }))
 
-            import ce_orca_status_prune as prune_mod
+            import om_orca_status_prune as prune_mod
             real_start = support.PROC_SEAMS['_start']
             with patch.object(u, 'HOME', home), patch.object(op, 'PROC', proc), \
                     patch.object(op, '_start', side_effect=lambda pid: real_start(pid, proc=proc)), \
@@ -412,10 +412,10 @@ class OldKillModeAndRestoreGuardTests(unittest.TestCase):
                     return f'0::{CG}\n'
                 return orig_read_text(self_path, *args, **kwargs)
 
-            with patch.object(ce_orca, 'PENDING', pending_file), \
-                    patch.object(ce_orca, 'stale_pending_marker', return_value=False), \
-                    patch.object(ce_orca, 'latest_ready', return_value={'runtimeId': rt_id}), \
-                    patch.object(ce_orca, 'status', return_value={'inspected': True, 'errors': []}), \
+            with patch.object(om_orca, 'PENDING', pending_file), \
+                    patch.object(om_orca, 'stale_pending_marker', return_value=False), \
+                    patch.object(om_orca, 'latest_ready', return_value={'runtimeId': rt_id}), \
+                    patch.object(om_orca, 'status', return_value={'inspected': True, 'errors': []}), \
                     patch.object(u, 'verify_policy_files', return_value={unit_file: unit_file.read_text()}), \
                     patch.object(u, 'installed', return_value=inst), \
                     patch.object(u, 'service', return_value=svc), \
@@ -501,7 +501,7 @@ class RetentionLiveEnvTests(unittest.TestCase):
 
 
 class SurvivorProviderShellTests(unittest.TestCase):
-    """ce_admin_fam_pod.provider_shell accepts surviving agents in exact Orca cgroup; codex_process deleted."""
+    """om_admin_fam_pod.provider_shell accepts surviving agents in exact Orca cgroup; codex_process deleted."""
 
     def test_codex_process_is_deleted(self):
         self.assertFalse(hasattr(fam, 'codex_process'))
@@ -541,7 +541,7 @@ class ManifestSurvivorTests(unittest.TestCase):
     """Step 1.3: surviving agents are never written as manual_resume entries in the manifest."""
 
     def test_capture_skips_survivors_when_agents_survive_is_true_and_keeps_them_when_false(self):
-        import ce_orca_resume as resume
+        import om_orca_resume as resume
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(resume, '_OWNER_UID', os.getuid()), \
                 patch.object(resume, '_directory', side_effect=lambda p: os.open(p, os.O_RDONLY | os.O_DIRECTORY)):
@@ -570,7 +570,7 @@ class ManifestSurvivorTests(unittest.TestCase):
             self.assertEqual([e['handle'] for e in m_mixed['entries']], ['term_dir1', 'term_lead1'])
 
     def test_unit_with_expected_snapshot_accepts_empty_manifest_when_agents_survive_and_still_refuses_mismatch(self):
-        import ce_orca_resume as resume
+        import om_orca_resume as resume
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(resume, '_OWNER_UID', os.getuid()), \
                 patch.object(resume, '_directory', side_effect=lambda p: os.open(p, os.O_RDONLY | os.O_DIRECTORY)), \
@@ -675,7 +675,7 @@ class PartBServiceGroupSurvivorTests(unittest.TestCase):
                                      'provider_process_recheck_failed')
 
     def test_prove_idle_shell_accepts_survivor_and_refuses_child_and_outside(self):
-        import ce_coordinator_launch as cl
+        import om_coordinator_launch as cl
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
             proc = base / 'proc'
@@ -732,8 +732,8 @@ class PartBServiceGroupSurvivorTests(unittest.TestCase):
     def test_background_claude_and_cgroup_matrix_refused_across_all_part_b_sites(self):
         """Lead conditions 1 & 2: background Claude (no tab/tty, parent 1) in Orca's exact cgroup with copied env,
         plus child cgroup, outside cgroup, unreadable cgroup, and group-change TOCTOU refused at each site."""
-        import ce_coordinator_launch as cl
-        from ce_work import board
+        import om_coordinator_launch as cl
+        from om_work import board
         from test_admin_pod import ProviderShellFixture
 
         uid = os.getuid()
@@ -747,7 +747,7 @@ class PartBServiceGroupSurvivorTests(unittest.TestCase):
             sudo_bin = base / 'sudo'
             sudo_bin.write_text('sudo')
             env_bytes = (b'ORCA_TERMINAL_HANDLE=term_bg1\0ORCA_PANE_KEY=tab1:leaf1\0'
-                         b'CE_BROWSER_SCOPE=none\0')
+                         b'OM_BROWSER_SCOPE=none\0')
             pane = {'handle': 'term_bg1', 'tabId': 'tab1', 'leafId': 'leaf1',
                     'worktreePath': str(wt), 'agentIdentity': 'claude'}
 
@@ -878,7 +878,7 @@ class PartBServiceGroupSurvivorTests(unittest.TestCase):
                 with patch.object(roles, 'orca_service_group_before', side_effect=lambda _: next(seq)):
                     self.assertEqual(board._find_resumed_claude_processes([cand], proc=proc), set())
 
-            # 4) ce_admin_fam_pod.provider_shell: background process (tty=0) & service-group change between two reads refused.
+            # 4) om_admin_fam_pod.provider_shell: background process (tty=0) & service-group change between two reads refused.
             with ProviderShellFixture(direct=True) as kernel:
                 kernel.field(kernel.process['pid'], 4, 0)  # tty=0 on background provider
                 self.assertIsNone(kernel.resolve())
@@ -933,7 +933,7 @@ class PartBServiceGroupSurvivorTests(unittest.TestCase):
                         cl._prove_analyst_recovery_pane(prior, receiver, {'analysts_root': str(wt)}, adapter=adapter)
 
     def test_reconcile_reopened_accepts_live_survivor_across_new_runtime_and_saves_runtime(self):
-        import ce_admin_store as st
+        import om_admin_store as st
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
             store = st.Store(base / 'admin', base / 'anchor/instance')
@@ -1005,7 +1005,7 @@ class PartBServiceGroupSurvivorTests(unittest.TestCase):
                 'provider_session': sid, 'provider_process': None,
                 'requested_route': route, 'effective_route': route,
             }
-            scope_val = roles.role_browser_env('lead')['CE_BROWSER_SCOPE']
+            scope_val = roles.role_browser_env('lead')['OM_BROWSER_SCOPE']
 
             def reset_proc():
                 for item in list(proc.iterdir()):
@@ -1031,7 +1031,7 @@ class PartBServiceGroupSurvivorTests(unittest.TestCase):
                 (p / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in (argv or [str(exe)])) + b'\0')
                 env_words = [
                     'ORCA_TERMINAL_HANDLE=term_surv1', 'ORCA_PANE_KEY=t1:l1',
-                    f'CE_BROWSER_SCOPE={scope_val}', *(extra_env or ()),
+                    f'OM_BROWSER_SCOPE={scope_val}', *(extra_env or ()),
                 ]
                 (p / 'environ').write_bytes(b'\0'.join(w.encode() for w in env_words) + b'\0')
                 (p / 'fd').mkdir(exist_ok=True)

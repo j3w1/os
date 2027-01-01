@@ -27,9 +27,9 @@
   },
   "pod": {
     "repo": "https://github.com/j3w1/pod.git",
-    "commit": "e4351a0c874e56d652dfeb40d5d6237f9885937c",
-    "version": "0.23.107",
-    "bundle_digest": "c30dbb334d14f4ba54590b9948f6ed73385ccb6fbd12299d993b01fe0ff8c7e6"
+    "commit": "27b88a53a33bd16c5dfcfee460bba7592db54d9e",
+    "version": "0.23.115",
+    "bundle_digest": "97e4d4abe7db92ff68573ae07f98301ab5aa83f61a55bea4ac0a07aa8bb574c8"
   },
   "npm_packages": {
     "pnpm": "12.30.1",

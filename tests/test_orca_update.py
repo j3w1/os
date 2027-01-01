@@ -19,9 +19,9 @@ from urllib.request import Request
 from unittest.mock import ANY, call, patch, Mock
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
-import ce_orca_update as u
-import ce_orca
-import ce_machine_update
+import om_orca_update as u
+import om_orca
+import om_machine_update
 
 
 _LOCK = None
@@ -32,9 +32,9 @@ def setUpModule():
     # Accepted transactions and rollbacks write the machine lock's Orca entry (4.1.8): never this machine's here.
     global _LOCK, _BOUNDARY
     _BOUNDARY = contextlib.ExitStack()
-    _BOUNDARY.enter_context(patch('ce_orca_window._service', return_value={'ActiveState': 'inactive', 'MainPID': '0', 'ControlGroup': ''}))
-    _BOUNDARY.enter_context(patch('ce_orca_window._write_once'))
-    _LOCK = patch.object(ce_machine_update, 'LOCK', pathlib.Path(tempfile.mkdtemp()) / 'absent/toolchain-lock.json')
+    _BOUNDARY.enter_context(patch('om_orca_window._service', return_value={'ActiveState': 'inactive', 'MainPID': '0', 'ControlGroup': ''}))
+    _BOUNDARY.enter_context(patch('om_orca_window._write_once'))
+    _LOCK = patch.object(om_machine_update, 'LOCK', pathlib.Path(tempfile.mkdtemp()) / 'absent/toolchain-lock.json')
     _LOCK.start()
 
 
@@ -117,8 +117,8 @@ class MetadataTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b'a', 'partial evidence retained')
 
     def test_275_chunks_download_without_lifecycle_or_census_checks(self):
-        import ce_orca_maintenance as maintenance
-        import ce_orca_window as window
+        import om_orca_maintenance as maintenance
+        import om_orca_window as window
 
         clock = 0.0
         chunk_count = 275
@@ -156,7 +156,7 @@ class MetadataTests(unittest.TestCase):
         self.assertGreater(clock, u.IMAGE_STALL_SECONDS)
 
     def test_metadata_open_still_uses_the_pre_stop_probe_timeout(self):
-        with patch('ce_orca_maintenance.probe_timeout', return_value=7) as timeout, \
+        with patch('om_orca_maintenance.probe_timeout', return_value=7) as timeout, \
                 patch.object(u.urllib.request, 'build_opener') as opener:
             u.response(u.API)
         timeout.assert_called_once_with(30)
@@ -498,7 +498,7 @@ class VendorSourceTests(unittest.TestCase):
                 u.vendor_latest(ValueError('GitHub unavailable'))
 
     def test_standalone_vendor_preparation_preserves_the_stage_d_hold(self):
-        import ce_stage_d as stage_d
+        import om_hold as stage_d
 
         selected = dict(u.release_metadata(metadata()), url=self.vendor)
         with (
@@ -783,7 +783,7 @@ class ReleaseTests(unittest.TestCase):
         args = run.call_args.args[0]
         self.assertEqual(args[:2], ['env', '-i'])
         self.assertIn('/stage/resources/bin/orca-ide', args)
-        self.assertIn('HOME=/nonexistent/ce-dev-orca-version-probe', args)
+        self.assertIn('HOME=/nonexistent/om-orca-version-probe', args)
 
 
 class ProfileTests(unittest.TestCase):
@@ -825,7 +825,7 @@ class ProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             home = pathlib.Path(d) / 'home'; home.mkdir()
             state = pathlib.Path(d) / 'state'; state.mkdir()
-            (home / '.local/state/ce-dev').mkdir(parents=True)      # as on every installed machine
+            (home / '.local/state/om').mkdir(parents=True)      # as on every installed machine
             dot = home / '.orca'; (dot / 'agent-hooks').mkdir(parents=True)
             (dot / 'agent-hooks/hook.sh').write_text('#!/bin/sh\n')
             j = {'id': 'c'*32, 'profiles': []}
@@ -906,8 +906,8 @@ class TransactionTests(unittest.TestCase):
             self.mocks[name] = self.stack.enter_context(patch.object(u, name))
         self.stack.enter_context(patch.object(u, 'lock', side_effect=lambda *a: contextlib.nullcontext()))
         # The owner's DRAINED becomes an Orca window (its own tests: test_orca_window); here it records nothing.
-        self.owner = self.stack.enter_context(patch('ce_orca_window.owner_drained', return_value={'kind': 'owner_drained'}))
-        self.window = self.stack.enter_context(patch('ce_orca_window.step', return_value=None))
+        self.owner = self.stack.enter_context(patch('om_orca_window.owner_drained', return_value={'kind': 'owner_drained'}))
+        self.window = self.stack.enter_context(patch('om_orca_window.step', return_value=None))
         self.save_mock = self.stack.enter_context(patch.object(u, 'save', side_effect=saved))
         self.mocks['read_journal'].return_value = None
         self.mocks['plan'].return_value = self.report
@@ -919,7 +919,7 @@ class TransactionTests(unittest.TestCase):
 
     def forced_stop(self, forced):
         """Run the update with the real stop() and rollback(); `forced` names the stops systemd ends by force."""
-        import ce_orca_window as window
+        import om_orca_window as window
         state = {'ActiveState': 'active', 'MainPID': '42', 'InvocationID': 'old', 'ControlGroup': '', 'Result': 'success'}
         effects = []
 
@@ -967,8 +967,8 @@ class TransactionTests(unittest.TestCase):
 
     def governed_forced_stop(self, *, drained):
         """A forced first stop in a governed update: real stop, unit port, command check and way back."""
-        from ce_orca_maintenance import WaitBudget
-        import ce_orca_window as window
+        from om_orca_maintenance import WaitBudget
+        import om_orca_window as window
         previous = self.current['version']
         group = '/system.slice/orca-serve.service'
         state = {'ActiveState': 'active', 'MainPID': '42', 'InvocationID': 'old', 'ControlGroup': group, 'Result': 'success'}
@@ -1013,7 +1013,7 @@ class TransactionTests(unittest.TestCase):
                     (window, 'sealed', {'return_value': True}), (window, 'stopped', {'return_value': True}),
                     (window, 'after_ready', {}), (window, 'ready_owed', {})):
                 held.enter_context(patch.object(target, name, **how))
-            held.enter_context(patch('ce_orca_resume.load', return_value={'entries': []}))
+            held.enter_context(patch('om_orca_resume.load', return_value={'entries': []}))
             prune = held.enter_context(patch.object(window, 'prune_stopped_status'))
             with self.assertRaisesRegex(ValueError, 'previous release restored and validated'):
                 u._transact(u.plan, Mock(), window=gate)
@@ -1041,7 +1041,7 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(self.journal['phase'], 'rolled-back')
 
     def test_crossed_drain_compensation_verifies_absence_without_another_stop(self):
-        import ce_orca_window as window
+        import om_orca_window as window
 
         capture = Mock(drain=True, lifecycle=Mock(crossed=True))
         # The real stop port verifies the service and empty cgroup before returning to rollback.
@@ -1054,8 +1054,8 @@ class TransactionTests(unittest.TestCase):
         unit.assert_not_called()
 
     def test_crossed_drain_rolls_back_a_failed_and_empty_replacement(self):
-        from ce_orca_maintenance import WaitBudget
-        import ce_orca_window as window
+        from om_orca_maintenance import WaitBudget
+        import om_orca_window as window
 
         previous = self.current['version']
         replacement = self.report['latest']['version']
@@ -1122,13 +1122,13 @@ class TransactionTests(unittest.TestCase):
                   patch.object(window, 'cgroup_pids', return_value=set()),
                   patch.object(window, '_read', return_value={'old_runtime': census['runtime'],
                                                              'invocation': 'old', 'live_handles': []}),
-                  patch('ce_orca_resume.load', return_value={'entries': []}),
-                  patch('ce_orca_resume.hold_owed'),
+                  patch('om_orca_resume.load', return_value={'entries': []}),
+                  patch('om_orca_resume.hold_owed'),
                   patch.object(window, 'sealed', return_value=True),
                   patch.object(window, 'stopped', return_value=True),
                   patch.object(window, 'after_ready'), patch.object(window, 'ready_owed'),
                   patch.object(window, 'prune_stopped_status') as prune,
-                  patch.object(ce_orca, 'record_generation'),
+                  patch.object(om_orca, 'record_generation'),
                   self.assertRaisesRegex(ValueError, 'previous release restored and validated')):
                 u._transact(u.plan, Mock(), window=drain)
 
@@ -1143,8 +1143,8 @@ class TransactionTests(unittest.TestCase):
             prune.assert_called_once_with(handle)
 
     def test_uncrossed_drain_deadline_blocks_native_stop_and_settles_journal(self):
-        from ce_orca_maintenance import WaitBudget, WaitExpired
-        import ce_orca_window as window
+        from om_orca_maintenance import WaitBudget, WaitExpired
+        import om_orca_window as window
 
         now = [0]
         budget = WaitBudget(60, lambda: now[0], Mock())
@@ -1160,7 +1160,7 @@ class TransactionTests(unittest.TestCase):
               patch.object(u, 'capture') as capture, patch.object(u, '_write_journal') as settle,
               patch.object(window, '_read', return_value={'old_runtime': snapshot['runtime'],
                                                          'invocation': 'old', 'live_handles': []}),
-              patch('ce_orca_resume.load', return_value={'entries': []}),
+              patch('om_orca_resume.load', return_value={'entries': []}),
               patch.object(window, 'sealed', return_value=True),
               patch.object(window, 'stopped'),
               self.assertRaises(WaitExpired)):
@@ -1176,9 +1176,9 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(settle.call_args.args[1], 'not-stopped')
 
     def test_pre_stop_drain_refusals_settle_journal_without_rollback_or_final_stop(self):
-        from ce_admin_exec import StepError
-        from ce_orca_maintenance import WaitBudget
-        import ce_orca_window as window
+        from om_admin_exec import StepError
+        from om_orca_maintenance import WaitBudget
+        import om_orca_window as window
 
         for code in ('drain_census_unreliable', 'drain_sessions_changed', 'drain_card', 'drain_window'):
             for point in ('gate_window', 'stop_check'):
@@ -1206,8 +1206,8 @@ class TransactionTests(unittest.TestCase):
                           patch.object(u, '_write_journal') as settle,
                           patch.object(window, '_read', return_value={'old_runtime': snapshot['runtime'],
                                                                      'invocation': 'old', 'live_handles': []}),
-                          patch('ce_orca_resume.load', return_value={'entries': []}),
-                          patch('ce_orca_resume.hold_owed') as hold_owed,
+                          patch('om_orca_resume.load', return_value={'entries': []}),
+                          patch('om_orca_resume.hold_owed') as hold_owed,
                           patch.object(window, 'sealed', return_value=True),
                           patch.object(window, 'stopped'),
                           self.assertRaises(StepError) as raised):
@@ -1223,7 +1223,7 @@ class TransactionTests(unittest.TestCase):
                     self.assertEqual(settle.call_args.args[1], 'not-stopped')
 
     def test_no_stop_rollback_is_noop_when_old_invocation_still_active(self):
-        import ce_orca_window as window
+        import om_orca_window as window
 
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
@@ -1262,7 +1262,7 @@ class TransactionTests(unittest.TestCase):
                   patch.object(u, 'service', return_value=svc),
                   patch.object(u, '_effect_check'),
                   patch.object(u, 'restore_profiles') as restore_profiles,
-                  patch('ce_orca_resume.hold_owed') as hold_owed):
+                  patch('om_orca_resume.hold_owed') as hold_owed):
                 result = self.real_rollback(j)
             self.assertEqual(result['action'], 'no-stop-settled')
             self.assertEqual(result['version'], 'v1.4.304')
@@ -1319,7 +1319,7 @@ class TransactionTests(unittest.TestCase):
             self.mocks['start_and_validate'].assert_not_called()
 
     def test_no_stop_active_fails_closed_when_stopped_promoted_or_backed_up(self):
-        import ce_orca_maintenance as om
+        import om_orca_maintenance as om
 
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
@@ -1393,8 +1393,8 @@ class TransactionTests(unittest.TestCase):
                 self.assertIsNone(u._no_stop_active(base_j))
 
     def test_stop_timeout_on_active_old_invocation_blocks_no_stop_settlement_in_rollback_and_recover(self):
-        import ce_orca_maintenance as om
-        import ce_orca_window as window
+        import om_orca_maintenance as om
+        import om_orca_window as window
 
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory) / 'orca'
@@ -1464,8 +1464,8 @@ class TransactionTests(unittest.TestCase):
                     patch.object(u.os, 'stat', side_effect=lambda p, *a, **kw: _root_owned(real_stat(p, *a, **kw))),
                     patch.object(pathlib.Path, 'lstat', autospec=True, side_effect=lambda p: _root_owned(real_lstat(p))),
                     patch.object(window, '_read', return_value={'old_runtime': 'rt-1', 'invocation': 'inv-live-1', 'live_handles': []}),
-                    patch('ce_orca_resume.load', return_value={'entries': []}),
-                    patch('ce_orca_resume.hold_owed'),
+                    patch('om_orca_resume.load', return_value={'entries': []}),
+                    patch('om_orca_resume.hold_owed'),
                     patch.object(window, 'sealed', return_value=True),
                     patch.object(window, 'stopped'),
                     patch.object(window, 'lifecycle_check'),
@@ -1489,8 +1489,8 @@ class TransactionTests(unittest.TestCase):
                 self.assertIsNone(u._no_stop_active(persisted))
 
     def test_cancel_during_stop_timeout_persists_stop_attempted_and_blocks_no_stop_recovery(self):
-        import ce_orca_maintenance as om
-        import ce_orca_window as window
+        import om_orca_maintenance as om
+        import om_orca_window as window
 
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory) / 'orca'
@@ -1566,8 +1566,8 @@ class TransactionTests(unittest.TestCase):
                     patch.object(u.os, 'stat', side_effect=lambda p, *a, **kw: _root_owned(real_stat(p, *a, **kw))),
                     patch.object(pathlib.Path, 'lstat', autospec=True, side_effect=lambda p: _root_owned(real_lstat(p))),
                     patch.object(window, '_read', return_value={'old_runtime': 'rt-1', 'invocation': 'inv-live-1', 'live_handles': []}),
-                    patch('ce_orca_resume.load', return_value={'entries': []}),
-                    patch('ce_orca_resume.hold_owed'),
+                    patch('om_orca_resume.load', return_value={'entries': []}),
+                    patch('om_orca_resume.hold_owed'),
                     patch.object(window, 'sealed', return_value=True),
                     patch.object(window, 'stopped'),
                     patch.object(window, 'lifecycle_check', side_effect=lifecycle_check),
@@ -1588,7 +1588,7 @@ class TransactionTests(unittest.TestCase):
                 self.assertIsNone(u._no_stop_active(persisted))
 
     def test_bare_stopping_journal_preserves_stop_ambiguity_across_failed_recovery_retry(self):
-        import ce_orca_window as window
+        import om_orca_window as window
 
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory) / 'orca'
@@ -1639,8 +1639,8 @@ class TransactionTests(unittest.TestCase):
                     patch.object(pathlib.Path, 'lstat', autospec=True, side_effect=lambda p: _root_owned(real_lstat(p))),
                     patch.object(window, 'service_state', return_value=('up', svc)),
                     patch.object(window, 'lifecycle_check'),
-                    patch('ce_orca_resume.hold_owed'),
-                    patch('ce_stage_d.assert_no_hold'),
+                    patch('om_orca_resume.hold_owed'),
+                    patch('om_hold.assert_no_hold'),
                 ):
                     stack.enter_context(ctx)
                 # 1. Forward update left a bare 'stopping' journal (e.g. interrupted at native stop).
@@ -1657,8 +1657,8 @@ class TransactionTests(unittest.TestCase):
                 self.assertTrue(staged_dir.exists())
 
     def test_recover_governed_busy_at_first_gate_on_stop_attempted_journal_does_not_final_stop(self):
-        import ce_orca_maintenance as om
-        import ce_orca_window as window
+        import om_orca_maintenance as om
+        import om_orca_window as window
 
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory) / 'orca'
@@ -1706,7 +1706,7 @@ class TransactionTests(unittest.TestCase):
                 ):
                     stack.enter_context(ctx)
                 native_calls = stack.enter_context(patch.object(u, '_probe_capture', return_value=(0, '')))
-                hold_owed = stack.enter_context(patch('ce_orca_resume.hold_owed'))
+                hold_owed = stack.enter_context(patch('om_orca_resume.hold_owed'))
                 with self.assertRaises(om.Busy):
                     u.recover_governed(gate)
                 self.assertEqual(native_calls.call_args_list, [])
@@ -1791,7 +1791,7 @@ class TransactionTests(unittest.TestCase):
                 self.assertEqual(u.accepted_appimage('v1.4.304'), prev_selected)
 
     def test_retention_runs_after_acceptance_and_cannot_roll_back_on_failure(self):
-        import ce_retention
+        import om_retention
         for failed in (False, True):
             with self.subTest(failed=failed):
                 def prune():
@@ -1801,7 +1801,7 @@ class TransactionTests(unittest.TestCase):
                     if failed:
                         raise OSError('prune failed')
                     return {'kept': [], 'removed': [], 'would_remove': [], 'blocked': [], 'bytes_removed': 4096}
-                with patch.object(ce_retention, 'prune_orca_after_update', side_effect=prune), \
+                with patch.object(om_retention, 'prune_orca_after_update', side_effect=prune), \
                      patch.object(u, '_note_lock'):
                     result = u.apply()
                 self.assertEqual(result['action'], 'updated')
@@ -1809,13 +1809,13 @@ class TransactionTests(unittest.TestCase):
                 self.mocks['rollback'].assert_not_called()
 
     def test_retention_report_write_failure_cannot_fail_accepted_update(self):
-        import ce_retention
+        import om_retention
         saved = self.save_mock.side_effect
         def save(j, phase):
             if 'retention' in j:
                 raise OSError('full disk writing prune report')
             saved(j, phase)
-        with patch.object(ce_retention, 'prune_orca_after_update', return_value={
+        with patch.object(om_retention, 'prune_orca_after_update', return_value={
                 'kept': [], 'removed': [], 'would_remove': [], 'blocked': [], 'bytes_removed': 0}), \
              patch.object(u, 'save', side_effect=save), patch.object(u, '_note_lock'):
             result = u.apply()
@@ -1824,8 +1824,8 @@ class TransactionTests(unittest.TestCase):
         self.mocks['rollback'].assert_not_called()
 
     def test_unverified_and_noop_updates_never_call_retention(self):
-        import ce_retention
-        with patch.object(ce_retention, 'prune_orca_after_update') as prune:
+        import om_retention
+        with patch.object(om_retention, 'prune_orca_after_update') as prune:
             self.report['action'] = 'current'
             u.apply()
             prune.assert_not_called()
@@ -1854,8 +1854,8 @@ class TransactionTests(unittest.TestCase):
         self.mocks['confirm'].assert_called_once()
 
     def test_pin_inspection_offers_the_accepted_upgrade_bytes_when_github_disappears(self):
-        import ce_retention
-        import ce_toolchain
+        import om_retention
+        import om_toolchain
 
         selected = self.report['latest']
         tag = selected['version']
@@ -1894,7 +1894,7 @@ class TransactionTests(unittest.TestCase):
                 patch.object(pathlib.Path, 'lstat', autospec=True, side_effect=lambda p: _root_owned(real_lstat(p))),
                 patch.object(u, 'save', side_effect=self.real_save),
                 patch.object(u, '_note_lock'),
-                patch.object(ce_retention, 'prune_orca_after_update', return_value={}),
+                patch.object(om_retention, 'prune_orca_after_update', return_value={}),
                 patch.object(u, 'require_unsquashfs'),
                 patch.object(u, 'appimage_version', return_value=tag),
             ):
@@ -1907,7 +1907,7 @@ class TransactionTests(unittest.TestCase):
                 for payload in (b'abc', b'abd'):
                     unavailable = HTTPError(tag_url, 404, 'not found', None, io.BytesIO())
                     with patch.object(u, 'response', side_effect=[unavailable, io.BytesIO(payload)]) as request:
-                        offered, errors = ce_toolchain.derived_pins(doc, newer)
+                        offered, errors = om_toolchain.derived_pins(doc, newer)
                     self.assertEqual([call.args[0] for call in request.call_args_list], [tag_url, u.VENDOR])
                     if payload == b'abc':
                         self.assertEqual(errors, [])
@@ -1925,7 +1925,7 @@ class TransactionTests(unittest.TestCase):
         self.assertIsNone(self.journal)
 
     def test_prepare_checks_authority_without_a_census_then_calls_the_pre_stop_gate_once(self):
-        import ce_orca_maintenance as maintenance
+        import om_orca_maintenance as maintenance
 
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory) / 'orca'
@@ -1994,8 +1994,8 @@ class TransactionTests(unittest.TestCase):
                 self.mocks[name].side_effect = None
 
     def test_governed_deadline_at_the_native_stop_gate_leaves_the_old_receipt(self):
-        import ce_orca_maintenance as maintenance
-        import ce_orca_window
+        import om_orca_maintenance as maintenance
+        import om_orca_window
 
         now = [1000]
         budget = maintenance.WaitBudget(60, lambda: now[0], lambda **_fields: None)
@@ -2015,7 +2015,7 @@ class TransactionTests(unittest.TestCase):
             patch.object(u, 'service', return_value=service),
             patch.object(u, 'checked_command') as command,
             patch.object(u, '_write_journal', side_effect=self.settle_no_stop),
-            patch.object(ce_orca_window, 'lifecycle_check'),
+            patch.object(om_orca_window, 'lifecycle_check'),
             budget.scope(),
         ):
             staged = pathlib.Path(directory) / 'staged'
@@ -2036,8 +2036,8 @@ class TransactionTests(unittest.TestCase):
         self.save_mock(previous, previous['phase'])
 
     def test_governed_stop_can_finish_after_the_wait_deadline(self):
-        import ce_orca_maintenance as maintenance
-        import ce_orca_window
+        import om_orca_maintenance as maintenance
+        import om_orca_window
 
         now = [1000]
         budget = maintenance.WaitBudget(60, lambda: now[0], lambda **_fields: None)
@@ -2059,8 +2059,8 @@ class TransactionTests(unittest.TestCase):
             patch.object(u, 'governed_admin'),
             patch.object(u, 'select'),
             patch.object(u, 'capture', side_effect=native),
-            patch.object(ce_orca_window, 'lifecycle_check'),
-            patch('ce_retention.prune_orca_after_update', return_value={}),
+            patch.object(om_orca_window, 'lifecycle_check'),
+            patch('om_retention.prune_orca_after_update', return_value={}),
             patch.object(u, '_note_lock'),
             budget.scope(),
         ):
@@ -2072,7 +2072,7 @@ class TransactionTests(unittest.TestCase):
     def test_policy_drift_refuses_before_the_first_stop(self):
         self.mocks['_prepare_policy'].side_effect = self.real_prepare_policy
         self.mocks['start_and_validate'].side_effect = self.real_start_and_validate
-        with patch.object(ce_orca, 'reconcile', side_effect=ValueError('policy_drift')) as policy:
+        with patch.object(om_orca, 'reconcile', side_effect=ValueError('policy_drift')) as policy:
             with self.assertRaises(ValueError):
                 u.apply()
         policy.assert_called_once()
@@ -2084,7 +2084,7 @@ class TransactionTests(unittest.TestCase):
             if self.mocks['stop'].called:
                 raise ValueError('policy changed after the stop')
         self.mocks['assert_policy'].side_effect = verify
-        with patch.object(ce_orca, 'reconcile') as write, \
+        with patch.object(om_orca, 'reconcile') as write, \
                 self.assertRaisesRegex(ValueError, 'previous release restored'):
             u.apply()
         self.mocks['_prepare_policy'].assert_called_once()
@@ -2158,31 +2158,31 @@ class PlanAndGuardTests(unittest.TestCase):
 
     def test_own_cgroup_and_nnp_refused(self):
         for ctx in ({'no_new_privileges': 1}, {'no_new_privileges': 0, 'cgroup': '0::/orca-serve.service'}, {}):
-            with patch.object(u, 'require_host'), patch('ce_context.inspect', return_value=ctx):
+            with patch.object(u, 'require_host'), patch('om_context.inspect', return_value=ctx):
                 with self.assertRaises(ValueError): u.owner_admin()
 
     def test_cli_rejects_target_and_dispatches_json_plan(self):
-        with patch.object(ce_orca, 'require_host'), patch.object(u, 'dispatch', return_value=0) as dispatch:
-            self.assertEqual(ce_orca.main(['update', '--json']), 0)
+        with patch.object(om_orca, 'require_host'), patch.object(u, 'dispatch', return_value=0) as dispatch:
+            self.assertEqual(om_orca.main(['update', '--json']), 0)
             dispatch.assert_called_once_with('update', False, True)
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                ce_orca.main(['update', 'v1.2.3'])
+                om_orca.main(['update', 'v1.2.3'])
 
     def test_staged_policy_blocks_the_update_but_not_a_plan_that_activates_it(self):
         """`update apply --orca|--all` activates staged policy before the updater runs, so
         its lookup must pass; the updater itself still refuses beside staged policy."""
         class Reached(Exception):
             pass
-        import ce_core
-        with patch.object(ce_orca, 'pending', return_value={'generation': 'g2'}), \
-             patch.object(ce_orca, 'status', return_value={'inspected': True, 'errors': [],
+        import om_core
+        with patch.object(om_orca, 'pending', return_value={'generation': 'g2'}), \
+             patch.object(om_orca, 'status', return_value={'inspected': True, 'errors': [],
                                                            'service': {'ActiveState': 'active', 'InvocationID': 'inv1'},
                                                            'context': {'no_new_privileges': 0}}), \
-             patch.object(ce_orca, 'policy_state', return_value={'state': 'PENDING_ACTIVATION',
+             patch.object(om_orca, 'policy_state', return_value={'state': 'PENDING_ACTIVATION',
                                                                  'disk': 'g2', 'expected': 'g2', 'active': True,
                                                                  'running': {'generation': 'g1', 'active': True,
                                                                              'invocation_id': 'inv1'}}), \
-             patch.object(ce_core, 'config', side_effect=Reached):
+             patch.object(om_core, 'config', side_effect=Reached):
             with self.assertRaisesRegex(ValueError, 'pending OS policy'):
                 u.policy_snapshot()
             with self.assertRaises(Reached):
@@ -2206,7 +2206,7 @@ class StalePendingMarkerTests(unittest.TestCase):
     """Mocked issue #704 tests: read-only stale proof on plan, retirement under held lock on managed apply."""
 
     def setUp(self):
-        import ce_core, ce_policy, syslog
+        import om_core, om_policy, syslog
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = pathlib.Path(self.tmp.name)
@@ -2215,7 +2215,7 @@ class StalePendingMarkerTests(unittest.TestCase):
         self.pending, self.lock_file, self.unit = root / 'orca-pending.json', str(root / 'orca.lock'), root / 'orca-serve.service'
         cfg = {'repos': ['demo'], 'writable_profiles': ['.cache']}
         self.unit.write_text((support.ROOT / 'kit/templates/orca-serve.service').read_text())
-        dropins = ce_policy.orca_dropins(cfg, self.home)
+        dropins = om_policy.orca_dropins(cfg, self.home)
         for name, text in dropins.items():
             (self.drop / name).write_text(text)
         self.gen = 'c14bb8916127d723'
@@ -2231,19 +2231,19 @@ class StalePendingMarkerTests(unittest.TestCase):
                    'release': '/opt/orca/releases/v1.4.204',
                    'runtime': {'pid': 123, 'invocation_id': self.inv, 'version': 'v1.4.204'}, 'service': 'active'}
         stack = contextlib.ExitStack(); self.addCleanup(stack.close)
-        for mod, attr, val in ((ce_orca, 'PENDING', self.pending), (ce_orca, 'UNIT', self.unit),
-                               (ce_orca, 'DROP', self.drop), (u, 'HOME', self.home), (u, 'LOCK', self.lock_file)):
+        for mod, attr, val in ((om_orca, 'PENDING', self.pending), (om_orca, 'UNIT', self.unit),
+                               (om_orca, 'DROP', self.drop), (u, 'HOME', self.home), (u, 'LOCK', self.lock_file)):
             stack.enter_context(patch.object(mod, attr, val))
         self.latest = u.release_metadata(metadata())
-        for mod, attr, rv in ((ce_core, 'config', cfg),
+        for mod, attr, rv in ((om_core, 'config', cfg),
                               (u, 'public_state', None), (u, 'observed_versions', {'cli': 'v1.4.204'}),
                               (u, 'discover', self.latest), (u, 'installed', current)):
             stack.enter_context(patch.object(mod, attr, return_value=rv))
         self.expected_dropins = ' '.join(str(self.drop / n) for n in dropins)
         self.capture = stack.enter_context(patch.object(u, 'capture', return_value=(0, self.expected_dropins)))
-        self.real_policy_state = ce_orca.policy_state
-        self.status = stack.enter_context(patch.object(ce_orca, 'status', return_value=self.good_status))
-        self.policy = stack.enter_context(patch.object(ce_orca, 'policy_state', return_value=self.good_policy))
+        self.real_policy_state = om_orca.policy_state
+        self.status = stack.enter_context(patch.object(om_orca, 'status', return_value=self.good_status))
+        self.policy = stack.enter_context(patch.object(om_orca, 'policy_state', return_value=self.good_policy))
         self.lock_spy = stack.enter_context(patch.object(u, 'lock', wraps=u.lock))
         stack.enter_context(patch.object(syslog, 'openlog'))
         self.log = stack.enter_context(patch.object(syslog, 'syslog'))
@@ -2264,13 +2264,13 @@ class StalePendingMarkerTests(unittest.TestCase):
         self.lock_spy.assert_not_called()
         self.log.assert_not_called()
         with self.assertRaisesRegex(ValueError, 'management lock'):
-            ce_orca.retire_stale_pending()
+            om_orca.retire_stale_pending()
 
         for allow_pending in (False, True):
             with self.subTest(allow_pending=allow_pending):
                 self.write_marker(); self.lock_spy.reset_mock(); self.log.reset_mock()
                 with patch.object(u, 'read_journal', return_value=None), patch.object(u, 'health'), \
-                     patch('ce_stage_d.assert_no_hold'):
+                     patch('om_hold.assert_no_hold'):
                     res = u._transaction(lambda: u.plan(allow_pending=allow_pending, selected=dict(self.latest, version='v1.4.204')),
                                          lambda: None, allow_pending, {'windows': []})
                 self.assertEqual(res['action'], 'current')
@@ -2297,7 +2297,7 @@ class StalePendingMarkerTests(unittest.TestCase):
         self.log.assert_not_called()
 
     def test_non_stale_mismatched_unknown_and_unreadable_markers_refuse(self):
-        import ce_orca_window
+        import om_orca_window
         cases = [
             ('pending-activation', json.dumps({'generation': self.gen}), self.good_status, dict(self.good_policy, state='PENDING_ACTIVATION'), ValueError),
             ('generation-mismatch', json.dumps({'generation': 'different-gen'}), self.good_status, self.good_policy, ValueError),
@@ -2311,8 +2311,8 @@ class StalePendingMarkerTests(unittest.TestCase):
             ('empty-invocation', json.dumps({'generation': self.gen}), dict(self.good_status, service={'ActiveState': 'active', 'InvocationID': ''}), dict(self.good_policy, running={'generation': self.gen, 'active': True, 'invocation_id': ''}), ValueError),
             ('inactive-service', json.dumps({'generation': self.gen}), dict(self.good_status, service={'ActiveState': 'inactive', 'InvocationID': self.inv}), self.good_policy, ValueError),
             ('unverified-policy', json.dumps({'generation': self.gen}), self.good_status, dict(self.good_policy, state='NOT_TESTED'), ValueError),
-            ('malformed-marker', '{"generation":', self.good_status, self.good_policy, ce_orca_window.Unknown),
-            ('no-generation-marker', '{}', self.good_status, self.good_policy, ce_orca_window.Unknown),
+            ('malformed-marker', '{"generation":', self.good_status, self.good_policy, om_orca_window.Unknown),
+            ('no-generation-marker', '{}', self.good_status, self.good_policy, om_orca_window.Unknown),
         ]
         for label, raw, st, pol, exc in cases:
             with self.subTest(label):
@@ -2366,25 +2366,25 @@ class StalePendingMarkerTests(unittest.TestCase):
         deny = lambda p, *a, **kw: (_ for _ in ()).throw(PermissionError(13, 'EACCES', str(p))) if p == self.pending else real_read(p, *a, **kw)
         with patch.object(pathlib.Path, 'read_text', autospec=True, side_effect=deny):
             for allow in (False, True):
-                with self.assertRaises(ce_orca_window.Unknown):
+                with self.assertRaises(om_orca_window.Unknown):
                     u.policy_snapshot(allow_pending=allow)
         self.assertTrue(self.pending.exists())
         self.lock_spy.assert_not_called(); self.log.assert_not_called()
 
         # Malformed non-object generation record falls back without AttributeError and refuses when unproven.
         gen_file = pathlib.Path(self.tmp.name) / 'orca-generation.json'
-        self.write_marker(ce_orca.expected_generation({'repos': ['demo'], 'writable_profiles': ['.cache']}))
-        with patch.object(ce_orca, 'policy_state', self.real_policy_state), \
-             patch.object(ce_orca, 'config', return_value={'repos': ['demo'], 'writable_profiles': ['.cache']}), \
-             patch.object(ce_orca, 'HOME', self.home):
+        self.write_marker(om_orca.expected_generation({'repos': ['demo'], 'writable_profiles': ['.cache']}))
+        with patch.object(om_orca, 'policy_state', self.real_policy_state), \
+             patch.object(om_orca, 'config', return_value={'repos': ['demo'], 'writable_profiles': ['.cache']}), \
+             patch.object(om_orca, 'HOME', self.home):
             for raw in ('[]', '"bad"', '123', 'true'):
                 with self.subTest(malformed_generation=raw):
                     gen_file.write_text(raw)
                     facts = {'InvocationID': self.inv, 'ActiveState': 'active', 'MainPID': '123',
                              'ActiveEnterTimestampMonotonic': '1000000'}
-                    with patch.object(ce_orca, 'GENERATION', gen_file), \
-                         patch.object(ce_orca, '_service_facts', return_value=facts), \
-                         patch.object(ce_orca, '_policy_mtime_monotonic', return_value=999.0):
+                    with patch.object(om_orca, 'GENERATION', gen_file), \
+                         patch.object(om_orca, '_service_facts', return_value=facts), \
+                         patch.object(om_orca, '_policy_mtime_monotonic', return_value=999.0):
                         with self.assertRaisesRegex(ValueError, 'pending OS policy'):
                             u.policy_snapshot()
                     self.assertTrue(self.pending.exists())
@@ -2445,17 +2445,17 @@ class StartupAndHealthTests(unittest.TestCase):
     def test_a_start_is_authorized_only_while_the_controller_starts_it(self):
         j = {'id': 'a' * 32, 'policy': {}, 'old_invocation': 'old'}
         events = []
-        with patch.object(u, 'assert_policy'), patch.object(ce_orca, 'reconcile'), \
+        with patch.object(u, 'assert_policy'), patch.object(om_orca, 'reconcile'), \
                 patch.object(u, 'authorize_start', side_effect=lambda j: events.append('authorize')), \
                 patch.object(u, 'revoke_start', side_effect=lambda: events.append('revoke')), \
                 patch.object(u, 'checked_command', side_effect=lambda argv, **k: events.append(argv[1])), \
-                patch.object(ce_orca, 'record_generation', side_effect=lambda action: events.append('record ' + action)), \
+                patch.object(om_orca, 'record_generation', side_effect=lambda action: events.append('record ' + action)), \
                 patch.object(u, 'health', return_value={'server': 'PASS'}):
             u.start_and_validate(j, 'v1.4.205')
         self.assertEqual(events, ['authorize', 'start', 'record update', 'revoke'],
                          'the start that loaded the policy is recorded as its running generation')
         events.clear()
-        with patch.object(u, 'assert_policy'), patch.object(ce_orca, 'reconcile'), \
+        with patch.object(u, 'assert_policy'), patch.object(om_orca, 'reconcile'), \
                 patch.object(u, 'authorize_start', side_effect=lambda j: events.append('authorize')), \
                 patch.object(u, 'revoke_start', side_effect=lambda: events.append('revoke')), \
                 patch.object(u, 'checked_command', side_effect=ValueError('start failed')):
@@ -2525,8 +2525,8 @@ class StartupAndHealthTests(unittest.TestCase):
         self.assertIn("[[ -x /usr/bin/catatonit ]] && init=(/usr/bin/catatonit --)", text)
         self.assertIn('exec "${init[@]}" /opt/orca/current/AppRun "${args[@]}"', text)
         self.assertEqual(text.count('exec '), 1, 'one exec: the init or Orca itself, never a shell in between')
-        import ce_inventory
-        self.assertIn('catatonit', ce_inventory.PACKAGES[ce_inventory.DEV])
+        import om_inventory
+        self.assertIn('catatonit', om_inventory.PACKAGES[om_inventory.DEV])
         unit = (pathlib.Path(__file__).resolve().parents[1] / 'kit/templates/orca-serve.service').read_text()
         self.assertIn('SuccessExitStatus=129 130 141 143', unit, 'a stop signal through catatonit stays a clean stop')
 
@@ -2539,9 +2539,9 @@ class StartupAndHealthTests(unittest.TestCase):
     def test_start_failure_and_readiness_timeout_are_diagnosable(self):
         j = {'id': 'a' * 32, 'policy': {}, 'old_invocation': 'old'}
         quiet = (patch.object(u, 'authorize_start'), patch.object(u, 'revoke_start'))
-        with quiet[0], quiet[1], patch.object(u, 'assert_policy'), patch.object(ce_orca, 'reconcile'), patch.object(u, 'checked_command', side_effect=ValueError('start failed')):
+        with quiet[0], quiet[1], patch.object(u, 'assert_policy'), patch.object(om_orca, 'reconcile'), patch.object(u, 'checked_command', side_effect=ValueError('start failed')):
             with self.assertRaisesRegex(ValueError, 'start failed'): u.start_and_validate(j, 'v1.4.205')
-        with patch.object(u, 'authorize_start'), patch.object(u, 'revoke_start'), patch.object(u, 'assert_policy'), patch.object(ce_orca, 'reconcile'), patch.object(u, 'checked_command'), patch.object(u, 'health', side_effect=ValueError('IPC unavailable')), patch.object(u.time, 'monotonic', side_effect=[0, 61]):
+        with patch.object(u, 'authorize_start'), patch.object(u, 'revoke_start'), patch.object(u, 'assert_policy'), patch.object(om_orca, 'reconcile'), patch.object(u, 'checked_command'), patch.object(u, 'health', side_effect=ValueError('IPC unavailable')), patch.object(u.time, 'monotonic', side_effect=[0, 61]):
             with self.assertRaisesRegex(ValueError, 'IPC unavailable'): u.start_and_validate(j, 'v1.4.205')
 
     def test_a_failed_start_leaves_a_failed_but_empty_unit_that_stop_resets(self):
@@ -2569,8 +2569,8 @@ class StartupAndHealthTests(unittest.TestCase):
             with self.assertRaises(ValueError): u.stopped()
 
     def test_update_guard_blocks_policy_writes_before_changes(self):
-        with patch.object(ce_orca, 'management', side_effect=lambda: contextlib.nullcontext()), patch.object(ce_orca, 'lifecycle_guard', side_effect=ValueError('incomplete')), patch.object(ce_orca, '_write_policy') as write:
-            with self.assertRaises(ValueError): ce_orca.write_policy()
+        with patch.object(om_orca, 'management', side_effect=lambda: contextlib.nullcontext()), patch.object(om_orca, 'lifecycle_guard', side_effect=ValueError('incomplete')), patch.object(om_orca, '_write_policy') as write:
+            with self.assertRaises(ValueError): om_orca.write_policy()
             write.assert_not_called()
 
 
@@ -2618,10 +2618,10 @@ class PromotionRecoveryTests(unittest.TestCase):
 
 class LockAndOutputTests(unittest.TestCase):
     def test_busy_management_lock_refuses_without_host_paths(self):
-        import ce_core
+        import om_core
         with tempfile.TemporaryDirectory() as d:
             path = str(pathlib.Path(d) / 'management.lock')
-            with ce_core.lock(path), patch.object(u, 'lock', side_effect=lambda _: ce_core.lock(path, timeout=0.01)):
+            with om_core.lock(path), patch.object(u, 'lock', side_effect=lambda _: om_core.lock(path, timeout=0.01)):
                 with self.assertRaisesRegex(ValueError, 'Another operation'):
                     with u.management(): pass
 
@@ -2722,7 +2722,7 @@ class HealthEvidenceTests(unittest.TestCase):
     def test_ipc_listener_and_invocation_are_all_required(self):
         identity = {'version': 'v1.4.205', 'invocation_id': 'new', 'pid': 321}
         current = {'version': 'v1.4.205', 'runtime': identity, 'release': '/release'}
-        with patch.object(u, 'installed', return_value=current), patch.object(ce_orca, 'latest_ready', return_value={'runtimeId': 'runtime'}), patch.object(u, 'policy_snapshot'), patch.object(u, 'as_owner', side_effect=lambda args: args), patch.object(u, 'service', return_value={'ControlGroup': '/orca-serve.service'}), patch.object(u, 'runtime_identity', return_value=identity), patch.object(pathlib.Path, 'read_text', return_value='0::/orca-serve.service\n'):
+        with patch.object(u, 'installed', return_value=current), patch.object(om_orca, 'latest_ready', return_value={'runtimeId': 'runtime'}), patch.object(u, 'policy_snapshot'), patch.object(u, 'as_owner', side_effect=lambda args: args), patch.object(u, 'service', return_value={'ControlGroup': '/orca-serve.service'}), patch.object(u, 'runtime_identity', return_value=identity), patch.object(pathlib.Path, 'read_text', return_value='0::/orca-serve.service\n'):
             with patch.object(u, 'capture', side_effect=[RotatedReadinessTests.status(runtime='runtime', meta='runtime'), (0, 'users:(("orca-ide",pid=321,fd=24))')]):
                 self.assertEqual(u.health('v1.4.205', 'old')['server'], 'PASS')
             with patch.object(u, 'capture', return_value=(0, 'unstructured')):
@@ -2749,8 +2749,8 @@ class RotatedReadinessTests(unittest.TestCase):
             self.stack.enter_context(patch.object(u, name, return_value=value))
         self.stack.enter_context(patch.object(u, 'as_owner', side_effect=lambda args: args))
         self.cgroup = self.stack.enter_context(patch.object(pathlib.Path, 'read_text', return_value='0::/orca-serve.service\n'))
-        # The real ce_orca.latest_ready over a journal that no longer holds the startup record.
-        self.journal = self.stack.enter_context(patch.object(ce_orca, 'capture', side_effect=lambda argv, **_: (
+        # The real om_orca.latest_ready over a journal that no longer holds the startup record.
+        self.journal = self.stack.enter_context(patch.object(om_orca, 'capture', side_effect=lambda argv, **_: (
             (0, 'inv\n') if argv[0] == 'systemctl' else (0, 'unrelated later log line\n'))))
 
     @staticmethod
@@ -2772,7 +2772,7 @@ class RotatedReadinessTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'startup journal' if unreadable else 'No readiness record'):
                     u.health('v1.4.205', 'old', running=True)
                 live.assert_not_called()
-        with patch.object(ce_orca, 'latest_ready', return_value={'runtimeId': 'rt-1'}), \
+        with patch.object(om_orca, 'latest_ready', return_value={'runtimeId': 'rt-1'}), \
                 patch.object(u, 'capture', side_effect=[self.status(), self.LISTENER]):
             self.assertEqual(u.health('v1.4.205', 'old', running=True)['server'], 'PASS')
 
@@ -2780,7 +2780,7 @@ class RotatedReadinessTests(unittest.TestCase):
         for running in (False, True):
             for runtime in ('rt-2', None):
                 with self.subTest(running=running, runtime=runtime), \
-                        patch.object(ce_orca, 'latest_ready', return_value={'runtimeId': 'rt-1'}), \
+                        patch.object(om_orca, 'latest_ready', return_value={'runtimeId': 'rt-1'}), \
                         patch.object(u, 'capture', side_effect=[self.status(runtime=runtime, meta=runtime), self.LISTENER]):
                     with self.assertRaisesRegex(ValueError, 'readiness.*live IPC runtime'):
                         u.health('v1.4.205', 'old', running=running)
@@ -2789,7 +2789,7 @@ class RotatedReadinessTests(unittest.TestCase):
         for runtime, meta in ((7, 7), (True, True), (['rt-1'], ['rt-1']),
                               ({'id': 'rt-1'}, {'id': 'rt-1'}), ('r' * 121, 'r' * 121), ('rt-1', 'rt-2')):
             with self.subTest(runtime=runtime, meta=meta), \
-                    patch.object(ce_orca, 'latest_ready', return_value={'runtimeId': runtime}), \
+                    patch.object(om_orca, 'latest_ready', return_value={'runtimeId': runtime}), \
                     patch.object(u, 'capture', side_effect=[self.status(runtime=runtime, meta=meta), self.LISTENER]):
                 with self.assertRaisesRegex(ValueError, 'readiness.*live IPC runtime'):
                     u.health('v1.4.205', 'old')
@@ -2818,7 +2818,7 @@ class RotatedReadinessTests(unittest.TestCase):
     def test_an_unreadable_journal_is_not_a_rotated_record(self):
         self.journal.side_effect = lambda argv, **_: (0, 'inv\n') if argv[0] == 'systemctl' else (1, '')
         with patch.object(u, 'capture', side_effect=[self.status(), self.LISTENER]), \
-                patch.object(ce_orca, 'latest_ready', wraps=ce_orca.latest_ready) as ready:
+                patch.object(om_orca, 'latest_ready', wraps=om_orca.latest_ready) as ready:
             self.assertEqual(u.health('v1.4.205', running=True)['server'], 'PASS')
             ready.assert_not_called()
 
@@ -2835,7 +2835,7 @@ class RotatedReadinessTests(unittest.TestCase):
                  (0, '{"ok":true}'), (1, ''), (0, 'unstructured')]
         for reply, reason in zip(cases, ['Live IPC'] * 5 + ['structured', 'structured']):
             with self.subTest(reply=reply), \
-                    patch.object(ce_orca, 'latest_ready', return_value={'runtimeId': 'rt-1'}) as ready, \
+                    patch.object(om_orca, 'latest_ready', return_value={'runtimeId': 'rt-1'}) as ready, \
                     patch.object(u, 'capture', side_effect=[reply, self.LISTENER]):
                 with self.assertRaisesRegex(ValueError, reason):
                     u.health('v1.4.205', running=True)
@@ -2874,10 +2874,10 @@ class RotatedReadinessTests(unittest.TestCase):
                          'revoke_start', 'retire_rolled_back'):
                 self.stack.enter_context(patch.object(u, name))
             self.stack.enter_context(patch.object(u, 'lock', side_effect=lambda *a: contextlib.nullcontext()))
-            self.stack.enter_context(patch('ce_orca_window.owner_drained', return_value={'kind': 'owner_drained'}))
-            self.stack.enter_context(patch('ce_orca_window.step', return_value=None))
-            self.stack.enter_context(patch('ce_orca_window.unit'))
-            self.stack.enter_context(patch.object(ce_orca, 'record_generation'))
+            self.stack.enter_context(patch('om_orca_window.owner_drained', return_value={'kind': 'owner_drained'}))
+            self.stack.enter_context(patch('om_orca_window.step', return_value=None))
+            self.stack.enter_context(patch('om_orca_window.unit'))
+            self.stack.enter_context(patch.object(om_orca, 'record_generation'))
             current = u.installed.return_value
             u.read_journal.return_value = None
             u.launchers.return_value = {}
@@ -3120,9 +3120,9 @@ class StagingMutationLedgerTests(StagingCase):
 
 class StageDOrcaUpdateFenceTests(unittest.TestCase):
     def test_startup_lifecycle_apply_recover_and_orca_serve_start_refuse_when_held(self):
-        import ce_stage_d as stage_d
+        import om_hold as stage_d
 
-        hold = stage_d.HOLD_ROOT / 'var/lib/ce-dev-stage-d/hold'
+        hold = stage_d.HOLD_ROOT / 'var/lib/om-hold/hold'
         for label, create in (
             ('present', lambda: hold.write_text('{"hold":1}\n')),
             ('empty', lambda: hold.write_bytes(b'')),
@@ -3152,16 +3152,16 @@ class StageDOrcaUpdateFenceTests(unittest.TestCase):
         conf.assert_not_called()
 
         # Installed orca-serve-start uses isolated python3 -I with installed lib imports:
-        # early guard runs startup_guard(), final guard before exec AppRun probes Stage D only.
+        # early guard runs startup_guard(), final guard before exec AppRun probes Maintenance hold only.
         text = (pathlib.Path(__file__).resolve().parents[1] / 'kit/bin/orca-serve-start').read_text()
         self.assertNotIn('PYTHONPATH=', text)
         self.assertEqual(text.count('/usr/bin/python3 -I -c'), 2)
-        self.assertEqual(text.count('sys.path.insert(0, "/usr/local/lib/ce-dev/lib")'), 2)
-        self.assertEqual(text.count('from ce_orca_update import startup_guard; startup_guard()'), 1)
-        self.assertEqual(text.count('from ce_stage_d import assert_no_hold; assert_no_hold("orca.start")'), 1)
+        self.assertEqual(text.count('sys.path.insert(0, "/usr/local/lib/om/lib")'), 2)
+        self.assertEqual(text.count('from om_orca_update import startup_guard; startup_guard()'), 1)
+        self.assertEqual(text.count('from om_hold import assert_no_hold; assert_no_hold("orca.start")'), 1)
         self.assertEqual(text.count('exec '), 1)
         exec_pos = text.index('exec "${init[@]}" /opt/orca/current/AppRun "${args[@]}"')
-        second_guard = text.index('from ce_stage_d import assert_no_hold; assert_no_hold("orca.start")')
+        second_guard = text.index('from om_hold import assert_no_hold; assert_no_hold("orca.start")')
         self.assertGreater(second_guard, text.index('tailscale ip -4'))
         self.assertLess(second_guard, exec_pos)
 
@@ -3175,17 +3175,17 @@ class StageDOrcaUpdateFenceTests(unittest.TestCase):
             kit_lib = pathlib.Path(__file__).resolve().parents[1] / 'kit/lib'
             shadow_cwd = td / 'cwd'
             shadow_cwd.mkdir()
-            (shadow_cwd / 'ce_stage_d.py').write_text(
+            (shadow_cwd / 'om_hold.py').write_text(
                 'def assert_no_hold(*_a, **_kw):\n    raise RuntimeError("shadow-imported")\n'
             )
             iso_check = sp.run(
                 [sys.executable, '-I', '-c',
-                 f'import sys; sys.path.insert(0, {str(kit_lib)!r}); import ce_stage_d; print(ce_stage_d.__file__)'],
+                 f'import sys; sys.path.insert(0, {str(kit_lib)!r}); import om_hold; print(om_hold.__file__)'],
                 cwd=shadow_cwd, capture_output=True, text=True,
                 env={'PATH': '/usr/bin:/bin', 'PYTHONPATH': str(shadow_cwd)},
             )
             self.assertEqual(iso_check.returncode, 0, iso_check.stderr)
-            self.assertEqual(pathlib.Path(iso_check.stdout.strip()).resolve(), (kit_lib / 'ce_stage_d.py').resolve())
+            self.assertEqual(pathlib.Path(iso_check.stdout.strip()).resolve(), (kit_lib / 'om_hold.py').resolve())
 
             app_log = td / 'apprun.log'
             py_log = td / 'py.log'
@@ -3204,7 +3204,7 @@ class StageDOrcaUpdateFenceTests(unittest.TestCase):
                 f'code="${{@: -1}}"\n'
                 f'exec "{sys.executable}" -I -c "import os, pathlib, sys; '
                 f'sys.path.insert(0, {str(kit_lib)!r}); '
-                f'import ce_stage_d as s, ce_orca_update as u; '
+                f'import om_hold as s, om_orca_update as u; '
                 f's.HOLD_ROOT = pathlib.Path({str(stage_d.HOLD_ROOT)!r}); '
                 f's.CUSTODY_UID = os.geteuid(); '
                 f'u.PUBLIC_STATE = pathlib.Path({str(td / "no-pub.json")!r}); '
@@ -3213,7 +3213,7 @@ class StageDOrcaUpdateFenceTests(unittest.TestCase):
             py_wrap.chmod(0o755)
             patched = (text
                        .replace('/usr/bin/python3', str(py_wrap))
-                       .replace('/usr/local/lib/ce-dev/lib', str(kit_lib))
+                       .replace('/usr/local/lib/om/lib', str(kit_lib))
                        .replace('/opt/orca/current/AppRun', str(fake_apprun)))
             script.write_text(patched)
             script.chmod(0o755)
@@ -3225,7 +3225,7 @@ class StageDOrcaUpdateFenceTests(unittest.TestCase):
             self.assertEqual(res.returncode, 3, res.stderr)
             self.assertFalse(app_log.exists())
 
-            # 2. Hold appears during tailscale wait -> second guard (Stage D only) exits 3 before AppRun.
+            # 2. Hold appears during tailscale wait -> second guard (Maintenance hold only) exits 3 before AppRun.
             py_log.unlink()
             hold.unlink()
             (fake_bin / 'tailscale').write_text(f'#!/usr/bin/env bash\ntouch "{hold}"\necho 100.64.0.10\n')

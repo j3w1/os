@@ -1,8 +1,8 @@
 """Renovation Slice A (#788): Agents (/agents) and Agent open (/agents/<id>), mocked.
 
-Verifies the carried Agent Map engine moved to kit/browser/ui/static/ce-agent-map.js,
-the cut-down adapter ce-agents.js (no browser-side roster merging; wired to #790's
-ce-work-read.js and ce-work-pages.js), server routes (full encoded IDs including / and :,
+Verifies the carried Agent Map engine moved to kit/browser/ui/static/om-agent-map.js,
+the cut-down adapter om-page-agents.js (no browser-side roster merging; wired to #790's
+om-work-read.js and om-work-pages.js), server routes (full encoded IDs including / and :,
 194-char IDs, D83 deletions), R3 real CommsTailer receiver binding, R4 no-change relayout
 skip / drawer focus restore / log-at-arrival, and guarded Chromium proofs.
 
@@ -24,23 +24,23 @@ from unittest.mock import AsyncMock, Mock
 import support  # noqa: F401
 from support import ROOT
 import test_browser_ui as tbu
-from ce_browser_ui import server, web
+from om_browser_ui import server, web
 from test_browser_ui_layout import chromium_reason
 
 STATIC = ROOT / 'kit/browser/ui/static'
 RENOVATION = ROOT / 'kit/browser/ui/pages/renovation'
-AGENTS_JS = STATIC / 'ce-agents.js'
-AGENTS_CSS = STATIC / 'ce-agents.css'
-AGENT_MAP_JS = STATIC / 'ce-agent-map.js'
+AGENTS_JS = STATIC / 'om-page-agents.js'
+AGENTS_CSS = STATIC / 'om-agents.css'
+AGENT_MAP_JS = STATIC / 'om-agent-map.js'
 AGENTS_HTML = RENOVATION / 'agents.html'
 AGENTS_PROOF = ROOT / 'tests/ui/agents-proof.mjs'
-CE_UI_JS = STATIC / 'ce-ui.js'
+OM_UI_JS = STATIC / 'om-ui.js'
 
 BANNED_SINKS = ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'createContextualFragment', 'DOMParser', 'document.write')
 
 
 def agents_comms_samples():
-    from ce_work import live_feed
+    from om_work import live_feed
     from test_om_comms import _make_orca_db
 
     with closing(_make_orca_db()) as conn:
@@ -103,7 +103,7 @@ def agents_comms_samples():
 
 
 def run_agents_node(test: unittest.TestCase, body: str, *, timeout: int = 20) -> dict | None:
-    """Load ce-ui.js, ce-agent-map.js, and ES module ce-agents.js in Node and execute body."""
+    """Load om-ui.js, om-agent-map.js, and ES module om-page-agents.js in Node and execute body."""
     harness = f"""
 import assert from 'node:assert/strict';
 import {{ readFileSync }} from 'node:fs';
@@ -117,8 +117,8 @@ globalThis.document = {{
   addEventListener: () => {{}},
 }};
 globalThis.matchMedia = () => ({{ matches: false, addEventListener() {{}}, removeEventListener() {{}} }});
-vm.runInThisContext(readFileSync({json.dumps(str(CE_UI_JS))}, 'utf8'), {{ filename: 'ce-ui.js' }});
-vm.runInThisContext(readFileSync({json.dumps(str(AGENT_MAP_JS))}, 'utf8'), {{ filename: 'ce-agent-map.js' }});
+vm.runInThisContext(readFileSync({json.dumps(str(OM_UI_JS))}, 'utf8'), {{ filename: 'om-ui.js' }});
+vm.runInThisContext(readFileSync({json.dumps(str(AGENT_MAP_JS))}, 'utf8'), {{ filename: 'om-agent-map.js' }});
 const CEUI = globalThis.window.CEUI;
 const CEAM = globalThis.window.CEAM;
 const CEAgentsMod = await import({json.dumps(AGENTS_JS.as_uri())});
@@ -142,7 +142,7 @@ ANALYST_HELPER_TITLE = 'Helper: Security review of the protocol'
 
 
 def analyst_helper_page(now):
-    from ce_work import board
+    from om_work import board
     from test_om_board import worker_inventory, worker_tree
 
     runtime, run, task, dispatch = 'runtime', 'run_analyst', 'task_fixture', 'ctx_fixture'
@@ -191,7 +191,7 @@ def analyst_helper_page(now):
 
 
 def analyst_helper_comms(conn):
-    from ce_work import live_feed
+    from om_work import live_feed
 
     conn.execute("INSERT INTO runs(id, objective, coordinator_handle) VALUES ('run_analyst', 'Research', 'term_analyst')")
     conn.execute("INSERT INTO tasks(id, run_id, task_title, spec) VALUES ('task_fixture', 'run_analyst', ?, '')",
@@ -225,7 +225,7 @@ class AgentsSourceTests(unittest.TestCase):
         self.assertEqual(by_msg['OLD_RUN_SHARED_WORKER']['to']['id'], 'builder:ctx_shared_old')
         self.assertEqual(by_msg['NEW_RUN_SHARED_WORKER']['to']['id'], 'builder:ctx_shared_new')
 
-    def test_ce_agents_and_ce_agents_css_respect_security_and_sink_boundaries(self):
+    def test_om_agents_and_om_agents_css_respect_security_and_sink_boundaries(self):
         js = AGENTS_JS.read_text(encoding='utf-8')
         css = AGENTS_CSS.read_text(encoding='utf-8')
         html_frag = AGENTS_HTML.read_text(encoding='utf-8')
@@ -236,12 +236,12 @@ class AgentsSourceTests(unittest.TestCase):
                 self.assertEqual(text.count(api), 0, f'{path.name} must not use {api}')
 
         self.assertNotRegex(html_frag, r'<style\b|\sstyle=|<script\b')
-        self.assertIn('data-ce-mount="agents-page"', html_frag)
-        self.assertIn('data-ce-bar-owner', html_frag)
+        self.assertIn('data-om-mount="agents-page"', html_frag)
+        self.assertIn('data-om-bar-owner', html_frag)
 
         # R6: wired to #790 shared modules, no Previews read, no write-only byDispatch, no roster merging.
-        self.assertIn("from './ce-work-read.js'", js)
-        self.assertIn("from './ce-work-pages.js'", js)
+        self.assertIn("from './om-work-read.js'", js)
+        self.assertIn("from './om-work-pages.js'", js)
         self.assertIn('createWorkReader', js)
         self.assertIn('extractBoardWorkState', js)
         self.assertIn('patchWorkTabsInPlace', js)
@@ -250,25 +250,25 @@ class AgentsSourceTests(unittest.TestCase):
         self.assertNotIn('/api/previews', js)
         self.assertNotIn('isCompleteLiveRoster', js)
         self.assertNotIn('rosterOnly', js)
-        self.assertNotIn('ce-site.js', js)
+        self.assertNotIn('om-site.js', js)
         self.assertIn("window.CESite.mount('agents-page', mountAgents)", js)
         css_no_comments = re.sub(r'/\*.*?\*/', '', css, flags=re.S)
         self.assertNotRegex(css_no_comments, r'#[0-9a-fA-F]{3,8}\b|rgb\(|rgba\(')
 
     def test_shared_working_count_predicate_is_imported_by_dashboard_and_work_pages(self):
-        pages_src = (STATIC / 'ce-work-pages.js').read_text(encoding='utf-8')
-        dash_src = (STATIC / 'ce-dashboard.js').read_text(encoding='utf-8')
+        pages_src = (STATIC / 'om-work-pages.js').read_text(encoding='utf-8')
+        dash_src = (STATIC / 'om-dashboard.js').read_text(encoding='utf-8')
         self.assertIn('export function isCountedWorkingAgent(row)', pages_src)
         self.assertIn('export function countWorkingAgents(rows)', pages_src)
         self.assertIn('countWorkingAgents(rawAgents)', pages_src)
-        self.assertRegex(dash_src, r"import \{ countWorkingAgents\b[^}]*\} from '\./ce-work-pages\.js';")
+        self.assertRegex(dash_src, r"import \{ countWorkingAgents\b[^}]*\} from '\./om-work-pages\.js';")
         self.assertIn('countWorkingAgents(rawAgents)', dash_src)
         self.assertNotIn("a => a.status === 'working'", pages_src)
         self.assertNotIn("a => a.status === 'working'", dash_src)
         script = f"""
 import assert from 'node:assert/strict';
 import {{ pathToFileURL }} from 'node:url';
-const {{ isCountedWorkingAgent, countWorkingAgents, extractBoardWorkState }} = await import(pathToFileURL({json.dumps(str((STATIC / 'ce-work-pages.js').resolve()))}).href);
+const {{ isCountedWorkingAgent, countWorkingAgents, extractBoardWorkState }} = await import(pathToFileURL({json.dumps(str((STATIC / 'om-work-pages.js').resolve()))}).href);
 const cases = [
   [{{ node: 'role:programme/director', role: 'director', status: 'working' }}, true, 'Director counted'],
   [{{ node: 'director', status: 'working' }}, true, 'director id counted'],
@@ -295,7 +295,7 @@ assert.equal(ws.tabs.agents, '7');
 
     def test_live_workers_keep_their_roles_when_the_parent_is_unknown(self):
         """Exact Pod placement for >8 workers and #971 display-only fallback for independently live orphans."""
-        from ce_work import board, live_feed
+        from om_work import board, live_feed
         from test_om_comms import _make_orca_db
 
         def _opts(agent, model, effort):
@@ -314,8 +314,8 @@ assert.equal(ws.tabs.agents, '7');
                 lines.append(f'- Profile: {profile} (mcp: off)')
             lines += [
                 '- Browser scope: none',
-                '- Change only: kit/lib/ce_work/board.py' if role == 'implement'
-                else ('- Review commit c8682ef8b319b9ae71b286be33177d590c396133, these paths: kit/lib/ce_work/board.py'
+                '- Change only: kit/lib/om_work/board.py' if role == 'implement'
+                else ('- Review commit c8682ef8b319b9ae71b286be33177d590c396133, these paths: kit/lib/om_work/board.py'
                       if role == 'review' else '- Read only. Change nothing.'),
                 "- Leave this terminal's name as it is.",
                 '', '## Result', '',
@@ -441,7 +441,7 @@ assert.equal(ws.tabs.agents, '7');
              'status': 'working', 'connected': 'yes', 'handle': 'term_collision'},
             {'node': 'scout:ctx_collision_b', 'role': 'scout', 'parent': 'missing',
              'status': 'working', 'connected': 'yes', 'handle': 'term_collision'},
-            {'node': 'role:concierge', 'role': 'concierge', 'title': 'Concierge', 'status': 'idle'},
+            {'node': 'role:concierge', 'role': 'concierge', 'title': 'OM Hermes', 'status': 'idle'},
         ]
         all_rows = board._merge_pod_worker_tab_rows(base_agents, {'agents': roster_agents})
 
@@ -486,12 +486,12 @@ for (const id of ['builder:ctx_missing_builder', 'scout:ctx_missing_parent',
   const drawer = CEAgents.buildDrawerMarkup(CEUI, CEAM, M, id, {{ metaMap: adapted.meta }});
   assert(drawer.includes('Reports to</span><div class="am-crumbs">not recorded</div>'));
 }}
-assert.equal(M.byId.get('role:concierge').title, 'Concierge');
+assert.equal(M.byId.get('role:concierge').title, 'OM Hermes');
 assert.equal(M.byId.get('role:concierge').role, 'concierge');
 assert.deepEqual(adapted.data.concierge.map(n => n.id), ['role:concierge']);
 assert(!adapted.data.scouts.some(n => n.id === 'role:concierge'));
 assert.deepEqual(M.zones.find(z => z.key === 'concierge').units.map(u => u.node.id), ['role:concierge']);
-assert.match(CEAgents.buildLegendMarkup(CEUI, CEAM, M), /r-concierge[^]*?>Concierge/);
+assert.match(CEAgents.buildLegendMarkup(CEUI, CEAM, M), /r-concierge[^]*?>OM Hermes/);
 assert.equal(CEAgents.resolveCommsEndpoint('role:concierge', adapted.lookup), null);
 const stale = CEAgents.adaptBoardToMap({{ tab: {{ agents: rows, build: {{ stale: true }} }} }}, {{ CEUI }});
 assert.equal(CEAM.amModel(stale.data).byId.has('scout:ctx_missing_parent'), false);
@@ -536,11 +536,11 @@ class AgentsRouteTests(tbu.Harness):
                 self.assertEqual(status, 200)
                 self.assertEqual(headers['content-type'], ['text/html; charset=utf-8'])
                 text = body.decode('utf-8')
-                self.assertIn('data-ce-mount="agents-page"', text)
-                self.assertIn('data-ce-bar-owner', text)
-                self.assertIn('app/ce-agents.css', text)
-                self.assertIn('app/ce-agent-map.js', text)
-                self.assertIn('app/ce-agents.js', text)
+                self.assertIn('data-om-mount="agents-page"', text)
+                self.assertIn('data-om-bar-owner', text)
+                self.assertIn('app/om-agents.css', text)
+                self.assertIn('app/om-agent-map.js', text)
+                self.assertIn('app/om-page-agents.js', text)
                 self.assertNotIn('id="om-board"', text)
                 self.assertIn("style-src 'self'", headers['content-security-policy'][0])
                 cookie = headers['set-cookie'][0].split(';')[0]
@@ -564,7 +564,7 @@ class AgentsRouteTests(tbu.Harness):
         self.assertEqual(len(id_a), 194)
         self.assertEqual(len(id_b), 194)
         self.assertNotEqual(id_a, id_b)
-        from ce_work.board import _orca_agent_id
+        from om_work.board import _orca_agent_id
 
         han = _orca_agent_id('/home/j3w1/worktrees/os/' + 'æ±‰' * 180, 'tab:leaf')
         boundary = 'ðŸ˜€' * 340 + 'abcdefgh'
@@ -576,7 +576,7 @@ class AgentsRouteTests(tbu.Harness):
                 self.assertTrue(server.is_agents_path(encoded))
                 status, _headers, body = await self.call('GET', encoded)
                 self.assertEqual(status, 200)
-                self.assertIn(b'data-ce-mount="agents-page"', body)
+                self.assertIn(b'data-om-mount="agents-page"', body)
 
     async def test_invalid_agent_paths_return_404_and_d83_route_aliases_are_gone(self):
         over = '/agents/' + quote('ðŸ˜€' * 341, safe='')
@@ -1015,7 +1015,7 @@ assert.ok(!drawer.includes('&amp;lt;'), 'not double-escaped');
     def test_same_second_roster_writer_fences_real_gone_dispatch(self):
         import tempfile
         from unittest.mock import patch
-        from ce_work import board, live_feed
+        from om_work import board, live_feed
         from test_om_comms import _make_orca_db
 
         now = 1796285880  # 2026-12-03T16:18:00+08:00 (08:18:00Z)
@@ -1141,7 +1141,7 @@ assert.equal(ambiguousVisit.size, 1);
     def test_analyst_helper_reviewer_comms_and_departure(self):
         import tempfile
         from unittest.mock import patch
-        from ce_work import live_feed
+        from om_work import live_feed
         from test_om_comms import _make_orca_db
 
         now = 1796285880
@@ -1264,7 +1264,7 @@ assert.equal(newEv.toId, 'orca:os:w_shared:l1', 'new-Run message on reused worke
 
     def test_a3_3_expired_published_projection_preserves_gone_exclusion(self):
         import tempfile
-        from ce_work import board, projection
+        from om_work import board, projection
 
         now = 1796285880
         build = {'records_at': board._iso(now), 'at': board._iso(now), 'stale': False}
@@ -1282,7 +1282,7 @@ assert.equal(newEv.toId, 'orca:os:w_shared:l1', 'new-Run message on reused worke
         self.assertEqual(gone_row['status'], 'gone')
         self.assertEqual(gone_row['route_dispatch_id'], 'ctx_gone_stale')
 
-        with tempfile.TemporaryDirectory(prefix='ce-agents-stale-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-agents-stale-') as tmp:
             pub_path = pathlib.Path(tmp) / 'om.json'
             projection._atomic_publish(pub_path, {
                 'schema': projection.SCHEMA,
@@ -1312,7 +1312,7 @@ assert.equal(CEAgents.resolveCommsEndpoint({ id: 'builder:ctx_gone_stale', dispa
         )
 
     def test_a3_6_real_page_agents_silent_working_and_typed_fallback_on_card_and_drawer(self):
-        from ce_work import board
+        from om_work import board
 
         now = 1796285880  # 2026-12-03T16:18:00+08:00
         build = {'records_at': board._iso(now), 'at': board._iso(now), 'stale': False}
@@ -1422,7 +1422,7 @@ assert.equal(CEAgents.resolveSelectionId('role:os/lead', CEAM.amModel(noDirOut.d
 """)
 
     def test_836_hydrogen_and_fable_titles_and_d44_system_tab_route(self):
-        work_pages_uri = json.dumps((STATIC / 'ce-work-pages.js').as_uri())
+        work_pages_uri = json.dumps((STATIC / 'om-work-pages.js').as_uri())
         run_agents_node(
             self,
             f'const workPages = await import({work_pages_uri});\n'
@@ -1564,7 +1564,7 @@ assert.match(markup, /data-am-model="gpt-6\.3-astra"\s+data-identity="codex"[^>]
         )
 
     def test_a3_10_board_writer_compatibility_shapes(self):
-        from ce_work import board
+        from om_work import board
 
         now = 1796285880
         build = {'records_at': board._iso(now), 'at': board._iso(now), 'stale': False}
@@ -1586,7 +1586,7 @@ assert.match(markup, /data-am-model="gpt-6\.3-astra"\s+data-identity="codex"[^>]
         script = f"""
 import assert from 'node:assert/strict';
 import {{ pathToFileURL }} from 'node:url';
-const {{ isCountedWorkingAgent, extractBoardWorkState }} = await import(pathToFileURL({json.dumps(str((STATIC / 'ce-work-pages.js').resolve()))}).href);
+const {{ isCountedWorkingAgent, extractBoardWorkState }} = await import(pathToFileURL({json.dumps(str((STATIC / 'om-work-pages.js').resolve()))}).href);
 const writerRows = {json.dumps(writer_rows)};
 // 1. Real board._page_agents() writer output: Director, Lead, implementer, unassigned helper, and silent-working counted (5); idle excluded.
 assert.equal(writerRows.filter(isCountedWorkingAgent).length, 5);
@@ -1600,7 +1600,7 @@ assert.equal(wsWriter.tabs.agents, '5');
     def test_working_count_includes_director_silent_and_deduplicates_pod_and_tab_issue_943(self):
         """#943: header working count matches Orca live working rows (Director, silent included; done/finished excluded; no double count)."""
         run_agents_node(self, f"""
-const {{ isCountedWorkingAgent, countWorkingAgents, extractBoardWorkState }} = await import({json.dumps((STATIC / 'ce-work-pages.js').resolve().as_uri())});
+const {{ isCountedWorkingAgent, countWorkingAgents, extractBoardWorkState }} = await import({json.dumps((STATIC / 'om-work-pages.js').resolve().as_uri())});
 const rows = [
   {{ node: 'role:programme/director', role: 'director', status: 'working', handle: 'term_dir' }},
   {{ node: 'role:os/lead', role: 'lead', status: 'working', handle: 'term_lead' }},
@@ -1673,7 +1673,7 @@ class ChromiumAgentsTests(unittest.TestCase):
         self._modules_dir = modules_dir
 
     def _run_proof(self, subcommand: str, timeout: int = 180, **fixture_env) -> dict:
-        env = dict(os.environ, CE_UI_V3_FIXTURE_MODE='test', MODULES=str(self._modules_dir))
+        env = dict(os.environ, OM_UI_V3_FIXTURE_MODE='test', MODULES=str(self._modules_dir))
         env.update(fixture_env)
         proc = subprocess.run(
             ['node', str(AGENTS_PROOF), subcommand],
@@ -1707,7 +1707,7 @@ class ChromiumAgentsTests(unittest.TestCase):
     def test_1061_same_cards_in_every_density_at_411_and_1440(self):
         from test_om_board import agents_map_1061_tab
 
-        report = self._run_proof('stable-tree', CE_AGENTS_TAB=json.dumps(agents_map_1061_tab()))
+        report = self._run_proof('stable-tree', OM_AGENTS_TAB=json.dumps(agents_map_1061_tab()))
         self.assertEqual(report.get('faults'), [], report)
 
 
@@ -1718,7 +1718,7 @@ class AgentsRealServerChromiumTests(tbu.Harness):
         modules_dir, reason = chromium_reason()
         if modules_dir is None:
             self.skipTest(reason or 'Chromium/Playwright unavailable')
-        env = dict(os.environ, CE_UI_V3_FIXTURE_MODE='test', MODULES=str(modules_dir))
+        env = dict(os.environ, OM_UI_V3_FIXTURE_MODE='test', MODULES=str(modules_dir))
         proc = await asyncio.create_subprocess_exec(
             'node', str(AGENTS_PROOF), subcommand, json.dumps(cfg),
             cwd=str(ROOT), env=env,
@@ -1758,7 +1758,7 @@ class AgentsRealServerChromiumTests(tbu.Harness):
 
     async def test_real_server_agents_encoded_history_sse_folded_marks_empty_and_reload(self):
         from unittest.mock import patch
-        from ce_work import board, live_feed, projection, wake
+        from om_work import board, live_feed, projection, wake
         from test_om_comms import _make_orca_db
 
         om_dir = self.tmp / 'om'
@@ -2077,11 +2077,11 @@ class AgentsRealServerChromiumTests(tbu.Harness):
         import tempfile
         from contextlib import closing
         from unittest.mock import patch
-        from ce_work import board, live_feed, projection, wake
+        from om_work import board, live_feed, projection, wake
         from test_om_comms import _make_orca_db
 
         now = dt.datetime(2026, 12, 6, 16, 20, 0, tzinfo=board.CHINA).timestamp()
-        with tempfile.TemporaryDirectory(prefix='ce-agents-903-') as tmp, closing(_make_orca_db()) as conn:
+        with tempfile.TemporaryDirectory(prefix='om-agents-903-') as tmp, closing(_make_orca_db()) as conn:
             root = pathlib.Path(tmp)
             comms_path = root / 'comms.ndjson'
             publish_path = root / 'om.json'
@@ -2187,7 +2187,7 @@ assert.deepEqual(malAdapted.initialLog, [['16:09', 'role:os/lead', 'status', 'â†
         """#903: real App + published projection + real SSE replay dedup and monotone newest-first cap in Chromium."""
         import datetime as dt
         from unittest.mock import patch
-        from ce_work import board, live_feed, projection, wake
+        from om_work import board, live_feed, projection, wake
         from test_om_comms import _make_orca_db
 
         om_dir = self.tmp / 'om_903'
@@ -2639,7 +2639,7 @@ assert.deepEqual(malAdapted.initialLog, [['16:09', 'role:os/lead', 'status', 'â†
 
     def test_903_adapter_historical_handles_dispatch_provenance_and_unbound_aliases(self):
         """#903 a3 findings 1, 2 & 3: JS adapter rejects historical handles and unbound aliases while accepting valid native dispatches and launches."""
-        from ce_work import live_feed
+        from om_work import live_feed
         from test_om_comms import _make_orca_db
 
         with closing(_make_orca_db()) as conn:

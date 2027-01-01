@@ -1,4 +1,4 @@
-"""Prepare an overlay for the pinned OS Phone image without running it."""
+"""Prepare an overlay for the pinned Phone image without running it."""
 import os
 from pathlib import Path
 import shutil
@@ -151,7 +151,7 @@ def prepare(root, context):
         if relative == usb:
             result = tcp_only_adbd(result)
         if relative == configfs:
-            result = '# No USB gadget is configured in OS Phone.\n'
+            result = '# No USB gadget is configured in Phone.\n'
         if relative == logd:
             result = userspace_logd(result)
         if result != source:
@@ -171,4 +171,4 @@ if __name__ == '__main__':
     try:
         prepare(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]))
     except (IndexError, OSError, ValueError):
-        sys.exit('OS Phone: could not prepare pinned image overlay')
+        sys.exit('Phone: could not prepare pinned image overlay')

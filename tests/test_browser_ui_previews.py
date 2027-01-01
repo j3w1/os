@@ -12,8 +12,8 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
-import ce_core
-from ce_browser_ui import previews
+import om_core
+from om_browser_ui import previews
 import test_browser_ui as tbu
 from test_browser_ui_layout import CHROMIUM, chromium_reason
 
@@ -68,7 +68,7 @@ class PreviewsReaderTests(unittest.TestCase):
     def test_valid_records_allowlist_and_secret_key_exclusion(self):
         with tempfile.TemporaryDirectory() as tmp:
             reg = pathlib.Path(tmp)
-            (reg / 'homes').mkdir()  # mirrors /var/lib/ce-preview-local/homes
+            (reg / 'homes').mkdir()  # mirrors /var/lib/om-preview-local/homes
             _write_record(reg, 'example-pr41.json', _sample_record(
                 'example-pr41',
                 hostname='pr-41.dev.example.com',
@@ -80,7 +80,7 @@ class PreviewsReaderTests(unittest.TestCase):
             ))
             _write_record(reg, 'signage-canary.json', _sample_record(
                 'signage-canary',
-                project='ce-signage',
+                project='om-signage',
                 kind='canary',
                 port=20022,
                 ttl_minutes=10080,
@@ -365,7 +365,7 @@ class PreviewsReaderTests(unittest.TestCase):
         self.assertEqual(failed['bad\ufffd\ufffdname.json'], 'malformed')
 
     def test_preview_health_identity_matching_stale_expiry_and_missing_storage(self):
-        import ce_monitor
+        import om_monitor
 
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -393,7 +393,7 @@ class PreviewsReaderTests(unittest.TestCase):
                             'id': 'ok-one', 'project': 'os', 'type': 'ephemeral',
                             'hostname': 'ok-one.dev.example.com', 'port': 20001,
                             'access': 'public', 'ttl_minutes': 1440,
-                            'expires_at': ce_core.utc_parse(exp_iso).isoformat(),
+                            'expires_at': om_core.utc_parse(exp_iso).isoformat(),
                         },
                         'health': {'state': 'healthy', 'reason': None, 'failing_since': None, 'observed_at': obs_edge},
                         'local': {'state': 'active', 'reason': None, 'observed_at': obs_local},
@@ -405,7 +405,7 @@ class PreviewsReaderTests(unittest.TestCase):
                             'id': 'reused-id', 'project': 'os', 'type': 'ephemeral',
                             'hostname': 'reused-id.dev.example.com', 'port': 20099,  # stale port!
                             'access': 'public', 'ttl_minutes': 1440,
-                            'expires_at': ce_core.utc_parse(exp_iso).isoformat(),
+                            'expires_at': om_core.utc_parse(exp_iso).isoformat(),
                         },
                         'health': {'state': 'healthy', 'reason': None, 'failing_since': None, 'observed_at': obs_edge},
                         'local': {'state': 'active', 'reason': None, 'observed_at': obs_local},
@@ -414,7 +414,7 @@ class PreviewsReaderTests(unittest.TestCase):
                     },
                 },
             }
-            ce_monitor.publish_monitor_storage(
+            om_monitor.publish_monitor_storage(
                 storage_path, {'/': {'status': 'steady'}}, {'available': False, 'status': 'pending'},
                 preview_health=preview_health, sweep_id='sw-test', completed_at=self.now.timestamp() - 60,
             )
@@ -480,7 +480,7 @@ class NoCollectorTests(tbu.Harness):
             spy.assert_not_called()
 
     def test_feature_source_has_no_collector_timer_thread_or_subprocess(self):
-        reader_src = (support.ROOT / 'kit/lib/ce_browser_ui/previews.py').read_text(encoding='utf-8')
+        reader_src = (support.ROOT / 'kit/lib/om_browser_ui/previews.py').read_text(encoding='utf-8')
         tree = ast.parse(reader_src)
         imported = set()
         names = set()
@@ -509,12 +509,12 @@ class NoCollectorTests(tbu.Harness):
         for forbidden in ('sudo', 'ssh', 'preview_inputs', 'previews.json'):
             self.assertNotIn(forbidden, joined_strings)
 
-        js_src = (support.ROOT / 'kit/browser/ui/static/ce-previews.js').read_text(encoding='utf-8')
+        js_src = (support.ROOT / 'kit/browser/ui/static/om-previews.js').read_text(encoding='utf-8')
         for forbidden in ('setTimeout', 'EventSource', 'WebSocket',
                           'TLS 64d', 'crash log', 'Answered OK',
                           'route published', 'wbTabs'):
             self.assertNotIn(forbidden, js_src)
-        self.assertNotRegex(js_src, r'fixture|CE_UI_V3')
+        self.assertNotRegex(js_src, r'fixture|OM_UI_V3')
 
 
 class PreviewsRoutes(tbu.Harness):
@@ -526,9 +526,9 @@ class PreviewsRoutes(tbu.Harness):
                 status, _, page = await self.call('GET', path)
                 self.assertEqual(status, 200)
                 self.assertEqual(page.count(b'<div class="vp" data-page-root>'), 1)
-                self.assertIn(b'data-ce-mount="previews-page"', page)
-                self.assertRegex(page, rb'<link rel="stylesheet" href="/static/[0-9a-f]+/app/ce-previews.css">')
-                self.assertRegex(page, rb'<script type="module" src="/static/[0-9a-f]+/app/ce-previews.js">')
+                self.assertIn(b'data-om-mount="previews-page"', page)
+                self.assertRegex(page, rb'<link rel="stylesheet" href="/static/[0-9a-f]+/app/om-previews.css">')
+                self.assertRegex(page, rb'<script type="module" src="/static/[0-9a-f]+/app/om-previews.js">')
                 self.assertEqual((await self.call('POST', path))[0], 405)
         for path in ('/previews/Not-An-Id', '/previews/first/second'):
             with self.subTest(path=path):
@@ -552,7 +552,7 @@ class PreviewsRoutes(tbu.Harness):
             ))
             with (patch.object(previews, 'LOCAL_REG', reg),
                   patch.object(previews, 'CLOCK', side_effect=lambda: clock[0]),
-                  patch.object(previews.ce_core, 'iso_now', side_effect=lambda: wall[0]),
+                  patch.object(previews.om_core, 'iso_now', side_effect=lambda: wall[0]),
                   patch.object(previews, 'read_registry', wraps=previews.read_registry) as spy):
                 self.assertEqual((await self.call('GET', '/api/previews'))[0], 403)
                 self.assertEqual((await self.call('GET', '/api/previews', cookie=cookie, csrf='wrong'))[0], 403)
@@ -675,7 +675,7 @@ class PreviewsChromium(tbu.Harness):
             _write_record(reg_attention, 'old-expired.json', _sample_record(
                 'old-expired',
                 hostname='old-expired.dev.example.com',
-                project='ce-signage',
+                project='om-signage',
                 kind='canary',
                 port=20022,
                 ttl_minutes=1440,
@@ -691,9 +691,9 @@ class PreviewsChromium(tbu.Harness):
 
             reg_boundary = base / 'boundary'
             reg_boundary.mkdir()
-            max_id = ce_core.name('p' + '0123456789' * 3 + 'abcdefghi', ce_core.SLUG)
-            max_host = ce_core.preview_hostname('h' + '0123456789' * 6 + 'ab.dev.example.com')
-            max_project = ce_core.name('Repo' + '0123456789' * 7 + 'abcdef', ce_core.REPO)
+            max_id = om_core.name('p' + '0123456789' * 3 + 'abcdefghi', om_core.SLUG)
+            max_host = om_core.preview_hostname('h' + '0123456789' * 6 + 'ab.dev.example.com')
+            max_project = om_core.name('Repo' + '0123456789' * 7 + 'abcdef', om_core.REPO)
             self.assertEqual((len(max_id), len(max_host.partition('.')[0]), len(max_project)), (40, 63, 80))
             _write_record(reg_boundary, f'{max_id}.json', _sample_record(
                 max_id,
@@ -710,7 +710,7 @@ class PreviewsChromium(tbu.Harness):
             reg_empty.mkdir()
             reg_missing = base / 'missing-folder'
 
-            import ce_monitor
+            import om_monitor
             obs_local = (now - dt.timedelta(minutes=1)).isoformat()
             obs_edge = (now - dt.timedelta(minutes=3)).isoformat()
             fail_since = (now - dt.timedelta(minutes=2)).isoformat()
@@ -718,7 +718,7 @@ class PreviewsChromium(tbu.Harness):
             rec_pr41 = rec_by_id['app-pr41']
             rec_smoke = rec_by_id['ce-preview-smoke']
             storage_available = base / 'monitor-storage-available.json'
-            ce_monitor.publish_monitor_storage(
+            om_monitor.publish_monitor_storage(
                 storage_available,
                 {'/': {'status': 'steady'}},
                 {'available': False, 'status': 'pending'},
@@ -732,7 +732,7 @@ class PreviewsChromium(tbu.Harness):
                                 'id': rec_pr41['id'], 'project': rec_pr41['project'], 'type': rec_pr41['type'],
                                 'hostname': rec_pr41['hostname'], 'port': rec_pr41['port'],
                                 'access': rec_pr41['access'], 'ttl_minutes': rec_pr41['ttl_minutes'],
-                                'expires_at': ce_core.utc_parse(rec_pr41['expires_at']).isoformat(),
+                                'expires_at': om_core.utc_parse(rec_pr41['expires_at']).isoformat(),
                             },
                             'health': {'state': 'healthy', 'reason': None, 'failing_since': None, 'observed_at': obs_edge},
                             'local': {'state': 'active', 'reason': None, 'observed_at': obs_local},
@@ -744,7 +744,7 @@ class PreviewsChromium(tbu.Harness):
                                 'id': rec_smoke['id'], 'project': rec_smoke['project'], 'type': rec_smoke['type'],
                                 'hostname': rec_smoke['hostname'], 'port': rec_smoke['port'],
                                 'access': rec_smoke['access'], 'ttl_minutes': rec_smoke['ttl_minutes'],
-                                'expires_at': ce_core.utc_parse(rec_smoke['expires_at']).isoformat(),
+                                'expires_at': om_core.utc_parse(rec_smoke['expires_at']).isoformat(),
                             },
                             'health': {'state': 'failing', 'reason': 'http_502', 'failing_since': fail_since, 'observed_at': obs_edge},
                             'local': {'state': 'active', 'reason': None, 'observed_at': obs_local},
@@ -759,7 +759,7 @@ class PreviewsChromium(tbu.Harness):
 
             stale_obs = (now - dt.timedelta(minutes=25)).isoformat()
             storage_attention = base / 'monitor-storage-attention.json'
-            ce_monitor.publish_monitor_storage(
+            om_monitor.publish_monitor_storage(
                 storage_attention,
                 {'/': {'status': 'steady'}},
                 {'available': False, 'status': 'pending'},
@@ -773,7 +773,7 @@ class PreviewsChromium(tbu.Harness):
                                 'id': rec_smoke['id'], 'project': rec_smoke['project'], 'type': rec_smoke['type'],
                                 'hostname': rec_smoke['hostname'], 'port': rec_smoke['port'],
                                 'access': rec_smoke['access'], 'ttl_minutes': rec_smoke['ttl_minutes'],
-                                'expires_at': ce_core.utc_parse(rec_smoke['expires_at']).isoformat(),
+                                'expires_at': om_core.utc_parse(rec_smoke['expires_at']).isoformat(),
                             },
                             'health': {'state': 'healthy', 'reason': None, 'failing_since': None, 'observed_at': stale_obs},
                             'local': {'state': 'active', 'reason': None, 'observed_at': stale_obs},
@@ -825,7 +825,7 @@ class PreviewsChromium(tbu.Harness):
                         previews.LOCAL_REG = reg_next
                         previews.MONITOR_STORAGE_PATH = storage_next
                     status, response, body = await self.call(
-                        method, target, cookie=cookie, csrf=headers.get('x-ce-csrf'),
+                        method, target, cookie=cookie, csrf=headers.get('x-om-csrf'),
                     )
                     writer.write(f'HTTP/1.1 {status} Test\r\nConnection: close\r\n'.encode())
                     for name, values in response.items():
@@ -846,7 +846,7 @@ class PreviewsChromium(tbu.Harness):
                 with (patch.object(previews, 'LOCAL_REG', initial_reg),
                       patch.object(previews, 'MONITOR_STORAGE_PATH', initial_storage),
                       patch.object(previews, 'read_registry', side_effect=read_frame_registry),
-                      patch.object(previews.ce_core, 'iso_now', return_value=now)):
+                      patch.object(previews.om_core, 'iso_now', return_value=now)):
                     proc = await asyncio.create_subprocess_exec(
                         'node', 'tests/ui/previews.mjs', origin, scenario, cwd=support.ROOT,
                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,

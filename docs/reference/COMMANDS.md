@@ -25,11 +25,11 @@ generated from the command registry, the same source as `omctl help` and shell c
   scripts and the lines other programs read are never styled.
 - **Completion:** `omctl completion zsh` or `bash`.
 - **Other programs** (units, install stages, Orca workers, the console) call
-  `/usr/local/lib/ce-dev/bin/omctl` by its absolute path.
+  `/usr/local/lib/om/bin/omctl` by its absolute path.
 
 ## Notes by group
 
-- **agents** — Workers run as `ce-agent-HEX.service`, admin agents as `ce-admin-HEX.service`;
+- **agents** — Workers run as `om-agent-HEX.service`, admin agents as `om-admin-HEX.service`;
   `stop` needs the exact unit name. `agents status` (or `host context`) reports user, control group,
   "no new privileges", mount namespace and mounts; it tries `sudo` only with `--check-sudo`. See
   [PROJECTS.md](../run/PROJECTS.md#run-a-confined-worker).
@@ -72,6 +72,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Command | Purpose | Options | Runs as |
 |---|---|---|---|
 | `omctl agents list` | Running workers and live ADMIN agents. | — | either |
+| `omctl agents quota` | AI plan quotas and Pod pauses for every pool. | `--json` | j3w1 |
 | `omctl agents run` | Start a restricted coding agent: NNP=1, one project, no sudo. | — | j3w1 |
 | `omctl agents sessions` | ADMIN agent session audit records. | — | either |
 | `omctl agents status` | What this execution context is and what it may do. | `--json`, `--pid <number>`, `--check-sudo` | either |
@@ -83,11 +84,12 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Task | Command |
 |---|---|
 | What this execution context is and what it may do. | `omctl agents status --json` |
+| AI plan quotas and Pod pauses for every pool. | `omctl agents quota` |
 | Running workers and live ADMIN agents. | `omctl agents list` |
 | ADMIN agent session audit records. | `omctl agents sessions` |
 | Bounded runtime boundary test for a worker. | `omctl agents test os` |
 | Start a restricted coding agent: NNP=1, one project, no sudo. | `omctl agents run example.com codex` |
-| Stop one worker or ADMIN agent. | `omctl agents stop ce-admin-4f2a91c8bd10.service apply` |
+| Stop one worker or ADMIN agent. | `omctl agents stop om-admin-4f2a91c8bd10.service apply` |
 
 #### auth
 
@@ -131,7 +133,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl host context` | Execution context: uid, NNP, cgroup, mounts. | `--json`, `--pid <number>`, `--check-sudo` | either |
 | `omctl host db` | Optional loopback development databases. (plan then `apply`) | — | sudo |
 | `omctl host disk` | Home data disk verification and handover retirement. (plan then `apply`) | — | sudo |
-| `omctl host hermes` | OM Hermes: the Concierge service, its chat and preservation. (plan then `apply`) | `--json`, `--project <name>`, `--task <name>`, `--import-prepare`, `--import <dir>`, `--target <where>` | either |
+| `omctl host hermes` | OM Hermes: the service, its chat and preservation. (plan then `apply`) | `--json`, `--project <name>`, `--task <name>`, `--import-prepare`, `--import <dir>`, `--target <where>` | either |
 | `omctl host limits` | Shared workload slice limits. (plan then `apply`) | — | either |
 | `omctl host orca` | Orca lifecycle, policy, pairing and updates. (plan then `apply`) | `--json`, `--mobile` | either |
 | `omctl host rebuild` | How far this machine is from a finished rebuild, stage by stage. | `--role <role>`, `--json` | either |
@@ -163,7 +165,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Activate a staged Hermes release; Orca keeps running | `sudo omctl host hermes restart apply` |
 | Inspect the OS administrator | `omctl host admin status` |
 | Set up OS administration | `sudo omctl host admin setup apply` |
-| Stop OS administration at once (or /ce_stop in Telegram) | `sudo omctl host admin stop apply` |
+| Stop OS administration at once (or /os_stop in Telegram) | `sudo omctl host admin stop apply` |
 | Resume OS administration from the owner shell | `sudo omctl host admin resume apply` |
 | Inspect execution context | `omctl host context --json` |
 
@@ -189,13 +191,13 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 
 | Command | Purpose | Options | Runs as |
 |---|---|---|---|
-| `omctl net status` | OS Network status from the command line. | `--json`, `--deep` | j3w1 |
+| `omctl net status` | Network status from the command line. | `--json`, `--deep` | j3w1 |
 
 **Common tasks**
 
 | Task | Command |
 |---|---|
-| OS Network status from the command line. | `omctl net status` |
+| Network status from the command line. | `omctl net status` |
 
 #### preview
 
@@ -212,8 +214,8 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Task | Command |
 |---|---|
 | Local and edge preview registries. | `omctl preview list` |
-| Validate a deployment manifest. Changes nothing. | `omctl preview plan ~/dev/ce-preview-smoke/.ce/deploy.yaml` |
-| Publish a public expiring preview. | `omctl preview apply /home/j3w1/dev/ce-preview-smoke/.ce/deploy.yaml` |
+| Validate a deployment manifest. Changes nothing. | `omctl preview plan ~/dev/ce-preview-smoke/.om/deploy.yaml` |
+| Publish a public expiring preview. | `omctl preview apply /home/j3w1/dev/ce-preview-smoke/.om/deploy.yaml` |
 | Stop a preview. Source and application data are kept. | `omctl preview down ce-preview-smoke` |
 
 #### projects
@@ -290,9 +292,9 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Private ordinary values, notes and tags, or a Password Manager field. | `omctl secrets get <alias> <KEY>` |
 | Inject only the reviewed alias runtime allowlist and exec a command. | `omctl secrets run <alias> -- /usr/bin/env true` |
 | Live ordinary-domain tree; use a Password Manager alias for its accounts. | `omctl secrets tree` |
-| Create one ordinary key from exact stdin or a hidden prompt. | `omctl secrets create example:dev:/ce-fixtures/FIXTURE --create-folders` |
-| Set an existing ordinary key or a Password Manager field from protected input. | `omctl secrets set example:dev:/ce-fixtures/FIXTURE --expect-version 1` |
-| Delete exactly one ordinary key, keeping a private recovery copy for 30 days. | `omctl secrets delete example:dev:/ce-fixtures/FIXTURE --expect-version 1` |
+| Create one ordinary key from exact stdin or a hidden prompt. | `omctl secrets create example:dev:/om-fixtures/FIXTURE --create-folders` |
+| Set an existing ordinary key or a Password Manager field from protected input. | `omctl secrets set example:dev:/om-fixtures/FIXTURE --expect-version 1` |
+| Delete exactly one ordinary key, keeping a private recovery copy for 30 days. | `omctl secrets delete example:dev:/om-fixtures/FIXTURE --expect-version 1` |
 | List ordinary recovery metadata, restore an ITEM, or purge named ITEMs. | `omctl secrets recover` |
 | Record the owner-observed grant and environments for an ordinary domain. | `sudo omctl secrets domain example --environments dev,staging,prod --writable yes` |
 | Remove one field of a Password Manager account. | `omctl secrets remove password-manager EXAMPLE_DEMO_TOTP_SEED apply` |
@@ -345,8 +347,8 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl tasks roles temporary` | View active seat-route exceptions and Pod temporary rules, or record one. (mutating verb) | `--json`, `--record`, `--role <role>`, `--seat <id>`, `--route <agent/model/effort>`, `--issue <owner/repo#N>`, `--reason <text>` | sudo |
 | `omctl tasks show-request` | Read an answered ordinary request as its verified sender or current role seat. | `--json` | j3w1 |
 | `omctl tasks start-ready` | Preview or start ready issues and control Watch during restart windows. (mutating verb) | `--dry-run`, `--issue <number>`, `--freeze-window <name>`, `--cleanup-window <name>`, `--release-window <name>` | j3w1 |
-| `omctl tasks status` | The generated OS OM status view, read from its cache. | `--json` | j3w1 |
-| `omctl tasks wake` | Mail this agent’s own Run once, at a time or when a CI run ends. (mutating verb) | `--at <ISO-8601-time>`, `--ci-run <ID>`, `--repo <repository>`, `--json` | j3w1 |
+| `omctl tasks status` | The generated OS status view, read from its cache. | `--json` | j3w1 |
+| `omctl tasks wake` | Mail this agent’s own Run once: at a time, or when a CI run or helper ends. (mutating verb) | `--at <ISO-8601-time>`, `--ci-run <ID>`, `--repo <repository>`, `--dispatch <ID>`, `--title <text>`, `--json` | j3w1 |
 
 **Common tasks**
 
@@ -362,7 +364,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Mark one of j3w1's board steps done. | `omctl tasks board step done reboot-dev --note 'rebooted' --json` |
 | Take one of j3w1's board steps off the board. | `omctl tasks board step drop reboot-dev --note 'not needed' --json` |
 | List j3w1's board steps, open ones first. | `omctl tasks board step list --json` |
-| Mail this agent’s own Run once, at a time or when a CI run ends. | `omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json` |
+| Mail this agent’s own Run once: at a time, or when a CI run or helper ends. | `omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json` |
 | Request a typed operation as this verified native caller. | `omctl tasks operation request --json` |
 | Read the exact existing operation of this native caller. | `omctl tasks operation show op-0123456789ab --json` |
 | List typed operations available to this verified native caller. | `omctl tasks operation capabilities --json` |
@@ -370,13 +372,13 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Read an answered ordinary request as its verified sender or current role seat. | `omctl tasks show-request oq-0123456789abcdef01234567 --json` |
 | Record a nonsecret result for 30s Telegram pickup, or check a draft locally. | `omctl tasks result tg-12345 'Done: check passed.' --json` |
 | Open questions, results owed, unknown deliveries and Workboard steps. | `omctl tasks needs-you --json` |
-| The generated OS OM status view, read from its cache. | `omctl tasks status` |
+| The generated OS status view, read from its cache. | `omctl tasks status` |
 | Read or toggle AFK mode; stays on until j3w1 ends it. | `omctl tasks afk status --json` |
 | Retire a resolved question, or take over or retire an orphaned answer. | `omctl tasks resolve-request oq-0123456789abcdef01234567 --json` |
 | Retire a historical question or bulk OS notices from the owner SSH session. | `sudo omctl tasks retire-request plan oq-0123456789abcdef01234567 --json` |
 | Acknowledge reading your exact owner-answer delivery. | `omctl tasks acknowledge-request oq-0123456789abcdef01234567 12345678-1234-4234-8234-123456789abc --json` |
 | Queue a Telegram reply to an owner follow-up sent to this Orca agent. | `omctl tasks reply oq-0123456789abcdef01234567 'Both checks passed.' --json` |
-| Create a task worktree and a new Git branch. | `omctl tasks add example.com CE-0102` |
+| Create a task worktree and a new Git branch. | `omctl tasks add example.com OM-0102` |
 | Remove a clean task worktree. Dirty ones are refused. | `omctl tasks remove os help-catalog apply` |
 | Preview or start ready issues and control Watch during restart windows. | `omctl tasks start-ready --dry-run` |
 | Preview stopped coordinators (--dry-run) or resume one (--objective ID). | `omctl tasks resume-stopped --dry-run` |
@@ -412,7 +414,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 - `tasks board step done`: `omctl tasks board step done reboot-dev --note 'rebooted' --json`
 - `tasks board step drop`: `omctl tasks board step drop reboot-dev --note 'not needed' --json`
 - `tasks board step list`: `omctl tasks board step list --json`
-- `tasks wake`: `omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json`, `omctl tasks wake --ci-run 123456789 --json`, `omctl tasks wake --ci-run 123456789 --repo j3w1/os --json`
+- `tasks wake`: `omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json`, `omctl tasks wake --ci-run 123456789 --json`, `omctl tasks wake --ci-run 123456789 --repo j3w1/os --json`, `omctl tasks wake --dispatch ctx_123456789abc --json`
 - `tasks operation request`: `omctl tasks operation request --json`
 - `tasks operation show`: `omctl tasks operation show op-0123456789ab --json`
 - `tasks operation capabilities`: `omctl tasks operation capabilities --json`
@@ -426,20 +428,21 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 - `tasks retire-request`: `sudo omctl tasks retire-request plan oq-0123456789abcdef01234567 --json`, `sudo omctl tasks retire-request plan --notices --json`
 - `tasks acknowledge-request`: `omctl tasks acknowledge-request oq-0123456789abcdef01234567 12345678-1234-4234-8234-123456789abc --json`
 - `tasks reply`: `omctl tasks reply oq-0123456789abcdef01234567 'Both checks passed.' --json`
-- `tasks add`: `omctl tasks add example.com CE-0102`, `omctl tasks add os example-task main --branch-prefix orca apply`, `omctl tasks add example.com CE-0102 main --branch feature/CE-0102 apply`
+- `tasks add`: `omctl tasks add example.com OM-0102`, `omctl tasks add os example-task main --branch-prefix om apply`, `omctl tasks add example.com OM-0102 main --branch feature/OM-0102 apply`
 - `tasks remove`: `omctl tasks remove os help-catalog apply`
 - `tasks start-ready`: `omctl tasks start-ready --dry-run`, `omctl tasks start-ready --issue 896`, `omctl tasks start-ready --freeze-window window-a`, `omctl tasks start-ready --cleanup-window window-a`, `omctl tasks start-ready --release-window window-a`
 - `tasks resume-stopped`: `omctl tasks resume-stopped --dry-run`, `omctl tasks resume-stopped --objective issue-894`
 - `tasks coordinators resume-all`: `omctl tasks coordinators resume-all --dry-run`, `omctl tasks coordinators resume-all`
 - `agents status`: `omctl agents status --json`
+- `agents quota`: `omctl agents quota`, `omctl agents quota --json`
 - `agents list`: `omctl agents list`
 - `agents sessions`: `omctl agents sessions`
 - `agents test`: `omctl agents test os`, `omctl agents test os apply`
 - `agents run`: `omctl agents run example.com codex`, `omctl agents run apply example.com codex`
-- `agents stop`: `omctl agents stop ce-admin-4f2a91c8bd10.service apply`
+- `agents stop`: `omctl agents stop om-admin-4f2a91c8bd10.service apply`
 - `preview list`: `omctl preview list`
-- `preview plan`: `omctl preview plan ~/dev/ce-preview-smoke/.ce/deploy.yaml`
-- `preview apply`: `omctl preview apply /home/j3w1/dev/ce-preview-smoke/.ce/deploy.yaml`
+- `preview plan`: `omctl preview plan ~/dev/ce-preview-smoke/.om/deploy.yaml`
+- `preview apply`: `omctl preview apply /home/j3w1/dev/ce-preview-smoke/.om/deploy.yaml`
 - `preview down`: `omctl preview down ce-preview-smoke`, `omctl preview down ce-preview-smoke apply`
 - `host context`: `omctl host context --json`
 - `host orca`: `sudo omctl host orca status`, `sudo omctl host orca restart apply`, `sudo omctl host orca update`, `sudo omctl host orca update apply`
@@ -461,9 +464,9 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 - `secrets get`: `omctl secrets get <alias> <KEY>`, `omctl secrets get password-manager EXAMPLE_DEMO_PASSWORD --entry e0123456789abcdef`, `omctl secrets get password-manager /personal/example/demo/ --field NOTE`
 - `secrets run`: `omctl secrets run <alias> -- /usr/bin/env true`
 - `secrets tree`: `omctl secrets tree`, `omctl secrets tree example dev --json`, `omctl secrets tree password-manager --json`, `omctl secrets tree password-manager-dev --json`
-- `secrets create`: `omctl secrets create example:dev:/ce-fixtures/FIXTURE --create-folders`
-- `secrets set`: `omctl secrets set example:dev:/ce-fixtures/FIXTURE --expect-version 1`, `omctl secrets set password-manager EXAMPLE_DEMO_PASSWORD apply`, `omctl secrets set password-manager EXAMPLE_DEMO_PASSWORD --stdin apply`
-- `secrets delete`: `omctl secrets delete example:dev:/ce-fixtures/FIXTURE --expect-version 1`
+- `secrets create`: `omctl secrets create example:dev:/om-fixtures/FIXTURE --create-folders`
+- `secrets set`: `omctl secrets set example:dev:/om-fixtures/FIXTURE --expect-version 1`, `omctl secrets set password-manager EXAMPLE_DEMO_PASSWORD apply`, `omctl secrets set password-manager EXAMPLE_DEMO_PASSWORD --stdin apply`
+- `secrets delete`: `omctl secrets delete example:dev:/om-fixtures/FIXTURE --expect-version 1`
 - `secrets recover`: `omctl secrets recover`, `omctl secrets recover v0123456789abcdef`, `omctl secrets recover purge v0123456789abcdef`
 - `secrets domain`: `sudo omctl secrets domain example --environments dev,staging,prod --writable yes`
 - `secrets remove`: `omctl secrets remove password-manager EXAMPLE_DEMO_TOTP_SEED apply`
@@ -495,13 +498,13 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 
 Descriptions, action-specific requirements and examples below use the same metadata as terminal help.
 
-[net status](#help-net-status) · [host check](#help-host-check) · [host update accept plan](#help-host-update-accept-plan) · [host update accept](#help-host-update-accept) · [host update plan](#help-host-update-plan) · [host update apply](#help-host-update-apply) · [host update status](#help-host-update-status) · [host update integrity](#help-host-update-integrity) · [host update pins](#help-host-update-pins) · [projects create](#help-projects-create) · [projects list](#help-projects-list) · [projects add](#help-projects-add) · [projects clone](#help-projects-clone) · [projects migrate](#help-projects-migrate) · [projects rename](#help-projects-rename) · [projects unregister](#help-projects-unregister) · [projects check](#help-projects-check) · [projects orca-default](#help-projects-orca-default) · [tasks list](#help-tasks-list) · [tasks roles director](#help-tasks-roles-director) · [tasks roles lead](#help-tasks-roles-lead) · [tasks roles report](#help-tasks-roles-report) · [tasks roles temporary](#help-tasks-roles-temporary) · [tasks board build](#help-tasks-board-build) · [tasks board step add](#help-tasks-board-step-add) · [tasks board step done](#help-tasks-board-step-done) · [tasks board step drop](#help-tasks-board-step-drop) · [tasks board step list](#help-tasks-board-step-list) · [tasks wake](#help-tasks-wake) · [tasks operation request](#help-tasks-operation-request) · [tasks operation show](#help-tasks-operation-show) · [tasks operation capabilities](#help-tasks-operation-capabilities) · [tasks ask](#help-tasks-ask) · [tasks show-request](#help-tasks-show-request) · [tasks result](#help-tasks-result) · [tasks needs-you](#help-tasks-needs-you) · [tasks status](#help-tasks-status) · [tasks afk](#help-tasks-afk) · [tasks resolve-request](#help-tasks-resolve-request) · [tasks retire-request](#help-tasks-retire-request) · [tasks acknowledge-request](#help-tasks-acknowledge-request) · [tasks reply](#help-tasks-reply) · [tasks add](#help-tasks-add) · [tasks remove](#help-tasks-remove) · [tasks start-ready](#help-tasks-start-ready) · [tasks resume-stopped](#help-tasks-resume-stopped) · [tasks coordinators resume-all](#help-tasks-coordinators-resume-all) · [agents status](#help-agents-status) · [agents list](#help-agents-list) · [agents sessions](#help-agents-sessions) · [agents test](#help-agents-test) · [agents run](#help-agents-run) · [agents stop](#help-agents-stop) · [preview list](#help-preview-list) · [preview plan](#help-preview-plan) · [preview apply](#help-preview-apply) · [preview down](#help-preview-down) · [preview local](#help-preview-local) · [host context](#help-host-context) · [host orca](#help-host-orca) · [host hermes](#help-host-hermes) · [host browser](#help-host-browser) · [host admin](#help-host-admin) · [host limits](#help-host-limits) · [host db](#help-host-db) · [host rebuild](#help-host-rebuild) · [host disk](#help-host-disk) · [link status](#help-link-status) · [link dns](#help-link-dns) · [link access](#help-link-access) · [link preflight](#help-link-preflight) · [secrets configure](#help-secrets-configure) · [secrets status](#help-secrets-status) · [secrets list](#help-secrets-list) · [secrets info](#help-secrets-info) · [secrets get](#help-secrets-get) · [secrets run](#help-secrets-run) · [secrets tree](#help-secrets-tree) · [secrets create](#help-secrets-create) · [secrets set](#help-secrets-set) · [secrets delete](#help-secrets-delete) · [secrets recover](#help-secrets-recover) · [secrets domain](#help-secrets-domain) · [secrets remove](#help-secrets-remove) · [secrets account](#help-secrets-account) · [secrets search](#help-secrets-search) · [secrets show](#help-secrets-show) · [secrets password](#help-secrets-password) · [secrets default](#help-secrets-default) · [secrets proposal](#help-secrets-proposal) · [secrets note](#help-secrets-note) · [secrets import](#help-secrets-import) · [secrets sync](#help-secrets-sync) · [secrets audit](#help-secrets-audit) · [secrets removed](#help-secrets-removed) · [secrets restore](#help-secrets-restore) · [secrets purge](#help-secrets-purge) · [secrets cert](#help-secrets-cert) · [secrets adopt](#help-secrets-adopt) · [secrets backup](#help-secrets-backup) · [secrets password-manager](#help-secrets-password-manager) · [auth check](#help-auth-check) · [auth heal](#help-auth-heal) · [auth status](#help-auth-status) · [auth login](#help-auth-login) · [evidence list](#help-evidence-list) · [evidence view](#help-evidence-view)
+[net status](#help-net-status) · [host check](#help-host-check) · [host update accept plan](#help-host-update-accept-plan) · [host update accept](#help-host-update-accept) · [host update plan](#help-host-update-plan) · [host update apply](#help-host-update-apply) · [host update status](#help-host-update-status) · [host update integrity](#help-host-update-integrity) · [host update pins](#help-host-update-pins) · [projects create](#help-projects-create) · [projects list](#help-projects-list) · [projects add](#help-projects-add) · [projects clone](#help-projects-clone) · [projects migrate](#help-projects-migrate) · [projects rename](#help-projects-rename) · [projects unregister](#help-projects-unregister) · [projects check](#help-projects-check) · [projects orca-default](#help-projects-orca-default) · [tasks list](#help-tasks-list) · [tasks roles director](#help-tasks-roles-director) · [tasks roles lead](#help-tasks-roles-lead) · [tasks roles report](#help-tasks-roles-report) · [tasks roles temporary](#help-tasks-roles-temporary) · [tasks board build](#help-tasks-board-build) · [tasks board step add](#help-tasks-board-step-add) · [tasks board step done](#help-tasks-board-step-done) · [tasks board step drop](#help-tasks-board-step-drop) · [tasks board step list](#help-tasks-board-step-list) · [tasks wake](#help-tasks-wake) · [tasks operation request](#help-tasks-operation-request) · [tasks operation show](#help-tasks-operation-show) · [tasks operation capabilities](#help-tasks-operation-capabilities) · [tasks ask](#help-tasks-ask) · [tasks show-request](#help-tasks-show-request) · [tasks result](#help-tasks-result) · [tasks needs-you](#help-tasks-needs-you) · [tasks status](#help-tasks-status) · [tasks afk](#help-tasks-afk) · [tasks resolve-request](#help-tasks-resolve-request) · [tasks retire-request](#help-tasks-retire-request) · [tasks acknowledge-request](#help-tasks-acknowledge-request) · [tasks reply](#help-tasks-reply) · [tasks add](#help-tasks-add) · [tasks remove](#help-tasks-remove) · [tasks start-ready](#help-tasks-start-ready) · [tasks resume-stopped](#help-tasks-resume-stopped) · [tasks coordinators resume-all](#help-tasks-coordinators-resume-all) · [agents status](#help-agents-status) · [agents quota](#help-agents-quota) · [agents list](#help-agents-list) · [agents sessions](#help-agents-sessions) · [agents test](#help-agents-test) · [agents run](#help-agents-run) · [agents stop](#help-agents-stop) · [preview list](#help-preview-list) · [preview plan](#help-preview-plan) · [preview apply](#help-preview-apply) · [preview down](#help-preview-down) · [preview local](#help-preview-local) · [host context](#help-host-context) · [host orca](#help-host-orca) · [host hermes](#help-host-hermes) · [host browser](#help-host-browser) · [host admin](#help-host-admin) · [host limits](#help-host-limits) · [host db](#help-host-db) · [host rebuild](#help-host-rebuild) · [host disk](#help-host-disk) · [link status](#help-link-status) · [link dns](#help-link-dns) · [link access](#help-link-access) · [link preflight](#help-link-preflight) · [secrets configure](#help-secrets-configure) · [secrets status](#help-secrets-status) · [secrets list](#help-secrets-list) · [secrets info](#help-secrets-info) · [secrets get](#help-secrets-get) · [secrets run](#help-secrets-run) · [secrets tree](#help-secrets-tree) · [secrets create](#help-secrets-create) · [secrets set](#help-secrets-set) · [secrets delete](#help-secrets-delete) · [secrets recover](#help-secrets-recover) · [secrets domain](#help-secrets-domain) · [secrets remove](#help-secrets-remove) · [secrets account](#help-secrets-account) · [secrets search](#help-secrets-search) · [secrets show](#help-secrets-show) · [secrets password](#help-secrets-password) · [secrets default](#help-secrets-default) · [secrets proposal](#help-secrets-proposal) · [secrets note](#help-secrets-note) · [secrets import](#help-secrets-import) · [secrets sync](#help-secrets-sync) · [secrets audit](#help-secrets-audit) · [secrets removed](#help-secrets-removed) · [secrets restore](#help-secrets-restore) · [secrets purge](#help-secrets-purge) · [secrets cert](#help-secrets-cert) · [secrets adopt](#help-secrets-adopt) · [secrets backup](#help-secrets-backup) · [secrets password-manager](#help-secrets-password-manager) · [auth check](#help-auth-check) · [auth heal](#help-auth-heal) · [auth status](#help-auth-status) · [auth login](#help-auth-login) · [evidence list](#help-evidence-list) · [evidence view](#help-evidence-view)
 
 <a id="help-net-status"></a>
 
 #### net status
 
-OS Network status from the command line.
+Network status from the command line.
 
 ```bash
 omctl net status [OPTIONS]
@@ -1252,7 +1255,7 @@ sudo omctl tasks roles temporary [OPTIONS]
 
 > Without --record, strictly read-only: lists active OS seat-route exceptions alongside Pod's temporary entries (`pod models overlay list --json`) without modifying any seat, Run, route or Pod preference. Confirmed GitHub closure ends the exception in the view, including after reopening. Unavailable or malformed GitHub or Pod evidence stays distinguishable from closure or an empty list.
 
-> With the exact --record flag (root only), verifies that the issue is open and saves one annotation under `seat_exceptions` in protected OS state (`/var/lib/ce-dev/admin/state.json`), refusing normal configured routes and permanent fallback steps.
+> With the exact --record flag (root only), verifies that the issue is open and saves one annotation under `seat_exceptions` in protected OS state (`/var/lib/om/admin/state.json`), refusing normal configured routes and permanent fallback steps.
 
 **--record=omitted** — View active OS seat-route exceptions and Pod temporary rules without modifying state. Read only. Supports JSON. Options: `--json`.
 
@@ -1293,7 +1296,7 @@ omctl tasks board build [OPTIONS]
 - Runs as j3w1, never as root.
 - Supports --json.
 
-> Reads the monitor's generated rows, j3w1's steps and the pending cards; writes ~/.cache/ce-dev/board/ for local diagnostics. The private Workboard at / reads OS records directly.
+> Reads the monitor's generated rows, j3w1's steps and the pending cards; writes ~/.cache/om/board/ for local diagnostics. The private Workboard at / reads OS records directly.
 
 | Option | Meaning |
 |---|---|
@@ -1442,7 +1445,7 @@ omctl tasks board step list --json
 
 #### tasks wake
 
-Mail this agent’s own Run once, at a time or when a CI run ends.
+Mail this agent’s own Run once: at a time, or when a CI run or helper ends.
 
 ```bash
 omctl tasks wake [OPTIONS]
@@ -1454,13 +1457,15 @@ omctl tasks wake [OPTIONS]
 - Changes state directly after its own verification.
 - Supports --json.
 
-> Choose exactly one: --at with a timezone (within seven days), or --ci-run in your registered repository (or a registered repository named by --repo). Admitted over the verified Orca socket into Watch (watch.json), which mails this agent’s own bound Run once via direct Orca orchestration mail (from service:ce-dev) on the first monitor sweep after it is due or after the CI run completes with any conclusion, reporting run id, SHA, conclusion and failing jobs (a timed wake typically up to about six minutes late; a CI completion mail measured 1.3 minutes median delay and 8.8 minutes maximum over 313 mails; Watch polls CI wakes at the start of each sweep and, when time is left, once more at its end, batching multiple waiting runs per repository into one GitHub read and sends due timed wakes before those reads). Four waiting wakes per Run, not counting finished CI runs; no list and no cancel.
+> Choose exactly one: --at with a timezone (within seven days), --ci-run in your registered repository (or a registered repository named by --repo), or --dispatch for a local Orca helper Dispatch (optional --title label, up to 160 characters). Admitted over the verified Orca socket into Watch (watch.json), which mails this agent’s own bound Run once via direct Orca orchestration mail (from service:ce-dev) on the first monitor sweep after it is due, after the CI run completes with any conclusion (reporting run id, SHA, conclusion and failing jobs), or after the helper Dispatch ends (done, failed, did not start, stopped without a report, ended reason unknown, or end unknown at seven days; a timed wake typically up to about six minutes late; a CI completion mail measured 1.3 minutes median delay and 8.8 minutes maximum over 313 mails; Watch polls CI wakes at the start of each sweep and, when time is left, once more at its end, batching multiple waiting runs per repository into one GitHub read and sends due timed wakes before those reads). Four waiting timer/CI wakes per Run (not counting finished CI runs) plus a separate cap of 8 waiting helper wakes per Run; no list and no cancel.
 
 | Option | Meaning |
 |---|---|
 | `--at <ISO-8601-time>` | Self-set wake time with explicit timezone, within seven days. |
 | `--ci-run <ID>` | Self-set wake when this GitHub Actions run in the caller’s registered repository (or --repo) completes (any conclusion, mailed once via Watch with run id, SHA, conclusion and failing jobs). |
 | `--repo <repository>` | Registered OS project name or owner/repo slug for --ci-run when outside that project’s worktree. |
+| `--dispatch <ID>` | Self-set wake when this local Orca helper Dispatch (ctx_...) ends (done, failed, did not start, stopped without a report, ended reason unknown, or end unknown at seven days; separate cap of 8 per Run). |
+| `--title <text>` | Optional one-line helper label for --dispatch (at most 160 characters; defaults to the Dispatch ID). |
 | `--json` | Print the supported machine-readable result. |
 
 **Examples**
@@ -1469,6 +1474,7 @@ omctl tasks wake [OPTIONS]
 omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json
 omctl tasks wake --ci-run 123456789 --json
 omctl tasks wake --ci-run 123456789 --repo j3w1/os --json
+omctl tasks wake --dispatch ctx_123456789abc --json
 ```
 
 **Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
@@ -1726,7 +1732,7 @@ omctl tasks needs-you --json
 
 #### tasks status
 
-The generated OS OM status view, read from its cache.
+The generated OS status view, read from its cache.
 
 ```bash
 omctl tasks status [OPTIONS]
@@ -1956,7 +1962,7 @@ omctl tasks add PROJECT TASK [BASE] [OPTIONS] [apply]
 - Runs as j3w1, never as root.
 - Prints a plan; end the command with the word apply to change anything.
 
-> TASK always selects the destination directory. --branch names a literal Git branch; --branch-prefix orca derives orca/internet-circle for TASK=internet-circle. Without either option the branch is agent/TASK. The two options are exclusive; Git validates names, and shorthand such as @{-1} is refused. The target project’s Lead worktree is the default Orca parent, including in an owner shell. The plan shows the parent and its origin. Only the target project’s verified lead can use --parent SELECTOR or --no-parent. An owner shell or verified Director preparing TASK=lead on orca/ce-lead uses the standard lead name and the Director parent. Wait for code dependencies to merge before starting work.
+> TASK always selects the destination directory. --branch names a literal Git branch; --branch-prefix om derives om/internet-circle for TASK=internet-circle. Without either option the branch is om/TASK. The two options are exclusive; Git validates names, and shorthand such as @{-1} is refused. The target project’s Lead worktree is the default Orca parent, including in an owner shell. The plan shows the parent and its origin. Only the target project’s verified lead can use --parent SELECTOR or --no-parent. An owner shell or verified Director preparing TASK=lead on os/lead (os/PROJECT-lead outside os) uses the standard lead name and the Director parent. Wait for code dependencies to merge before starting work.
 
 | Argument | Meaning |
 |---|---|
@@ -1966,8 +1972,8 @@ omctl tasks add PROJECT TASK [BASE] [OPTIONS] [apply]
 
 | Option | Meaning |
 |---|---|
-| `--branch <branch>` | Create this literal Git branch instead of agent/TASK (tasks add only). |
-| `--branch-prefix <prefix>` | Create PREFIX/TASK instead of agent/TASK (tasks add only; exclusive with --branch). |
+| `--branch <branch>` | Create this literal Git branch instead of om/TASK (tasks add only). |
+| `--branch-prefix <prefix>` | Create PREFIX/TASK instead of om/TASK (tasks add only; exclusive with --branch). |
 | `--parent <selector>` | Override the Orca parent as the verified lead of the target project. |
 | `--no-parent` | Explicit top-level work for the verified lead of the target project (exclusive with --parent). |
 | `--display-name <name>` | Override the default `Short job #N` Orca name of the new worktree. |
@@ -1975,9 +1981,9 @@ omctl tasks add PROJECT TASK [BASE] [OPTIONS] [apply]
 **Examples**
 
 ```bash
-omctl tasks add example.com CE-0102
-omctl tasks add os example-task main --branch-prefix orca apply
-omctl tasks add example.com CE-0102 main --branch feature/CE-0102 apply
+omctl tasks add example.com OM-0102
+omctl tasks add os example-task main --branch-prefix om apply
+omctl tasks add example.com OM-0102 main --branch feature/OM-0102 apply
 ```
 
 **Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
@@ -2150,6 +2156,34 @@ omctl agents status --json
 
 **Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
 
+<a id="help-agents-quota"></a>
+
+#### agents quota
+
+AI plan quotas and Pod pauses for every pool.
+
+```bash
+omctl agents quota [OPTIONS]
+```
+
+**Runs on:** dev
+
+- Runs as j3w1, never as root.
+- Supports --json.
+
+| Option | Meaning |
+|---|---|
+| `--json` | Print the supported machine-readable result. |
+
+**Examples**
+
+```bash
+omctl agents quota
+omctl agents quota --json
+```
+
+**Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
+
 <a id="help-agents-list"></a>
 
 #### agents list
@@ -2270,12 +2304,12 @@ omctl agents stop UNIT [apply]
 
 | Argument | Meaning |
 |---|---|
-| `UNIT` | Exact generated unit name, e.g. ce-agent-4f2a91c8bd10.service. |
+| `UNIT` | Exact generated unit name, e.g. om-agent-4f2a91c8bd10.service. |
 
 **Examples**
 
 ```bash
-omctl agents stop ce-admin-4f2a91c8bd10.service apply
+omctl agents stop om-admin-4f2a91c8bd10.service apply
 ```
 
 **Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
@@ -2318,12 +2352,12 @@ omctl preview plan MANIFEST
 
 | Argument | Meaning |
 |---|---|
-| `MANIFEST` | Path to a reviewed .ce/deploy.yaml inside a registered project. |
+| `MANIFEST` | Path to a reviewed .om/deploy.yaml inside a registered project. |
 
 **Examples**
 
 ```bash
-omctl preview plan ~/dev/ce-preview-smoke/.ce/deploy.yaml
+omctl preview plan ~/dev/ce-preview-smoke/.om/deploy.yaml
 ```
 
 **Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
@@ -2343,16 +2377,16 @@ omctl preview apply MANIFEST
 - Runs as j3w1, never as root.
 - Changes state directly after its own verification; preview with the matching plan command.
 
-> A reviewed .ce/deploy.yaml is required. Preview routes are public and expire. The verb is the gate: this publishes; omctl preview plan PATH shows the plan.
+> A reviewed .om/deploy.yaml is required. Preview routes are public and expire. The verb is the gate: this publishes; omctl preview plan PATH shows the plan.
 
 | Argument | Meaning |
 |---|---|
-| `MANIFEST` | Path to a reviewed .ce/deploy.yaml inside a registered project. |
+| `MANIFEST` | Path to a reviewed .om/deploy.yaml inside a registered project. |
 
 **Examples**
 
 ```bash
-omctl preview apply /home/j3w1/dev/ce-preview-smoke/.ce/deploy.yaml
+omctl preview apply /home/j3w1/dev/ce-preview-smoke/.om/deploy.yaml
 ```
 
 **Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
@@ -2519,7 +2553,7 @@ sudo omctl host orca update apply
 
 #### host hermes
 
-OM Hermes: the Concierge service, its chat and preservation.
+OM Hermes: the service, its chat and preservation.
 
 ```bash
 omctl host hermes ACTION [REVISION] [OPTIONS] [apply]
@@ -2548,9 +2582,9 @@ Hermes home at a time); systemd restarts it when the chat ends.
 
 **ACTION=probe** — Renew current-boot boundary acceptance without restarting Hermes. Plan, then apply.
 
-**ACTION=telegram** — Store the Telegram bot token root-only, from a hidden prompt. Plan, then apply. Needs sudo, also for the plan. Apply asks for the bot token without showing it and writes it root-only to /etc/ce-dev/hermes/telegram.env; set telegram_enabled and telegram_user_id in /etc/ce-dev/hermes.json, then restart apply.
+**ACTION=telegram** — Store the Telegram bot token root-only, from a hidden prompt. Plan, then apply. Needs sudo, also for the plan. Apply asks for the bot token without showing it and writes it root-only to /etc/om/hermes/telegram.env; set telegram_enabled and telegram_user_id in /etc/om/hermes.json, then restart apply.
 
-**ACTION=preserve** — Publish encrypted Hermes state to the private state repository. Plan, then apply. Needs sudo, also for the plan. Manual only; pauses only ce-hermes.service while capturing.
+**ACTION=preserve** — Publish encrypted Hermes state to the private state repository. Plan, then apply. Needs sudo, also for the plan. Manual only; pauses only om-hermes.service while capturing.
 
 **ACTION=restore** — Restore Hermes state from one preserved revision, decrypted by the owner on your workstation and imported. Plan, then apply. Options: `--import-prepare`, `--import <dir>`, `--target <where>`. Needs sudo. The age identity never comes to this machine: --import-prepare makes a one-use transport key, machines/windows/Export-HermesRestore.ps1 re-encrypts to it on your workstation, and --import DIR --target scratch apply imports into an isolated home; --target live apply (version 2 copies only) asks RESTORE-HERMES.
 
@@ -2606,7 +2640,7 @@ again; restore --target scratch verifies an import in a root-only folder (--targ
 
 **ACTION=start** — Start the OM Browser units: display, key store, browser and controller. Plan, then apply. Options: `--instance <name>`. Applying needs sudo.
 
-**ACTION=stop** — Stop the browser gracefully; it stays stopped until started or the machine boots. Plan, then apply. Options: `--instance <name>`. Applying needs sudo. Touches only the browser unit, which stays stopped; sudo systemctl stop ce-browser.slice ce-browser-controller.socket ce-browser-ui.socket ce-browser-ui-tls.socket ce-browser-tls.socket ce-browser-tls.service ce-browser-tls-renew.service ce-browser-tls-renew.timer stops all of it.
+**ACTION=stop** — Stop the browser gracefully; it stays stopped until started or the machine boots. Plan, then apply. Options: `--instance <name>`. Applying needs sudo. Touches only the browser unit, which stays stopped; sudo systemctl stop om-browser.slice om-browser-controller.socket om-browser-ui.socket om-browser-ui-tls.socket om-browser-tls.socket om-browser-tls.service om-browser-tls-renew.service om-browser-tls-renew.timer stops all of it.
 
 **ACTION=restart** — Restart the browser gracefully on the same profile; with --controller, only the controller (its sockets, Chromium and the display keep running). Plan, then apply. Options: `--instance <name>`, `--controller`. Applying needs sudo. Tabs come back through session restore. With --controller only the controller restarts: agents' sessions and the viewer reconnect, control returns to agents and the epoch advances; without apply it says so first.
 
@@ -2614,7 +2648,7 @@ again; restore --target scratch verifies an import in a root-only folder (--targ
 
 **ACTION=version** — Chromium, TigerVNC, gnome-keyring, openbox and OS versions. Read only. Supports JSON. Options: `--instance <name>`, `--json`.
 
-**ACTION=viewer** — The private viewer: its Tailscale Serve mapping and, with a private name, its TLS terminator and certificates: status, enable, disable, renew. Plan, then apply. Supports JSON. Options: `--instance <name>`, `--json`, `--force`. status reads tailscale and the settings (the certificate store only with sudo); enable, disable and renew apply need sudo. Serve mode needs tailnet HTTPS certificates (Tailscale admin console). Enable refuses conflicts and Funnel. With the private name in the settings ("names"), enable checks the viewer certificate and listener, then maps the port to it; disable removes only the viewer mapping, in either form, stops the terminator and the renewal, and keeps /etc/ce-dev/browser-ui.json and the certificates; renew (the daily timer) renews the private name's certificate when it is due, or with --force.
+**ACTION=viewer** — The private viewer: its Tailscale Serve mapping and, with a private name, its TLS terminator and certificates: status, enable, disable, renew. Plan, then apply. Supports JSON. Options: `--instance <name>`, `--json`, `--force`. status reads tailscale and the settings (the certificate store only with sudo); enable, disable and renew apply need sudo. Serve mode needs tailnet HTTPS certificates (Tailscale admin console). Enable refuses conflicts and Funnel. With the private name in the settings ("names"), enable checks the viewer certificate and listener, then maps the port to it; disable removes only the viewer mapping, in either form, stops the terminator and the renewal, and keeps /etc/om/browser-ui.json and the certificates; renew (the daily timer) renews the private name's certificate when it is due, or with --force.
 
 **ACTION=backup** — Encrypt the profile, session and key store secret to your recovery recipient; publish to the state repository (branch ce-browser), or write DEST. Plan, then apply. Options: `--instance <name>`. Needs sudo, also for the plan. Manual only. Without DEST it publishes to the ce-browser branch of the state repository through Hermes's deploy key, keeping room for Hermes's own preservation in the LFS cap; with DEST it writes one new encrypted file there.
 
@@ -2663,7 +2697,7 @@ omctl host admin ACTION [TARGET] [OUTCOME] [OPTIONS] [apply]
 
 
 > OM Hermes acts on your instructions with owner-level authority; it is not a sandbox.
-Stop it at once with sudo omctl host admin stop apply, or /ce_stop in Telegram.
+Stop it at once with sudo omctl host admin stop apply, or /os_stop in Telegram.
 
 > Hermes records and hands over your requests; verified native callers invoke OS operations. docs/agents/ROLES.md owns roles, routing and controls; docs/run/ADMIN.md owns operation safety, source checks, native caller APIs and receipts.
 
@@ -3234,7 +3268,7 @@ omctl secrets create [TARGET]... [OPTIONS] [apply]
 **Examples**
 
 ```bash
-omctl secrets create example:dev:/ce-fixtures/FIXTURE --create-folders
+omctl secrets create example:dev:/om-fixtures/FIXTURE --create-folders
 ```
 
 **Exit codes:** 0 done or planned; 3 refused; 4 unknown outcome; 2 usage error.
@@ -3277,7 +3311,7 @@ omctl secrets set [TARGET]... [OPTIONS] [apply]
 **Examples**
 
 ```bash
-omctl secrets set example:dev:/ce-fixtures/FIXTURE --expect-version 1
+omctl secrets set example:dev:/om-fixtures/FIXTURE --expect-version 1
 omctl secrets set password-manager EXAMPLE_DEMO_PASSWORD apply
 omctl secrets set password-manager EXAMPLE_DEMO_PASSWORD --stdin apply
 ```
@@ -3315,7 +3349,7 @@ omctl secrets delete [TARGET]... [OPTIONS] [apply]
 **Examples**
 
 ```bash
-omctl secrets delete example:dev:/ce-fixtures/FIXTURE --expect-version 1
+omctl secrets delete example:dev:/om-fixtures/FIXTURE --expect-version 1
 ```
 
 **Exit codes:** 0 done or planned; 3 refused; 4 unknown outcome; 2 usage error.
@@ -4013,7 +4047,7 @@ sudo omctl secrets adopt [apply]
 - Needs an owner shell (sudo).
 - Prints a plan; end the command with the word apply to change anything.
 
-> Root only. Starts ce-pm-adopt.service, which reads every account of the bound environments into the local store with their ids, marks accounts holding a PASSWORD as synced and changes nothing in Infisical. A rate limit ends it incomplete; running it again continues. The release install and a new binding start it too.
+> Root only. Starts om-pm-adopt.service, which reads every account of the bound environments into the local store with their ids, marks accounts holding a PASSWORD as synced and changes nothing in Infisical. A rate limit ends it incomplete; running it again continues. The release install and a new binding start it too.
 
 **Examples**
 
@@ -4040,9 +4074,9 @@ sudo omctl secrets backup [ACTION] [OPTIONS] [apply]
 
 > backup publishes to the ce-password-manager branch of the state repository only on apply;
 restore --target live apply replaces the store only after RESTORE-PASSWORD-MANAGER and keeps
-the previous one in /var/lib/ce-dev/password-manager/restore-rollback.
+the previous one in /var/lib/om/password-manager/restore-rollback.
 
-> Root only, and only when you run it (OD10): nothing schedules it. The store is read under the broker's write lock and encrypted from memory to age_recipient in /etc/ce-dev/hermes.json; nothing unencrypted is written. It publishes to the ce-password-manager branch of the private state repository (Git LFS, never main or ce-browser) and counts as backed up only after a fresh clone reads it back; then pending_changes in secrets tree password-manager and secrets status starts again from its generation.
+> Root only, and only when you run it (OD10): nothing schedules it. The store is read under the broker's write lock and encrypted from memory to age_recipient in /etc/om/hermes.json; nothing unencrypted is written. It publishes to the ce-password-manager branch of the private state repository (Git LFS, never main or ce-browser) and counts as backed up only after a fresh clone reads it back; then pending_changes in secrets tree password-manager and secrets status starts again from its generation.
 
 > A store that is missing, corrupt, from a newer release or not adopted, and a broker journal with an open entry, are refused. A generation already backed up publishes nothing.
 
@@ -4301,12 +4335,12 @@ omctl evidence view ~/evidence/os/task/report.md
 
 ### Internal launcher helpers
 
-_Derived from `kit/lib/ce_coordinator_launch.py` for internal callers._
+_Derived from `kit/lib/om_coordinator_launch.py` for internal callers._
 
 | Helper | Purpose | Usage | Runs as |
 |---|---|---|---|
-| `ce-coordinator-launch designer` | Start a retained Designer seat in a verified Analyst folder workspace using a configured Pod `implement` profile (default `ui-design`). Pod must resolve an allowed default Designer route (`codex/gpt-6.3-astra/high`, direct Claude, or `antigravity/claude-*`) unless the caller supplies `--route` with `--reason`. | `/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch designer --title TITLE (--spec TEXT \| --spec-file PATH) [--profile NAME] [--route AGENT/MODEL/EFFORT --reason TEXT] [--name NAME] [--objective ID] [--startup-shell HANDLE]` | j3w1 |
-| `ce-coordinator-launch resume` | Resume an idle, restored, or refused coordinator on the same Pod objective and Run, or (for the verified live repository lead) switch an idle coordinator to a Pod-enabled `--route` with `--owner-card oq-...` or `--words` evidence for out-of-chain routes; `--whole-seat` moves a job-seat holder with every objective on its Run. | `/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-coordinator-launch resume --worktree WT [--objective ID] [--route AGENT/MODEL/EFFORT [--whole-seat] (--owner-card oq-... \| --words TEXT)] [--refused-reason TEXT] [--refused-agent AGENT] [--wait-ms MS] [--no-prompt]` | j3w1 |
+| `om-coordinator-launch designer` | Start a retained Designer seat in a verified Analyst folder workspace using a configured Pod `implement` profile (default `ui-design`). Pod must resolve an allowed default Designer route (`codex/gpt-6.3-astra/high`, direct Claude, or `antigravity/claude-*`) unless the caller supplies `--route` with `--reason`. | `/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch designer --title TITLE (--spec TEXT \| --spec-file PATH) [--profile NAME] [--route AGENT/MODEL/EFFORT --reason TEXT] [--name NAME] [--objective ID] [--startup-shell HANDLE]` | j3w1 |
+| `om-coordinator-launch resume` | Resume an idle, restored, or refused coordinator on the same Pod objective and Run, or (for the verified live repository lead) switch an idle coordinator to a Pod-enabled `--route` with `--owner-card oq-...` or `--words` evidence for out-of-chain routes; `--whole-seat` moves a job-seat holder with every objective on its Run. | `/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch resume --worktree WT [--objective ID] [--route AGENT/MODEL/EFFORT [--whole-seat] (--owner-card oq-... \| --words TEXT)] [--refused-reason TEXT] [--refused-agent AGENT] [--wait-ms MS] [--no-prompt]` | j3w1 |
 
 
 <!-- END GENERATED COMMAND REFERENCE -->

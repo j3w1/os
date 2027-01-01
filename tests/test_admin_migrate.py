@@ -1,4 +1,4 @@
-"""The 4.0.0 migration (ce_admin_setup.migrate), mocked: a 3.2.1-shaped installation (policy with the
+"""The 4.0.0 migration (om_admin_setup.migrate), mocked: a 3.2.1-shaped installation (policy with the
 approval-model keys, a catalog with per-capability credential lists, a store that recorded an activation,
 Hermes's per-project lists and the relay's card record) is converted in place, keeps everything else,
 and a second run changes nothing. Every path is a temporary file; nothing of this machine is read."""
@@ -14,13 +14,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import ce_admin as adm
-import ce_admin_setup as setup
-import ce_admin_store as st
-import ce_hermes_paths as hp
-import ce_secrets as s
-import ce_secrets_setup
-import ce_telegram_relay as relay
+import om_admin as adm
+import om_admin_setup as setup
+import om_admin_store as st
+import om_hermes_paths as hp
+import om_secrets as s
+import om_secrets_setup
+import om_telegram_relay as relay
 from test_secrets_admission import v3
 
 KEY = 'ssh-ed25519 ' + base64.b64encode(b'\0\0\0\x0bssh-ed25519\0\0\0\x20' + bytes(range(32))).decode()
@@ -29,7 +29,7 @@ ret = {'checkout': 'project.example.com', 'commit': 'a' * 40}
 OWNER = {'login': 'j3w1', 'github_id': 4242}
 REGISTERED = ['project.example.com', 'os', 'pod']
 BOOTSTRAP = {'clientId': 'synthetic', 'clientSecret': 'synthetic'}
-#: /etc/ce-dev/admin.json as 3.2.1 wrote it.
+#: /etc/om/admin.json as 3.2.1 wrote it.
 POLICY_321 = {'schema_version': 1, 'repos': 'registered', 'extra_repos': [], 'routine_repair': ['dev.unit.start'],
               'objective_projects': ['os'], 'card_ttl_minutes': 30, 'envelope_max_hours': 24,
               'edge': EDGE, 'ret': ret}
@@ -55,7 +55,7 @@ class Migration(unittest.TestCase):
         (self.root / 'etc').mkdir()
         self.policy = self.root / 'etc/admin.json'
         self.settings = self.root / 'etc/hermes.json'
-        self.relay_state = self.root / 'ce-telegram'
+        self.relay_state = self.root / 'om-telegram'
         self.relay_state.mkdir()
         self.units = self.root / 'units'
         self.units.mkdir()
@@ -72,7 +72,7 @@ class Migration(unittest.TestCase):
                   patch.object(setup, 'derive_owner', side_effect=self.derive_owner),
                   patch.object(adm.c, 'config', return_value={'repos': REGISTERED}),
                   patch.object(s, 'protected_json', side_effect=self.protected),
-                  patch.object(ce_secrets_setup, 'transact', side_effect=self.transact)):
+                  patch.object(om_secrets_setup, 'transact', side_effect=self.transact)):
             p.start()
             self.addCleanup(p.stop)
 
@@ -136,7 +136,7 @@ class MigrateTests(Migration):
         self.assertEqual(len(self.transactions), 1)
 
     def test_setup_has_no_advisor_step_and_leaves_old_records_unchanged(self):
-        import ce_roles_thin as rt
+        import om_roles_thin as rt
         records = rt.RoleRecords(self.store)
         records.root.mkdir(parents=True)
         for role, project, old in (('director', None, {'advisor_enabled': False}),
@@ -190,8 +190,8 @@ class MigrateTests(Migration):
 
     def test_before_the_migration_readers_refuse_the_321_files_and_a_release_finds_them(self):
         # 4.1.0 deleted the compat:4.0 readers: retired_keys names what is left, and a release migrates it first
-        # or refuses to install (ce_release.retired_preflight).
-        import ce_hermes_paths as hp
+        # or refuses to install (om_release.retired_preflight).
+        import om_hermes_paths as hp
         self.install_321()
         found = setup.retired_keys()
         self.assertEqual(len(found), 3, found)
@@ -207,7 +207,7 @@ class MigrateTests(Migration):
         self.assertNotIn('ret', policy)
 
     def test_observe_only_becomes_a_recorded_stop_that_only_a_later_owner_message_resumes(self):
-        import ce_admin as adm_
+        import om_admin as adm_
         self.install_321(mode='observe-only')
         self.migrate()
         state = self.store.state()
@@ -442,10 +442,10 @@ class MigrationFileContractTests(unittest.TestCase):
 
             with patch.object(s, 'CONFIG', config), patch.object(s, 'BOOTSTRAP', bootstrap), \
                     patch.object(s, 'protected_json', side_effect=protected), \
-                    patch.object(ce_secrets_setup, 'directory', side_effect=lambda create: os.open(root, os.O_RDONLY)), \
+                    patch.object(om_secrets_setup, 'directory', side_effect=lambda create: os.open(root, os.O_RDONLY)), \
                     patch.object(os, 'fstat', side_effect=root_owned), \
-                    patch.object(ce_secrets_setup, 'run') as native, \
-                    patch.object(ce_secrets_setup, 'transact', wraps=ce_secrets_setup.transact) as transact, \
+                    patch.object(om_secrets_setup, 'run') as native, \
+                    patch.object(om_secrets_setup, 'transact', wraps=om_secrets_setup.transact) as transact, \
                     patch.object(adm, 'POLICY', policy), patch.object(setup, 'derive_owner', return_value=OWNER), \
                     patch.object(hp, 'SETTINGS', settings), patch.object(relay, 'STATE', root):
                 steps = ((setup.migrate_hermes_settings, 'hermes settings'),

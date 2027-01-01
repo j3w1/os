@@ -1,4 +1,4 @@
-"""The Password Manager's sync engine (ce_pm_sync): one account reconciled with Infisical, by outcome.
+"""The Password Manager's sync engine (om_pm_sync): one account reconciled with Infisical, by outcome.
 
 Mocked: the in-memory Infisical of test_password_manager (FakeInfisical), which trims values like the server, keeps
 versions and ids, answers only the calls the Password Manager may make and fails the test on any other. The store is
@@ -15,11 +15,11 @@ import re
 import unittest
 from unittest.mock import patch
 
-import ce_password_manager as pm
-import ce_pm_api as api
-import ce_pm_store as pm_store
-import ce_pm_sync as engine
-import ce_secrets as s
+import om_password_manager as pm
+import om_pm_api as api
+import om_pm_store as pm_store
+import om_pm_sync as engine
+import om_secrets as s
 from test_password_manager import PROJECT, FakeClient, FakeInfisical
 
 NOW = '2026-10-16T05:00:00Z'
@@ -666,7 +666,7 @@ class Outcomes(Harness):
         self.assertEqual(self.sync()['outcome'], 'conflict')
         self.assertEqual(self.server.faults, [])
 
-    def test_a_value_ce_cannot_read_exactly_is_left_as_a_conflict(self):
+    def test_a_value_om_cannot_read_exactly_is_left_as_a_conflict(self):
         for stored in ('ce-enc:b64:not base64!', 'ce-enc:rot13:abc', ''):
             with self.subTest(stored=stored):
                 self.fresh()

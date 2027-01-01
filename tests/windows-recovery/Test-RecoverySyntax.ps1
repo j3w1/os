@@ -36,7 +36,7 @@ function New-FixtureUserDacl {
 if ($SyntheticNativeInputs) {
     # No actual SSH directory, identity, cryptography, services or owner recovery access.
     # File ACLs and the native ctypes boundary run for real; only the origin roots are fixtures.
-    $Fixture=Join-Path ([IO.Path]::GetTempPath()) ('ce-recovery-fixture-'+[guid]::NewGuid().ToString('N'))
+    $Fixture=Join-Path ([IO.Path]::GetTempPath()) ('om-recovery-fixture-'+[guid]::NewGuid().ToString('N'))
     $UserSID=[Security.Principal.WindowsIdentity]::GetCurrent().User
     $Admins=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
     $System=[Security.Principal.SecurityIdentifier]::new('S-1-5-18')

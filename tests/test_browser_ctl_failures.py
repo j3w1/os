@@ -15,8 +15,8 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401  (first: guards pwd and the network)
-from ce_browser_ctl import desktop, server
-from ce_browser_ctl.engine import EngineError, EngineUnavailable
+from om_browser_ctl import desktop, server
+from om_browser_ctl.engine import EngineError, EngineUnavailable
 
 
 def run(coro):
@@ -219,7 +219,7 @@ class FakeChild:
 
 def single_flight_stub(clear=None, tmp=None):
     """The real clearing model of server.Controller on a stub: request_clear, its runner, the gate and the real Control."""
-    from ce_browser_ctl.control import Control
+    from om_browser_ctl.control import Control
     stub = types.SimpleNamespace(
         log=lambda line: None, clipboard_failed=None, clear_state={'state': 'pending'}, display_state={'reachable': None},
         CLEAR_DELAYS=(0,), CLEAR_WAIT_CAP=server.Controller.CLEAR_WAIT_CAP, _clear_generation=0, _clear_requests=0,
@@ -279,8 +279,8 @@ class SingleFlightClearTests(unittest.TestCase):
     def test_input_already_waiting_is_admitted_by_the_latest_clear_only(self):
         """R2 / condition (a): input that was waiting before newer requests runs as soon as the latest requested
         clearing is done, and the gate never opens early for an older one."""
-        from ce_browser_ctl.control import Session
-        from ce_browser_ctl.peers import Principal
+        from om_browser_ctl.control import Session
+        from om_browser_ctl.peers import Principal
 
         async def go():
             releases = []
@@ -434,7 +434,7 @@ class DisplayProbeTests(unittest.TestCase):
 
 
 class CheckCeExtensionTests(unittest.TestCase):
-    """server.Controller.check_ce_extension keeps the native host suspect while the engine cannot list extensions."""
+    """server.Controller.check_om_extension keeps the native host suspect while the engine cannot list extensions."""
 
     def test_an_engine_that_cannot_list_extensions_leaves_the_native_host_suspect(self):
         for error in (EngineError(-32002, 'failed'), EngineUnavailable('stopped', sent=True), TimeoutError()):
@@ -447,7 +447,7 @@ class CheckCeExtensionTests(unittest.TestCase):
 
                 stub = types.SimpleNamespace(native_suspect=True, engine=types.SimpleNamespace(call=call),
                                              mark_native_suspect=marks.append)
-                self.assertIsNone(run(server.Controller.check_ce_extension(stub)))
+                self.assertIsNone(run(server.Controller.check_om_extension(stub)))
                 self.assertEqual(marks, [], 'nothing is cleared without a listing')
                 self.assertIs(stub.native_suspect, True, 'the native host stays refused while the engine cannot list')
 

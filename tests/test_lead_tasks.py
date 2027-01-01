@@ -2,7 +2,7 @@
 import unittest
 
 import support  # noqa: F401  (puts kit/lib on the path)
-import ce_lead_tasks as lead
+import om_lead_tasks as lead
 
 
 class ExcludedFamilyTests(unittest.TestCase):

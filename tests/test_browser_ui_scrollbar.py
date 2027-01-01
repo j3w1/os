@@ -13,8 +13,8 @@ import unittest
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
 from support import ROOT
-import ce_browser_instances as instances
-from ce_browser_ui.server import Assets
+import om_browser_instances as instances
+from om_browser_ui.server import Assets
 from test_browser_engine_suite import NODE, engine_modules, node_major
 from test_browser_ui_theme import SUPPORTS_BRANCH, SUPPORTS_FALLBACK, Mock, resolve, sheet
 
@@ -23,7 +23,7 @@ VENDOR = ROOT / 'vendor/j3w1-theme'
 CHROMIUM = pathlib.Path('/usr/lib/chromium/chromium')
 TRACK, THUMB, HOVER, REST = '#000000', '#c81a1a', '#9e231f', '#531310'
 CONTRACT = {'color-scheme': 'dark'}
-#: The provider marks' own colours (D22) in carried ce-ui.css: Claude #d97757, OpenAI #ffffff, Antigravity #3186ff.
+#: The provider marks' own colours (D22) in carried om-ui.css: Claude #d97757, OpenAI #ffffff, Antigravity #3186ff.
 PROVIDER_MARKS = ('#d97757', '#ffffff', '#3186ff')
 OVERLAY_VIEW = '[data-j3-scroll="overlay"]'
 OVERLAY_WEBKIT = (f'{OVERLAY_VIEW}::-webkit-scrollbar,'
@@ -104,7 +104,7 @@ class ScrollbarContractTests(unittest.TestCase):
         self.assertLess(self.rules.index(self.rule(['html', '*'])), self.rules.index(forced))
 
     def test_the_carried_sheet_matches_the_overlay_scrollbar_contract(self):
-        text = (STATIC / 'ce-ui.css').read_text()
+        text = (STATIC / 'om-ui.css').read_text()
         for name, colour in (('track', TRACK), ('thumb', THUMB), ('thumb-hover', HOVER)):
             self.assertEqual(re.findall(r'--sb-' + name + r'\s*:\s*([^;]+);', text), [colour])
         self.assertIn(f'{OVERLAY_WEBKIT} {{ display: none; width: 0; height: 0; }}', text)
@@ -122,7 +122,7 @@ class ScrollbarContractTests(unittest.TestCase):
                 self.assertIsNone(hidden.search(text), path.name)
                 continue
             with self.subTest(path.name):
-                if path.name == 'ce-ui.css':
+                if path.name == 'om-ui.css':
                     start = text.index('@supports selector(::-webkit-scrollbar)')
                     end = text.index('/* identity scopes', start)
                     overlay = text[start:end]
@@ -131,7 +131,7 @@ class ScrollbarContractTests(unittest.TestCase):
                     text = re.sub(r'--sb-(?:track|thumb|thumb-hover): #[0-9a-f]{6};', '', text)
                     self.assertNotIn('--sb-', text)
                 self.assertIsNone(hidden.search(text))
-                if path.name in ('ce-ui.css', 'ce-ui.js', 'common.js'):
+                if path.name in ('om-ui.css', 'om-ui.js', 'common.js'):
                     text = re.sub(r'//[^\n]*|/\*.*?\*/', '', text, flags=re.S)
                 self.assertNotRegex(text, r'scrollbar|scroll-?bar', 'scrollbar rules belong to theme.css or the kit')
 
@@ -143,12 +143,12 @@ class ScrollbarContractTests(unittest.TestCase):
                         self.assertIn(name, ('--color-interaction-scrollbar-track', '--color-interaction-scrollbar-thumb',
                                              '--color-interaction-scrollbar-thumb-hover', '--color-interaction-selection-bg',
                                              '--color-surface-canvas', '--color-text-default', '--color-border-default'), prop)
-        ce_ui = (STATIC / 'ce-ui.css').read_text()
+        om_ui = (STATIC / 'om-ui.css').read_text()
         for colour in PROVIDER_MARKS:
-            self.assertIn(colour, ce_ui.lower(), 'a provider mark lost its identity colour (D22)')
+            self.assertIn(colour, om_ui.lower(), 'a provider mark lost its identity colour (D22)')
 
     def test_copy_buttons_do_not_set_visible_copied_label_text(self):
-        for name in ('ce-dashboard.js', 'ce-steps.js'):
+        for name in ('om-dashboard.js', 'om-page-steps.js'):
             text = (STATIC / name).read_text()
             with self.subTest(name):
                 self.assertNotRegex(text, r"(?:labelEl|copyLabel|lastChild)\.textContent\s*=\s*[^;\n]*'Copied'")
@@ -194,14 +194,14 @@ async function open(browser, viewport, {mobile = false, fallback = false, forced
     const name = new URL(route.request().url()).pathname;
     if (name === '/') {
       const body = overlay
-        ? PAGE.replace('<link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/ui.css">', '<link rel="stylesheet" href="/ce-ui.css">')
+        ? PAGE.replace('<link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/ui.css">', '<link rel="stylesheet" href="/om-ui.css">')
           .replace('class="probe-nested"', 'class="probe-nested t-scroll"')
-          .replace('</body>', '<script src="/ce-ui.js"></script><script>CEUI.scrollMount()</script></body>')
+          .replace('</body>', '<script src="/om-ui.js"></script><script>CEUI.scrollMount()</script></body>')
         : PAGE;
       return route.fulfill({contentType: 'text/html', body});
     }
     if (name === '/probe.css') return route.fulfill({contentType: 'text/css', body: PROBE + (overlay ? '#nested{height:200px}.scrollbar{height:100px;overflow:auto}.probe-table{overflow:auto}' : '')});
-    if (fallback && (name === '/theme.css' || name === '/ce-ui.css')) {
+    if (fallback && (name === '/theme.css' || name === '/om-ui.css')) {
       return route.fulfill({contentType: 'text/css', body: fallbackSheet(fs.readFileSync(path.join(STATIC, name.slice(1)), 'utf8'))});
     }
     return route.fulfill({path: path.join(STATIC, name.slice(1))});
@@ -358,7 +358,7 @@ async function auditOverlay(browser, viewport) {
 }
 
 // Audit every scroll area on rendered Files and Passwords pages.
-// verifies ce-ui.css is loaded (never retired theme.css/ui.css), standard scrollbar properties
+// verifies om-ui.css is loaded (never retired theme.css/ui.css), standard scrollbar properties
 // stay auto on Chromium, and kit overlay scroll areas (.t-scroll, [data-j3-scroll="overlay"]) hide the native gutter (0 px).
 async function auditRealPage(browser, pageFile) {
   const context = await browser.newContext({viewport: {width: 1440, height: 900}, colorScheme: 'dark', deviceScaleFactor: 1});
@@ -376,7 +376,7 @@ async function auditRealPage(browser, pageFile) {
   await page.goto('https://scrollbar.invalid/', {waitUntil: 'domcontentloaded'});
   const result = await page.evaluate(() => {
     const sheetNames = [...document.querySelectorAll('link[rel="stylesheet"]')].map(l => l.href.split('/').pop());
-    const hasKit = sheetNames.includes('ce-ui.css');
+    const hasKit = sheetNames.includes('om-ui.css');
     const legacy = sheetNames.filter(n => ['theme.css', 'ui.css'].includes(n));
     // Ensure real kit scrollable containers are present on the page even without live backend data.
     const host = document.createElement('div');
@@ -391,7 +391,7 @@ async function auditRealPage(browser, pageFile) {
     window.CEUI.scrollMount(host, true);
     const scrollers = [];
     const bad = [];
-    if (!hasKit) bad.push({reason: 'missing ce-ui.css', sheetNames});
+    if (!hasKit) bad.push({reason: 'missing om-ui.css', sheetNames});
     if (legacy.length) bad.push({reason: 'legacy sheets present', legacy});
     for (const el of [document.documentElement, ...document.querySelectorAll('*')]) {
       const c = getComputedStyle(el);
@@ -414,12 +414,12 @@ async function auditRealPage(browser, pageFile) {
 }
 
 // Verify SPEC-5.0 copy feedback (green ✓, no visible "Copied" text, tooltip "Copied", polite status, red ✕ + select on failure)
-// via ce-work-read.js and j3ScrollReveal (sets data-j3-scrolling on scroll and clears after 800ms) via common.js.
+// via om-work-read.js and j3ScrollReveal (sets data-j3-scrolling on scroll and clears after 800ms) via common.js.
 async function testCopyAndScrollReveal(browser) {
   const context = await browser.newContext({viewport: {width: 1280, height: 800}, colorScheme: 'dark', deviceScaleFactor: 1});
   const page = await context.newPage();
   const body = `<!doctype html><html lang="en"><head><meta charset="utf-8">
-    <link rel="stylesheet" href="/ce-ui.css"></head>
+    <link rel="stylesheet" href="/om-ui.css"></head>
     <body>
       <div id="sc" style="height:100px;overflow:auto">${'<p>line</p>'.repeat(40)}</div>
       <div data-part="cmd">
@@ -438,7 +438,7 @@ async function testCopyAndScrollReveal(browser) {
   });
   await page.goto('https://scrollbar.invalid/');
   const out = await page.evaluate(async () => {
-    const {showCopyFeedback} = await import('/ce-work-read.js');
+    const {showCopyFeedback} = await import('/om-work-read.js');
     await import('/common.js');
     const btn = document.getElementById('copyBtn');
     const lbl = btn.querySelector('[data-copy-lbl]');
@@ -557,7 +557,7 @@ class ScrollbarChromiumTests(unittest.TestCase):
         if modules is None:
             raise unittest.SkipTest(reason)
         assets = Assets(ROOT / 'kit/browser/ui')
-        with tempfile.TemporaryDirectory(prefix='ce-scrollbar-pages-') as folder:
+        with tempfile.TemporaryDirectory(prefix='om-scrollbar-pages-') as folder:
             rendered = pathlib.Path(folder)
             for out_name, tpl, route in (
                 ('files.html', 'renovation/files.html', '/files'),

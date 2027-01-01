@@ -89,8 +89,8 @@ jobs:
           PART: ${{ matrix.part }}
           SUBJECT: *subject
           MODULES: ${{ inputs.modules }}
-          CE_BROWSER_ENGINE_REQUIRED: '1'
-          CE_BROWSER_ENGINE_MODULES: ${{ runner.temp }}/engine/node_modules
+          OM_BROWSER_ENGINE_REQUIRED: '1'
+          OM_BROWSER_ENGINE_MODULES: ${{ runner.temp }}/engine/node_modules
         run: |
           python3 - <<'PY'
           import importlib, os, sys

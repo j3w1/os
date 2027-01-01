@@ -19,16 +19,16 @@ import unittest
 import uuid
 from unittest.mock import AsyncMock, Mock, patch
 
-from ce_work import board as om_board
-from ce_work import status
-from ce_browser_ctl.facade import UiFacade
+from om_work import board as om_board
+from om_work import status
+from om_browser_ctl.facade import UiFacade
 import test_browser_ui as ui
 
 
 DASHBOARD_CHROMIUM_BASE_TIMEOUT = 30
 BROWSER_TIMEOUT_LOAD_THRESHOLD = 0.5
 BROWSER_TIMEOUT_MAX_SCALE = 3.0
-_TREE_ENV_KEY = '_CE_BROWSER_TEST_TREE'
+_TREE_ENV_KEY = '_OM_BROWSER_TEST_TREE'
 _SUBREAPER_RUNNER = '''\
 import ctypes, os, subprocess, sys
 try:
@@ -215,7 +215,7 @@ def run_dashboard_chromium(case, scenario, *, base_timeout=DASHBOARD_CHROMIUM_BA
     started = time.monotonic()
     with subprocess.Popen(
         subreaper_command(cmd), cwd=support.ROOT,
-        env=dict(os.environ, MODULES=str(modules), CE_UI_V3_FIXTURE_MODE='test', **{_TREE_ENV_KEY: tree_token}),
+        env=dict(os.environ, MODULES=str(modules), OM_UI_V3_FIXTURE_MODE='test', **{_TREE_ENV_KEY: tree_token}),
         text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         start_new_session=True,
     ) as proc:
@@ -283,7 +283,7 @@ class DashboardChromiumTests(unittest.TestCase):
 
 class BundledAssetsTests(unittest.TestCase):
     def test_dashboard_uses_install_history_and_counts_waits_during_a_partial_work_read(self):
-        dashboard = (support.ROOT / 'kit/browser/ui/static/ce-dashboard.js').as_uri()
+        dashboard = (support.ROOT / 'kit/browser/ui/static/om-dashboard.js').as_uri()
         driver = """
 import assert from 'node:assert/strict';
 const { buildDashboardModel } = await import(process.argv[2]);
@@ -333,8 +333,8 @@ assert.equal(phoneDevice({pathname: '/browser', hash: '#phone'}), undefined);
 
 class EndpointTests(unittest.TestCase):
     def test_agents_pool_routability_uses_current_pod_evidence(self):
-        from ce_quota_handoff import POD_CONFIG_DEFAULT
-        from ce_work import projection
+        from om_quota_handoff import POD_CONFIG_DEFAULT
+        from om_work import projection
         from test_om_board import readings
 
         now = 1796285880
@@ -401,9 +401,9 @@ class EndpointTests(unittest.TestCase):
 
 class FacadeTests(unittest.IsolatedAsyncioTestCase):
     async def test_facade_sends_only_fixed_read_request(self):
-        from ce_owner_requests import SOCKET
+        from om_owner_requests import SOCKET
         ctl = types.SimpleNamespace(config=types.SimpleNamespace(downloads=pathlib.Path('/unused')), broker=None)
-        with patch('ce_telegram_relay.exchange', return_value={'ok': True, 'text': 'cached'}) as exchange:
+        with patch('om_telegram_relay.exchange', return_value={'ok': True, 'text': 'cached'}) as exchange:
             reply = await UiFacade(ctl).om_status()
         self.assertEqual(reply['text'], 'cached')
         exchange.assert_called_once_with(SOCKET, {'v': 1, 'op': 'work.status'})
@@ -425,7 +425,7 @@ class AnswersRouteTests(ui.Harness):
         self.cookie, self.csrf = await self.session()
 
     def publish(self, *, age=0, **fields):
-        from ce_work import projection
+        from om_work import projection
 
         projection._atomic_publish(ui.server.OM_PROJECTION_PATH, {
             'schema': projection.SCHEMA, 'generated_at': time.time() - age,
@@ -462,7 +462,7 @@ class AnswersRouteTests(ui.Harness):
         self.facade.om_answers.assert_not_awaited()
 
     async def test_first_stored_answer_is_live_and_absent_from_ordinary_reads_and_html(self):
-        from ce_owner_requests import SOCKET
+        from om_owner_requests import SOCKET
         from test_om_board import OwnerAnswersSocketTests
 
         records = OwnerAnswersSocketTests()
@@ -475,7 +475,7 @@ class AnswersRouteTests(ui.Harness):
         words = 'First private answer fixture\n  <draft> 看\tsecond line'
         exact_request = {'v': 1, 'op': 'board.read', 'part': 'answers'}
 
-        with patch('ce_telegram_relay.exchange', side_effect=lambda _, request: records.call(request)) as exchange:
+        with patch('om_telegram_relay.exchange', side_effect=lambda _, request: records.call(request)) as exchange:
             self.assertEqual(await self.read_answers(), (200, {
                 'ok': True, 'state': 'complete', 'snapshot': 'fresh', 'answers': self.empty,
             }))
@@ -541,7 +541,7 @@ class AnswersRouteTests(ui.Harness):
             return result
 
         self.facade.om_answers = pause
-        with patch('ce_telegram_relay.exchange', side_effect=lambda _, request: records.call(request)), \
+        with patch('om_telegram_relay.exchange', side_effect=lambda _, request: records.call(request)), \
                 patch.object(ui.server.App, '_om_answers', capture):
             pending = asyncio.create_task(self.call('GET', self.target, cookie=self.cookie, csrf=self.csrf))
             try:
@@ -590,7 +590,7 @@ class AnswersRouteTests(ui.Harness):
         cases = [(OSError('Private fixture in socket error'), 503, 'socket'),
                  ({'ok': True, 'answers': dict(unavailable, reason='busy')}, 200, 'busy')]
         for result, code, reason in cases:
-            with self.subTest(reason=reason), patch('ce_telegram_relay.exchange', side_effect=[result]):
+            with self.subTest(reason=reason), patch('om_telegram_relay.exchange', side_effect=[result]):
                 self.assertEqual(await self.read_answers(headers=[('If-None-Match', '*')]), (code, {
                     'ok': code == 200, 'state': 'unavailable', 'snapshot': 'stale',
                     'answers': dict(unavailable, reason=reason),
@@ -600,7 +600,7 @@ class AnswersRouteTests(ui.Harness):
 
 class PageTests(ui.Harness):
     async def test_published_om_never_revalidates_after_exact_expiry(self):
-        from ce_work import projection
+        from om_work import projection
 
         cookie, csrf = await self.session()
         generated = 1_795_764_600.0
@@ -610,7 +610,7 @@ class PageTests(ui.Harness):
         board = {'build': [dict(release_build, usage=usage)]}
         projection._atomic_publish(ui.server.OM_PROJECTION_PATH, {
             'schema': projection.SCHEMA, 'generated_at': generated, 'max_age_s': 66.9,
-            'text': 'OS OM snapshot', 'board': board, 'now': board,
+            'text': 'OS status snapshot', 'board': board, 'now': board,
             'tabs': {'usage': {'build': {'stale': False, 'usage': usage}}, 'agents': {'build': {'stale': True}}},
         })
 
@@ -632,7 +632,7 @@ class PageTests(ui.Harness):
                                 build['usage'] = usage
                             doc = {'ok': True, 'board': {'build': [build]}}
                             if view == 'status':
-                                doc['text'] = 'OS OM snapshot'
+                                doc['text'] = 'OS status snapshot'
                             return doc
 
                         async def read(tag=None):
@@ -662,7 +662,7 @@ class PageTests(ui.Harness):
                         self.assertEqual((code, headers['etag'], repeated), (200, [expired_tag], body))
 
     async def test_published_om_gzip_validator_reuses_checks_only_for_fresh_matching_bytes(self):
-        from ce_work import projection
+        from om_work import projection
 
         cookie, csrf = await self.session()
         generated = 1_795_764_600.0
@@ -714,7 +714,7 @@ class PageTests(ui.Harness):
             self.assertEqual((scan.call_count, compress.call_count), (4, 4))
 
     async def test_published_om_validator_follows_view_coding_age_and_usage(self):
-        from ce_work import projection
+        from om_work import projection
 
         cookie, csrf = await self.session()
         generated = 1_795_764_600.0
@@ -805,7 +805,7 @@ class PageTests(ui.Harness):
 
     async def test_now_asset_encodings_decode_to_identical_bytes(self):
         assets = ui.server.Assets()
-        for file in ('app/ce-agents.js', 'app/ce-dashboard.js', 'app/ce-ui.css'):
+        for file in ('app/om-page-agents.js', 'app/om-dashboard.js', 'app/om-ui.css'):
             with self.subTest(file=file):
                 self.assertIn(file, assets.gzipped)
                 path = assets.prefix + file
@@ -856,11 +856,11 @@ class PageTests(ui.Harness):
                       ('Sec-Fetch-Dest', 'document')]
         status, headers, body = await self.call('GET', '/agents', headers=navigation)
         self.assertEqual(status, 200)
-        self.assertIn(b'data-ce-mount="agents-page"', body)
+        self.assertIn(b'data-om-mount="agents-page"', body)
         self.assertNotIn(b'<meta http-equiv="refresh"', body)
         cookie = headers['set-cookie'][0].split(';')[0]
         self.assertIn('SameSite=Lax', headers['set-cookie'][0])
-        csrf = re.search(rb'name="ce-csrf" content="([^"]+)"', body)[1]
+        csrf = re.search(rb'name="om-csrf" content="([^"]+)"', body)[1]
         status, headers, body = await self.call('GET', '/agents', headers=navigation, cookie=cookie)
         self.assertEqual(status, 200)
         self.assertNotIn('set-cookie', headers)
@@ -877,8 +877,8 @@ class PageTests(ui.Harness):
         self.assertEqual((await self.call('GET', '/agents', login='intruder@example.com'))[0], 403)
         code, headers, body = await self.call('GET', '/agents')
         self.assertEqual(code, 200)
-        self.assertIn(b'data-ce-mount="agents-page"', body)
-        self.assertIn(b'ce-agents.js', body)
+        self.assertIn(b'data-om-mount="agents-page"', body)
+        self.assertIn(b'om-page-agents.js', body)
         self.assertIn("default-src 'self'", headers['content-security-policy'][0])
         cookie, csrf = await self.session()
         self.assertEqual((await self.api('GET', '/api/om', cookie=cookie, csrf='bad'))[0], 403)
@@ -898,8 +898,8 @@ class TypedPartsUiTests(unittest.TestCase):
 import assert from 'node:assert/strict';
 import {{pathToFileURL}} from 'node:url';
 const base = {json.dumps(str(static))};
-const {{validateTypedParts, validateOwnerCards}} = await import(pathToFileURL(base + '/ce-work-read.js'));
-const {{typedWordOf}} = await import(pathToFileURL(base + '/ce-work-pages.js'));
+const {{validateTypedParts, validateOwnerCards}} = await import(pathToFileURL(base + '/om-work-read.js'));
+const {{typedWordOf}} = await import(pathToFileURL(base + '/om-work-pages.js'));
 
 const at = '2026-11-19T09:20:00Z';
 const nowMs = Date.parse(at);
@@ -911,7 +911,7 @@ const parts = [
     {{kind: 'instruction', text: 'Then type DRAINED'}},
 ];
 
-// ce-work-read.validateOwnerCards preserves valid typed parts and rejects malformed parts
+// om-work-read.validateOwnerCards preserves valid typed parts and rejects malformed parts
 const rawNeeds = {{
     coverage: 'complete', omitted_cards: 0, telegram_url: 'https://t.me/CeFixtureBot',
     cards: [{{kind: 'question', title: 'Proceed with rollout?', opened_at: nowSec - 60, expires_at: null,
@@ -953,11 +953,11 @@ for (const bad of [null, [], [{{kind: 'instruction', text: 'Hi', extra: 'x'}}]])
 
     def test_a5_2_ui_boundary_validates_exact_full_and_compact_step_shapes_and_rejects_mixed_legacy(self):
         import os
-        import ce_admin_store as st
-        from ce_work import board as om_board, parts as step_parts
+        import om_admin_store as st
+        from om_work import board as om_board, parts as step_parts
         from test_om_board import Fixture as BoardFixture
 
-        # Generate real server-emitted full and compact step shapes through ce_work.board.
+        # Generate real server-emitted full and compact step shapes through om_work.board.
         at_ts = 1_763_544_000.0
         at_iso = om_board._iso(at_ts)
         emitted_parts = [
@@ -1015,8 +1015,8 @@ for (const bad of [null, [], [{{kind: 'instruction', text: 'Hi', extra: 'x'}}]])
 import assert from 'node:assert/strict';
 import {{pathToFileURL}} from 'node:url';
 const base = {json.dumps(str(static))};
-const {{validateTypedParts, validateOwnerCards}} = await import(pathToFileURL(base + '/ce-work-read.js'));
-const {{extractBoardWorkState}} = await import(pathToFileURL(base + '/ce-work-pages.js'));
+const {{validateTypedParts, validateOwnerCards}} = await import(pathToFileURL(base + '/om-work-read.js'));
+const {{extractBoardWorkState}} = await import(pathToFileURL(base + '/om-work-pages.js'));
 const {{at, fullSteps, fallbackBoard, edgeFullBoard, oddBlanks}} = JSON.parse(process.argv[2]);
 const nowMs = Date.parse(at);
 const nowSec = Math.floor(nowMs / 1000);
@@ -1052,7 +1052,7 @@ const stDup = extractBoardWorkState({{board: fullBoard([fullStep, {{...fullStep,
 assert.equal(stDup.openSteps.length, 1);
 assert.equal(stDup.openSteps[0].title, fullStep.title);
 
-// Blankness agreement with Python ce_work.parts._is_blank across U+FEFF and representative odd whitespace
+// Blankness agreement with Python om_work.parts._is_blank across U+FEFF and representative odd whitespace
 for (const ws of oddBlanks) {{
     for (const badPart of [
         {{kind: 'instruction', text: ws}},
@@ -1076,8 +1076,8 @@ for (const ws of oddBlanks) {{
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_dashboard_pod_waits_rendering_threshold_safety_and_honesty(self):
-        import ce_pod_reads as pod_reads
-        from ce_work import board as om_board, status as om_status
+        import om_pod_reads as pod_reads
+        from om_work import board as om_board, status as om_status
         from test_om_board import Fixture as BoardFixture, readings
 
         at_ts = 1_795_000_000.0
@@ -1176,8 +1176,8 @@ globalThis.document = {{
   addEventListener() {{}},
   querySelectorAll() {{ return []; }},
 }};
-vm.runInThisContext(fs.readFileSync(base + '/ce-ui.js', 'utf8'));
-const {{buildDashboardModel, renderDashboardMarkup, validatePodWaits}} = await import(pathToFileURL(base + '/ce-dashboard.js'));
+vm.runInThisContext(fs.readFileSync(base + '/om-ui.js', 'utf8'));
+const {{buildDashboardModel, renderDashboardMarkup, validatePodWaits}} = await import(pathToFileURL(base + '/om-dashboard.js'));
 const {{nowMs, omittedBoard, presentBoard, fittedBoard, partialBoard, dupBoard}} = JSON.parse(process.argv[2]);
 
 const countMatches = (html, re) => (html.match(re) || []).length;
@@ -1304,9 +1304,9 @@ assert.equal(validatePodWaits({{ status: 'ok', omitted: 0, items: [baseWait, {{ 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_dashboard_owner_wait_unverified_answer_flag_and_state_distinction(self):
-        import ce_owner_requests as owner_requests
-        import ce_pod_reads as pod_reads
-        from ce_work import status as om_status
+        import om_owner_requests as owner_requests
+        import om_pod_reads as pod_reads
+        from om_work import status as om_status
         from test_om_board import Fixture as BoardFixture, readings
 
         at_ts = 1_795_000_000.0
@@ -1386,8 +1386,8 @@ globalThis.document = {{
   addEventListener() {{}},
   querySelectorAll() {{ return []; }},
 }};
-vm.runInThisContext(fs.readFileSync(base + '/ce-ui.js', 'utf8'));
-const {{buildDashboardModel, renderDashboardMarkup, validatePodWaits}} = await import(pathToFileURL(base + '/ce-dashboard.js'));
+vm.runInThisContext(fs.readFileSync(base + '/om-ui.js', 'utf8'));
+const {{buildDashboardModel, renderDashboardMarkup, validatePodWaits}} = await import(pathToFileURL(base + '/om-dashboard.js'));
 const {{nowMs, boardDoc}} = JSON.parse(process.argv[2]);
 
 const countMatches = (html, re) => (html.match(re) || []).length;

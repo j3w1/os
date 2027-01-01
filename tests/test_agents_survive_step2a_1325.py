@@ -11,13 +11,13 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
-import ce_admin_store as st  # noqa: E402
-import ce_orca  # noqa: E402
-import ce_orca_maintenance as om  # noqa: E402
-import ce_orca_proc  # noqa: E402
-import ce_orca_window as ow  # noqa: E402
-import ce_retention as ret  # noqa: E402
-from ce_admin_exec import StepError  # noqa: E402
+import om_admin_store as st  # noqa: E402
+import om_orca  # noqa: E402
+import om_orca_maintenance as om  # noqa: E402
+import om_orca_proc  # noqa: E402
+import om_orca_window as ow  # noqa: E402
+import om_retention as ret  # noqa: E402
+from om_admin_exec import StepError  # noqa: E402
 import test_confirm_cards as cards  # noqa: E402
 import test_retention as ret_tests  # noqa: E402
 
@@ -181,15 +181,15 @@ class DrainRollbackSurvivingAgentsTests(unittest.TestCase):
 
         with (patch.object(om, 'update', side_effect=fake_update_with_rollback),
               patch.object(om, 'already', return_value=None),
-              patch.object(ce_orca, 'running_kill_mode', return_value=running_km),
-              patch.object(ce_orca_proc, 'database_open', return_value=False)):
+              patch.object(om_orca, 'running_kill_mode', return_value=running_km),
+              patch.object(om_orca_proc, 'database_open', return_value=False)):
             try:
                 om.maintain_step(step, read=b.orca, store=b.store, sleep=lambda _s: None, clock=lambda: b.now)
             except Exception as err:
                 return err, stops
         self.fail('Expected StepError or refusal from rollback fixture.')
 
-    @patch('ce_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
+    @patch('om_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
     def test_kill_mode_process_rollback_allows_drain_recorded_surviving_handles(self):
         err, stops = self._run_rollback_scenario(
             client_ref='a36-survivors-all', call_final_stop_check=True)
@@ -197,7 +197,7 @@ class DrainRollbackSurvivingAgentsTests(unittest.TestCase):
         self.assertEqual(err.code, 'fixture_rollback_done', err)
         self.assertEqual(len(stops), 2)
 
-    @patch('ce_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
+    @patch('om_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
     def test_kill_mode_process_rollback_allows_subset_of_drain_recorded_handles(self):
         err, stops = self._run_rollback_scenario(
             client_ref='a36-survivors-subset', drop_one_survivor=True)
@@ -205,7 +205,7 @@ class DrainRollbackSurvivingAgentsTests(unittest.TestCase):
         self.assertEqual(err.code, 'fixture_rollback_done', err)
         self.assertEqual(len(stops), 2)
 
-    @patch('ce_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
+    @patch('om_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
     def test_kill_mode_process_rollback_blocks_new_unknown_handle(self):
         err, stops = self._run_rollback_scenario(
             client_ref='a36-survivors-intruder', add_intruder=True)
@@ -213,7 +213,7 @@ class DrainRollbackSurvivingAgentsTests(unittest.TestCase):
         self.assertEqual(err.code, 'drain_compensation_blocked')
         self.assertEqual(len(stops), 1)
 
-    @patch('ce_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
+    @patch('om_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
     def test_kill_mode_process_rollback_blocks_same_invocation(self):
         err, stops = self._run_rollback_scenario(
             client_ref='a36-same-inv', replacement_invocation='inv-before-1')
@@ -221,7 +221,7 @@ class DrainRollbackSurvivingAgentsTests(unittest.TestCase):
         self.assertEqual(err.code, 'drain_compensation_blocked')
         self.assertEqual(len(stops), 1)
 
-    @patch('ce_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
+    @patch('om_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
     def test_kill_mode_mixed_rollback_still_blocks_live_handles(self):
         err, stops = self._run_rollback_scenario(
             client_ref='a36-mixed-blocks', kill_mode='mixed', running_km='mixed')
@@ -229,7 +229,7 @@ class DrainRollbackSurvivingAgentsTests(unittest.TestCase):
         self.assertEqual(err.code, 'drain_compensation_blocked')
         self.assertEqual(len(stops), 1)
 
-    @patch('ce_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
+    @patch('om_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
     def test_unreadable_pre_stop_intent_holds_rollback_directly_in_verify_drain_stop(self):
         real_helper = om._drain_authorized_handles
 
@@ -243,7 +243,7 @@ class DrainRollbackSurvivingAgentsTests(unittest.TestCase):
         self.assertEqual(err.code, 'drain_compensation_blocked')
         self.assertEqual(len(stops), 1)
 
-    @patch('ce_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
+    @patch('om_admin_fam_pod.Native.pod_objectives', lambda *_a, **_kw: [])
     def test_deleted_pre_stop_intent_holds_rollback(self):
         def delete_intent(win_root):
             for p in pathlib.Path(win_root).glob('*.intent.json'):

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 // Opt-in, synthetic real-binary regression. Never uses a managed profile or CDP endpoint.
-// CE_BROWSER_ENGINE_MODULES=/path/to/reviewed/node_modules node tests/browser_internal_page_live.cjs SCRATCH REPORT.json
+// OM_BROWSER_ENGINE_MODULES=/path/to/reviewed/node_modules node tests/browser_internal_page_live.cjs SCRATCH REPORT.json
 // SCRATCH must be a disposable task directory; all run material is retained for diagnosis.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -58,7 +58,7 @@ sys.exit(0 if result['passed'] else 1)
 // call/event is forwarded unchanged, and the trace is written only into the fresh task directory.
 if (require.main !== module) {
   const { Session } = require('../kit/browser/engine/lib/cdp');
-  const trace = value => fs.appendFileSync(process.env.CE_PROXY_TRACE, JSON.stringify(value) + '\n');
+  const trace = value => fs.appendFileSync(process.env.OM_PROXY_TRACE, JSON.stringify(value) + '\n');
   const send = Session.prototype.send;
   Session.prototype.send = async function(method, params, timeout) {
     const observed = method.startsWith('Fetch.');
@@ -138,7 +138,7 @@ async function check(name, fn) { const facts = await fn(); record.checks.push({ 
     assert.equal(launcher.endpoint, 'ws+unix://' + socket + ':/devtools/browser');
     record.endpoint = launcher.endpoint; record.launcher_pid = launcher.proc.pid; record.chromium_pid = launcher.chromiumPid;
     engine = new EngineProcess({ env: { HOME: path.join(dir, 'home'), TMPDIR: path.join(dir, 'tmp'),
-      NODE_OPTIONS: '--require=' + __filename, CE_PROXY_TRACE: traceFile } });
+      NODE_OPTIONS: '--require=' + __filename, OM_PROXY_TRACE: traceFile } });
     record.engine_pid = engine.child.pid;
     await check('actual engine.init version with no RPC error', async () => {
       const reply = await engine.rpc('engine.init', initParams(dir, launcher.endpoint, { allowed_tools: [] }), 45000);

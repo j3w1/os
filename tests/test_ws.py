@@ -1,4 +1,4 @@
-"""ce_ws, the one WebSocket implementation OM Browser's bridge and controller share: framing (masking,
+"""om_ws, the one WebSocket implementation OM Browser's bridge and controller share: framing (masking,
 fragmentation, control frames, large messages), the opening handshake, and both connection kinds
 over real socket pairs in this process. Nothing of the machine is read."""
 import asyncio
@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401  (kit/lib on the path)
-import ce_ws as ws
+import om_ws as ws
 
 
 def client_frames(*frames):

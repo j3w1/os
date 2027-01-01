@@ -11,11 +11,11 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
-import ce_admin_store as st
-import ce_core as c
-import ce_coordinator_launch as launch
-import ce_monitor as mon
-import ce_roles_thin as roles
+import om_admin_store as st
+import om_core as c
+import om_coordinator_launch as launch
+import om_monitor as mon
+import om_roles_thin as roles
 from test_replaced_mail_176 import NOW, FakeNative, _letter, _msg
 
 
@@ -30,7 +30,7 @@ class FormerCoordinatorMailTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.database)) as conn, conn:
             conn.execute('CREATE TABLE runs (id TEXT PRIMARY KEY, coordinator_handle TEXT, coordinator_pane_key TEXT, '
                          'legacy INTEGER, created_at TEXT)')
-        self.enterContext(patch('ce_core._open_orca_db_ro', side_effect=self.open_database))
+        self.enterContext(patch('om_core._open_orca_db_ro', side_effect=self.open_database))
         self.store = st.Store(self.tmp / 'admin', self.tmp / 'anchor/instance')
         self.store.init()
         self.monitor = mon.Monitor(root=self.tmp / 'monitor', store=self.store)

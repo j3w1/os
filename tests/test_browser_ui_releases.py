@@ -22,7 +22,7 @@ from support import (
     run_node_driver,
 )
 import test_browser_ui as tbu
-from ce_browser_ui import server
+from om_browser_ui import server
 from test_browser_ui_layout import chromium_reason
 
 STATIC = ROOT / 'kit/browser/ui/static'
@@ -35,8 +35,8 @@ class ReleasesSourceTests(unittest.TestCase):
     def test_receipt_chart_renders_four_install_days_despite_omitted_notes(self):
         script = """
 import assert from 'node:assert/strict';
-import { buildInstallSeries, computeOnTrain } from './kit/browser/ui/static/ce-work-read.js';
-import { renderChartBody, renderChartHeaderTotal } from './kit/browser/ui/static/ce-releases.js';
+import { buildInstallSeries, computeOnTrain } from './kit/browser/ui/static/om-work-read.js';
+import { renderChartBody, renderChartHeaderTotal } from './kit/browser/ui/static/om-page-releases.js';
 globalThis.CEUI = { esc: String };
 const build = {
   gaps: ['Release catalog: rows omitted to fit the reply', 'Release notes: 780 entries omitted to fit the reply'],
@@ -96,9 +96,9 @@ assert.match(renderChartHeaderTotal({ shipped: incomplete }), /install history i
     def test_legacy_issue_labels_allow_nested_parens_and_reject_prose(self):
         script = """
 import assert from 'node:assert/strict';
-import { isLegacyIssueLabel } from './kit/browser/ui/static/ce-work-read.js';
-import { buildDashboardModel } from './kit/browser/ui/static/ce-dashboard.js';
-import { buildReleasesModel } from './kit/browser/ui/static/ce-releases.js';
+import { isLegacyIssueLabel } from './kit/browser/ui/static/om-work-read.js';
+import { buildDashboardModel } from './kit/browser/ui/static/om-dashboard.js';
+import { buildReleasesModel } from './kit/browser/ui/static/om-page-releases.js';
 
 // Balanced nested parentheses are accepted on single and multi-segment compact labels.
 assert.equal(isLegacyIssueLabel('#691 (Search popup (updated))'), true);
@@ -168,22 +168,22 @@ assert.equal(relByVer.get('5.0.337')?.issues[0]?.label, '#691 (Search popup (upd
         self.assertNotIn('/api/om?view=release-history', server.OM_TAB_TARGETS)
 
     def test_releases_shared_reader_and_no_banned_sinks(self):
-        releases_js = (STATIC / 'ce-releases.js').read_text(encoding='utf-8')
-        work_read_js = (STATIC / 'ce-work-read.js').read_text(encoding='utf-8')
-        work_pages_js = (STATIC / 'ce-work-pages.js').read_text(encoding='utf-8')
-        dashboard_js = (STATIC / 'ce-dashboard.js').read_text(encoding='utf-8')
+        releases_js = (STATIC / 'om-page-releases.js').read_text(encoding='utf-8')
+        work_read_js = (STATIC / 'om-work-read.js').read_text(encoding='utf-8')
+        work_pages_js = (STATIC / 'om-work-pages.js').read_text(encoding='utf-8')
+        dashboard_js = (STATIC / 'om-dashboard.js').read_text(encoding='utf-8')
         fragment = (RENOVATION / 'releases.html').read_text(encoding='utf-8')
         for name, text in (
-            ('ce-releases.js', releases_js),
-            ('ce-work-read.js', work_read_js),
-            ('ce-work-pages.js', work_pages_js),
+            ('om-page-releases.js', releases_js),
+            ('om-work-read.js', work_read_js),
+            ('om-work-pages.js', work_pages_js),
             ('releases.html', fragment),
         ):
             for api in BANNED_SINKS:
                 self.assertEqual(text.count(api), 0, f'{name} uses banned sink {api}')
         self.assertNotRegex(fragment, r'<style\b|\sstyle=')
-        self.assertIn("from './ce-work-read.js'", releases_js)
-        self.assertIn("from './ce-work-read.js'", dashboard_js)
+        self.assertIn("from './om-work-read.js'", releases_js)
+        self.assertIn("from './om-work-read.js'", dashboard_js)
         self.assertIn('renderShippedBarChart', releases_js)
         self.assertIn('renderShippedBarChart', dashboard_js)
         self.assertIn("window.CESite.mount('releases-page', mountReleases)", releases_js)
@@ -198,13 +198,13 @@ class ReleasesRouteTests(tbu.Harness):
         status, headers, body = await self.call('GET', '/releases')
         self.assertEqual(status, 200)
         self.assertEqual(headers['content-type'], ['text/html; charset=utf-8'])
-        self.assertIn(b'data-ce-mount="releases-page"', body)
-        self.assertIn(b'app/ce-font.css', body)
-        self.assertIn(b'app/ce-ui.css', body)
-        self.assertIn(b'app/ce-releases.css', body)
-        self.assertIn(b'app/ce-ui.js', body)
-        self.assertIn(b'app/ce-site.js', body)
-        self.assertIn(b'app/ce-releases.js', body)
+        self.assertIn(b'data-om-mount="releases-page"', body)
+        self.assertIn(b'app/om-font.css', body)
+        self.assertIn(b'app/om-ui.css', body)
+        self.assertIn(b'app/om-releases.css', body)
+        self.assertIn(b'app/om-ui.js', body)
+        self.assertIn(b'app/om-site.js', body)
+        self.assertIn(b'app/om-page-releases.js', body)
         self.assertNotIn(b'app/om.css', body)
         self.assertNotIn(b'app/om-releases.js', body)
         self.assertNotIn(b'<style', body)
@@ -242,8 +242,8 @@ import {
 } from './tests/ui/harness.mjs';
 import { compactTouchLayout } from './tests/ui/compact-layout.mjs';
 import { checkPageAlignment } from './tests/ui/live-alignment.mjs';
-import { buildDashboardModel } from './kit/browser/ui/static/ce-dashboard.js';
-import { buildReleasesModel } from './kit/browser/ui/static/ce-releases.js';
+import { buildDashboardModel } from './kit/browser/ui/static/om-dashboard.js';
+import { buildReleasesModel } from './kit/browser/ui/static/om-page-releases.js';
 
 function makeFixtureBoard({ stale = false, extraRows = [], omitted = 0, gaps = [], needsCoverage = 'complete', useFixtureWhere = true } = {}) {
   const fx = loadFixtureJson();
@@ -413,7 +413,7 @@ async function runBehavior() {
   // The installed-only writer reads a synthetic receipt. Historical catalogue and
   // publication fields below exercise the display of old board snapshots.
   const writerPayloads = runPythonWriter(`
-from ce_work import board as ob, status as st
+from om_work import board as ob, status as st
 from unittest.mock import patch
 
 def note(version, date, summary="", issues=(), publication="published"):
@@ -1483,7 +1483,7 @@ async function runSlowPaint() {
       bg: getComputedStyle(document.body).backgroundColor,
     }));
     assert.equal(early.inlineStyles, 0);
-    assert.ok(early.links.some(h => h.includes('ce-releases.css')));
+    assert.ok(early.links.some(h => h.includes('om-releases.css')));
     assert.notEqual(early.bg, 'rgb(255, 255, 255)');
     await page.locator('[data-releases-view]').waitFor();
     assert.deepEqual(diag.pageErrors, []);

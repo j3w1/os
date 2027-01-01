@@ -11,7 +11,7 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'kit/lib'))
-from ce_privacy import LIMIT, PATTERNS, WORDS, Refused, Scan, git, guarded, rules
+from om_privacy import LIMIT, PATTERNS, WORDS, Refused, Scan, git, guarded, rules
 
 
 def check(args):

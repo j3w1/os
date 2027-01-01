@@ -7,14 +7,14 @@ drive the live probe stack — SSH to edge, tailscale, systemd, the doctor — a
 prove nothing about the source while costing minutes and depending on whatever
 the network is doing. They run only when asked:
 
-    CE_LIVE_TESTS=1 bash tests/run.sh
+    OM_LIVE_TESTS=1 bash tests/run.sh
 
 Not named test_*.py on purpose: this is the gate, not a test.
 """
 import os
 import unittest
 
-ENV = 'CE_LIVE_TESTS'
+ENV = 'OM_LIVE_TESTS'
 LIVE = os.environ.get(ENV) == '1'
 REASON = 'real-machine test; set ' + ENV + '=1 to run it'
 

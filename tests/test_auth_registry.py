@@ -11,10 +11,10 @@ from unittest.mock import patch
 
 import support
 from support import ROOT
-import ce_auth_registry as reg
-import ce_auth as auth
-import ce_core as core
-from ce_dev import registry, model
+import om_auth_registry as reg
+import om_auth as auth
+import om_core as core
+from omctl import registry, model
 
 
 class RegistryTests(unittest.TestCase):
@@ -45,7 +45,7 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(reg.safe_text('j3w1 has long-secret-value'), 'j3w1 has [REDACTED]')
 
     def test_one_inventory_adapters_login_help_and_setup(self):
-        import ce_inventory, ce_rebuild
+        import om_inventory, om_rebuild
         self.assertEqual(set(reg.IDS), set(reg._ADAPTERS))
         self.assertEqual(len(reg.IDS), len(set(reg.IDS)))
         fixture = json.loads((ROOT / 'tests/fixtures/auth_check.json').read_text())['data']
@@ -54,8 +54,8 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(registry.PROVIDERS, logins + ('neon-context', 'neon-wrappers'))
         self.assertEqual(set(registry.PROVIDER_HELP), set(registry.PROVIDERS))
         self.assertEqual({p.setup_id for p in reg.PROVIDERS if p.setup_id},
-                         {s['id'] for s in ce_inventory.SETUP if 'credential_paths' in s})
-        self.assertEqual(set(ce_rebuild.SETUP_PROBES), {s['id'] for s in ce_inventory.SETUP})
+                         {s['id'] for s in om_inventory.SETUP if 'credential_paths' in s})
+        self.assertEqual(set(om_rebuild.SETUP_PROBES), {s['id'] for s in om_inventory.SETUP})
 
     def test_json_row_contract_preserved_and_empty_check(self):
         fixture = json.loads((ROOT / 'tests/fixtures/auth_check.json').read_text())['data']
@@ -70,7 +70,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(reg.check([])['providers'], [])
 
     def test_launcher_paths_are_explicit_and_codex_bypasses_clipboard(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         self.assertEqual(reg.executable('github'), '/usr/bin/gh')
         self.assertEqual(reg.executable('doctl'), '/usr/bin/doctl')
         self.assertEqual(reg.executable('codex'), str(tc.LAUNCHERS['codex']))
@@ -182,12 +182,12 @@ class ProbeTests(unittest.TestCase):
                                      'credential.https://github.com.helper'])
 
     def test_root_host_auth_rows_reach_protected_registry_commands(self):
-        import ce_doctor
+        import om_doctor
         providers = tuple(reg.by_id(p) for p in ('github', 'codex'))
         self.answers = [self.github(), (0, '!/usr/bin/gh auth git-credential\n', ''),
                         (0, 'Logged in using ChatGPT', '')]
         with patch.object(reg.os, 'geteuid', return_value=0), patch.object(reg, 'PROVIDERS', providers):
-            rows = ce_doctor.auth_rows()
+            rows = om_doctor.auth_rows()
         self.assertEqual([(r[0], r[1]) for r in rows], [('PASS', 'auth:github'), ('PASS', 'auth:codex')])
         self.assertEqual(len(self.calls), 3)
         for argv, _ in self.calls:
@@ -381,7 +381,7 @@ class ProbeTests(unittest.TestCase):
                 self.assertNotIn('SENTINEL_TOKEN_63', repr((r, step)))
 
     def test_github_missing_helper_is_unhealthy_with_setup_only_plan(self):
-        import ce_auth_heal as heal
+        import om_auth_heal as heal
         for helper in ('', '!/usr/bin/gh auth git-credential\n!/usr/bin/other-helper\n'):
             answer = self.probe('github', self.github(), (0, helper, ''))
             self.assertEqual(answer.state, reg.POLICY_DENIED)
@@ -394,7 +394,7 @@ class ProbeTests(unittest.TestCase):
             self.assertFalse(step['needs_tty'])
 
     def test_vercel_and_claude_env_override_source_hold_and_next(self):
-        import ce_auth_heal as heal
+        import om_auth_heal as heal
         for provider, key in [('vercel', 'VERCEL_TOKEN'), ('claude', 'CLAUDE_CODE_OAUTH_TOKEN'),
                               ('claude', 'ANTHROPIC_AUTH_TOKEN')]:
             with self.subTest(key=key), patch.dict(os.environ, {key: 'SENTINEL_TOKEN_63'}, clear=True):
@@ -413,7 +413,7 @@ class ProbeTests(unittest.TestCase):
                          reg.AUTHENTICATED)
 
     def test_held_rows_next_matches_owner_procedure(self):
-        import ce_auth_heal as heal
+        import om_auth_heal as heal
         for provider, state in [('hermes-codex', reg.MISSING), ('hermes-codex', reg.NOT_TESTED),
                                 ('junie', reg.NOT_TESTED)]:
             r = reg.row(reg.by_id(provider), reg.Status(provider, state))
@@ -529,11 +529,11 @@ class ProbeTests(unittest.TestCase):
 
     def test_junie_explicit_mode_never_fetches_secret_or_runs_session(self):
         self.assertEqual(self.probe('junie').state, reg.NOT_TESTED)
-        path = self.home / '.config/ce-dev/auth.json'
+        path = self.home / '.config/om/auth.json'
         path.parent.mkdir(parents=True)
         path.write_text('{"junie_mode":"token"}')
         path.chmod(0o600)
-        with patch('ce_secrets.main', side_effect=AssertionError('CE secrets unavailable')):
+        with patch('om_secrets.main', side_effect=AssertionError('CE secrets unavailable')):
             answer = self.probe('junie')
         self.assertEqual(answer.source, 'token mode')
         self.assertEqual(answer.facts['repair_state'], reg.BLOCKED)
@@ -542,7 +542,7 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.probe('junie').state, reg.BLOCKED)
 
     def test_hermes_scope_uninspectable_presence_never_proves_authenticated(self):
-        import ce_hermes_paths as hp
+        import om_hermes_paths as hp
         home = self.home / 'hermes'
         state = home / '.hermes'
         state.mkdir(parents=True)
@@ -584,7 +584,7 @@ class RootAuthFileTests(unittest.TestCase):
             initial = 'test_only_initial_' + 'x' * 32
             replacement = 'test_only_replacement_' + 'y' * 32
             if provider == 'junie':
-                path = home / '.config/ce-dev/auth.json'
+                path = home / '.config/om/auth.json'
                 original_text, donor_text = '{"junie_mode":"account"}', '{"junie_mode":"token"}'
             else:
                 path = home / '.config/neon/account.env'

@@ -2,13 +2,13 @@
 
 Proves:
 - Fragment hygiene: system.html (`system-network`) and machine.html (`system-machine`) declare
-  `data-ce-bar-owner` (preventing any background top-bar polling timer) and have no inline styles,
+  `data-om-bar-owner` (preventing any background top-bar polling timer) and have no inline styles,
   scripts, fixture switches or banned markup sinks.
-- Adapter & backend hygiene (PoD#2): ce-system.js registers both mounts via CESite.mount before
+- Adapter & backend hygiene (PoD#2): om-system.js registers both mounts via CESite.mount before
   DOMContentLoaded and uses CESite.nodes as its sole HTML sink. Machine storage and pressure
   readouts use the existing request. The adapter adds no timers, polling, SSE, separate history
   requests, link latency, swap, or collector code. system_view.py adds no background tasks.
-- Pinned ce-ui.js remains byte exact.
+- Pinned om-ui.js remains byte exact.
 - Split guarded Chromium proofs (tests/ui/system.mjs):
   1. Separate System and Machine layout units (S1-S3, M1), I8/I11 and exact page counts across all 9 screens.
   2. 0.5 px alignment sweep (align-check.mjs) on System across all 9 screens.
@@ -35,9 +35,9 @@ RENOVATION = ROOT / 'kit/browser/ui/pages/renovation'
 STATIC = ROOT / 'kit/browser/ui/static'
 SYSTEM_HTML = RENOVATION / 'system.html'
 MACHINE_HTML = RENOVATION / 'machine.html'
-ADAPTER_JS = STATIC / 'ce-system.js'
-CE_UI_JS = STATIC / 'ce-ui.js'
-SYSTEM_VIEW_PY = ROOT / 'kit/lib/ce_browser_ui/system_view.py'
+ADAPTER_JS = STATIC / 'om-system.js'
+OM_UI_JS = STATIC / 'om-ui.js'
+SYSTEM_VIEW_PY = ROOT / 'kit/lib/om_browser_ui/system_view.py'
 PROOF_MJS = ROOT / 'tests/ui/system.mjs'
 
 BANNED_SINKS = (
@@ -56,25 +56,25 @@ class SystemAdapterSourceTests(unittest.TestCase):
         for path, mount_name in ((SYSTEM_HTML, 'system-network'), (MACHINE_HTML, 'system-machine')):
             text = path.read_text(encoding='utf-8')
             self.assertRegex(mount_name, r'^[a-z][a-z0-9-]{0,63}$')
-            self.assertIn(f'data-ce-mount="{mount_name}"', text)
-            self.assertIn('data-ce-bar-owner', text)
+            self.assertIn(f'data-om-mount="{mount_name}"', text)
+            self.assertIn('data-om-bar-owner', text)
             self.assertIn('data-sys-shell', text)
             self.assertIn('aria-busy="true"', text)
             self.assertNotRegex(text, r'<style\b', path.name)
             self.assertNotRegex(text, r'\sstyle=', path.name)
             self.assertNotRegex(text, r'<script\b', path.name)
-            self.assertNotRegex(text, r'fixture|CE_UI_V3', path.name)
+            self.assertNotRegex(text, r'fixture|OM_UI_V3', path.name)
             for api in BANNED_SINKS:
                 self.assertNotIn(api, text, f'{path.name} uses banned sink {api}')
 
     def test_adapter_renders_machine_readouts_on_request_without_collectors(self):
         text = ADAPTER_JS.read_text(encoding='utf-8')
         for api in BANNED_SINKS:
-            self.assertNotIn(api, text, f'ce-system.js must not reference banned sink {api}')
+            self.assertNotIn(api, text, f'om-system.js must not reference banned sink {api}')
         self.assertIn("S.mount('system-network'", text)
         self.assertIn("S.mount('system-machine'", text)
         self.assertIn('S.nodes(', text)
-        self.assertIn("'X-CE-CSRF'", text)
+        self.assertIn("'X-OM-CSRF'", text)
         self.assertIn("'/api/system'", text)
         self.assertIn('data-sys-refresh', text)
         self.assertIn('data-disk-forecast', text)
@@ -98,17 +98,17 @@ class SystemAdapterSourceTests(unittest.TestCase):
             'evidence/', 'worth a look',
             'TLS 64', '64 days', 'behind', 'data-more-toggle',
         ):
-            self.assertNotIn(forbidden, text, f'ce-system.js must not contain left-out/collector token {forbidden!r}')
+            self.assertNotIn(forbidden, text, f'om-system.js must not contain left-out/collector token {forbidden!r}')
         self.assertNotRegex(text, r'\bkitOn\b|\blightbox\b', 'adapter must not activate kitOn or lightbox')
-        self.assertNotRegex(text, r'fixture|CE_UI_V3', 'production adapter must not reference fixture switches')
+        self.assertNotRegex(text, r'fixture|OM_UI_V3', 'production adapter must not reference fixture switches')
         self.assertNotRegex(text, r'\bswap\b', 'D28: no swap anywhere')
         for sample_name in SAMPLE_ONLY_CEUI:
             self.assertNotIn(sample_name, text, f'adapter must not call deck sample helper {sample_name}')
 
     def test_dashboard_links_system_tab_after_usage_with_workboard_count_and_keeps_shared_more(self):
-        dash_src = (STATIC / 'ce-dashboard.js').read_text(encoding='utf-8')
+        dash_src = (STATIC / 'om-dashboard.js').read_text(encoding='utf-8')
         self.assertIn("patchWorkTabsInPlace(element, 'work', tabs)", dash_src)
-        self.assertIn('C.wbTabs(active,', (STATIC / 'ce-site.js').read_text(encoding='utf-8'))
+        self.assertIn('C.wbTabs(active,', (STATIC / 'om-site.js').read_text(encoding='utf-8'))
         self.assertNotIn("bar.querySelector('.utb-more')", dash_src)
 
     def test_backend_system_view_adds_no_thread_timer_background_task_or_collector(self):
@@ -120,11 +120,11 @@ class SystemAdapterSourceTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, text, f'system_view.py must not reference {forbidden!r}')
 
-    def test_pinned_ce_ui_js_is_byte_exact(self):
-        source = CE_UI_JS.read_bytes()
+    def test_pinned_om_ui_js_is_byte_exact(self):
+        source = OM_UI_JS.read_bytes()
         self.assertRegex(source, rb'window\.CEUI\s*=\s*\{[^}]*\bdeployment\b')
         digest = hashlib.sha256(source).hexdigest()
-        self.assertEqual(digest, EXACT_PINS[CE_UI_JS.relative_to(ROOT).as_posix()])
+        self.assertEqual(digest, EXACT_PINS[OM_UI_JS.relative_to(ROOT).as_posix()])
 
     def test_proof_uses_served_assets_and_never_reads_evidence(self):
         proof_src = PROOF_MJS.read_text(encoding='utf-8')
@@ -133,7 +133,7 @@ class SystemAdapterSourceTests(unittest.TestCase):
         self.assertNotIn('v3.2.2.html', proof_src)
         self.assertIn('assets = server.Assets()', proof_src)
         self.assertIn('assets.page(name,', proof_src)
-        self.assertNotIn('FALLBACK_CE_SITE_JS', proof_src)
+        self.assertNotIn('FALLBACK_OM_SITE_JS', proof_src)
         self.assertNotIn('buildSpecimenHtml', proof_src)
         self.assertNotIn('/specimen/', proof_src)
 
@@ -142,7 +142,7 @@ class SystemAdapterSourceTests(unittest.TestCase):
 class SystemChromiumProofTests(unittest.TestCase):
     def _run_proof(self, subcommand: str) -> None:
         env = dict(os.environ)
-        env['CE_UI_V3_FIXTURE_MODE'] = 'test'
+        env['OM_UI_V3_FIXTURE_MODE'] = 'test'
         proc = subprocess.run(
             ['node', str(PROOF_MJS), subcommand],
             cwd=str(ROOT),

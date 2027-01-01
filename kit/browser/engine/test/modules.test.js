@@ -34,7 +34,7 @@ function install(root, { core = true } = {}) {
 
 describe('the engine finds its dependencies', () => {
   test('through the host\'s current link', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ce-engine-modules-'));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'om-engine-modules-'));
     try {
       const found = loadModules(install(root));
       assert.deepEqual(found.versions, { mcp: wantedVersions()['@playwright/mcp'],
@@ -45,7 +45,7 @@ describe('the engine finds its dependencies', () => {
   });
 
   test('and refuses one found in a parent folder\'s node_modules, through the link too', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ce-engine-modules-'));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'om-engine-modules-'));
     try {
       const modules = install(root, { core: false });
       writePackage(path.join(root, 'node_modules', 'playwright-core'), 'playwright-core',

@@ -12,14 +12,14 @@ from unittest.mock import patch
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 
-import ce_admin_store as st  # noqa: E402
-import ce_coordinator_launch as coord  # noqa: E402
-import ce_orca  # noqa: E402
-import ce_orca_restart as restart  # noqa: E402
-import ce_orca_resume as resume  # noqa: E402
-import ce_orca_status_prune as saved  # noqa: E402
-import ce_roles_thin as roles  # noqa: E402
-import ce_seat_report  # noqa: E402
+import om_admin_store as st  # noqa: E402
+import om_coordinator_launch as coord  # noqa: E402
+import om_orca  # noqa: E402
+import om_orca_restart as restart  # noqa: E402
+import om_orca_resume as resume  # noqa: E402
+import om_orca_status_prune as saved  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
+import om_seat_report  # noqa: E402
 from test_codex_gemini_analysts_1305 import FreshAnalystDesk, GEMINI_ROUTE  # noqa: E402
 from test_coordinator_recovery_1166 import _fake_proc  # noqa: E402
 from test_restart_replays_1304 import sleep_as_orca_said  # noqa: E402
@@ -53,7 +53,7 @@ class DirectorMailAndWakeTests(ServiceCase):
                  'analysts': {'ok': True, 'items': [], 'errors': []},
                  'coordinators': {'ok': False, 'items': [held], 'errors': []}}
         # Real _mail_director_change with a stand-in Orca Native proves the full path + --type handoff.
-        with patch('ce_admin_fam_pod.Native', _FakeNative):
+        with patch('om_admin_fam_pod.Native', _FakeNative):
             self.assertFalse(self.serve(first))
             self.assertEqual(len(sent), 1)
             self.assertIn('--type', sent[0])
@@ -94,7 +94,7 @@ class DirectorMailAndWakeTests(ServiceCase):
                 sent.append(words)
                 return {'ok': True, 'result': {'message': {'id': 'msg_1'}}}
 
-        with patch('ce_admin_fam_pod.Native', _FakeNative):
+        with patch('om_admin_fam_pod.Native', _FakeNative):
             self.assertTrue(restart._mail_director_change(self.store, 'Done', 'All back.', 'rk-1'))
         self.assertEqual(len(sent), 1)
         self.assertIn('--type', sent[0])
@@ -173,7 +173,7 @@ class RoleTabTitleTests(unittest.TestCase):
     def test_empty_shell_titled_like_folder_is_foreign_for_analyst_lead_and_director(self):
         cases = (
             ('analyst', ('ce-dev-analysts', 'os-analyst', 'analyst')),
-            ('lead', ('ce-lead', 'orca-lead', 'lead')),
+            ('lead', ('om-lead', 'orca-lead', 'lead')),
             ('director', ('director', 'os-director', '★ Director')),
         )
         with patch.object(saved, 'owner_saved_panes', return_value={'conversations': {}}):
@@ -394,8 +394,8 @@ class PermanentHoldAndDeadlineTests(ServiceCase):
               patch.object(resume, 'reconcile_manifest_entries', return_value={'ok': True, 'updated': 0}),
               patch.object(restart, '_mail_director_change',
                            side_effect=lambda s, subj, body, rk: (mailed.append(body), True)[1]),
-              patch('ce_orca_resume.time.monotonic', side_effect=lambda: now[0]),
-              patch('ce_orca_restart.time.monotonic', side_effect=lambda: now[0])):
+              patch('om_orca_resume.time.monotonic', side_effect=lambda: now[0]),
+              patch('om_orca_restart.time.monotonic', side_effect=lambda: now[0])):
             ok = restart.return_seats(
                 self.store, START,
                 attempt=lambda s, *, start, retry, deadline=None, skip_labels=frozenset(), **_k: resume.resume_boot_owed(
@@ -431,14 +431,14 @@ class RecoveryStatusVisibilityTests(ServiceCase):
         self.assertIn('1 back', line)
         self.assertIn('1 owed', line)
         # Ordinary seat report prints it under Seats after the Orca start.
-        text = ce_seat_report.format_report({'counts': {}, 'sources': {}, 'seats': [], 'seat_return': line})
+        text = om_seat_report.format_report({'counts': {}, 'sources': {}, 'seats': [], 'seat_return': line})
         self.assertIn('Seats after the Orca start: ' + line, text)
         # Ordinary host orca status exposes it too.
-        with (patch.object(ce_orca.os, 'geteuid', return_value=0),
+        with (patch.object(om_orca.os, 'geteuid', return_value=0),
               patch.object(st, 'Store', return_value=self.store),
               patch.object(restart, '_service', svc),
               patch.object(restart.time, 'time', return_value=1000.0)):
-            status = ce_orca.seat_recovery_status()
+            status = om_orca.seat_recovery_status()
         self.assertIn('running', status['line'].lower())
         self.assertIn('2/10', status['line'])
         # A crashed try 2 (status='waiting', running=True) is caught by service_gap after BUDGET_S.

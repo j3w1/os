@@ -1,4 +1,4 @@
-"""Security tests for `ce_admin_callers.py` and `ce_operation_cli.py` (R10)."""
+"""Security tests for `om_admin_callers.py` and `om_operation_cli.py` (R10)."""
 import contextlib
 import copy
 import fcntl
@@ -11,16 +11,16 @@ import unittest
 from unittest.mock import Mock, patch
 
 import support
-import ce_admin as adm
-import ce_admin_callers as callers
-import ce_admin_capabilities as caps
-import ce_admin_families as families
-import ce_admin_store as st
-import ce_decisions as decisions
-import ce_operation_cli as cli
-import ce_telegram_results as work
-from ce_owner_requests import Refused
-from ce_roles_thin import RoleRecords, placement
+import om_admin as adm
+import om_admin_callers as callers
+import om_admin_capabilities as caps
+import om_admin_families as families
+import om_admin_store as st
+import om_decisions as decisions
+import om_operation_cli as cli
+import om_telegram_results as work
+from om_owner_requests import Refused
+from om_roles_thin import RoleRecords, placement
 from test_admin import AdminCase
 
 
@@ -106,12 +106,12 @@ class CallerTests:
 class CallerSecurityTests(CallerTests, AdminCase):
     def test_standing_user_manager_pin_needs_a_trusted_pid1_reply_and_kernel_identity(self):
         import subprocess
-        import ce_hermes_broker as broker
-        import ce_roles_thin as roles
+        import om_hermes_broker as broker
+        import om_roles_thin as roles
 
         row = {'pid': 730, 'uid': 1055, 'parent': 1, 'start_ticks': '65'}
         with (patch.object(broker.os, 'geteuid', return_value=0),
-              patch('ce_core.uidgid', return_value=(1055, 1055)),
+              patch('om_core.uidgid', return_value=(1055, 1055)),
               patch.object(broker.subprocess, 'run') as run,
               patch.object(roles, 'process_stat', return_value=row) as stat):
             run.return_value = types.SimpleNamespace(returncode=0, stdout=b'730\n')
@@ -136,8 +136,8 @@ class CallerSecurityTests(CallerTests, AdminCase):
             self.assertIsNone(broker._standing_user_manager(time.monotonic() + 4))
 
     def test_standing_observer_retries_if_pid1_starts_the_user_manager_during_admission(self):
-        import ce_hermes_broker as broker
-        import ce_roles_thin as roles
+        import om_hermes_broker as broker
+        import om_roles_thin as roles
 
         manager = {'pid': 730, 'start_ticks': '65'}
         session = {'740': {'scope': 'session-9.scope', 'start_ticks': '64'}}
@@ -172,8 +172,8 @@ class CallerSecurityTests(CallerTests, AdminCase):
             observe.assert_called_once()
 
     def test_standing_admission_retries_observer_timeout_once_and_reports_process_census_timeout_with_elapsed(self):
-        import ce_hermes_broker as broker
-        import ce_roles_thin as roles
+        import om_hermes_broker as broker
+        import om_roles_thin as roles
 
         boot = '11111111-1111-4111-8111-111111111111'
         process = {'pid': 305, 'start_ticks': '25'}
@@ -191,7 +191,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
             except PermissionError:
                 raise roles.RoleProblem('held', 'rebind_process_unverified', 'Process read failed.') from None
 
-        timed_out_reply = (1, b'', b'\nbounded observation ce-hermes-observe-123456789abc timed out')
+        timed_out_reply = (1, b'', b'\nbounded observation om-hermes-observe-123456789abc timed out')
         good_reply = (0, json.dumps(proof).encode(), b'')
 
         with (patch.object(st, 'boot_id', return_value=boot),
@@ -213,7 +213,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
             for second_reply in (timed_out_reply, (137, b'', b'')):
                 with (self.subTest(second_reply=second_reply),
                       patch.object(broker, 'owner_unit', side_effect=[timed_out_reply, second_reply]) as observe,
-                      self.assertLogs('ce_admin_callers', level='WARNING') as journal):
+                      self.assertLogs('om_admin_callers', level='WARNING') as journal):
                     with self.assertRaises(Refused) as caught:
                         callers._verified_standing_caller(row, deadline=time.monotonic() + 60, checkpoint='current')
                 self.assertEqual(observe.call_count, 2)
@@ -225,7 +225,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
 
             # Tight caller deadline (<=5s): no futile shorter retry.
             with (patch.object(broker, 'owner_unit', side_effect=[timed_out_reply]) as observe,
-                  self.assertLogs('ce_admin_callers', level='WARNING')):
+                  self.assertLogs('om_admin_callers', level='WARNING')):
                 with self.assertRaises(Refused) as caught:
                     callers._verified_standing_caller(row, deadline=time.monotonic() + 4.0, checkpoint='current')
             self.assertEqual(observe.call_count, 1)
@@ -252,14 +252,14 @@ class CallerSecurityTests(CallerTests, AdminCase):
             with (patch.object(callers.time, 'monotonic', side_effect=lambda: clock[0]),
                   patch.object(broker.time, 'monotonic', side_effect=lambda: clock[0]),
                   patch.object(broker, 'owner_unit', side_effect=slow_retry_past_deadline),
-                  self.assertLogs('ce_admin_callers', level='WARNING')):
+                  self.assertLogs('om_admin_callers', level='WARNING')):
                 with self.assertRaises(Refused) as caught:
                     callers._verified_standing_caller(row, deadline=108.00, checkpoint='current')
             self.assertEqual(caught.exception.release_seat_reason, 'process_census_timeout')
 
             # a2.4: read_cleanup_unknown stays non-retryable and surfaces timeout + unresolved cleanup.
-            with (patch.object(broker, 'owner_unit', side_effect=broker.ReadCleanupUnknown('ce-hermes-observe-123456789abc')) as observe,
-                  self.assertLogs('ce_admin_callers', level='WARNING')):
+            with (patch.object(broker, 'owner_unit', side_effect=broker.ReadCleanupUnknown('om-hermes-observe-123456789abc')) as observe,
+                  self.assertLogs('om_admin_callers', level='WARNING')):
                 with self.assertRaises(Refused) as caught:
                     callers._verified_standing_caller(row, deadline=time.monotonic() + 60, checkpoint='current')
             self.assertEqual(observe.call_count, 1)
@@ -267,14 +267,14 @@ class CallerSecurityTests(CallerTests, AdminCase):
             self.assertIn('cleanup could not be confirmed', str(caught.exception))
 
     def test_standing_ssh_sessions_pin_only_loginds_remote_ssh_root_leader(self):
-        import ce_hermes_broker as broker
-        import ce_roles_thin as roles
+        import om_hermes_broker as broker
+        import om_roles_thin as roles
 
         result = (b'User=1055\nRemote=yes\nService=sshd\nScope=session-9.scope\nLeader=740\n\n'
                   b'User=1055\nRemote=no\nService=systemd-user\nScope=session-10.scope\nLeader=741\n')
         leader = {'pid': 740, 'uid': 0, 'session': 740, 'group': 740, 'start_ticks': '64'}
         with (patch.object(broker.os, 'geteuid', return_value=0),
-              patch('ce_core.uidgid', return_value=(1055, 1055)),
+              patch('om_core.uidgid', return_value=(1055, 1055)),
               patch.object(broker.subprocess, 'run') as run,
               patch.object(roles, 'process_stat', return_value=leader) as stat):
             replies = [types.SimpleNamespace(returncode=0, stdout=payload) for payload in (b'9 10\n', result)]
@@ -287,7 +287,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
             stat.return_value = dict(leader, uid=1055)
             self.assertEqual(broker._standing_ssh_sessions(time.monotonic() + 4), {})
 
-    """Comprehensive security tests covering surviving `ce_admin_callers.py` boundaries."""
+    """Comprehensive security tests covering surviving `om_admin_callers.py` boundaries."""
 
     def setUp(self):
         super().setUp()
@@ -304,7 +304,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
             self._role('lead', project)
 
     def test_release_check_reports_all_running_claude_seats_without_admitting_operations(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         boot = '11111111-1111-4111-8111-111111111111'
         standby = dict(boot_id=boot, provider_session='22222222-2222-4222-8222-222222222222',
@@ -353,7 +353,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
             self.roles.change('lead', 'os', lambda row: row.update(
                 boot_id='11111111-1111-4111-8111-111111111111', provider_session='22222222-2222-4222-8222-222222222222',
                 status_nonce='3' * 32))
-            with (patch('ce_roles_thin.settled_standing_role', return_value=True),
+            with (patch('om_roles_thin.settled_standing_role', return_value=True),
                   patch.object(callers, '_verified_standing_caller') as proof,
                   self.assertRaisesRegex(Refused, 'could not verify the original lead')):
                 callers.release_lead_capabilities(self.admin, lead['run'])
@@ -363,8 +363,8 @@ class CallerSecurityTests(CallerTests, AdminCase):
 
     def test_release_check_socket_only_accepts_fixed_request_from_root(self):
         import resource
-        import ce_peer
-        from ce_owner_requests import SOCKET
+        import om_peer
+        from om_owner_requests import SOCKET
 
         conn = Mock()
         conn.getsockname.return_value = str(SOCKET)
@@ -384,16 +384,16 @@ class CallerSecurityTests(CallerTests, AdminCase):
                     return Mock(initial=facts(301, uid))
 
                 facts = {'uids': [uid] * 4, 'cgroup': '/test.scope', 'no_new_privileges': 0}
-                with (patch.object(ce_peer, 'accepted', return_value=conn),
-                      patch.object(ce_peer, 'Peer', side_effect=peer_for),
-                      patch.object(ce_peer, 'proc_facts', return_value=facts),
-                      patch('ce_release.require_seat_admission_peer', return_value='a' * 32),
+                with (patch.object(om_peer, 'accepted', return_value=conn),
+                      patch.object(om_peer, 'Peer', side_effect=peer_for),
+                      patch.object(om_peer, 'proc_facts', return_value=facts),
+                      patch('om_release.require_seat_admission_peer', return_value='a' * 32),
                       patch.object(adm.c, 'uidgid', return_value=(1000, 1000)),
                       patch.object(adm, 'receive_internal', return_value=(json.dumps(payload), files)),
                       patch.object(adm, 'Admin', return_value=self.admin),
                       patch.object(adm.os, 'close'),
                       patch.object(resource, 'setrlimit'),
-                      patch.object(ce_peer, 'send_json') as reply,
+                      patch.object(om_peer, 'send_json') as reply,
                       patch.object(callers, 'release_seat_admission', return_value=expected) as probe):
                     self.assertEqual(adm.serve_internal(), 0)
                 self.assertIs(reply.call_args.args[1]['ok'], accepted)
@@ -403,8 +403,8 @@ class CallerSecurityTests(CallerTests, AdminCase):
 
     def test_owner_socket_refuses_unpinned_root_before_reading_any_request(self):
         import resource
-        import ce_peer
-        from ce_owner_requests import SOCKET
+        import om_peer
+        from om_owner_requests import SOCKET
 
         conn = Mock()
         conn.getsockname.return_value = str(SOCKET)
@@ -434,17 +434,17 @@ class CallerSecurityTests(CallerTests, AdminCase):
             ('detached lead wrong operation', lead_receipt, valid),
         ):
             with (self.subTest(case=case),
-                  patch.object(ce_peer, 'accepted', return_value=conn),
-                  patch.object(ce_peer, 'Peer', side_effect=peer_for),
-                  patch.object(ce_peer, 'proc_facts', return_value={
+                  patch.object(om_peer, 'accepted', return_value=conn),
+                  patch.object(om_peer, 'Peer', side_effect=peer_for),
+                  patch.object(om_peer, 'proc_facts', return_value={
                       'uids': [0] * 4, 'cgroup': '/test.scope', 'no_new_privileges': 0}),
-                  patch('ce_release.read_release_receipt', return_value=receipt),
-                  patch('ce_core.boot_id', return_value=boot),
-                  patch('ce_roles_thin.process_stat', return_value={'pid': pid, 'start_ticks': '550'}),
+                  patch('om_release.read_release_receipt', return_value=receipt),
+                  patch('om_core.boot_id', return_value=boot),
+                  patch('om_roles_thin.process_stat', return_value={'pid': pid, 'start_ticks': '550'}),
                   patch.object(adm, 'receive_internal', return_value=(payload, [])) as receive,
                   patch.object(adm, 'Admin', return_value=self.admin),
                   patch.object(resource, 'setrlimit'),
-                  patch.object(ce_peer, 'send_json') as reply,
+                  patch.object(om_peer, 'send_json') as reply,
                   patch.object(callers, 'release_lead_capabilities', return_value=capabilities) as lead,
                   patch.object(callers, 'release_seat_admission', return_value=verdict) as admission):
                 self.assertEqual(adm.serve_internal(), 0)
@@ -467,7 +467,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
                     self.assertEqual(reply.call_args.args[1]['error'], 'caller')
 
     def test_release_check_holds_for_pending_claude_launches(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         for role, project in [('director', None), *[('lead', p) for p in self.admin.registered]]:
             self.roles.change(role, project, lambda row: row.update(state='parked'))
@@ -483,7 +483,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
         inspect.assert_not_called()
 
     def test_release_check_holds_when_claude_lead_starts_during_director_check(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         boot = '11111111-1111-4111-8111-111111111111'
         binding = dict(boot_id=boot, provider_session='22222222-2222-4222-8222-222222222222',
@@ -504,8 +504,8 @@ class CallerSecurityTests(CallerTests, AdminCase):
                                   'seats': [{'seat': 'Director', 'passed': True}]})
 
     def test_release_check_uses_bounded_owner_observation_when_sandbox_cannot_read_provider(self):
-        import ce_hermes_broker as broker
-        import ce_roles_thin as roles
+        import om_hermes_broker as broker
+        import om_roles_thin as roles
 
         boot = '11111111-1111-4111-8111-111111111111'
         process = {'pid': 300, 'start_ticks': '15'}
@@ -536,8 +536,8 @@ class CallerSecurityTests(CallerTests, AdminCase):
         self.assertEqual(json.loads(observe.call_args.kwargs['stdin'])['provider_process'], process)
 
     def test_release_check_passes_pinned_installer_to_owner_census_and_retains_provider_pin(self):
-        import ce_hermes_broker as broker
-        import ce_roles_thin as roles
+        import om_hermes_broker as broker
+        import om_roles_thin as roles
 
         boot = '11111111-1111-4111-8111-111111111111'
         installer = {'pid': 301, 'start_ticks': '25'}
@@ -573,8 +573,8 @@ class CallerSecurityTests(CallerTests, AdminCase):
         self.assertEqual(self.roles.get('lead', 'pod')['provider_process'], stale)
 
     def test_director_result_reports_census_timeout_and_accepts_a_fresh_retry(self):
-        import ce_hermes_broker as broker
-        import ce_roles_thin as roles
+        import om_hermes_broker as broker
+        import om_roles_thin as roles
 
         boot = '11111111-1111-4111-8111-111111111111'
         route = roles.default_route('director')
@@ -603,7 +603,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
             for error, message in ((expired_after_denial, r'could not be verified \(timeout\)'),
                                    (competitor, 'not the sole live OS provider')):
                 census.side_effect = error
-                with self.subTest(message=message), self.assertLogs('ce_admin_callers', level='WARNING'):
+                with self.subTest(message=message), self.assertLogs('om_admin_callers', level='WARNING'):
                     with self.assertRaisesRegex(Refused, message):
                         self.send(req)
             fallback.assert_not_called()
@@ -612,8 +612,8 @@ class CallerSecurityTests(CallerTests, AdminCase):
             self.assertTrue(self.send(req)['recorded'])
 
     def test_bounded_admission_uses_owner_reader_for_result_and_release_card(self):
-        import ce_hermes_broker as broker
-        import ce_roles_thin as roles
+        import om_hermes_broker as broker
+        import om_roles_thin as roles
 
         boot = '11111111-1111-4111-8111-111111111111'
         process = {'pid': 300, 'start_ticks': '15'}
@@ -690,7 +690,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
             ):
                 with self.subTest(reason=reason):
                     observe.side_effect = [good, second]
-                    with self.assertLogs('ce_admin_callers', level='WARNING') as journal:
+                    with self.assertLogs('om_admin_callers', level='WARNING') as journal:
                         with self.assertRaises(adm.Refusal) as error:
                             self.send(request)
                     self.assertEqual(error.exception.code, 'caller_binding')
@@ -698,7 +698,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
                                else 'not the sole live OS provider')
                     self.assertIn(message, str(error.exception))
                     self.assertEqual(journal.output, [
-                        'WARNING:ce_admin_callers:ce-standing-admission: role=lead checkpoint=current '
+                        'WARNING:om_admin_callers:om-standing-admission: role=lead checkpoint=current '
                         'proof=standing_process_observation reason=' + reason,
                     ])
                     for call in observe.call_args_list[-2:]:
@@ -711,17 +711,17 @@ class CallerSecurityTests(CallerTests, AdminCase):
                 b'private observer output',
             )
             request = {'v': 1, 'op': 'operation.capabilities', 'sender': sender}
-            with self.assertLogs('ce_admin_callers', level='WARNING') as journal:
+            with self.assertLogs('om_admin_callers', level='WARNING') as journal:
                 with self.assertRaises(adm.Refusal) as denied:
                     self.send(request)
             self.assertEqual(denied.exception.code, 'caller_binding')
             self.assertEqual(journal.output, [
-                'WARNING:ce_admin_callers:ce-standing-admission: role=director checkpoint=sender '
+                'WARNING:om_admin_callers:om-standing-admission: role=director checkpoint=sender '
                 'proof=standing_process_observation reason=rebind_process_unverified '
                 'pid=450 field=environ cause=permission_denied',
             ])
             with (patch.object(broker, 'standing_role_read', side_effect=broker.Refusal('observe_timeout', 'fixture')),
-                  self.assertLogs('ce_admin_callers', level='WARNING'),
+                  self.assertLogs('om_admin_callers', level='WARNING'),
                   self.assertRaisesRegex(adm.Refusal, 'timeout')):
                 self.send(request)
             for detail in (
@@ -734,13 +734,13 @@ class CallerSecurityTests(CallerTests, AdminCase):
             ):
                 with self.subTest(detail=detail):
                     observe.return_value = (1, b'rebind_process_unverified ' + detail + b'\n', b'')
-                    with self.assertLogs('ce_admin_callers', level='WARNING') as journal:
+                    with self.assertLogs('om_admin_callers', level='WARNING') as journal:
                         with self.assertRaises(adm.Refusal) as denied:
                             self.send(request)
                     self.assertEqual(denied.exception.code, 'caller_binding')
                     self.assertEqual(
                         journal.output,
-                        ['WARNING:ce_admin_callers:ce-standing-admission: role=director checkpoint=sender '
+                        ['WARNING:om_admin_callers:om-standing-admission: role=director checkpoint=sender '
                          'proof=standing_process_observation reason=rebind_process_unverified'],
                     )
 
@@ -892,7 +892,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
 
     def test_a_census_refusal_after_the_reservation_ends_a_row_with_its_own_launcher(self):
         """#1335 review a1.1: the real launchers check the caller again, once the row holds its reservation."""
-        import ce_admin_fam_owner as owner
+        import om_admin_fam_owner as owner
 
         for capability, args, facts in (
             ('owner.file.send', {'path': '~/archive/os/report.txt'}, {'path': 'fixture'}),
@@ -1073,9 +1073,9 @@ class CallerSecurityTests(CallerTests, AdminCase):
                 self.send(bad)
 
     def test_hermes_public_and_private_requests_refuse_all_operation_rows_before_admission(self):
-        import ce_hermes_broker as broker
-        gateway = {'kind': 'gateway', 'unit': 'ce-hermes.service', 'scope': None}
-        with patch('ce_admin.Admin', return_value=self.admin), \
+        import om_hermes_broker as broker
+        gateway = {'kind': 'gateway', 'unit': 'om-hermes.service', 'scope': None}
+        with patch('om_admin.Admin', return_value=self.admin), \
                 patch.object(self.admin, '_admit', side_effect=AssertionError('Hermes reached operation admission')):
             for cap in caps.CAPABILITIES:
                 if cap.id in caps.HERMES_CAPABILITIES:
@@ -1091,13 +1091,13 @@ class CallerSecurityTests(CallerTests, AdminCase):
         self.assertEqual(self.store.list(), [])
 
     def test_hermes_cannot_block_on_operation_status_even_through_private_governed(self):
-        import ce_hermes_broker as broker
+        import om_hermes_broker as broker
         req = {'v': 3, 'capability': 'admin.ops', 'args': {'op': 'op-' + 'a' * 12, 'wait_seconds': 60}}
         with self.assertRaises(adm.Refusal) as error:
             self.admin.request(req, self.hermes())
         self.assertEqual(error.exception.code, 'concierge_only')
-        with patch('ce_admin.Admin', return_value=self.admin), self.assertRaises(broker.Refusal):
-            broker.governed(req, {'kind': 'gateway', 'unit': 'ce-hermes.service', 'scope': None})
+        with patch('om_admin.Admin', return_value=self.admin), self.assertRaises(broker.Refusal):
+            broker.governed(req, {'kind': 'gateway', 'unit': 'om-hermes.service', 'scope': None})
         self.assertEqual(self.store.list(), [])
 
     def test_root_maintenance_binding_refuses_each_changed_authority_before_dispatch(self):
@@ -1149,7 +1149,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
         self.assertEqual(self.store.list(), [])
 
     def test_director_record_read_work_decisions_refuses_cleanly_without_workrecords(self):
-        # Regression: ce_work.WorkRecords was removed in 5.0.0; Director reading work.decisions
+        # Regression: om_work.WorkRecords was removed in 5.0.0; Director reading work.decisions
         # under director-record-read must refuse cleanly instead of raising AttributeError.
         req = {'v': 1, 'op': 'operation.request', 'sender': self.sender('director'),
                'capability': 'work.decisions', 'args': {'project': 'pod', 'task': 'demo-task'},
@@ -1191,7 +1191,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
         op = self.op(self.send(req))
         ctx = {'store': self.store, 'projects': self.admin.registered,
                'verified_caller': op['verified_caller'], 'operation_id': op['id']}
-        with patch('ce_admin.POLICY', adm.POLICY):
+        with patch('om_admin.POLICY', adm.POLICY):
             # Matching proof passes
             got = callers.caller_authority(ctx, 'dev.host.check', {}, role='director')
             self.assertEqual(got['caller']['role'], 'director')

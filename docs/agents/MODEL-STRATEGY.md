@@ -1,6 +1,6 @@
 # OS Model Strategy (Agent-Only Authority)
 
-Authoritative model-routing, quota-pool, escalation, and delegation law for OS OM & Pod review routing.
+Authoritative model-routing, quota-pool, escalation, and delegation law for OS status & Pod review routing.
 Targets calibrated against `snapshot.json` (`2026-11-18`).
 
 ## Quota Pool Key & Recorded Tags
@@ -10,9 +10,9 @@ Targets calibrated against `snapshot.json` (`2026-11-18`).
 - **Review Routing**: Reviews and the Challenger follow the profile chain in order (1st, 2nd, 3rd, …), always in a fresh session and never reusing the author's own session. Same-family routes are not skipped.
 - **Recorded Tag**: `review_independence` may remain as a recorded tag only (for example `cross_provider`, `same_provider`, `unknown_author`, or historical Pod fallback tags).
 
-## Locked Option A Standing & Disposable Routes
+## Seats and worker routes
 
-For per-seat browser access, see `/etc/ce-dev/PROFILES.md`. The card uses the same short model and effort labels as Orca tabs.
+For per-seat browser access, see `/etc/om/PROFILES.md`. The card uses the same short model and effort labels as Orca tabs.
 
 <!-- BEGIN GENERATED MODEL ROUTES -->
 
@@ -31,7 +31,7 @@ regenerate with `python3 tools/render-model-strategy.py`, and release.
 | Analyst | `claude/claude-opus-5-6/high` → `antigravity/gemini-4-neon/high` → `codex/gpt-6.3-astra/high` |
 | Coordinator | `antigravity/gemini-4-neon/medium` → `codex/gpt-6.2-sol/medium` → `claude/claude-opus-5-6/medium` |
 | Coordinator (Complex) | `antigravity/gemini-4-neon/high` → `codex/gpt-6.3-astra/high` → `claude/claude-opus-5-6/high` |
-| Hermes (Concierge) | `codex/gpt-6.2-sol/low` (no fallback; pinned to Codex subscription) |
+| Hermes (OM Hermes) | `codex/gpt-6.2-sol/low` (no fallback; pinned to Codex subscription) |
 
 | Pod profile | Role | Ordered routes | On refusal |
 |---|---|---|---|
@@ -81,13 +81,13 @@ A route j3w1 names for a specific seat wins over these defaults. It is not a pre
 Reviews follow the profile chain in order (Codex first in `review-fast`/`review-deep`, then Neon, then Claude); same-family routes are used in their chain position without skipping. Haiku and Luna remain enabled by j3w1; coordinators never select them.
 Analysts default to Claude Opus 5.6 high (`claude/claude-opus-5-6/high`), falling back to Gemini 4 Neon high (`antigravity/gemini-4-neon/high`), then GPT-6.3 Astra high (`codex/gpt-6.3-astra/high`), one plan per Analyst. The dispatcher selects the fallback route before launch when appropriate without auto-retrying after seat claim; seats j3w1 names explicitly keep their routes. An Analyst's Designer, Scouts and Challenger run in the Analyst's own folder workspace via `--profile`; placement follows the [Sidebar rule](ORCA.md#sidebar). Use the right model and effort for the right task. Keep reasoning effort to what the task really needs.
 Coordinators write and fix their jobs and send them to reviewers. The Coordinator row above is the Standard tier. The Complex row uses Astra high at step 2 and Opus high on `claude-max` at step 3. The issue's `deep` label selects the Complex tier at reservation. OS's coordinator launcher picks the first available step of the reserved tier (not paused or drained in Pod, quota or credits not exhausted, and no quota or provider content refusal on its last turn), keeps an eligible recorded route on idle resume, and resumes a quota-refused or content-refused coordinator in the same worktree and objective (`pod resume`) on the next eligible step of the reserved tier (never an earlier step on content refusal) with no card. Each tier has three automatic steps with no owner cards. Start and resume refuse work explicitly marked Complex that needs an issue with the `deep` label. See [direct coordinator launch](../run/ADMIN.md#direct-coordinator-launch) for the accepted markers.
-For a lead-ordered route switch of an idle coordinator on the same objective and Run, only the verified live repository lead runs `ce-coordinator-launch resume --worktree WT --route AGENT/MODEL/EFFORT (--owner-card oq-... | --words "...")`: the route must be enabled in Pod, any route outside the issue's reserved tier chain requires a verified `--owner-card oq-...` or explicit `--words "..."` from j3w1 (never both), and the launcher records the route, `lead_route_switch` reason, and owner evidence in the launch receipt and continuation `pod record --decision` ([#1095](https://github.com/j3w1/os/issues/1095)).
+For a lead-ordered route switch of an idle coordinator on the same objective and Run, only the verified live repository lead runs `om-coordinator-launch resume --worktree WT --route AGENT/MODEL/EFFORT (--owner-card oq-... | --words "...")`: the route must be enabled in Pod, any route outside the issue's reserved tier chain requires a verified `--owner-card oq-...` or explicit `--words "..."` from j3w1 (never both), and the launcher records the route, `lead_route_switch` reason, and owner evidence in the launch receipt and continuation `pod record --decision` ([#1095](https://github.com/j3w1/os/issues/1095)).
 
 **Decision amendments.** [#1083](https://github.com/j3w1/os/issues/1083) amends D9 (Sol medium for Standard), [#863](https://github.com/j3w1/os/issues/863) (one chain becomes two), and [#1027](https://github.com/j3w1/os/issues/1027) (Sol high was the intended Complex route). j3w1 chose “Sol high chain” and “Yes, always deep”, keeping the earlier “no 4th no cards no astra no terra, just set these fallbacks” rule. [#1101](https://github.com/j3w1/os/issues/1101) amends #1083: coordinators start on Neon and fall back to Sol second and Opus third in both tiers, while review profiles stay Codex-first. [#1241](https://github.com/j3w1/os/issues/1241) set the Complex chain to Neon high → Astra medium → Opus high, and [#1288](https://github.com/j3w1/os/issues/1288) raises its Astra step to high; Astra medium stays readable in older records. #1288 carries the tables j3w1 accepted on Dec 22 (“i accept hte model tables”): where an older amendment names another route, the tables above win. [#1108](https://github.com/j3w1/os/issues/1108) amends #872: reviews and the Challenger follow profile chain order directly without same-family avoidance (fresh session required; Claude stays last by chain position). [#1120](https://github.com/j3w1/os/issues/1120): `ui-design` starts on `codex/gpt-6.3-astra/high` and falls back to `claude/claude-opus-5-5/high`, then `antigravity/claude-opus-5-5/high` (`ui-light` unchanged).
 
 - **Memory and pressure holds, and `start-ready` fallback ([#1058](https://github.com/j3w1/os/issues/1058), [#1350](https://github.com/j3w1/os/issues/1350)):** The number of working coordinators is not limited. PSI pressure holds (1% memory `some`, 0.1% memory `full`, 2% I/O `full`) block new starts from the first install on until 60s of healthy recovery with 16/10 GiB host/workload headroom. `omctl tasks start-ready --dry-run` previews eligible ready issues; `omctl tasks start-ready --issue <number>` enforces the 12 GiB available-memory floor, pressure holds, and the Pod build-slot brake (`>= 2` free build slots) and launches on the first eligible step of the reserved tier when Codex is paused or unavailable rather than refusing `codex_paused`.
-Every worker, including browser and sign-in jobs and workers the Director or a lead starts outside a Pod objective, is started with `pod dispatch --profile <name>`. For browser and phone work, follow [browser Scout routing](../site/BROWSER.md#browser-scout-routing). No agent hand-picks a worker model or effort; a raw `--route` only when no profile fits, with the reason recorded. Use build-fast by default; build-deep only for security boundaries, concurrency or ordering, migrations, cross-cutting work, or a second round after a failed review. Escalate only within the review cap. Mechanical work uses medium. Effort never stands in for a better-fitting model.
-Coordinators explicitly select the first-review profile under the [coordinator brief](../../kit/templates/roles/coordinator.md#reviews). Reviews follow the profile chain order above. Apply the [review cap and Delegated round](ROLES.md#owner-defaults) without changing the review profile rules. No extra review-automation infrastructure; reviews are Pod-dispatched workers. Hermes Concierge (`codex/gpt-6.2-sol/low` default; nonempty owner setting wins) is used only when j3w1 talks to Hermes directly (plain text, cards, buttons, photos, album photos, owner-reply photos, documents and voice notes route without a model), and has no backup model; when Codex quota runs out, the relay holds direct Hermes chat messages with one plain-words China-time notice until quota resets ([HERMES.md](HERMES.md)).
+Every worker, including browser and sign-in jobs and workers the Director or a lead starts outside a Pod objective, is started with `pod dispatch --profile <name>`. For browser and phone work, follow [browser Scout routing](../browser/BROWSER.md#browser-scout-routing). No agent hand-picks a worker model or effort; a raw `--route` only when no profile fits, with the reason recorded. Use build-fast by default; build-deep only for security boundaries, concurrency or ordering, migrations, cross-cutting work, or a second round after a failed review. Escalate only within the review cap. Mechanical work uses medium. Effort never stands in for a better-fitting model.
+Coordinators explicitly select the first-review profile under the [coordinator brief](../../kit/templates/roles/coordinator.md#reviews). Reviews follow the profile chain order above. Apply the [review cap and Delegated round](ROLES.md#owner-defaults) without changing the review profile rules. No extra review-automation infrastructure; reviews are Pod-dispatched workers. Hermes OM Hermes (`codex/gpt-6.2-sol/low` default; nonempty owner setting wins) is used only when j3w1 talks to Hermes directly (plain text, cards, buttons, photos, album photos, owner-reply photos, documents and voice notes route without a model), and has no backup model; when Codex quota runs out, the relay holds direct Hermes chat messages with one plain-words China-time notice until quota resets ([HERMES.md](HERMES.md)).
 
 Pod refuses `--exclude-agent` for an `implement` dispatch when it matches an agent or pool
 in the resolved profile's routes. Use the full `build-fast` or `build-deep` chain and let Pod
@@ -106,7 +106,7 @@ The [helper rule](ROLES.md#second-opinion) says when a Challenger runs. It gets 
 
 The Antigravity Claude-and-GPT quota pool (`agy-claude`, covering `antigravity/claude-*` and Antigravity GPT models — distinct from direct Anthropic `claude-max`) is for short jobs only; standing and long work stay on direct Anthropic `claude-max`.
 
-## Strict Pareto Escalation & Quota
+## Quota
 
 - **Disable dominated `xhigh` routes in live Pod `config.yaml`** (keep `registry.json` truthful):
   `codex/gpt-6.1-terra/xhigh`, `codex/gpt-6.2-sol/xhigh`, `claude/claude-sonnet-5-5/xhigh`, `claude/claude-fable-5-2/xhigh`. Sol and Terra xhigh are disabled; GPT-6.3 Astra is on at `low`, `medium` and `high` only (`xhigh` and `max` are off; no persistent mode), GPT-6.2 Astra is removed everywhere with no rollback, and Sol ultra remains an open question for j3w1.
@@ -126,7 +126,7 @@ The final `build-deep` and `challenger` fallbacks moved from Fable to Claude Opu
 
 j3w1 updated `build-deep` and `build-fast` in the #836 permanent fallback table via card `astra3` (`oq-ce5ec0f87144b46641c6a598`, [#1024](https://github.com/j3w1/os/issues/1024)): Q7 A `"deep builds one Codex step, 6.3 high"` and Q10 A `"build-fast's backup Codex step 6.3 medium"`. `gpt-6.3-astra` routes require Pod `0.23.52+`. Revisit trigger: if Codex stops running out, or the 3x included-usage boost ends, re-run the `review-deep` and coordinator rows with the same method (benchmarks plus real usage).
 
-## Lean Delegation & UX-3 Scout Recipes
+## Scouts
 
 <!-- rule:lean-delegation -->
 <!-- BEGIN GENERATED SCOUT RECIPES -->
@@ -137,7 +137,7 @@ j3w1 updated `build-deep` and `build-fast` in the #836 permanent fallback table 
 
 **UX-3 Scout Recipes:**
 - *Codebase sweep:* `scout-fast` → return exact `file:line` table + `<=1.5 KB` summary.
-- *Browser/UI inspect:* `scout` or `scout-deep` → [browser Scout routing](../site/BROWSER.md#browser-scout-routing) → `browser_guide` → snapshot/DOM check → `<=1.5 KB` digest.
+- *Browser/UI inspect:* `scout` or `scout-deep` → [browser Scout routing](../browser/BROWSER.md#browser-scout-routing) → `browser_guide` → snapshot/DOM check → `<=1.5 KB` digest.
 - *Multi-angle audit:* up to 4 parallel read-only Scouts (disjoint files/scopes) → synthesize once.
 <!-- END GENERATED SCOUT RECIPES -->
 
@@ -151,7 +151,7 @@ j3w1 updated `build-deep` and `build-fast` in the #836 permanent fallback table 
 
 | Rule Domain | Single Authoritative Home |
 |---|---|
-| Host standing orders (`<=6336B`) | `kit/templates/AGENTS.md` → `/etc/ce-dev/AGENTS.md` |
+| Host standing orders (`<=6336B`) | `kit/templates/AGENTS.md` → `/etc/om/AGENTS.md` |
 | Model routing, Option A defaults, pools, Lean Delegation, Pareto escalation | `docs/agents/MODEL-STRATEGY.md` |
 | Role ownership, decision authority, Analyst standard, Agent Map | `docs/agents/ROLES.md` |
 | Owner-facing format | [Standing rules](ROLES.md#standing-rules) |

@@ -1,8 +1,8 @@
 """Tests for read-only seat recovery report (`omctl tasks roles report [--json]`, #660/#663).
 
-Exercises the public CLI through real standing-role (`ce_roles_thin.lifecycle`),
-Lab Analyst (`ce_coordinator_launch.write_analyst_launch`), and Pod list/state
-readers (`ce_admin_fam_pod.Native`, `ce_pod_reads`), with mocked native transport.
+Exercises the public CLI through real standing-role (`om_roles_thin.lifecycle`),
+Lab Analyst (`om_coordinator_launch.write_analyst_launch`), and Pod list/state
+readers (`om_admin_fam_pod.Native`, `om_pod_reads`), with mocked native transport.
 """
 from __future__ import annotations
 
@@ -22,13 +22,13 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import ce_admin_fam_pod as pod_fam  # noqa: E402
-import ce_admin_store as st  # noqa: E402
-import ce_coordinator_launch as coord  # noqa: E402
-import ce_hermes_broker as hb  # noqa: E402
-import ce_roles_thin as roles  # noqa: E402
-import ce_seat_report as sr  # noqa: E402
-from ce_dev import cli  # noqa: E402
+import om_admin_fam_pod as pod_fam  # noqa: E402
+import om_admin_store as st  # noqa: E402
+import om_coordinator_launch as coord  # noqa: E402
+import om_hermes_broker as hb  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
+import om_seat_report as sr  # noqa: E402
+from omctl import cli  # noqa: E402
 
 RT1 = '1f720fbd-de0e-4cb9-af55-7d49155b31c3'
 RT2 = '2a831ace-ef1f-4dc0-bf66-8e5a266c42d4'
@@ -154,7 +154,7 @@ class OrcaRuns:
 
 
 class MockTransport:
-    """Mock `owner_unit` transport driving real `ce_admin_fam_pod.Native` (`parse_orca`, `ce_pod_reads`)."""
+    """Mock `owner_unit` transport driving real `om_admin_fam_pod.Native` (`parse_orca`, `om_pod_reads`)."""
 
     def __init__(self, *, terminals=(), terminal_rt=RT1, terminal_ok=True, terminal_truncated=False,
                  terminal_omitted=(), worktrees=(), worktree_rt=RT1, worktree_ok=True,
@@ -342,7 +342,7 @@ def _pod_row(objective: str, repository: str, worktree: str, run: str | None, *,
 def _start_real_role(store: st.Store, role: str, project: str, *, handle: str, inc: str,
                      run_id: str, agent: str = 'claude', model: str | None = None,
                      effort: str | None = None, session_obs: dict | None = None) -> dict:
-    """Create a genuine standing-role record through the public `ce_roles_thin.lifecycle('start')` writer."""
+    """Create a genuine standing-role record through the public `om_roles_thin.lifecycle('start')` writer."""
     place = roles.placement(role, project)
     pane = {'handle': handle, 'incarnationId': inc, 'worktreePath': place['worktree'],
             'executionHostId': 'local', 'connected': True, 'orphaned': False}
@@ -384,7 +384,7 @@ def _write_real_analyst(status_root: pathlib.Path, *, ws_inst: str, repo: str, t
                         handle: str, inc: str, run_id: str, obj_id: str, run_gen: int = 1,
                         tab_id: str | None = None, leaf_id: str | None = None,
                         repo_id: str = ANALYST_REPO_ID, projection: dict | None = None) -> tuple[pathlib.Path, dict]:
-    """Create a genuine `.analyst` receipt through the public `ce_coordinator_launch.write_analyst_launch` writer."""
+    """Create a genuine `.analyst` receipt through the public `om_coordinator_launch.write_analyst_launch` writer."""
     ws_id = f'{repo_id}::{ANALYST_ROOT}::workspace:{ws_inst}'
     binding = {
         'handle': handle,
@@ -430,7 +430,7 @@ def _tree_snapshot(root: pathlib.Path) -> dict[str, bytes]:
 
 def _write_pod_folder_log(state_home: pathlib.Path, repository: str, objective: str, *,
                           worktree: str, run_id: str | None, ws_id: str, ws_inst: str) -> pathlib.Path:
-    """Write a literal Pod 0.23.8 initial folder objective JSONL record for ce_pod_reads validation."""
+    """Write a literal Pod 0.23.8 initial folder objective JSONL record for om_pod_reads validation."""
     entry = {
         'n': 0,
         'at': '2026-12-01T00:00:00Z',
@@ -465,14 +465,14 @@ class SeatReportTests(unittest.TestCase):
         admin_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.store = st.Store(admin_dir)
         self.analyst_root = self.tmp / 'analysts-status'
-        self._uid_patch = patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid()))
+        self._uid_patch = patch('om_core.uidgid', return_value=(os.getuid(), os.getgid()))
         self._uid_patch.start()
         registry = self.tmp / 'registry.json'
         registry.write_text(json.dumps({
             'repos': ['os', 'pod', 'theme', 'demo-app'],
             'writable_profiles': [],
         }), encoding='utf-8')
-        self._reg_patch = patch('ce_core.CONFIG', registry)
+        self._reg_patch = patch('om_core.CONFIG', registry)
         self._reg_patch.start()
         self._env_patch = patch.dict(os.environ, {}, clear=False)
         self._env_patch.start()
@@ -518,7 +518,7 @@ class SeatReportTests(unittest.TestCase):
             terminals=[_term(handle, 'new-inc', row['worktree'], tab_id='new-tab', leaf_id='new-leaf')],
             runs={run: _run_reply(run, 'term_other', pane_key='another:leaf')},
         )
-        with self.assertLogs('ce_roles_thin', level='WARNING'):
+        with self.assertLogs('om_roles_thin', level='WARNING'):
             rc, stdout, _ = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=transport)
         seat = json.loads(stdout)['seats'][0]
         self.assertEqual((rc, seat['status'], seat['launch_settings'], seat['reason']),
@@ -1158,7 +1158,7 @@ class SeatReportTests(unittest.TestCase):
         record = {'provider_session': session, 'projection': projection, 'topic': topic}
         seat = {'kind': 'analyst', 'project': project, 'status': 'BACK', 'route': route, 'handle': 'term_analyst'}
         settings = roles.statusline_settings(dict(projection, project=project), topic=topic)
-        settings['permissions'] = {'deny': ['mcp__ce-browser']}
+        settings['permissions'] = {'deny': ['mcp__om-browser']}
         launch = {'argv': ['claude', '--settings', json.dumps(settings), '--session-id', session],
                   'session': session, 'scope': ['none']}
         launches = {'term_analyst': launch}
@@ -1205,7 +1205,7 @@ class SeatReportTests(unittest.TestCase):
         self.assertEqual((rc, complete, seat['status'], seat['detail']), (1, False, 'DRIFTED', 'role MCP fences differ'))
 
     def test_unproven_launch_settings_say_back_not_proven_while_missing_and_doubled_stay_not_back(self):
-        import ce_admin
+        import om_admin
 
         live_handle, live_run = 'term_lead-live', 'run_lead-live'
         live_rec = _start_real_role(self.store, 'lead', 'os', handle=live_handle, inc='inc-live', run_id=live_run)
@@ -1269,7 +1269,7 @@ class SeatReportTests(unittest.TestCase):
         self.assertEqual(by_seat['lead:pod']['status'], 'DUPLICATE')
 
         human = sr.format_report(data)
-        card = ce_admin.recover_card_html(data)
+        card = om_admin.recover_card_html(data)
         human_lines = [line for line in human.splitlines() if line.startswith('- ')]
         card_lines = [line for line in card.splitlines() if line.startswith('• ')]
         for seat_id in ('lead:os', 'director'):
@@ -1435,7 +1435,7 @@ class SeatReportTests(unittest.TestCase):
         )
         registry = self.tmp / 'unavailable-registry.json'
         for content in (None, '{', '{"repos":"pod","writable_profiles":[]}'):
-            with self.subTest(content=content), patch('ce_core.CONFIG', registry):
+            with self.subTest(content=content), patch('om_core.CONFIG', registry):
                 if content is not None:
                     registry.write_text(content, encoding='utf-8')
                 rc, stdout, stderr = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=transport)
@@ -1448,7 +1448,7 @@ class SeatReportTests(unittest.TestCase):
                 self.assertEqual((seats['lead:pod']['status'], seats['lead:pod']['reason']),
                                  ('UNKNOWN', 'lead_registry_unavailable'))
 
-    def test_finding1_and_4_real_role_writer_run_proof_shells_sessions_and_no_ce_recover(self):
+    def test_finding1_and_4_real_role_writer_run_proof_shells_sessions_and_no_om_recover(self):
         # Real standing-role records from public lifecycle('start') writer.
         _start_real_role(self.store, 'director', 'os',
                          handle='term_dir-1', inc='inc-dir-1', run_id='run_dir0000001')
@@ -1487,7 +1487,7 @@ class SeatReportTests(unittest.TestCase):
         rc, stdout, stderr = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=transport)
         self.assertEqual(rc, 1)
         self.assertEqual(stderr, '')
-        self.assertNotIn('/ce_recover', stdout)
+        self.assertNotIn('/os_recover', stdout)
         data = json.loads(stdout)
         by_seat = {item['seat']: item for item in data['seats']}
 
@@ -1516,7 +1516,7 @@ class SeatReportTests(unittest.TestCase):
         self.assertEqual(_tree_snapshot(self.store.root), before_admin)
         self.assertTrue(all(kind == 'observe' for _, kind, _ in transport.calls))
 
-        # 1b. With observed Director session, empty worktree, explicit null holder -> OWED with no /ce_recover.
+        # 1b. With observed Director session, empty worktree, explicit null holder -> OWED with no /os_recover.
         dir_row = roles.RoleRecords(self.store).get('director', 'os')
         roles.RoleRecords(self.store).change(
             'director', 'os',
@@ -1540,7 +1540,7 @@ class SeatReportTests(unittest.TestCase):
         )
         rc2, out2, _ = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=t_clean)
         self.assertEqual(rc2, 1)
-        self.assertNotIn('/ce_recover', out2)
+        self.assertNotIn('/os_recover', out2)
         seats2 = {item['seat']: item for item in json.loads(out2)['seats']}
         self.assertEqual(seats2['director']['status'], 'OWED')
         self.assertEqual(seats2['director']['command'], 'sudo omctl tasks roles director bring-back apply --json')
@@ -1551,7 +1551,7 @@ class SeatReportTests(unittest.TestCase):
 
         rc_h, human, _ = self._run_cli(['tasks', 'roles', 'report'], transport=t_clean)
         self.assertEqual(rc_h, 1)
-        self.assertNotIn('/ce_recover', human)
+        self.assertNotIn('/os_recover', human)
         self.assertNotIn('terminal close', human)
 
     def test_finding2_and_3_coordinator_workspace_unproved_and_worker_paging_scope_runtime(self):
@@ -2008,7 +2008,7 @@ class SeatReportTests(unittest.TestCase):
         _, rec = _write_real_analyst(self.analyst_root, handle=handle, repo=repo, task=task,
                                      run_id=run_id, projection=projection, **kwargs)
         settings = roles.statusline_settings(dict(projection, project=repo), topic=rec['topic'])
-        settings['permissions'] = {'deny': ['mcp__ce-browser']}
+        settings['permissions'] = {'deny': ['mcp__om-browser']}
         self.claude_launches.return_value[handle] = {
             'argv': ['claude', '--settings', json.dumps(settings), '--session-id', session],
             'session': session, 'scope': ['none'],
@@ -2133,7 +2133,7 @@ class SeatReportTests(unittest.TestCase):
 
         def raise_cleanup(argv, env, kwargs):
             if any(str(w).endswith('/pod') or w == 'pod' for w in argv):
-                raise hb.ReadCleanupUnknown('ce-observe-deadbeef0001')
+                raise hb.ReadCleanupUnknown('om-observe-deadbeef0001')
             return None
 
         t_halt = MockTransport(terminals=[], worktrees=[], on_call=raise_cleanup)
@@ -2152,7 +2152,7 @@ class SeatReportTests(unittest.TestCase):
         # 8c. ReadCleanupUnknown on terminal_inventory_snapshot halts worktree list and pod_objectives too!
         def raise_term_cleanup(argv, env, kwargs):
             if argv[1:3] == ['terminal', 'list']:
-                raise hb.ReadCleanupUnknown('ce-observe-deadbeef0002')
+                raise hb.ReadCleanupUnknown('om-observe-deadbeef0002')
             return None
 
         t_halt2 = MockTransport(on_call=raise_term_cleanup)
@@ -2603,7 +2603,7 @@ class SeatReportTests(unittest.TestCase):
             with patch.object(os, 'geteuid', return_value=0), \
                  patch.object(sr, 'build_report', side_effect=patched_build), \
                  patch.object(hb.subprocess, 'run', side_effect=fake_subprocess_run), \
-                 patch('ce_owner_pts.resolve_properties', side_effect=lambda props, unit: list(props)), \
+                 patch('om_owner_pts.resolve_properties', side_effect=lambda props, unit: list(props)), \
                  contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 rc = cli.run(['tasks', 'roles', 'report', '--json'])
             return rc, json.loads(out.getvalue()), err.getvalue(), seen_cmds
@@ -2662,7 +2662,7 @@ class SeatReportTests(unittest.TestCase):
                 _pod_row(objective, namespace, ANALYST_ROOT, analyst_run, branch=None), coordinator,
             ]},
         )
-        reads = sr.ce_pod_reads
+        reads = sr.om_pod_reads
         env = {key: value for key, value in os.environ.items() if key != 'XDG_STATE_HOME'}
 
         for stop_rc in (1, 0):
@@ -2688,11 +2688,11 @@ class SeatReportTests(unittest.TestCase):
                         raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
                     code, stdout, stderr = transport(argv, (), {})
                     return SimpleNamespace(returncode=0, stdout=stdout,
-                                           stderr=stderr + f'\nce-read-complete:{unit}:{code}\n'.encode())
+                                           stderr=stderr + f'\nom-read-complete:{unit}:{code}\n'.encode())
 
                 with patch.dict(os.environ, env, clear=True), patch.object(hb, 'HOME', self.tmp), \
                      patch.object(hb.subprocess, 'run', side_effect=systemd), \
-                     patch('ce_owner_pts.resolve_properties', side_effect=lambda props, unit: list(props)), \
+                     patch('om_owner_pts.resolve_properties', side_effect=lambda props, unit: list(props)), \
                      patch.object(reads, '_open_no_follow_regular', wraps=reads._open_no_follow_regular) as opened:
                     rc, out, err = self._run_cli(['tasks', 'roles', 'report', '--json'])
                     if stop_rc:
@@ -2927,8 +2927,8 @@ class SeatReportTests(unittest.TestCase):
 
         my_uid = os.stat(ws_dir).st_uid
         my_gid = os.stat(ws_dir).st_gid
-        with patch('ce_core.uidgid', return_value=(my_uid, my_gid)), \
-             patch('ce_roles_thin.status_directory', side_effect=open_dir_fd):
+        with patch('om_core.uidgid', return_value=(my_uid, my_gid)), \
+             patch('om_roles_thin.status_directory', side_effect=open_dir_fd):
             # samestat mismatch against lock_dir_fd pointing at another directory must raise OSError!
             wrong_fd = os.open(str(other_dir), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
             try:
@@ -3439,7 +3439,7 @@ class SeatReportTests(unittest.TestCase):
     def test_issue_946_without_root_orca_is_called_directly(self):
         """#946: a command run as j3w1 starts `orca-ide` itself, never systemd-run, and asks for whole Run replies."""
         reply = json.dumps({'ok': True, 'id': 'req-1', '_meta': {'runtimeId': RT1}, 'result': {}}).encode()
-        with patch('ce_coordinator_launch.subprocess.run',
+        with patch('om_coordinator_launch.subprocess.run',
                    return_value=SimpleNamespace(returncode=0, stdout=reply, stderr=b'')) as run:
             for words in (('terminal', 'list'), ('orchestration', 'run-show', '--id', 'run_1')):
                 self.assertTrue(coord._LocalOrcaAdapter().orca(*words)['ok'])
@@ -3447,7 +3447,7 @@ class SeatReportTests(unittest.TestCase):
         for argv in (plain, whole):
             self.assertEqual((argv[0], '--environment' in argv, '--json' in argv), ('orca-ide', True, True))
         self.assertEqual(('--full' in plain, '--full' in whole), (False, True))
-        with patch('ce_coordinator_launch.subprocess.run', side_effect=subprocess.TimeoutExpired(['orca-ide'], 5)):
+        with patch('om_coordinator_launch.subprocess.run', side_effect=subprocess.TimeoutExpired(['orca-ide'], 5)):
             timed_out = coord._LocalOrcaAdapter().orca('terminal', 'list', timeout=5)
         self.assertEqual((timed_out['ok'], timed_out['code'], timed_out['outage']), (False, 'orca_timeout', True))
 
@@ -3520,7 +3520,7 @@ class TemporaryRulesTests(unittest.TestCase):
         admin_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.store = st.Store(admin_dir, anchor=self.tmp / 'etc/admin/instance')
         self.store.init()
-        self._uid_patch = patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid()))
+        self._uid_patch = patch('om_core.uidgid', return_value=(os.getuid(), os.getgid()))
         self._uid_patch.start()
 
     def tearDown(self):
@@ -3937,7 +3937,7 @@ class AnalystFence1167Tests(unittest.TestCase):
     session = '11111111-2222-4333-8444-555555555555'
 
     def setUp(self):
-        import ce_core as c
+        import om_core as c
 
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.root = pathlib.Path(tmp)
@@ -3945,7 +3945,7 @@ class AnalystFence1167Tests(unittest.TestCase):
         self.proc.mkdir()
         self.enterContext(patch.object(roles, '_retained_session_file', return_value=True))
         self.enterContext(patch.object(roles, 'orca_service_group_before',
-                                       return_value=(4000, '/ce.slice/ce-workloads.slice/orca-serve.service')))
+                                       return_value=(4000, '/om.slice/om-workloads.slice/orca-serve.service')))
         self.registry = CoordinatorRegistry(self.root)
         self.enterContext(self.registry.reader())
         self.desk = OrcaRuns(self.registry)
@@ -3956,13 +3956,13 @@ class AnalystFence1167Tests(unittest.TestCase):
         self.enterContext(patch.object(coord, 'boot_id', return_value=RT1))
         self.enterContext(patch.object(coord, 'PROC', self.proc))
         self.enterContext(patch.object(coord, 'analyst_workspace_status_root', return_value=self.root / 'receipts'))
-        self.enterContext(patch('ce_pod_reads.pod_objectives_home', return_value=self.root / 'objectives'))
+        self.enterContext(patch('om_pod_reads.pod_objectives_home', return_value=self.root / 'objectives'))
         self.enterContext(patch.object(roles, 'agent_executable', side_effect=lambda name: '/fixture/' + name))
         ws = f'{ANALYST_REPO_ID}::{ANALYST_ROOT}::workspace:{LAB_INST}'
         self.pane = self.desk.pane('term_lab', ANALYST_ROOT, worktreeId=ws)
         self.desk.run('run_lab', 'term_lab', 1)
         self.registry.register('run_lab', 'term_lab')
-        self.enterContext(patch('ce_orca_status_prune._as_owner', side_effect=lambda what: self.desk.saved_profile(what)))
+        self.enterContext(patch('om_orca_status_prune._as_owner', side_effect=lambda what: self.desk.saved_profile(what)))
         obj = coord.analyst_objective_id(ANALYST_ROOT, self.pane, 'run_lab', task='topic', workspace_id=ws)
         self.path, self.rec = _write_real_analyst(
             self.root / 'receipts', ws_inst=LAB_INST, repo='pod', task='topic', handle='term_lab',
@@ -4053,7 +4053,7 @@ class AnalystFence1167Tests(unittest.TestCase):
         path = self.proc / str(pid)
         path.mkdir()
         (path / 'stat').write_text(f'{pid} (provider) T 1 2 3 4 5 ' + '0 ' * 13 + '42')
-        (path / 'cgroup').write_text('0::/ce.slice/ce-workloads.slice/orca-serve.service\n')
+        (path / 'cgroup').write_text('0::/om.slice/om-workloads.slice/orca-serve.service\n')
         (path / 'cwd').symlink_to(ANALYST_ROOT)
         (path / 'cmdline').write_bytes(('\0'.join(argv) + '\0').encode())
         (path / 'environ').write_bytes(b'ORCA_TERMINAL_HANDLE=term_lab\0ORCA_PANE_KEY=tab1:leaf1\0')
@@ -4061,7 +4061,7 @@ class AnalystFence1167Tests(unittest.TestCase):
 
     def test_stopped_shell_and_mcp_in_claude_group_do_not_hide_the_twin(self):
         self.stopped(41, ['/usr/bin/zsh', '-l'])
-        self.stopped(42, ['ce-browser-mcp'])
+        self.stopped(42, ['om-browser-mcp'])
         self.stopped(43, ['claude', '--resume', self.session])
 
         def provider(pid, **kwargs):
@@ -4070,7 +4070,7 @@ class AnalystFence1167Tests(unittest.TestCase):
             return {'pid': pid, 'start_ticks': '42'}
 
         with patch.object(roles, 'provider_process', side_effect=provider), \
-                patch('ce_orca_restart._current_claude_session', return_value=self.session):
+                patch('om_orca_restart._current_claude_session', return_value=self.session):
             self.assertEqual(coord.stopped_analyst_twins(self.rec, self.pane, proc=self.proc), [provider(43)])
         with patch.object(roles, 'provider_process', side_effect=roles.RecordError('Process changed.')), \
                 self.assertRaises(roles.RecordError):
@@ -4080,7 +4080,7 @@ class AnalystFence1167Tests(unittest.TestCase):
         argv = ['claude', '--plugin-dir', '/fixture/orca-agent-view', '--dangerously-skip-permissions',
                 '--effort', 'high', '--resume', self.session]
         with patch.object(roles, '_reopened_provider', return_value=(self.rec['process'], argv)), \
-                patch('ce_orca_restart._current_claude_session', return_value=self.session) as current:
+                patch('om_orca_restart._current_claude_session', return_value=self.session) as current:
             for effort in ('low', 'xhigh'):
                 rec = dict(self.rec, route=dict(self.rec['route'], effort=effort))
                 with self.subTest(effort=effort):
@@ -4150,7 +4150,7 @@ class AnalystFence1167Tests(unittest.TestCase):
         idx = args.index('--settings') + 1
         settings = json.loads(args[idx])
         with patch.object(roles, '_reopened_provider', return_value=(self.rec['process'], args)), \
-                patch('ce_orca_restart._current_claude_session', return_value=self.session):
+                patch('om_orca_restart._current_claude_session', return_value=self.session):
             for cadence in (1, 10, 42):
                 with self.subTest(cadence=cadence):
                     settings['statusLine']['refreshInterval'] = cadence
@@ -4257,7 +4257,7 @@ class AnalystFence1167Tests(unittest.TestCase):
                     'tail': ['─' * 30, '❯', '─' * 30, 'status']})
                 with patch.object(roles, '_reopened_provider', return_value=(
                         self.rec['process'], ['claude', '--resume', self.session])), \
-                        patch('ce_orca_restart._current_claude_session', return_value=self.session), \
+                        patch('om_orca_restart._current_claude_session', return_value=self.session), \
                         patch.object(coord, '_prove_coordinator_session_absent', return_value=True):
                     result = self.recover()
                 self.assertEqual(sent, ['/exit'])
@@ -4266,7 +4266,7 @@ class AnalystFence1167Tests(unittest.TestCase):
 
     def test_same_handle_and_restored_handle_require_current_provider_session(self):
         with patch.object(roles, '_reopened_provider', return_value=(self.rec['process'], ['claude', '--resume', self.session])), \
-                patch('ce_orca_restart._current_claude_session', return_value=RT2):
+                patch('om_orca_restart._current_claude_session', return_value=RT2):
             for name in ('term_lab', 'term_restored'):
                 with self.subTest(name=name):
                     self.pane.update(handle=name)
@@ -4319,7 +4319,7 @@ class AnalystFence1167Tests(unittest.TestCase):
                 patch.object(coord, 'analyst_pane_matches', return_value=True), \
                 patch.object(coord, '_LocalOrcaAdapter', return_value=self.desk), \
                 patch.object(roles, '_reopened_provider', return_value=(process, argv)) as provider, \
-                patch('ce_orca_restart._current_claude_session', return_value=None) as session:
+                patch('om_orca_restart._current_claude_session', return_value=None) as session:
             first = self.recover()['items'][0]
             with self.subTest('identity pending'):
                 self.assertEqual((first['code'], first.get('waiting')), ('analyst_attempt_pending', True))
@@ -4366,7 +4366,7 @@ class AnalystFence1167Tests(unittest.TestCase):
                     patch.object(pathlib.Path, 'cwd', return_value=pathlib.Path(ANALYST_ROOT)),
                     patch.object(coord, '_local_call', side_effect=lambda _, *a, **kw: self.desk.orca(*a)['result']),
                     patch.object(roles, '_reopened_provider', side_effect=lambda *a, **kw: (process, args)),
-                    patch('ce_orca_restart._current_claude_session', return_value=self.session),
+                    patch('om_orca_restart._current_claude_session', return_value=self.session),
                     patch('os.execve', side_effect=lambda exe, argv, env: args.extend(argv)),
                     patch.dict(os.environ, ORCA_TERMINAL_HANDLE='term_new'),
                 ):
@@ -4398,9 +4398,9 @@ class AnalystFence1167Tests(unittest.TestCase):
                     settings = json.loads(args[args.index('--settings') + 1])
                     self.assertNotIn('advisorModel', settings)
                     self.assertIn('statusline_main', settings['statusLine']['command'])
-                    self.assertEqual(set(settings['permissions']['deny']), {'mcp__ce-browser'})
+                    self.assertEqual(set(settings['permissions']['deny']), {'mcp__om-browser'})
                 else:
-                    self.assertIn('mcp_servers.ce-browser.enabled=false', args)
+                    self.assertIn('mcp_servers.om-browser.enabled=false', args)
                 saved = json.loads(next(self.path.parent.glob('*.analyst')).read_text())
                 self.assertEqual((saved['provider_session'], saved['objective']), (self.session, self.rec['objective']))
                 self.assertEqual(saved['terminal']['handle'], 'term_new')
@@ -4417,7 +4417,7 @@ class AnalystFence1167Tests(unittest.TestCase):
             (path / 'cmdline').write_bytes(b'claude\0--resume\0' + session.encode() + b'\0')
             (path / 'environ').write_bytes(b'ORCA_TERMINAL_HANDLE=term_lab\0ORCA_PANE_KEY=tab1:leaf1\0')
         with patch.object(roles, 'provider_process', side_effect=lambda pid, **kw: {'pid': pid, 'start_ticks': '42'}), \
-                patch('ce_orca_restart._current_claude_session', side_effect=lambda p, _: RT2 if p['pid'] == 44 else self.session), \
+                patch('om_orca_restart._current_claude_session', side_effect=lambda p, _: RT2 if p['pid'] == 44 else self.session), \
                 patch.object(os, 'pidfd_open', side_effect=lambda pid: os.open(self.proc / str(pid), os.O_RDONLY)) as pin, \
                 patch.object(signal, 'pidfd_send_signal') as send:
             twins = coord.stopped_analyst_twins(self.rec, self.pane, proc=self.proc)
@@ -4549,8 +4549,8 @@ class AnalystFence1167Tests(unittest.TestCase):
     def test_operation_show_shortens_large_lists_without_dropping_state_or_error(self):
         """#109 point 3: operation.show shortens long and many small lists to fit the peer limit, preserving state/error/next_step."""
         import copy
-        import ce_admin
-        import ce_admin_callers as callers
+        import om_admin
+        import om_admin_callers as callers
 
         small = {'id': 'op-small', 'state': 'succeeded', 'role_result': {'items': [1, 2]}}
         self.assertEqual(callers._fit_operation_reply(small, 'op-small', limit=4096), small)
@@ -4578,7 +4578,7 @@ class AnalystFence1167Tests(unittest.TestCase):
             store=SimpleNamespace(read=lambda op_id: big_op),
             duplicate=lambda op: copy.deepcopy(dup_view),
         )
-        with (patch.object(ce_admin, 'REPLY_LIMIT', 2048),
+        with (patch.object(om_admin, 'REPLY_LIMIT', 2048),
               patch.object(callers, '_role_sender', return_value={'role': 'director', 'project': 'os'}),
               patch.object(callers, 'recipient_binding', return_value=binding),
               patch.object(callers, '_native_check')):

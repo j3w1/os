@@ -12,11 +12,11 @@ import os
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_secrets as s
-import ce_secrets_broker as b
-import ce_context
-import ce_browser_instances as instances
-import ce_pm_api as api
+import om_secrets as s
+import om_secrets_broker as b
+import om_context
+import om_browser_instances as instances
+import om_pm_api as api
 
 DOMAIN_NAMES = ['example', 'j3w1', 'providers', 'infrastructure-runtime', 'historical-exposure-review']
 DOMAINS = {name: '00000000-0000-0000-0000-%012d' % (i + 1) for i, name in enumerate(DOMAIN_NAMES)}
@@ -176,7 +176,7 @@ class SchemaThree(unittest.TestCase):
 
     def test_retired_lists_are_refused(self):
         # 4.0.0 retired the per-capability credential lists; 4.1.0 deleted the reader that took them as absent.
-        # The release migration removes them before it installs (ce_release.retired_preflight).
+        # The release migration removes them before it installs (om_release.retired_preflight).
         retired = {
             'admin alias list': lambda c: c['aliases']['ops-admin'].update(capabilities=['edge.health']),
             'empty admin alias list': lambda c: c['aliases']['ops-admin'].update(capabilities=[]),
@@ -236,12 +236,12 @@ class SchemaThree(unittest.TestCase):
             ('ssh-key', '/home/j3w1/.ssh/id_ed25519.age', 'Age'),
             ('ssh-key', '/home/j3w1/.ssh/id_age_identity', 'Age'),
             ('ssh-key', '/home/j3w1/.ssh/owner-age-identity.txt', 'Age'),
-            ('gh-hosts', '/etc/ce-dev/secrets/bootstrap.json', 'OS-managed'),
-            ('gh-hosts', '/etc/ce-dev/secrets/catalog.json', 'OS-managed'),
-            ('ssh-key', '/etc/ce-dev/hermes/deploy_key', 'OS-managed'),
-            ('gh-hosts', '/etc/ce-dev/hermes/telegram.env', 'OS-managed'),
-            ('gh-hosts', '/etc/ce-dev/telegram/bot-token', 'OS-managed'),
-            ('gh-hosts', '/etc/ce-dev/telegram/client-token', 'OS-managed'),
+            ('gh-hosts', '/etc/om/secrets/bootstrap.json', 'OS-managed'),
+            ('gh-hosts', '/etc/om/secrets/catalog.json', 'OS-managed'),
+            ('ssh-key', '/etc/om/hermes/deploy_key', 'OS-managed'),
+            ('gh-hosts', '/etc/om/hermes/telegram.env', 'OS-managed'),
+            ('gh-hosts', '/etc/om/telegram/bot-token', 'OS-managed'),
+            ('gh-hosts', '/etc/om/telegram/client-token', 'OS-managed'),
             ('ssh-key', '/home/j3w1/.orca', 'Orca'),
             ('ssh-key', '/home/j3w1/.orca/server-key', 'Orca'),
             ('ssh-key', '/home/j3w1/.ssh/../.ssh/id_ed25519', 'Unsafe'),
@@ -254,7 +254,7 @@ class SchemaThree(unittest.TestCase):
             ('ssh-key', 'home/j3w1/.ssh/id_ed25519', 'absolute'),
             ('ssh-key', '~/.ssh/id_ed25519', 'absolute'),
             ('ssh-key', '/root/.ssh/id_ed25519', 'owner home'),
-            ('ssh-key', '/home/ce-hermes/.ssh/id_ed25519', 'owner home'),
+            ('ssh-key', '/home/om-hermes/.ssh/id_ed25519', 'owner home'),
             ('ssh-key', '/home/j3w1x/.ssh/id_ed25519', 'owner home'),
             ('ssh-key', EDGE_PATH + '.pub', 'reviewed location'),
             ('ssh-key', '/home/j3w1/.ssh/authorized_keys', 'reviewed location'),
@@ -481,9 +481,9 @@ class BrokerAudience(unittest.TestCase):
 
     def test_operations_modes_and_audiences_are_exactly_reviewed(self):
         # Adding an operation, a served mode or an audience must be a deliberate change here. Since PES #149 the
-        # broker's own table holds the catalog aliases only; the pm.* operations are ce_pm_api.OPERATIONS, served by
+        # broker's own table holds the catalog aliases only; the pm.* operations are om_pm_api.OPERATIONS, served by
         # principal (tests/test_pm_store.py pins every operation for every principal).
-        import ce_pm_api as api
+        import om_pm_api as api
         self.assertEqual(set(b.OPERATIONS), {'get', 'runtime'})
         readers = {'owner', 'owner_ui', 'controller', 'hermes', 'admin_agent', 'orca_agent', 'coding_worker'}
         writers = readers - {'controller'}
@@ -497,7 +497,7 @@ class BrokerAudience(unittest.TestCase):
             'pm.cert': writers | {'controller'}, 'pm.cert_check': {'controller', 'owner_ui'},
             'pm.cert_window': {'controller', 'owner_ui'}})
         self.assertEqual(b.SERVED_MODES, {*b.RUNTIME_MODES, 'CE BROWSER CONTROLLER', 'NEIGHBOUR CONTROLLER'})
-        self.assertEqual(b.OWNER_AGENT_MODE, ce_context.classify('0::/ce.slice/ce-workloads.slice/ce-admin-fixture.service', 0, 1000))
+        self.assertEqual(b.OWNER_AGENT_MODE, om_context.classify('0::/om.slice/om-workloads.slice/om-admin-fixture.service', 0, 1000))
         self.assertEqual(b.OWNER_MODES, {b.OWNER_MODE, b.OWNER_AGENT_MODE})
         self.assertEqual(set(s.OWNER_MODES), set(b.OWNER_MODES))   # the shell guard and the broker agree
         self.assertEqual(b.OPERATIONS['get']['modes'], b.RUNTIME_MODES)
@@ -511,13 +511,13 @@ class BrokerAudience(unittest.TestCase):
     def test_agents_are_served_password_manager_values_and_writes_but_never_a_direct_default_change(self):
         # OD4 and OD5 replace REL-7: Hermes's root steps, CE ADMIN AGENT contexts (Hermes's owner.exec), Orca and coding
         # workers read values and write; a Default change is only proposed, and the owner confirms it (OD14). The
-        # contexts the PES still refuses get nothing: the ce-hermes account and its units, the browser and its native
+        # contexts the PES still refuses get nothing: the om-hermes account and its units, the browser and its native
         # host, typed executor steps, other root, isolation mismatches, unclassified contexts, and a served unit name
         # in the wrong cgroup place.
         import tempfile
         import pathlib
-        import ce_password_manager as pm
-        import ce_pm_api as api
+        import om_password_manager as pm
+        import om_pm_api as api
         from test_pm_store import CONTEXTS, PW1, PW2, REFUSED, Peer, new_account, peer
         account = new_account(passwords=(PW1, PW2))
         other = account['history'][1]['id']
@@ -567,12 +567,12 @@ class BrokerAudience(unittest.TestCase):
 
     def test_typed_root_steps_reach_the_password_manager_only_through_the_broker(self):
         # PES #149 (contract section 7): Hermes's typed rows are clients of the root secrets broker, which classifies
-        # them as principal hermes. None of them opens ce_password_manager's vault, lock or journal, or the catalog's
-        # Password Manager binding: every request goes through ce_pm_api.call, labelled with its operation.
+        # them as principal hermes. None of them opens om_password_manager's vault, lock or journal, or the catalog's
+        # Password Manager binding: every request goes through om_pm_api.call, labelled with its operation.
         import contextlib
-        import ce_admin_fam_owner as fam
-        import ce_password_manager as pm
-        import ce_pm_api
+        import om_admin_fam_owner as fam
+        import om_password_manager as pm
+        import om_pm_api
         from test_password_manager import DEMO
         boom = AssertionError('the Password Manager was reached without the broker')
         asked = []
@@ -592,7 +592,7 @@ class BrokerAudience(unittest.TestCase):
                     stack.enter_context(patch.object(pm, name, side_effect=boom))
             stack.enter_context(patch.object(s, 'Client', side_effect=boom))
             stack.enter_context(patch.object(s, 'protected_json', side_effect=boom))
-            stack.enter_context(patch.object(ce_pm_api, 'call', side_effect=broker))
+            stack.enter_context(patch.object(om_pm_api, 'call', side_effect=broker))
             value = fam.pm_value(dict(step, capability='secrets.pm.value',
                                       args={'alias': 'password-manager', 'account': DEMO, 'field': 'PASSWORD'}))
             self.assertEqual(value['ephemeral'], {'value': 'synthetic-root-step'})
@@ -613,7 +613,7 @@ class ControllerInstanceAdmission(unittest.TestCase):
 
     @staticmethod
     def cgroup(instance):
-        return '0::/ce.slice/' + instance.slice + '/' + instance.unit('-controller')
+        return '0::/om.slice/' + instance.slice + '/' + instance.unit('-controller')
 
     def test_each_controller_is_admitted_only_under_its_own_anchored_label(self):
         from test_pm_store import Peer
@@ -628,8 +628,8 @@ class ControllerInstanceAdmission(unittest.TestCase):
                             'account': 'synthetic-account', 'field': 'PASSWORD', 'origin': 'https://example.test',
                             'on_behalf': on_behalf}, peer), expected)
             for wrong in ('0::/system.slice/' + instance.unit('-controller'),
-                          '0::/ce.slice/' + instance.slice + '/' + instance.unit(),
-                          cgroup.replace('/ce.slice/', '/ce.slice/fixture.service/')):
+                          '0::/om.slice/' + instance.slice + '/' + instance.unit(),
+                          cgroup.replace('/om.slice/', '/om.slice/fixture.service/')):
                 with self.subTest(instance=instance.name, wrong=wrong), self.assertRaises(s.Refusal):
                     Peer(wrong, 1000, 1)
             with self.subTest(instance=instance.name, nnp=0), self.assertRaises(s.Refusal):

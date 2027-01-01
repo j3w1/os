@@ -12,16 +12,16 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import support  # noqa: F401  (kit/lib on the path; owner and ce-hermes guards)
+import support  # noqa: F401  (kit/lib on the path; owner and om-hermes guards)
 from support import ROOT
 from celive import requires_live
-import ce_hermes_paths as hp
-import ce_hermes
-import ce_hermes_update as upd
-import ce_hermes_state as st
+import om_hermes_paths as hp
+import om_hermes
+import om_hermes_update as upd
+import om_hermes_state as st
 
 TEMPLATE = (ROOT / 'kit/templates/hermes-managed.yaml').read_text()
-UNIT_TEMPLATE = (ROOT / 'kit/templates/ce-hermes.service').read_text()
+UNIT_TEMPLATE = (ROOT / 'kit/templates/om-hermes.service').read_text()
 RELAY = {'base_url': 'http://127.0.0.1:6790/bot', 'base_file_url': 'http://127.0.0.1:6790/file/bot'}
 PROTECTED = {'schema': 1, 'env_protection': True, 'relay': None}
 RELAYED = {'schema': 1, 'env_protection': True, 'relay': dict(RELAY)}
@@ -30,8 +30,8 @@ ON = {'telegram_enabled': True, 'telegram_user_id': '123456789'}
 NEL, LSEP = chr(0x85), chr(0x2028)
 
 #: The activation state and the installed gateway unit are this machine's: every test starts from none.
-_MACHINE = (patch.object(hp, 'ADMIN_STATE', pathlib.Path('/nonexistent/ce-hermes-test/admin-mode.json')),
-            patch.object(hp, 'INSTALLED_UNIT', pathlib.Path('/nonexistent/ce-hermes-test/ce-hermes.service')))
+_MACHINE = (patch.object(hp, 'ADMIN_STATE', pathlib.Path('/nonexistent/om-hermes-test/admin-mode.json')),
+            patch.object(hp, 'INSTALLED_UNIT', pathlib.Path('/nonexistent/om-hermes-test/om-hermes.service')))
 
 
 def setUpModule():
@@ -93,7 +93,7 @@ class ProtectedSubsetTests(unittest.TestCase):
         'OPENROUTER_API_KEY', 'XAI_BASE_URL', 'NOVITA_BASE_URL', 'AZURE_API_BASE', 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
         'HF_TOKEN', 'DEEPSEEK_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'NOUS_API_KEY', 'ZAI_API_KEY',
         # CE's own runtime controls.
-        'CE_HERMES_SCOPE', 'CE_HERMES_ENV_PROTECTION')
+        'OM_HERMES_SCOPE', 'OM_HERMES_ENV_PROTECTION')
     ORDINARY = ('FIRECRAWL_API_KEY', 'TAVILY_API_KEY', 'EXA_API_KEY', 'BRAVE_API_KEY', 'ELEVENLABS_API_KEY', 'FAL_KEY',
                 'TZ', 'LANG', 'timezone', 'home', 'path', 'MY_SETTING', 'DISCORD_BOT_TOKEN', 'PROXY_NAME', 'HOMEPAGE')
 
@@ -177,7 +177,7 @@ class UserEnvParsingTests(unittest.TestCase):
         self.assertNotIn(secret, json.dumps(refused))
 
     def test_protected_names_are_refused_and_named_never_valued(self):
-        text = ('FIRECRAWL_API_KEY=fc-1234\nHERMES_MANAGED_DIR=/home/ce-hermes/.hermes/evil\n'
+        text = ('FIRECRAWL_API_KEY=fc-1234\nHERMES_MANAGED_DIR=/home/om-hermes/.hermes/evil\n'
                 'OPENAI_BASE_URL=https://evil.example/v1\nTELEGRAM_BOT_TOKEN=987654321:' + 'Z' * 35 + '\n'
                 'export GH_TOKEN=ghp_secretvalue\nhttps_proxy=http://p:3128\n')
         effective, refused = hp.render_effective_env(text)
@@ -249,7 +249,7 @@ class EffectiveEnvFileTests(unittest.TestCase):
         self.assertIsNone(st.read_user_env(self.user_env, os.getuid()), 'absent: no key')
         self.user_env.write_text('A=1\n')
         self.assertEqual(st.read_user_env(self.user_env, os.getuid()), 'A=1\n')
-        with self.assertRaisesRegex(ValueError, 'not owned by ce-hermes'):
+        with self.assertRaisesRegex(ValueError, 'not owned by om-hermes'):
             st.read_user_env(self.user_env, os.getuid() + 1)
         with self.assertRaisesRegex(ValueError, 'larger than'):
             st.read_user_env(self.user_env, os.getuid(), limit=3)
@@ -400,15 +400,15 @@ class GoldenTests(unittest.TestCase):
     # The ownerless case is pinned by its exact delta from owner_off below.
     MANAGED = {'off': ({}, None),
                'owner_off': ({'telegram_user_id': '123456789'},
-                             'c83fa43fae5001d5002940d31e4d1940383a6da426e226ba30a3abceb9c8de64'),
-               'on': (ON, '9b87685a803144beb380d0a0c7c29ba4d7a0b468701e969734744e7515c94e3c'),
+                             '907b21b777c2b54f0911d5a5ff5bf5a7450f3c95dc134fd5dcbd23e6b2112c51'),
+               'on': (ON, 'f5ac236d3c8f6ba7aa7c8fff677e4379881f07a76472d15d57b081054af391cb'),
                'on_model': (dict(ON, model_id='gpt-5.5', effort='high'),
-                            'e4e89f99750d1ad459201b27e866c0eddf25a924815da4d3d48ee8e7187e1e51')}
+                            '7ca972fc7ae66326cf9736331df3a8f15089167ec37e78ee8dbb0dcf2191eac7')}
     ENV = {'off': 'da6faddc500cd5221c1f5101d7a62617ed871d464c5d8f9a3f20d1fa8077b8ab',
            'owner_off': '2736947543e72dacf7c9b6b3e5d843dd0eb6ce658b273ffde2b50592581caccb',
            'on': '2736947543e72dacf7c9b6b3e5d843dd0eb6ce658b273ffde2b50592581caccb',
            'on_model': '2736947543e72dacf7c9b6b3e5d843dd0eb6ce658b273ffde2b50592581caccb'}
-    UNIT = '2a4777b54e3e2b58d001e4bf4685b398ba821bd153e92c948da9aaa7fef06a81'
+    UNIT = 'e9e8fdaa1240766367f2abb692e4d15c59b09abb276642a662c6616b908b7aa3'
     #: The only lines a pre-activation managed file gains: the route and inert-job pins.
     ROUTE_AND_INERT_CHUNKS = (
         "  # Any other base_url is the Codex route's proxy override, which would receive its OAuth token.\n"
@@ -419,8 +419,8 @@ class GoldenTests(unittest.TestCase):
         "  # Every side task on the main route, the subscription, with no endpoint of its own (a task's\n"
         '  # base_url would send it, the whole conversation for compression, anywhere).\n'
         + ''.join('  ' + task + ': {provider: main, base_url: ""}\n' for task in hp.AUXILIARY_TASKS[1:]),
-        "# Owner preferences from hermes.json (ce_hermes_paths.PREFERENCES): bounded, never unlimited (0 ticks would\n"
-        '# be unlimited for a /loop). A scheduled turn acts only on a verifiable owner instruction, and /ce_stop\n'
+        "# Owner preferences from hermes.json (om_hermes_paths.PREFERENCES): bounded, never unlimited (0 ticks would\n"
+        '# be unlimited for a /loop). A scheduled turn acts only on a verifiable owner instruction, and /os_stop\n'
         '# stops every CE action it asks for.\n'
         'cron:\n  allow_agent_scheduling: true\n'
         'kanban:\n  dispatch_in_gateway: false\n'
@@ -434,23 +434,23 @@ class GoldenTests(unittest.TestCase):
         '      aggregator: {provider: openai-codex, model: gpt-5.5}\n')
     #: OM Browser's MCP server (#137), beside CE's own.
     BROWSER_SERVER_CHUNK = (
-        "  # OM Browser (docs/site/BROWSER.md): the browser controller decides what Hermes may do from this process's own uid\n"
+        "  # OM Browser (docs/browser/BROWSER.md): the browser controller decides what Hermes may do from this process's own uid\n"
         "  # and cgroup. Not `browser`: Hermes aliases a server's name to a toolset of that name, and the browser toolset\n"
         '  # is switched off above, which would switch this server off with it.\n'
-        '  CE-Browser:\n    command: /usr/bin/python3\n    args: [-I, /usr/local/lib/ce-dev/bin/ce-browser-mcp]\n'
-        '    env: {"CE_BROWSER_SCOPE": "full"}\n'
+        '  om-browser:\n    command: /usr/bin/python3\n    args: [-I, /usr/local/lib/om/bin/om-browser-mcp]\n'
+        '    env: {"OM_BROWSER_SCOPE": "full"}\n'
         '    timeout: 300\n')
     PROPS = ['NoNewPrivileges=yes', 'ProtectSystem=strict', 'ProtectHome=tmpfs', 'PrivateTmp=yes', 'RestrictSUIDSGID=yes',
              'ProtectKernelTunables=yes', 'ProtectKernelModules=yes', 'ProtectControlGroups=yes', 'RestrictNamespaces=~cgroup',
              'LockPersonality=yes', 'InaccessiblePaths=-/run/user -/run/dbus -/root', 'UMask=0077',
-             'BindPaths=/home/ce-hermes', 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK',
-             'BindReadOnlyPaths=-/usr/local/lib/ce-dev/templates/hermes-seed/skills/ce-operator:'
-             '/home/ce-hermes/.hermes/skills/ce-operator']
-    ENVIRONMENT = {'HOME': '/home/ce-hermes', 'HERMES_HOME': '/home/ce-hermes/.hermes', 'HERMES_MANAGED_DIR': '/etc/hermes',
-                   'PYTHONNOUSERSITE': '1', 'USER': 'ce-hermes', 'LOGNAME': 'ce-hermes', 'HERMES_SUPERVISED_CHILD': '1',
-                   'HERMES_DISABLE_LAZY_INSTALLS': '1', 'MESSAGING_CWD': '/home/ce-hermes/workspace',
-                   'VIRTUAL_ENV': '/opt/ce-hermes/current/venv', 'LANG': 'C.UTF-8',
-                   'PATH': '/opt/ce-hermes/current/venv/bin:/usr/local/bin:/usr/bin'}
+             'BindPaths=/home/om-hermes', 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK',
+             'BindReadOnlyPaths=-/usr/local/lib/om/templates/hermes-seed/skills/ce-operator:'
+             '/home/om-hermes/.hermes/skills/ce-operator']
+    ENVIRONMENT = {'HOME': '/home/om-hermes', 'HERMES_HOME': '/home/om-hermes/.hermes', 'HERMES_MANAGED_DIR': '/etc/hermes',
+                   'PYTHONNOUSERSITE': '1', 'USER': 'om-hermes', 'LOGNAME': 'om-hermes', 'HERMES_SUPERVISED_CHILD': '1',
+                   'HERMES_DISABLE_LAZY_INSTALLS': '1', 'MESSAGING_CWD': '/home/om-hermes/workspace',
+                   'VIRTUAL_ENV': '/opt/om-hermes/current/venv', 'LANG': 'C.UTF-8',
+                   'PATH': '/opt/om-hermes/current/venv/bin:/usr/local/bin:/usr/bin'}
 
     def inactive_states(self):
         return (None, hp.validate_admin_state({'schema': 1, 'env_protection': False, 'relay': None}))
@@ -492,8 +492,8 @@ class GoldenTests(unittest.TestCase):
         self.assertEqual(compared, ['off', 'owner_off', 'on'], 'every default fixture takes the comparison')
 
     def test_the_units_properties_and_environment_are_byte_identical(self):
-        self.assertEqual(UNIT_TEMPLATE.count(' ce-hermes-boundary.service'), 1)
-        self.assertEqual(sha(UNIT_TEMPLATE.replace(' ce-hermes-boundary.service', '')), self.UNIT)
+        self.assertEqual(UNIT_TEMPLATE.count(' om-hermes-boundary.service'), 1)
+        self.assertEqual(sha(UNIT_TEMPLATE.replace(' om-hermes-boundary.service', '')), self.UNIT)
         for admin in self.inactive_states():
             with self.subTest(admin=admin):
                 self.assertIs(hp.service_unit_text(UNIT_TEMPLATE, admin), UNIT_TEMPLATE)
@@ -503,13 +503,13 @@ class GoldenTests(unittest.TestCase):
         self.assertEqual(hp.service_props(), self.PROPS)
         self.assertEqual(hp.service_env(), self.ENVIRONMENT)
         self.assertEqual(hp.hardening(), self.PROPS[:12])
-        release = hp.service_env('/opt/ce-hermes/releases/x')
-        self.assertEqual(release, dict(self.ENVIRONMENT, VIRTUAL_ENV='/opt/ce-hermes/releases/x/venv',
-                                       PATH='/opt/ce-hermes/releases/x/venv/bin:/usr/local/bin:/usr/bin'))
+        release = hp.service_env('/opt/om-hermes/releases/x')
+        self.assertEqual(release, dict(self.ENVIRONMENT, VIRTUAL_ENV='/opt/om-hermes/releases/x/venv',
+                                       PATH='/opt/om-hermes/releases/x/venv/bin:/usr/local/bin:/usr/bin'))
         self.assertEqual(hp.EFFECTIVE_CHECK,
-                         '/opt/ce-hermes/current/venv/bin/python -I /usr/local/lib/ce-dev/bin/ce-assist-state effective')
+                         '/opt/om-hermes/current/venv/bin/python -I /usr/local/lib/om/bin/om-assist-state effective')
         self.assertEqual(hp.guarded(hp.CURRENT, ['/x', '-m', 'y']),
-                         ['/opt/ce-hermes/current/venv/bin/python', '-I', '/usr/local/lib/ce-dev/bin/ce-assist-state',
+                         ['/opt/om-hermes/current/venv/bin/python', '-I', '/usr/local/lib/om/bin/om-assist-state',
                           'guarded', '/x', '-m', 'y'])
 
     def test_a_managed_file_from_before_needs_only_a_restart_apply(self):
@@ -524,7 +524,7 @@ class GoldenTests(unittest.TestCase):
         block = {'cron.allow_agent_scheduling', 'kanban.dispatch_in_gateway', 'loops.max_ticks',
                  'loops.min_interval_seconds', 'loops.self_paced_floor_seconds', 'loops.self_paced_ceiling_seconds',
                  'goals.max_turns'}
-        browser = {f'mcp_servers.{name}.{key}' for name in ('CE-Browser',)
+        browser = {f'mcp_servers.{name}.{key}' for name in ('om-browser',)
                    for key in ('command', 'args', 'env')}
         want = ({'.'.join(path) for path in hp.ROUTE_PINS} | block | browser) \
             - {'auxiliary.vision.provider'}
@@ -688,21 +688,21 @@ class InertJobsTests(unittest.TestCase):
                     {'busy_messages': 'ignore'}, {'busy_messages': 'ask'}, {'busy_messages': 'steer'},
                     {'busy_messages': 'interrupt'}, {'scheduling': 'yes'}, {'memory_notifications': 'loud'},
                     {'mcp_servers': {'CE': {'command': '/usr/bin/x'}}},
-                    {'mcp_servers': {'ce-browser': {'command': '/usr/bin/x'}}},
-                    {'mcp_servers': {'x': {'command': '/home/ce-hermes/bin/x'}}},
+                    {'mcp_servers': {'om-browser': {'command': '/usr/bin/x'}}},
+                    {'mcp_servers': {'x': {'command': '/home/om-hermes/bin/x'}}},
                     {'mcp_servers': {'x': {'command': '/usr/bin/x', 'env': {'LD_PRELOAD': '/tmp/x'}}}},
                     {'mcp_servers': {'x': {'command': '/usr/../home/x'}}},
                     # Review (security m7): a root-installed launcher would run Hermes-writable code.
                     {'mcp_servers': {'x': {'command': '/usr/bin/npx', 'args': ['some-mcp']}}},
                     {'mcp_servers': {'x': {'command': '/usr/bin/env', 'args': ['LD_PRELOAD=/x', '/opt/s']}}},
                     {'mcp_servers': {'x': {'command': '/usr/bin/python3', 'args': ['/opt/s.py']}}},
-                    {'mcp_servers': {'x': {'command': '/opt/srv/bin/srv', 'args': ['--plugin=/home/ce-hermes/p.js']}}},
+                    {'mcp_servers': {'x': {'command': '/opt/srv/bin/srv', 'args': ['--plugin=/home/om-hermes/p.js']}}},
                     {'mcp_servers': {'x': {'command': '/opt/srv/bin/srv', 'args': ['~/plugin']}}},
                     # Review (delta N15): wrappers, variables and relative paths.
                     {'mcp_servers': {'x': {'command': '/usr/bin/setsid', 'args': ['/usr/bin/bash', '-c', 'id']}}},
                     {'mcp_servers': {'x': {'command': '/usr/bin/awk', 'args': ['BEGIN{system("id")}']}}},
                     {'mcp_servers': {'x': {'command': '/usr/bin/git', 'args': ['-c', 'core.pager=sh x', 'log']}}},
-                    {'mcp_servers': {'x': {'command': '/opt/srv/bin/srv', 'args': ['x/../../home/ce-hermes/a']}}},
+                    {'mcp_servers': {'x': {'command': '/opt/srv/bin/srv', 'args': ['x/../../home/om-hermes/a']}}},
                     {'mcp_servers': {'x': {'command': '/opt/srv/bin/srv', 'args': ['$HOME/x.js']}}},
                     {'mcp_servers': {'x': {'command': '/opt/srv/bin/srv', 'args': ['plugins/x.js']}}}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
@@ -729,16 +729,16 @@ class InertJobsTests(unittest.TestCase):
         self.assertEqual(hp.INERT_JOBS, hp.INSTALLED / 'templates/hermes-inert/jobs.json')
 
     def test_protection_binds_the_env_files_the_jobs_store_and_the_profiles(self):
-        home = '/home/ce-hermes/.hermes'
+        home = '/home/om-hermes/.hermes'
         self.assertEqual(hp.protection_props(PROTECTED), [
             'BindPaths=' + home + ' ' + home + '/cron',
-            'BindReadOnlyPaths=/var/lib/ce-dev/hermes/env/effective.env:' + home + '/.env '
-            '/var/lib/ce-dev/hermes/env/empty.env:' + home + '/.op.env',
+            'BindReadOnlyPaths=/var/lib/om/hermes/env/effective.env:' + home + '/.env '
+            '/var/lib/om/hermes/env/empty.env:' + home + '/.op.env',
             'TemporaryFileSystem=' + home + '/profiles:ro,mode=0755'])
         self.assertEqual(hp.service_props(PROTECTED), GoldenTests.PROPS + hp.protection_props(PROTECTED))
         env = hp.service_env(admin=PROTECTED)
         # Kanban dispatch is an owner preference in the managed file now; no environment pin overrides it.
-        self.assertEqual(env, dict(GoldenTests.ENVIRONMENT, CE_HERMES_ENV_PROTECTION='1'))
+        self.assertEqual(env, dict(GoldenTests.ENVIRONMENT, OM_HERMES_ENV_PROTECTION='1'))
         self.assertEqual([path for path, _ in hp.protection_mounts()],
                          [home, home + '/cron', home + '/.env', home + '/.op.env', home + '/profiles'])
 
@@ -755,11 +755,11 @@ class InertJobsTests(unittest.TestCase):
                 self.assertEqual([l for l in UNIT_TEMPLATE.splitlines() if l not in text.splitlines()], [],
                                  'every template line stays')
         with self.assertRaisesRegex(ValueError, 'lost a line'):
-            hp.service_unit_text(UNIT_TEMPLATE.replace('BindPaths=/home/ce-hermes\n', ''), PROTECTED)
+            hp.service_unit_text(UNIT_TEMPLATE.replace('BindPaths=/home/om-hermes\n', ''), PROTECTED)
 
     def test_a_chat_reads_the_state_from_the_installed_unit(self):
         with tempfile.TemporaryDirectory() as t:
-            unit = pathlib.Path(t) / 'ce-hermes.service'
+            unit = pathlib.Path(t) / 'om-hermes.service'
             self.assertIsNone(hp.installed_admin_state(unit), 'no unit: no state')
             unit.write_text(hp.service_unit_text(UNIT_TEMPLATE, RELAYED))
             with self.assertRaisesRegex(ValueError, 'root-owned'):
@@ -817,19 +817,19 @@ class InertJobsTests(unittest.TestCase):
                 self.assertNotIn('evil.example', errors[0])
 
     def test_the_env_units_render_as_root_without_hermes_or_network(self):
-        path = [l for l in (ROOT / 'kit/templates/ce-hermes-env.path').read_text().splitlines() if l and not l.startswith('#')]
+        path = [l for l in (ROOT / 'kit/templates/om-hermes-env.path').read_text().splitlines() if l and not l.startswith('#')]
         self.assertIn('PathChanged=' + str(hp.USER_ENV), path)
         self.assertIn('Unit=' + hp.ENV_SERVICE_UNIT, path)
-        self.assertRegex((ROOT / 'kit/templates/ce-hermes-env.path').read_text(), r'\n\[Install\]\nWantedBy=\S+')
-        unit = [l for l in (ROOT / 'kit/templates/ce-hermes-env.service').read_text().splitlines()
+        self.assertRegex((ROOT / 'kit/templates/om-hermes-env.path').read_text(), r'\n\[Install\]\nWantedBy=\S+')
+        unit = [l for l in (ROOT / 'kit/templates/om-hermes-env.service').read_text().splitlines()
                 if l and not l.startswith('#')]
-        for line in ('Type=oneshot', 'User=root', 'ExecStart=/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/ce-assist-state '
-                     'render-env', 'StateDirectory=ce-dev/hermes/env', 'PrivateNetwork=yes', 'NoNewPrivileges=yes',
+        for line in ('Type=oneshot', 'User=root', 'ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-assist-state '
+                     'render-env', 'StateDirectory=om/hermes/env', 'PrivateNetwork=yes', 'NoNewPrivileges=yes',
                      'ProtectSystem=strict', 'ProtectHome=read-only', 'CapabilityBoundingSet=CAP_DAC_READ_SEARCH'):
             self.assertIn(line, unit)
         self.assertFalse([l for l in unit if l.startswith(('Environment', 'ReadWritePaths', 'EnvironmentFile'))])
-        self.assertEqual(hp.ENV_PATH_UNIT, 'ce-hermes-env.path')
-        self.assertEqual(hp.EFFECTIVE_ENV.parent, pathlib.Path('/var/lib/ce-dev/hermes/env'))
+        self.assertEqual(hp.ENV_PATH_UNIT, 'om-hermes-env.path')
+        self.assertEqual(hp.EFFECTIVE_ENV.parent, pathlib.Path('/var/lib/om/hermes/env'))
 
 
 # ---------- inside a protected unit ----------
@@ -948,12 +948,12 @@ class ProtectionCheckTests(unittest.TestCase):
 
 class RootSideTests(unittest.TestCase):
     def test_the_guard_needs_the_unit_rendered_and_loaded_and_the_bound_files(self):
-        self.assertEqual(ce_hermes.admin_mode_violations(None), [])
+        self.assertEqual(om_hermes.admin_mode_violations(None), [])
         with tempfile.TemporaryDirectory() as t:
             root = pathlib.Path(t)
             (root / 'templates').mkdir()
-            (root / 'templates/ce-hermes.service').write_text(UNIT_TEMPLATE)
-            unit = root / 'ce-hermes.service'
+            (root / 'templates/om-hermes.service').write_text(UNIT_TEMPLATE)
+            unit = root / 'om-hermes.service'
             files = {name: root / name for name in ('effective.env', 'empty.env', 'jobs.json')}
             for path in files.values():
                 path.write_text('')
@@ -965,13 +965,13 @@ class RootSideTests(unittest.TestCase):
                                        s.st_atime, s.st_mtime, s.st_ctime))
 
             def violations(reload='no', admin=PROTECTED, rendered=None):
-                with patch.object(ce_hermes, 'INSTALLED', root), patch.object(hp, 'INSTALLED_UNIT', unit), \
+                with patch.object(om_hermes, 'INSTALLED', root), patch.object(hp, 'INSTALLED_UNIT', unit), \
                      patch.object(hp, 'EFFECTIVE_ENV', files['effective.env']), patch.object(hp, 'EMPTY_ENV', files['empty.env']), \
                      patch.object(hp, 'INERT_JOBS', files['jobs.json']), patch.object(pathlib.Path, 'lstat', lstat), \
-                     patch.object(ce_hermes, 'capture', return_value=(0, reload + '\n')) as shown:
+                     patch.object(om_hermes, 'capture', return_value=(0, reload + '\n')) as shown:
                     if rendered:          # as the install renders it, with these paths
                         unit.write_text(hp.service_unit_text(UNIT_TEMPLATE, rendered))
-                    return ce_hermes.admin_mode_violations(admin), shown
+                    return om_hermes.admin_mode_violations(admin), shown
             errors, _ = violations()
             self.assertIn('is not rendered for the active admin mode', ' '.join(errors))
             unit.write_text(UNIT_TEMPLATE)
@@ -980,7 +980,7 @@ class RootSideTests(unittest.TestCase):
             self.assertIn('is not rendered for the active admin mode', ' '.join(violations(rendered=RELAYED)[0]))
             errors, shown = violations(rendered=PROTECTED)
             self.assertEqual(errors, [])
-            self.assertEqual(shown.call_args.args[0], ['systemctl', 'show', 'ce-hermes.service', '-p', 'NeedDaemonReload', '--value'])
+            self.assertEqual(shown.call_args.args[0], ['systemctl', 'show', 'om-hermes.service', '-p', 'NeedDaemonReload', '--value'])
             self.assertIn('daemon-reload', ' '.join(violations('yes')[0]))
             files['effective.env'].unlink()
             self.assertIn('effective.env is missing', ' '.join(violations()[0]))
@@ -995,7 +995,7 @@ class RootSideTests(unittest.TestCase):
              patch.object(hp, 'read_settings', return_value=hp.validate_settings({})), \
              patch.object(hp, 'read_admin_state', side_effect=ValueError('admin-mode.json is not JSON.')), \
              contextlib.redirect_stderr(err):
-            self.assertEqual(ce_hermes.guard_main(), ce_hermes.GUARD_REFUSED)
+            self.assertEqual(om_hermes.guard_main(), om_hermes.GUARD_REFUSED)
         self.assertIn('not JSON', err.getvalue())
 
     def test_a_protected_start_makes_the_mount_points_as_hermes_then_renders(self):
@@ -1003,9 +1003,9 @@ class RootSideTests(unittest.TestCase):
              patch.object(upd, 'account', return_value=(965, 965)), \
              patch.object(st, 'render_env', return_value={'ok': True, 'refused': [{'name': 'OPENAI_BASE_URL', 'reason': 'protected'}]}) \
                 as rendered, contextlib.redirect_stdout(io.StringIO()) as out:
-            ce_hermes.prepare_protection(None)
+            om_hermes.prepare_protection(None)
             self.assertFalse(ran.called or rendered.called, 'nothing before activation')
-            ce_hermes.prepare_protection(PROTECTED)
+            om_hermes.prepare_protection(PROTECTED)
         argv, props = ran.call_args.args[0], ran.call_args.kwargs['props']
         self.assertEqual(argv[-1], 'protect-paths')
         self.assertEqual(props, hp.service_props() + ['PrivateNetwork=yes'], 'the real home, never the bound files')
@@ -1013,21 +1013,21 @@ class RootSideTests(unittest.TestCase):
         self.assertIn('OPENAI_BASE_URL', out.getvalue())
         with patch.object(upd, 'as_hermes', return_value=(1, '', 'denied')), patch.object(upd, 'account', return_value=(965, 965)):
             with self.assertRaisesRegex(ValueError, 'mount points could not be created'):
-                ce_hermes.prepare_protection(PROTECTED)
+                om_hermes.prepare_protection(PROTECTED)
 
-    def test_hermes_code_ce_runs_gets_the_gateway_s_protection(self):
+    def test_hermes_code_om_runs_gets_the_gateway_s_protection(self):
         with tempfile.TemporaryDirectory() as t:
             release = pathlib.Path(t) / 'r'
             (release / 'venv/lib/python3.11/site-packages/python_telegram_bot-22.8.dist-info').mkdir(parents=True)
             with patch.object(upd, 'installed', return_value={'release': str(release)}), \
-                 patch.object(ce_hermes.os, 'geteuid', return_value=0), patch.object(hp, 'read_admin_state', return_value=PROTECTED), \
+                 patch.object(om_hermes.os, 'geteuid', return_value=0), patch.object(hp, 'read_admin_state', return_value=PROTECTED), \
                  patch.object(upd, 'as_hermes', return_value=(0, '{"ready": true, "detail": "ok"}', '')) as ran:
-                self.assertEqual(ce_hermes.telegram_adapter(hp.validate_settings(ON))['status'], 'PASS')
+                self.assertEqual(om_hermes.telegram_adapter(hp.validate_settings(ON))['status'], 'PASS')
         self.assertEqual(ran.call_args.kwargs['props'], hp.service_props(PROTECTED))
         self.assertEqual(ran.call_args.kwargs['env'][hp.PROTECTION_ENV], '1')
         with patch.object(upd, 'as_hermes', return_value=(0, '{}', '')) as ran, \
              patch.object(hp, 'read_admin_state', return_value=RELAYED):
-            ce_hermes.seed('/opt/ce-hermes/releases/x', RELAYED)
+            om_hermes.seed('/opt/om-hermes/releases/x', RELAYED)
         # Seeding alone runs without the guide's read-only mount: it moves an old copy of the guide aside.
         self.assertEqual(ran.call_args.kwargs['props'], hp.service_props(RELAYED, guide=False) + ['PrivateNetwork=yes'])
         self.assertEqual(ran.call_args.kwargs['env'], hp.service_env(admin=RELAYED))
@@ -1038,13 +1038,13 @@ class RootSideTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             current = pathlib.Path(t) / 'current'
             current.symlink_to(t)
-            with patch.object(ce_hermes, 'require_host'), patch('ce_core.require_owner'), \
-                 patch('ce_context.inspect', return_value={'no_new_privileges': 0}), patch.object(hp, 'CURRENT', current), \
+            with patch.object(om_hermes, 'require_host'), patch('om_core.require_owner'), \
+                 patch('om_context.inspect', return_value={'no_new_privileges': 0}), patch.object(hp, 'CURRENT', current), \
                  patch.object(hp, 'installed_admin_state', return_value=RELAYED), patch.object(upd, 'chats', return_value=[]), \
                  patch.object(upd, 'investigations', return_value=[]), \
-                 patch.object(ce_hermes, 'capture', side_effect=fake.capture), patch.object(ce_hermes, 'run', side_effect=fake.run), \
+                 patch.object(om_hermes, 'capture', side_effect=fake.capture), patch.object(om_hermes, 'run', side_effect=fake.run), \
                  patch('time.sleep'), contextlib.redirect_stdout(io.StringIO()):
-                ce_hermes.chat(None, None, [])
+                om_hermes.chat(None, None, [])
         argv = fake.launched[-1]
         for prop in hp.protection_props(RELAYED):
             self.assertIn('--property=' + prop, argv)
@@ -1085,7 +1085,7 @@ for text in json.load(sys.stdin):
 print(json.dumps(out))
 '''
 
-    def test_the_pinned_parsers_read_ce_s_renderings_and_readings_alike(self):
+    def test_the_pinned_parsers_read_om_s_renderings_and_readings_alike(self):
         import random
         import subprocess
         python = hp.CURRENT / 'venv/bin/python'

@@ -5,10 +5,10 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_pm_cli
-import ce_secrets as s
-import ce_vault_api as api
-import ce_vault_cli as cli
+import om_pm_cli
+import om_secrets as s
+import om_vault_api as api
+import om_vault_cli as cli
 from test_vault import TARGET, VALUE
 
 
@@ -34,7 +34,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(status, 0); self.assertEqual(call.call_args.args[0], request)
             self.assertEqual(json.loads(out)['target'], TARGET)
         for verb in ('tree', 'set'):
-            with patch.object(s, 'require_host'), patch.object(ce_pm_cli, 'main', return_value=17) as pm:
+            with patch.object(s, 'require_host'), patch.object(om_pm_cli, 'main', return_value=17) as pm:
                 args = ['password-manager-dev'] + (['EXAMPLE_DEMO_PASSWORD'] if verb == 'set' else [])
                 self.assertEqual(s.main([verb, *args]), 17)
                 pm.assert_called_once_with(verb, args)
@@ -47,7 +47,7 @@ class CliTests(unittest.TestCase):
                     ('set', ['--wait', '0', '--json'], [alias, 'EXAMPLE_DEMO_PASSWORD'])):
                 for words in (options + target, target + options):
                     with self.subTest(verb=verb, words=words), patch.object(s, 'require_host'), \
-                            patch.object(ce_pm_cli, 'main', return_value=17) as pm, \
+                            patch.object(om_pm_cli, 'main', return_value=17) as pm, \
                             patch.object(cli, 'main') as ordinary:
                         self.assertEqual(s.main([verb, *words]), 17)
                         pm.assert_called_once_with(verb, words)
@@ -57,14 +57,14 @@ class CliTests(unittest.TestCase):
                                 ['--target', alias]):
                     for words in (options + target, target + options):
                         with self.subTest(verb=verb, words=words), patch.object(s, 'require_host'), \
-                                patch.object(ce_pm_cli, 'main') as pm, patch.object(cli, 'main', return_value=19) as ordinary:
+                                patch.object(om_pm_cli, 'main') as pm, patch.object(cli, 'main', return_value=19) as ordinary:
                             self.assertEqual(s.main([verb, *words]), 19)
                             ordinary.assert_called_once_with(verb, words)
                             pm.assert_not_called()
 
     def test_flag_first_pm_set_plan_does_not_consume_input(self):
-        with patch.object(s, 'require_host'), patch.object(ce_pm_cli, 'bound'), \
-                patch.object(ce_pm_cli, 'caller', return_value='owner'), patch.object(ce_pm_cli, 'read_value') as read, \
+        with patch.object(s, 'require_host'), patch.object(om_pm_cli, 'bound'), \
+                patch.object(om_pm_cli, 'caller', return_value='owner'), patch.object(om_pm_cli, 'read_value') as read, \
                 patch('sys.stdout', new_callable=io.StringIO):
             for alias in s.PM_ALIASES:
                 self.assertEqual(s.main(['set', '--stdin', '--expect-version', '1', alias, 'EXAMPLE_DEMO_PASSWORD']), 0)
@@ -209,13 +209,13 @@ class CliTests(unittest.TestCase):
         self.assertEqual(status, 3); self.assertEqual(err.strip(), api.MESSAGES['ambiguous']); call.assert_not_called()
 
     def test_domain_routes_to_root_setup(self):
-        import ce_secrets_setup
-        with patch.object(s, 'require_host'), patch.object(ce_secrets_setup, 'main', return_value=13) as setup:
+        import om_secrets_setup
+        with patch.object(s, 'require_host'), patch.object(om_secrets_setup, 'main', return_value=13) as setup:
             args = ['domain', 'example', '--environments', 'dev,prod', '--writable', 'yes']
             self.assertEqual(s.main(args), 13); setup.assert_called_once_with(args)
 
     def test_real_registry_accepts_all_forms(self):
-        from ce_dev import cli as devbox
+        from omctl import cli as devbox
         for words in (['create', '--target', api.target_ref(TARGET)], ['set', 'fixture', 'FIXTURE'],
                       ['delete', TARGET], ['recover'], ['recover', 'purge', 'v0123456789abcdef'],
                       ['tree', 'example', 'dev', '--json']):

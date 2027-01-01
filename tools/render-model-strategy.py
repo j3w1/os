@@ -7,7 +7,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'kit/lib'))
-import ce_roles_thin as roles
+import om_roles_thin as roles
 
 SOURCE = ROOT / 'kit/templates/pod-profiles.json'
 DOCUMENT = ROOT / 'docs/agents/MODEL-STRATEGY.md'
@@ -47,7 +47,7 @@ SCOUT_RECIPES = """1. **Tier 0 (Zero-token CLI):** `git`, `gh`, `pod status --al
 
 **UX-3 Scout Recipes:**
 - *Codebase sweep:* `scout-fast` → return exact `file:line` table + `<=1.5 KB` summary.
-- *Browser/UI inspect:* `scout` or `scout-deep` → [browser Scout routing](../site/BROWSER.md#browser-scout-routing) → `browser_guide` → snapshot/DOM check → `<=1.5 KB` digest.
+- *Browser/UI inspect:* `scout` or `scout-deep` → [browser Scout routing](../browser/BROWSER.md#browser-scout-routing) → `browser_guide` → snapshot/DOM check → `<=1.5 KB` digest.
 - *Multi-angle audit:* up to 4 parallel read-only Scouts (disjoint files/scopes) → synthesize once."""
 
 
@@ -61,7 +61,7 @@ def route_markdown(route):
 
 
 def render(data):
-    from ce_hermes_paths import FALLBACK_ROUTES, SETTINGS_DEFAULT
+    from om_hermes_paths import FALLBACK_ROUTES, SETTINGS_DEFAULT
 
     lines = [BEGIN, '', '_Generated from committed role defaults and Pod profile seed; do not edit this block._',
              '', PROFILE_GUIDANCE]
@@ -83,7 +83,7 @@ def render(data):
     else:
         hermes_cell = f'{hermes_route} (no fallback; pinned to Codex subscription)'
     lines += [
-        f'| Hermes (Concierge) | {hermes_cell} |',
+        f'| Hermes (OM Hermes) | {hermes_cell} |',
     ]
     lines += ['', '| Pod profile | Role | Ordered routes | On refusal |', '|---|---|---|---|']
     for name, spec in data['profiles'].items():
@@ -101,15 +101,15 @@ def render(data):
 
 
 def render_card(data):
-    from ce_hermes_paths import FALLBACK_ROUTES, SETTINGS_DEFAULT
-    from ce_orca_names import DEFAULT_ROUTES, route_label, short_effort, short_model
+    from om_hermes_paths import FALLBACK_ROUTES, SETTINGS_DEFAULT
+    from om_orca_names import DEFAULT_ROUTES, route_label, short_effort, short_model
 
     def standing(route):
         return route_label(route['model'], route['effort'])
 
     def scope(seat):
         servers = roles.ROLE_BROWSER_POLICY[seat]['servers']
-        names = {'ce-browser': 'main'}
+        names = {'om-browser': 'main'}
         return ', '.join(f'{names[name]} {mode}' + (' (' + ', '.join(tools) + ')' if tools else '')
                          for name, (mode, tools) in servers.items()) or 'none'
 
@@ -153,14 +153,14 @@ def render_card(data):
             line += f' | refusal {rendered}'
         lines.append(line)
 
-    guides = '/usr/local/lib/ce-dev/docs/'
+    guides = '/usr/local/lib/om/docs/'
     routing = guides + 'agents/MODEL-STRATEGY.md'
     lines += ['', 'Rules',
               '- [Pod profiles and Claude seat rules][r].',
               '- Coordinator fallback: auto, no cards [r].',
               '- [Normal review][r]: profile chain order (fresh session; Claude last in chain).',
               '- Browser/phone: scout/scout-deep --exclude-agent codex. '
-              f'[Browser]({guides}site/BROWSER.md#browser-scout-routing).',
+              f'[Browser]({guides}browser/BROWSER.md#browser-scout-routing).',
               '- Cap: 1 Delegated round, any size, no send/money/data/security risk. '
               f'Repeat/risk/Pod refusal → card. [Review]({guides}agents/ROLES.md#owner-defaults)',
               '- dark-only j3w1 Theme '
@@ -186,8 +186,8 @@ def updated(text, block):
 
 
 def updated_roles(text, data):
-    from ce_hermes_paths import FALLBACK_ROUTES, SETTINGS_DEFAULT
-    from ce_orca_names import DEFAULT_ROUTES, route_label
+    from om_hermes_paths import FALLBACK_ROUTES, SETTINGS_DEFAULT
+    from om_orca_names import DEFAULT_ROUTES, route_label
 
     def role_label(route):
         return route_label(route['model'], route['effort'])
@@ -207,7 +207,7 @@ def updated_roles(text, data):
     hermes_roles = ' → '.join([f"`{route_label(SETTINGS_DEFAULT['model_id'], SETTINGS_DEFAULT['effort'])}`",
                                *(f"`{route_label(r['model'], r['effort'])}`" for r in FALLBACK_ROUTES)])
     cells = {
-        'Concierge': f"Hermes {hermes_roles}" + (' (when signed in)' if FALLBACK_ROUTES else ''),
+        'OM Hermes': f"Hermes {hermes_roles}" + (' (when signed in)' if FALLBACK_ROUTES else ''),
         'Director': f"`{role_label(roles.ROUTES['director'])}`",
         'Repository lead': f"`{role_label(roles.ROUTES['lead'])}` ({OPUS_LEADS}), "
                            f'`{role_label(roles.SMALL_REPO_LEAD_ROUTE)}` (other repositories)',

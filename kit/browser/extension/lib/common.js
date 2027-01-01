@@ -9,8 +9,8 @@
     agent_in_control: 'An agent has control of OM Browser. Take control in the viewer, then try again.',
     no_offer: 'That login is no longer waiting to be saved.',
     expired: 'That login waited too long and was not saved.',
-    unavailable: 'The OS Password Manager is not available right now.',
-    refused: 'The OS Password Manager refused that.',
+    unavailable: 'The Password Manager is not available right now.',
+    refused: 'The Password Manager refused that.',
   };
 
   function messageFor(reply) {

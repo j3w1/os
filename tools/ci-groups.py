@@ -41,7 +41,7 @@ GROUPS = {
         test_network test_site_routes
     """.split(),
     'Watch, seats & host': """
-        test_afk test_agent test_agent_questions test_agents_survive_step2a_1325 test_analyst_plans
+        test_afk test_agent test_agent_questions test_agents_quota test_agents_survive_step2a_1325 test_analyst_plans
         test_analysts_return_1304 test_claude_link test_closed_tab_1370 test_codex_clipboard
         test_codex_gemini_analysts_1305 test_coordinator_launch test_coordinator_recovery_1166
         test_coordinators_return_1304 test_fallback_drill test_former_coordinator_mail_199
@@ -74,8 +74,8 @@ GROUPS = {
         test_hermes_boundary test_hermes_broker test_hermes_env test_hermes_preserve test_hermes_recovery
         test_hermes_update test_install test_install_precompile_1372 test_installed_release test_inventory
         test_links_land_854 test_machine_update test_maintenance_inputs test_manage test_native_guard
-        test_deep_review_169
-        test_protected_install test_protected_tree test_rebuild test_release_build test_release_identity
+        test_deep_review_169 test_protected_install test_protected_tree test_rebuild
+        test_release_build test_release_identity
         test_release_lane test_release_transaction test_report test_retention test_retired_tools
         test_ship_install test_toolchain test_tools test_update test_verification_tiers test_version_order
         test_windows test_workstation_key_recovery

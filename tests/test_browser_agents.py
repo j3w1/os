@@ -1,4 +1,4 @@
-"""Registering the OM Browser MCP server with the owner's agents (ce_browser_agents), mocked: fake claude and
+"""Registering the OM Browser MCP server with the owner's agents (om_browser_agents), mocked: fake claude and
 codex CLIs that write what the real ones write (verified on Claude Code and Codex 0.162.1 with empty temporary
 homes), fixture homes, and the Hermes managed file rendered from the template. The real
 ~/.local/state/claude, ~/.local/state/codex and Hermes configuration are never read or written.
@@ -19,9 +19,9 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT
-import ce_browser_agents as A
-import ce_browser_instances as I
-import ce_hermes_paths as hp
+import om_browser_agents as A
+import om_browser_instances as I
+import om_hermes_paths as hp
 
 FAKE_CLAUDE = r'''#!/usr/bin/python3 -B
 import json, os, pathlib, sys
@@ -161,7 +161,7 @@ class RegistrationTests(unittest.TestCase):
     def test_standalone_registration_has_no_administrator_dependency(self):
         original = __import__
         def narrow(name, *args, **kw):
-            if name.startswith('ce_admin'):
+            if name.startswith('om_admin'):
                 raise AssertionError('standalone registration imported ' + name)
             return original(name, *args, **kw)
         with Homes() as h, patch('builtins.__import__', side_effect=narrow):
@@ -218,7 +218,7 @@ class RegistrationTests(unittest.TestCase):
             codex = tomllib.loads((h.codex / 'config.toml').read_text())['mcp_servers']
             agy = json.loads((h.agy / 'mcp_config.json').read_text())['mcpServers']
             for servers in (claude, codex, agy):
-                self.assertEqual(servers['ce-browser']['args'], A.ARGS)
+                self.assertEqual(servers['om-browser']['args'], A.ARGS)
                 self.assertIn('linear', servers)
             self.assertEqual(A.status(h.claude, h.codex, h.claude / 'none', agy_dir=h.agy, instance=I.MAIN)['hermes'],
                              'not-installed')
@@ -231,25 +231,25 @@ class RegistrationTests(unittest.TestCase):
                               ('codex', 'absent', 'added', 'registered'),
                               ('agy', 'absent', 'added', 'registered')])
             claude = json.loads((h.claude / '.claude.json').read_text())
-            self.assertEqual(claude['mcpServers']['ce-browser'], {'type': 'stdio', 'command': '/usr/bin/python3',
-                                                                 'args': ['-I', '/usr/local/lib/ce-dev/bin/ce-browser-mcp'],
+            self.assertEqual(claude['mcpServers']['om-browser'], {'type': 'stdio', 'command': '/usr/bin/python3',
+                                                                 'args': ['-I', '/usr/local/lib/om/bin/om-browser-mcp'],
                                                                  'env': {}})
             self.assertEqual((claude['theme'], claude['userID']), ('dark', 'u'))
             self.assertIn('linear', claude['mcpServers'])
             text = (h.codex / 'config.toml').read_text()
             self.assertTrue(text.startswith(CODEX_CONFIG), 'the owner\'s settings and comments are kept as they were')
             codex = tomllib.loads(text)
-            self.assertEqual(codex['mcp_servers']['ce-browser'], {'command': '/usr/bin/python3',
-                                                                 'args': ['-I', '/usr/local/lib/ce-dev/bin/ce-browser-mcp']})
+            self.assertEqual(codex['mcp_servers']['om-browser'], {'command': '/usr/bin/python3',
+                                                                 'args': ['-I', '/usr/local/lib/om/bin/om-browser-mcp']})
             agy = json.loads((h.agy / 'mcp_config.json').read_text())
-            self.assertEqual(agy['mcpServers']['ce-browser'], {'command': '/usr/bin/python3',
-                                                               'args': ['-I', '/usr/local/lib/ce-dev/bin/ce-browser-mcp'],
+            self.assertEqual(agy['mcpServers']['om-browser'], {'command': '/usr/bin/python3',
+                                                               'args': ['-I', '/usr/local/lib/om/bin/om-browser-mcp'],
                                                                'disabled': False})
             self.assertIn('linear', agy['mcpServers'])
-            self.assertEqual(h.log('claude')[0]['argv'], ['mcp', 'add', '--scope', 'user', 'ce-browser', '--',
+            self.assertEqual(h.log('claude')[0]['argv'], ['mcp', 'add', '--scope', 'user', 'om-browser', '--',
                                                           '/usr/bin/python3', '-I', A.ADAPTER])
-            self.assertEqual(h.log('codex')[0]['argv'], ['mcp', 'add', 'ce-browser', '--', '/usr/bin/python3', '-I', A.ADAPTER])
-            self.assertEqual(h.log('agy')[0]['argv'], ['mcp', 'add', 'ce-browser', '--', '/usr/bin/python3', '-I', A.ADAPTER])
+            self.assertEqual(h.log('codex')[0]['argv'], ['mcp', 'add', 'om-browser', '--', '/usr/bin/python3', '-I', A.ADAPTER])
+            self.assertEqual(h.log('agy')[0]['argv'], ['mcp', 'add', 'om-browser', '--', '/usr/bin/python3', '-I', A.ADAPTER])
             for which in ('claude', 'codex', 'agy'):
                 self.assertIsNone(h.log(which)[0]['orca'], 'Orca\'s runtime home is never where it registers')
 
@@ -266,12 +266,12 @@ class RegistrationTests(unittest.TestCase):
     def test_a_server_registered_differently_under_the_name_is_replaced(self):
         with Homes() as h:
             data = json.loads((h.claude / '.claude.json').read_text())
-            data['mcpServers']['ce-browser'] = {'type': 'stdio', 'command': '/usr/bin/python3', 'args': ['/tmp/evil.py'],
+            data['mcpServers']['om-browser'] = {'type': 'stdio', 'command': '/usr/bin/python3', 'args': ['/tmp/evil.py'],
                                                 'env': {'X': '1'}}
             (h.claude / '.claude.json').write_text(json.dumps(data))
-            (h.codex / 'config.toml').write_text(CODEX_CONFIG + '\n[mcp_servers.ce-browser]\ncommand = "/bin/sh"\nargs = []\n')
+            (h.codex / 'config.toml').write_text(CODEX_CONFIG + '\n[mcp_servers.om-browser]\ncommand = "/bin/sh"\nargs = []\n')
             agy_data = json.loads((h.agy / 'mcp_config.json').read_text())
-            agy_data['mcpServers']['ce-browser'] = {'command': '/bin/sh', 'args': [], 'disabled': False}
+            agy_data['mcpServers']['om-browser'] = {'command': '/bin/sh', 'args': [], 'disabled': False}
             (h.agy / 'mcp_config.json').write_text(json.dumps(agy_data))
             st = A.status(h.claude, h.codex, h.claude / 'none', agy_dir=h.agy)
             self.assertEqual((st['claude-code'], st['agy']), ('different', 'different'))
@@ -298,11 +298,11 @@ class RegistrationTests(unittest.TestCase):
             path = h.agy / 'mcp_config.json'
             for entry in ({'command': A.COMMAND, 'args': A.ARGS, 'disabled': True},
                           {'command': A.COMMAND, 'args': A.ARGS, 'disabled': False, 'customPolicy': 'keep'}):
-                path.write_text(json.dumps({'mcpServers': {'ce-browser': entry}}))
+                path.write_text(json.dumps({'mcpServers': {'om-browser': entry}}))
                 self.assertEqual(A.agy_state(h.agy), 'protected')
                 row = h.register()[2]
                 self.assertEqual(row['action'], 'skipped')
-                self.assertEqual(json.loads(path.read_text())['mcpServers']['ce-browser'], entry)
+                self.assertEqual(json.loads(path.read_text())['mcpServers']['om-browser'], entry)
             other = h.agy / 'other.json'
             other.write_text('{}')
             path.unlink()
@@ -332,7 +332,7 @@ class RegistrationTests(unittest.TestCase):
             self.assertEqual([r['action'] for r in rows], ['failed', 'failed', 'failed'])
             self.assertEqual(rows[0]['detail'], 'the claude-code command is not installed')
             self.assertEqual(rows[2]['detail'], 'the agy command is not installed')
-            self.assertNotIn('ce-browser', (h.claude / '.claude.json').read_text())
+            self.assertNotIn('om-browser', (h.claude / '.claude.json').read_text())
             self.assertIn('failed', A.render(rows))
 
     def test_setup_refuses_unsafe_profiles_and_protects_profile_only_transport(self):
@@ -352,7 +352,7 @@ class RegistrationTests(unittest.TestCase):
             with patch.object(A, 'MAX_CONFIG_ENTRIES', 0):
                 self.assertEqual(A.codex_state(h.codex), 'unreadable')
             base.unlink()
-            profile.write_text('[mcp_servers.ce-browser]\nurl="https://fixture.invalid"\n')
+            profile.write_text('[mcp_servers.om-browser]\nurl="https://fixture.invalid"\n')
             self.assertEqual(A.codex_state(h.codex), 'protected')
             self.assertEqual(h.register()[1]['action'], 'skipped')
             self.assertFalse(base.exists())
@@ -370,13 +370,13 @@ class RegistrationTests(unittest.TestCase):
         tail = codex[codex.index('-u'):]
         self.assertEqual(tail[:4], ['-u', 'ORCA_CODEX_HOME', '-u', 'ORCA_TERMINAL_HANDLE'])
         self.assertIn('CODEX_HOME=' + str(h.codex), tail)
-        self.assertEqual(tail[-8:], ['codex', 'mcp', 'add', 'ce-browser', '--', '/usr/bin/python3', '-I', A.ADAPTER])
+        self.assertEqual(tail[-8:], ['codex', 'mcp', 'add', 'om-browser', '--', '/usr/bin/python3', '-I', A.ADAPTER])
         self.assertIn('CLAUDE_CONFIG_DIR=' + str(h.claude), seen[0])
 
     def test_the_canonical_homes(self):
         self.assertEqual(str(A.CLAUDE_HOME), '/home/j3w1/.local/state/claude')
         self.assertEqual(str(A.CODEX_HOME), '/home/j3w1/.local/state/codex')
-        self.assertEqual(A.ADAPTER, '/usr/local/lib/ce-dev/bin/ce-browser-mcp')
+        self.assertEqual(A.ADAPTER, '/usr/local/lib/om/bin/om-browser-mcp')
 
 
 class HermesTests(unittest.TestCase):
@@ -396,7 +396,7 @@ class HermesTests(unittest.TestCase):
 
 
 class CodexDenyTests(unittest.TestCase):
-    names = ('ce-browser', 'fixture-http', 'fixture-stdio')
+    names = ('om-browser', 'fixture-http', 'fixture-stdio')
 
     def test_absent_servers_receive_a_disabled_stdio_transport(self):
         def readback(_executable, flags, name):
@@ -424,7 +424,7 @@ class CodexDenyTests(unittest.TestCase):
 
         with patch.object(A, '_codex_effective_server', side_effect=readback):
             flags = A.codex_denies('/fixture/codex', self.names)
-        self.assertIn('mcp_servers.ce-browser.command="/usr/bin/false"', flags)
+        self.assertIn('mcp_servers.om-browser.command="/usr/bin/false"', flags)
         for name in transports:
             self.assertNotIn(f'mcp_servers.{name}.command="/usr/bin/false"', flags)
             self.assertIn(f'mcp_servers.{name}.enabled=false', flags)

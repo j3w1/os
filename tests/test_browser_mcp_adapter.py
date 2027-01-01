@@ -1,4 +1,4 @@
-"""kit/bin/ce-browser-mcp, the stdio MCP adapter agents start, mocked: a fake controller on a socket in a
+"""kit/bin/om-browser-mcp, the stdio MCP adapter agents start, mocked: a fake controller on a socket in a
 temporary folder, pipes for the agent's stdin and stdout.
 
 What must hold: after the hello the adapter relays MCP lines unchanged both ways, and its hints are labels
@@ -24,11 +24,11 @@ from unittest.mock import patch
 import support  # noqa: F401
 from support import ROOT
 
-ADAPTER_PATH = ROOT / 'kit/bin/ce-browser-mcp'
+ADAPTER_PATH = ROOT / 'kit/bin/om-browser-mcp'
 
 
 def load_adapter():
-    loader = machinery.SourceFileLoader('ce_browser_mcp_adapter', str(ADAPTER_PATH))
+    loader = machinery.SourceFileLoader('om_browser_mcp_adapter', str(ADAPTER_PATH))
     spec = util.spec_from_loader(loader.name, loader)
     module = util.module_from_spec(spec)
     loader.exec_module(module)
@@ -195,7 +195,7 @@ class AdapterTests(unittest.TestCase):
             p.send({'jsonrpc': '2.0', 'id': 'x7', 'method': 'tools/call', 'params': {'name': 'browser_snapshot'}})
             self.assertEqual(p.recv()['id'], 'x7')
             hello = fake.hellos[0]
-            self.assertEqual((hello['v'], hello['op'], hello['client']['name']), (1, 'mcp.hello', 'ce-browser-mcp'))
+            self.assertEqual((hello['v'], hello['op'], hello['client']['name']), (1, 'mcp.hello', 'om-browser-mcp'))
             self.assertEqual(hello['hints']['orca_terminal'], 'term_abc')
             self.assertEqual(hello['hints']['agent'], 'claude-code')
             self.assertEqual(hello['hints']['cwd'], os.getcwd())
@@ -330,9 +330,9 @@ class AdapterTests(unittest.TestCase):
     def test_the_agent_label_comes_from_the_environment(self):
         self.assertEqual(mcp.agent_name({'CLAUDECODE': '1'}), 'claude-code')
         self.assertEqual(mcp.agent_name({'CODEX_THREAD_ID': 't'}), 'codex')
-        self.assertEqual(mcp.agent_name({'USER': 'ce-hermes'}), 'hermes')
+        self.assertEqual(mcp.agent_name({'USER': 'om-hermes'}), 'hermes')
         self.assertEqual(mcp.agent_name({}), '')
-        self.assertEqual(mcp.SOCKET, '/run/ce-browser-api/control.sock')
+        self.assertEqual(mcp.SOCKET, '/run/om-browser-api/control.sock')
         first = ADAPTER_PATH.read_text().splitlines()[0]
         self.assertEqual(first, '#!/usr/bin/env python3')
         # The unit-bound instance registry and card texts are pure data with stdlib dependencies.
@@ -342,10 +342,10 @@ class AdapterTests(unittest.TestCase):
             return {name.split('.')[0] for node in ast.walk(tree)
                     for name in ([a.name for a in node.names] if isinstance(node, ast.Import)
                                  else [node.module or ''] if isinstance(node, ast.ImportFrom) else [])}
-        self.assertEqual(imports(ADAPTER_PATH) - sys.stdlib_module_names, {'ce_browser_instances', 'ce_phone_cards'})
-        for module in ('ce_phone_cards', 'ce_browser_instances'):
-            self.assertEqual(imports(ROOT / f'kit/lib/{module}.py') - sys.stdlib_module_names, {'ce_settings'})
-        self.assertFalse(imports(ROOT / 'kit/lib/ce_settings.py') - sys.stdlib_module_names)
+        self.assertEqual(imports(ADAPTER_PATH) - sys.stdlib_module_names, {'om_browser_instances', 'om_phone_cards'})
+        for module in ('om_phone_cards', 'om_browser_instances'):
+            self.assertEqual(imports(ROOT / f'kit/lib/{module}.py') - sys.stdlib_module_names, {'om_settings'})
+        self.assertFalse(imports(ROOT / 'kit/lib/om_settings.py') - sys.stdlib_module_names)
 
 
 class IdentityTests(unittest.TestCase):
@@ -726,14 +726,14 @@ class LazyToolsTests(unittest.TestCase):
 
     def test_eager_opt_out_via_env_and_cli_flag_returns_full_tools_immediately(self):
         for val in ('0', 'false', 'off', 'no', 'eager'):
-            self.assertFalse(mcp.lazy_tools_enabled({'CE_BROWSER_LAZY_TOOLS': val}))
+            self.assertFalse(mcp.lazy_tools_enabled({'OM_BROWSER_LAZY_TOOLS': val}))
         for val in ('1', 'true', 'on', 'yes', 'lazy', ''):
-            self.assertTrue(mcp.lazy_tools_enabled({'CE_BROWSER_LAZY_TOOLS': val}))
+            self.assertTrue(mcp.lazy_tools_enabled({'OM_BROWSER_LAZY_TOOLS': val}))
         self.assertTrue(mcp.lazy_tools_enabled({}))
 
         fake = FakeController(self.path, tools=self.FULL_TOOLS)
         self.addCleanup(fake.close)
-        p = Pipes(self.path, environ={'CE_BROWSER_LAZY_TOOLS': '0'})
+        p = Pipes(self.path, environ={'OM_BROWSER_LAZY_TOOLS': '0'})
         self.addCleanup(p.close)
         self._init(p)
         p.send({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
@@ -751,10 +751,10 @@ class LazyToolsTests(unittest.TestCase):
                                                 instance=mcp.instances.MAIN, lazy_tools=True)
 
     def test_scope_none_returns_empty_tools_connected_and_disconnected_and_refuses_activate(self):
-        # Connected with env CE_BROWSER_SCOPE=none.
+        # Connected with env OM_BROWSER_SCOPE=none.
         fake = FakeController(self.path, tools=self.FULL_TOOLS)
         self.addCleanup(fake.close)
-        p = Pipes(self.path, environ={'CE_BROWSER_SCOPE': 'none'})
+        p = Pipes(self.path, environ={'OM_BROWSER_SCOPE': 'none'})
         self.addCleanup(p.close)
         self._init(p)
         p.send({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
@@ -779,8 +779,8 @@ class LazyToolsTests(unittest.TestCase):
         p2.send({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
         self.assertEqual(p2.until(1)[0]['result']['tools'], [])
 
-        # Disconnected fallback with CE_BROWSER_SCOPE=none also returns [].
-        p3 = Pipes(pathlib.Path(self.t.name) / 'missing.sock', environ={'CE_BROWSER_SCOPE': 'none'})
+        # Disconnected fallback with OM_BROWSER_SCOPE=none also returns [].
+        p3 = Pipes(pathlib.Path(self.t.name) / 'missing.sock', environ={'OM_BROWSER_SCOPE': 'none'})
         self.addCleanup(p3.close)
         p3.send({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
         self.assertEqual(p3.recv()['result']['tools'], [])

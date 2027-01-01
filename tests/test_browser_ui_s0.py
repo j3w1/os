@@ -26,8 +26,8 @@ from unittest.mock import AsyncMock, Mock, patch
 import support  # noqa: F401
 from support import ROOT
 import test_browser_ui as tbu
-from ce_browser_ui import server, settings as ui_settings, web
-import ce_browser_instances as instances
+from om_browser_ui import server, settings as ui_settings, web
+import om_browser_instances as instances
 from test_browser_ui_layout import chromium_reason
 
 PAGES = ROOT / 'kit/browser/ui/pages'
@@ -35,9 +35,9 @@ RENOVATION = PAGES / 'renovation'
 STATIC = ROOT / 'kit/browser/ui/static'
 TEMPLATE = (RENOVATION / 'site.html').read_text()
 ROUTE = '/renovation/kit'
-ADAPTER = STATIC / 'ce-site.js'
+ADAPTER = STATIC / 'om-site.js'
 SITE_SCRIPT = ADAPTER.read_text()
-ASSETS = ('ce-font.css', 'ce-ui.css', 'ce-ui.js', ADAPTER.name)
+ASSETS = ('om-font.css', 'om-ui.css', 'om-ui.js', ADAPTER.name)
 #: A blank inline icon that is not the stub Assets.page swaps for the legacy icons: no apple-touch-icon request, no other file.
 BLANK_ICON = 'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E'
 #: Every API that turns a string into elements. The template has exactly one place that does, the audited function `nodes`.
@@ -66,10 +66,10 @@ RENOVATION_ROUTES = {
                     '/passwords/vault', '/passwords/certificates', '/passwords/default'), 'passwords.html'),
 }
 RENOVATION_ADAPTERS = (
-    'ce-site.js', 'ce-dashboard.js', 'ce-agent-map.js', 'ce-agents.js',
-    'ce-previews.js', 'ce-usage.js', 'ce-work-read.js', 'ce-work-pages.js',
-    'ce-releases.js', 'ce-steps.js', 'ce-browser.js', 'ce-files.js', 'ce-passwords.js',
-    'ce-phone.js', 'ce-phone-link.js',
+    'om-site.js', 'om-dashboard.js', 'om-agent-map.js', 'om-page-agents.js',
+    'om-previews.js', 'om-page-usage.js', 'om-work-read.js', 'om-work-pages.js',
+    'om-page-releases.js', 'om-page-steps.js', 'om-browser.js', 'om-files.js', 'om-passwords.js',
+    'om-phone.js', 'om-phone-link.js',
 )
 
 
@@ -109,11 +109,11 @@ class TemplateSourceTests(unittest.TestCase):
         self.assertIn("native.remove()", script)
 
     def test_one_audited_markup_sink_and_no_other_markup_parsing_api(self):
-        adapters = (*RENOVATION_ADAPTERS, 'ce-system.js')
+        adapters = (*RENOVATION_ADAPTERS, 'om-system.js')
         for path in (*sorted(RENOVATION.iterdir()), *(STATIC / name for name in adapters)):
             text = path.read_text()
             for api in BANNED_SINKS:
-                allowed = 1 if (path.name, api) == ('ce-site.js', 'innerHTML') else 0
+                allowed = 1 if (path.name, api) == ('om-site.js', 'innerHTML') else 0
                 self.assertEqual(text.count(api), allowed, f'{path.name}: {api}')
         self.assertEqual(SITE_SCRIPT.count(AUDITED_SINK), 1)
         self.assertNotRegex(SITE_SCRIPT, r'\bC\.esc\(')
@@ -134,7 +134,7 @@ class TemplateSourceTests(unittest.TestCase):
 
     def test_the_fixture_has_no_code_in_the_production_path(self):
         for text in (TEMPLATE, SITE_SCRIPT, (RENOVATION / 'kit-date.html').read_text(), pathlib.Path(server.__file__).read_text()):
-            self.assertNotRegex(text, r'fixture|CE_UI_V3', 'a production file knows the fixture')
+            self.assertNotRegex(text, r'fixture|OM_UI_V3', 'a production file knows the fixture')
 
 
     def test_the_route_is_free_and_only_on_the_main_site(self):
@@ -158,7 +158,7 @@ class RouteTests(tbu.Harness):
         self.assertEqual(status, 200)
         self.assertEqual(headers['content-type'], ['text/html; charset=utf-8'])
         cookie = headers['set-cookie'][0].split(';')[0]
-        csrf = re.search(rb'name="ce-csrf" content="([^"]+)"', body).group(1).decode()
+        csrf = re.search(rb'name="om-csrf" content="([^"]+)"', body).group(1).decode()
         status, headers, again = await self.fetch(cookie=cookie)
         self.assertEqual((status, 'set-cookie' in headers), (200, False))
         self.assertIn(f'content="{csrf}"'.encode(), again)
@@ -187,14 +187,14 @@ class RouteTests(tbu.Harness):
         self.assertEqual(headers['cache-control'], ['no-store'])
         self.assertEqual(headers['x-frame-options'], ['DENY'])
     async def test_slice_s_documents_use_the_shared_template_and_no_legacy_styles_or_inline_policy(self):
-        cases = [('/browser', 200, 'ce-browser.js'), ('/files', 200, 'ce-files.js'), ('/passwords/sign-ins', 200, 'ce-passwords.js'),
+        cases = [('/browser', 200, 'om-browser.js'), ('/files', 200, 'om-files.js'), ('/passwords/sign-ins', 200, 'om-passwords.js'),
                  ('/this-page-is-missing', 404, None)]
         for path, expected, adapter in cases:
             with self.subTest(path=path):
                 status, headers, body = await self.call('GET', path, headers=(('Sec-Fetch-Dest', 'document'),))
                 self.assertEqual(status, expected)
-                self.assertRegex(body, rb'<head>[\s\S]*?<link rel="stylesheet" href="[^"]+/ce-font\.css">\s*'
-                                       rb'<link rel="stylesheet" href="[^"]+/ce-ui\.css">[\s\S]*?</head>')
+                self.assertRegex(body, rb'<head>[\s\S]*?<link rel="stylesheet" href="[^"]+/om-font\.css">\s*'
+                                       rb'<link rel="stylesheet" href="[^"]+/om-ui\.css">[\s\S]*?</head>')
                 self.assertNotRegex(body, rb'<style\b|style=|/app/(?:ui|theme|om-first)\.css')
                 self.assertIn("script-src 'self'; style-src 'self';", headers['content-security-policy'][0])
                 self.assertEqual(b'type="module"' in body, adapter is not None)
@@ -208,7 +208,7 @@ class RouteTests(tbu.Harness):
         _, _, body = await self.fetch()
         text = body.decode()
         self.assertNotIn('{{', text)
-        digest = re.search(r'/static/([0-9a-f]{16})/app/ce-ui\.css', text).group(1)
+        digest = re.search(r'/static/([0-9a-f]{16})/app/om-ui\.css', text).group(1)
         refs = re.findall(r'(?:href|src)="(/static/[^"]+)"', text)
         self.assertEqual([r.rsplit('/', 1)[1] for r in refs], list(ASSETS))
         self.assertEqual(len(refs), len(ASSETS))
@@ -219,18 +219,18 @@ class RouteTests(tbu.Harness):
             status, headers, data = await self.call('GET', f'/static/{digest}/app/{name}', headers=(('Sec-Fetch-Site', 'same-origin'),))
             self.assertEqual(status, 200, name)
             self.assertEqual(data, (STATIC / name).read_bytes(), name)
-        sprite = (STATIC / 'ce-icons.svg').read_text().strip()
+        sprite = (STATIC / 'om-icons.svg').read_text().strip()
         self.assertTrue(text.split('<body>\n', 1)[1].startswith(
             sprite.replace('<svg hidden="" aria-hidden="true">', '<svg hidden="" aria-hidden="true" display="none">', 1)))
         self.assertIn('<div class="vp" data-page-root>\n<div class="page">\n<main class="dash"', text)
         self.assertNotRegex(text, r'\sstyle=|<style')
-        self.assertEqual(text.count('<div data-ce-mount="datePicker"'), 7)
+        self.assertEqual(text.count('<div data-om-mount="datePicker"'), 7)
 
     async def test_a_fixture_request_changes_nothing_in_production(self):
         _, _, plain = await self.fetch()
-        spoof = (('X-Fixture', 'v3.2.1'), ('X-CE-Fixture-Mode', 'test'), ('X-CE-Fixture', 'v3.2.1'))
+        spoof = (('X-Fixture', 'v3.2.1'), ('X-OM-Fixture-Mode', 'test'), ('X-OM-Fixture', 'v3.2.1'))
         for mode in ('', 'test', 'dev-preview'):
-            with patch.dict(os.environ, {'CE_UI_V3_FIXTURE_MODE': mode}):
+            with patch.dict(os.environ, {'OM_UI_V3_FIXTURE_MODE': mode}):
                 for path in (ROUTE + '?fixture=v3.2.1', ROUTE):
                     with self.subTest(mode=mode, path=path):
                         status, _, body = await self.call('GET', path, headers=spoof)
@@ -251,7 +251,7 @@ class RouteTests(tbu.Harness):
         self.assertEqual((await self.call('GET', '/api/om?view=now', cookie=cookie))[0], 403)
         script = SITE_SCRIPT
         self.assertIn("'/api/om?view=now'", script)
-        self.assertIn("'X-CE-CSRF': csrf", script)
+        self.assertIn("'X-OM-CSRF': csrf", script)
         self.assertIn('extractBoardWorkState(payload, null, Date.now())', script)
 
 
@@ -288,7 +288,7 @@ class WorkboardTimeoutTests(unittest.TestCase):
 class ChromiumProofTests(unittest.TestCase):
     def test_workboard_tabs_match_one_snapshot_on_all_routes(self):
         modules_dir, _ = chromium_reason()
-        env = dict(os.environ, MODULES=str(modules_dir), CE_UI_V3_FIXTURE_MODE='test')
+        env = dict(os.environ, MODULES=str(modules_dir), OM_UI_V3_FIXTURE_MODE='test')
         try:
             proc = subprocess.run(['node', 'tests/ui/tooltip-runtime.mjs', 'workboard-tabs'],
                                   cwd=ROOT, env=env, capture_output=True, text=True, timeout=180)
@@ -301,7 +301,7 @@ class ChromiumProofTests(unittest.TestCase):
 
     def test_the_offline_proof_checks_top_bar_height(self):
         modules_dir, _ = chromium_reason()
-        env = dict(os.environ, MODULES=str(modules_dir), CE_UI_V3_FIXTURE_MODE='test')
+        env = dict(os.environ, MODULES=str(modules_dir), OM_UI_V3_FIXTURE_MODE='test')
         proc = subprocess.run(['node', 'tests/ui/s0.mjs', 'proof'], cwd=ROOT, env=env, capture_output=True, text=True, timeout=600)
         self.assertEqual(proc.returncode, 0, proc.stdout[-3000:] + proc.stderr[-2000:])
         report = json.loads(proc.stdout[:proc.stdout.index('\n}\n') + 2])
@@ -314,7 +314,7 @@ class ChromiumProofTests(unittest.TestCase):
 
     def test_shared_tooltip_runtime_covers_workboard_producers_touch_hold_and_browser(self):
         modules_dir, _ = chromium_reason()
-        env = dict(os.environ, MODULES=str(modules_dir), CE_UI_V3_FIXTURE_MODE='test')
+        env = dict(os.environ, MODULES=str(modules_dir), OM_UI_V3_FIXTURE_MODE='test')
         proc = subprocess.run(['node', 'tests/ui/tooltip-runtime.mjs'], cwd=ROOT, env=env, capture_output=True, text=True, timeout=180)
         self.assertEqual(proc.returncode, 0, proc.stdout[-3000:] + proc.stderr[-2000:])
         report = json.loads(proc.stdout)
@@ -355,7 +355,7 @@ class ChromiumProofTests(unittest.TestCase):
 class SliceSChromiumTests(unittest.TestCase):
     def check_mode(self, mode):
         modules_dir, _ = chromium_reason()
-        env = dict(os.environ, MODULES=str(modules_dir), CE_UI_V3_FIXTURE_MODE='test')
+        env = dict(os.environ, MODULES=str(modules_dir), OM_UI_V3_FIXTURE_MODE='test')
         proc = subprocess.run(['node', 'tests/ui/slice-s.mjs', mode], cwd=ROOT, env=env,
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

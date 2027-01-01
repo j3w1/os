@@ -16,11 +16,11 @@ import uuid
 from unittest.mock import patch
 
 import support  # noqa: F401
-import ce_admin as adm
-import ce_admin_fam_pod as fam
-import ce_admin_store as st
-import ce_core
-import ce_hermes_broker as hb
+import om_admin as adm
+import om_admin_fam_pod as fam
+import om_admin_store as st
+import om_core
+import om_hermes_broker as hb
 from test_admin import AdminCase
 
 POD_022 = pathlib.Path(__file__).resolve().parent / 'fixtures/pod-022'
@@ -89,7 +89,7 @@ class FakeNative:
             for effort in ('high', 'max')])
         self.n = 0
         # PES #122: CE's relay terminals, simulated. A terminal created with the relay command reads CE's request
-        # and acts by relay_mode, exiting with ce_hermes_relay's code: send (posts it under its own handle and pane,
+        # and acts by relay_mode, exiting with om_hermes_relay's code: send (posts it under its own handle and pane,
         # 0), foreign (another sender posts under its subject, 0), silent (Orca refused every attempt, 11), refuse
         # (the relay refused before contacting Orca, 10), timeout (no answer: nothing landed yet, 4), crash (Python's
         # own exit 1), phantom (exit 0, yet nothing in Orca), running (still running, nothing posted yet). Orca's retry ids are global (4.3.31): a request id already used by another
@@ -111,7 +111,7 @@ class FakeNative:
     def key(argv):
         if argv[0] == 'omctl':
             return 'tasks add'
-        if argv[0] == '/bin/sh' and argv[3] == 'ce-pod':
+        if argv[0] == '/bin/sh' and argv[3] == 'om-pod':
             return 'pod ' + argv[5]
         if argv[0] == 'git':
             return 'git branches'
@@ -254,10 +254,10 @@ class FakeNative:
                'worktreePath': opt(argv, '--worktree')[len('path:'):], 'command': opt(argv, '--command')}
         self.terminals.append(row)
         command = row['command'] or ''
-        import ce_coordinator_launch
+        import om_coordinator_launch
         flags = shlex.split(command)
-        if flags[:len(ce_coordinator_launch.COMMAND)] == list(ce_coordinator_launch.COMMAND):
-            flags = flags[len(ce_coordinator_launch.COMMAND):]
+        if flags[:len(om_coordinator_launch.COMMAND)] == list(om_coordinator_launch.COMMAND):
+            flags = flags[len(om_coordinator_launch.COMMAND):]
         if flags and flags[0] in ('codex', 'claude'):
             row['agentIdentity'] = flags[0]
             row['model'] = opt(flags, '--model')
@@ -283,7 +283,7 @@ class FakeNative:
 
     def relay(self, row, op):
         """What the relay command does inside its own pane: it reads CE's request and sends only that, under the
-        pane's own identity (ce_hermes_relay.argv_of: never --from). A revoked request is refused, and the relay's
+        pane's own identity (om_hermes_relay.argv_of: never --from). A revoked request is refused, and the relay's
         own account in the owner's cache says why. As in Orca, the running command replaces the pane's title."""
         row['title'] = 'exec'
         path = self.relay_root / (op + '.json')
@@ -308,7 +308,7 @@ class FakeNative:
             self.account(op, {'status': 'refused', 'code': 'relay_identity_missing'})
 
     def account(self, op, value):
-        folder = self.home / '.cache/ce-dev/hermes-relay'
+        folder = self.home / '.cache/om/hermes-relay'
         folder.mkdir(parents=True, exist_ok=True)
         (folder / (op + '.json')).write_text(json.dumps(dict(value, v=1, op=op)))
 
@@ -467,11 +467,11 @@ class PodCase(AdminCase):
         self.question_seq = 0
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        stack.enter_context(patch.object(ce_core, 'HOME', self.home))
+        stack.enter_context(patch.object(om_core, 'HOME', self.home))
         stack.enter_context(patch.object(hb, 'HOME', self.home))
         stack.enter_context(patch.object(hb, 'project_props', return_value=['NoNewPrivileges=yes']))
         stack.enter_context(patch.object(hb, 'observe_props', return_value=['NoNewPrivileges=yes']))
-        stack.enter_context(patch('ce_roles_thin.FOOTER_CONFIRM_SECONDS', 0))
+        stack.enter_context(patch('om_roles_thin.FOOTER_CONFIRM_SECONDS', 0))
 
     def tick(self, seconds):
         self.t += seconds
@@ -515,7 +515,7 @@ class NativeHelperTests(unittest.TestCase):
                 self.assertIsNone(fam._reply_runtime(fam.parse_orca(1, json.dumps(envelope).encode(), b'')))
 
     def test_native_orca_budget_deadline_floor_fallback_late_reply_and_cleanup_unknown(self):
-        from ce_hermes_broker import ReadCleanupUnknown
+        from om_hermes_broker import ReadCleanupUnknown
 
         def full_refusal(subcmd):
             return (1, json.dumps({
@@ -559,7 +559,7 @@ class NativeHelperTests(unittest.TestCase):
             return ok_envelope({'sent': True})
 
         native_mut = fam.Native('os', run=mut_runner)
-        # A mutation builds the project sandbox properties; keep them off the host's /etc/ce-dev config.
+        # A mutation builds the project sandbox properties; keep them off the host's /etc/om config.
         with patch.object(fam.time, 'monotonic', side_effect=AssertionError('unbudgeted mutation must not read monotonic')), \
                 patch.object(hb, 'project_props', return_value=['NoNewPrivileges=yes']):
             mut_reply = native_mut.orca('orchestration', 'send', '--from', 'term_1', write=True, timeout=15)
@@ -665,7 +665,7 @@ class NativeHelperTests(unittest.TestCase):
 
         def cleanup_runner(argv, _props, _env, **kwargs):
             clock[0] = 130.50
-            raise ReadCleanupUnknown('ce-observe-late-compat.service')
+            raise ReadCleanupUnknown('om-observe-late-compat.service')
 
         native_cu = fam.Native('os', run=cleanup_runner)
         with patch.object(fam.time, 'monotonic', side_effect=lambda: clock[0]), \
@@ -674,15 +674,15 @@ class NativeHelperTests(unittest.TestCase):
                 'orchestration', 'run-current', '--from', 'term_1',
                 timeout=2, bounded_read=True, deadline=130.0, min_timeout=1,
             )
-        self.assertEqual(raised.exception.unit, 'ce-observe-late-compat.service')
+        self.assertEqual(raised.exception.unit, 'om-observe-late-compat.service')
 
 
 # ---------- conditional maintenance reads the start records an earlier release left ----------
 
 class StoredStartTests(PodCase):
 
-    def test_maintenance_cannot_silently_skip_unreadable_ce_records(self):
-        import ce_orca_maintenance as maintenance
+    def test_maintenance_cannot_silently_skip_unreadable_om_records(self):
+        import om_orca_maintenance as maintenance
         path = self.store.ops / 'op-ffffffffffff.json'
         for contents in ('not json', '{}', '[]'):
             with self.subTest(contents=contents):
@@ -862,7 +862,7 @@ class QuotaProcessTests(unittest.TestCase):
 
     def test_codex_process_counts_zero_one_or_many_and_process_facts_are_exact(self):
         import tempfile
-        with tempfile.TemporaryDirectory() as tmp, patch.object(ce_core, 'uidgid', return_value=(os.getuid(), os.getgid())):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(om_core, 'uidgid', return_value=(os.getuid(), os.getgid())):
             proc, vendor, node = pathlib.Path(tmp) / 'proc', pathlib.Path(tmp) / 'codex', pathlib.Path(tmp) / 'node'
             vendor.write_text('vendor')
             node.write_text('node')
@@ -891,17 +891,17 @@ class ProviderShellFixture:
         self.direct, self.process = direct, process or {'pid': 300, 'start_ticks': '3000'}
         self.shell = shell or {'pid': 100, 'start_ticks': '1000'}
         self.node_pid, self.main_pid = self.process['pid'] + 100, 10
-        self.control_group = '/ce.slice/ce-workloads.slice/orca-serve.service'
+        self.control_group = '/om.slice/om-workloads.slice/orca-serve.service'
         self.foreign_pid = self.race_pid = None
         self.reads = {}
 
     def __enter__(self):
         import tempfile
-        import ce_orca_proc
-        import ce_roles_thin as ce_roles
+        import om_orca_proc
+        import om_roles_thin as om_roles
         self.stack = contextlib.ExitStack()
         self.root = pathlib.Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        self.stack.enter_context(patch.object(ce_core, 'uidgid', return_value=(os.getuid(), os.getgid())))
+        self.stack.enter_context(patch.object(om_core, 'uidgid', return_value=(os.getuid(), os.getgid())))
         self.proc, self.cwd = self.root / 'proc', self.root / 'worktree'
         self.cwd.mkdir()
         self.script = self.root / '@openai/codex/bin/codex.js'
@@ -923,10 +923,10 @@ class ProviderShellFixture:
             (children / 'children').write_text(str(self.process['pid']))
         self.spawn(self.process['pid'], self.shell['pid'] if self.direct else self.node_pid, self.vendor,
                    group=self.process['pid'] if self.direct else self.node_pid, ticks=self.process['start_ticks'])
-        original_stat, original_agent = ce_roles.process_stat, ce_roles.agent_executable
+        original_stat, original_agent = om_roles.process_stat, om_roles.agent_executable
         def process(pid, *, proc=None):
             if pid == self.foreign_pid:
-                raise ce_roles.RecordError('Synthetic foreign process uid')
+                raise om_roles.RecordError('Synthetic foreign process uid')
             row = original_stat(pid, proc=self.proc)
             self.reads[pid] = self.reads.get(pid, 0) + 1
             return dict(row, start_ticks=row['start_ticks'] + '-reused') if (
@@ -939,12 +939,12 @@ class ProviderShellFixture:
                     return False
                 pid = original_stat(pid, proc=self.proc)['parent']
             return False
-        self.stack.enter_context(patch.object(ce_roles, 'process_stat', side_effect=process))
-        self.stack.enter_context(patch.object(ce_roles, 'descendant', side_effect=descendant))
-        self.stack.enter_context(patch.object(ce_roles, 'claude_orca_pid_before', side_effect=lambda _: self.main_pid))
-        self.stack.enter_context(patch.object(ce_orca_proc, 'orca_service_group',
+        self.stack.enter_context(patch.object(om_roles, 'process_stat', side_effect=process))
+        self.stack.enter_context(patch.object(om_roles, 'descendant', side_effect=descendant))
+        self.stack.enter_context(patch.object(om_roles, 'claude_orca_pid_before', side_effect=lambda _: self.main_pid))
+        self.stack.enter_context(patch.object(om_orca_proc, 'orca_service_group',
                                               side_effect=lambda *_: (self.main_pid, self.control_group)))
-        self.stack.enter_context(patch.object(ce_roles, 'agent_executable', side_effect=lambda agent:
+        self.stack.enter_context(patch.object(om_roles, 'agent_executable', side_effect=lambda agent:
             str(self.launcher) if agent == 'codex' else original_agent(agent)))
         self.stack.enter_context(patch.object(fam, '_CODEX_NODE', self.node, create=True))
         return self
@@ -1046,7 +1046,7 @@ class ProviderShellLineageTests(unittest.TestCase):
             self.assertEqual(len(reads), 1)
 
     def test_alias_resolution_and_identity_are_bracketed(self):
-        import ce_orca_proc
+        import om_orca_proc
         for change in ('retarget', 'same_inode_other_path', 'replace_script', 'missing'):
             with self.subTest(change=change), ProviderShellFixture() as kernel:
                 alias = self.configured_alias(kernel)
@@ -1067,7 +1067,7 @@ class ProviderShellLineageTests(unittest.TestCase):
                                 other.hardlink_to(kernel.script)
                                 alias.symlink_to(other)
                     return kernel.main_pid, kernel.control_group
-                with patch.object(ce_orca_proc, 'orca_service_group', side_effect=service_group):
+                with patch.object(om_orca_proc, 'orca_service_group', side_effect=service_group):
                     self.assertIsNone(kernel.resolve())
                 self.assertEqual(len(reads), 2)
 
@@ -1224,7 +1224,7 @@ class BoundedObservationTests(unittest.TestCase):
         self.assertTrue(all(row[2]>8 for row in second))
 
     def test_expiry_blocks_queued_callbacks_and_returns_no_partial_result(self):
-        from ce_peer import Refusal
+        from om_peer import Refusal
         now,calls=[0.0],[]
         def read(item):
             calls.append(item);now[0]=11
@@ -1238,9 +1238,9 @@ class BoundedObservationTests(unittest.TestCase):
     def test_cleanup_unknown_wins_and_every_started_callback_is_joined(self):
         import threading
         import time
-        from ce_hermes_broker import ReadCleanupUnknown
+        from om_hermes_broker import ReadCleanupUnknown
         barrier,finished=threading.Barrier(2,timeout=2),threading.Event()
-        unknown=ReadCleanupUnknown('ce-observe-fixture-unknown')
+        unknown=ReadCleanupUnknown('om-observe-fixture-unknown')
         def read(item):
             barrier.wait()
             if item==0:raise ValueError('unreadable observation')
@@ -1334,7 +1334,7 @@ class BoundedObservationTests(unittest.TestCase):
         self.assertIn('incomplete', wt_prob_bad)
 
     def test_pod_objectives_preserves_authorized_pod_state_env_and_refuses_invalid(self):
-        import ce_pod_reads
+        import om_pod_reads
         seen_envs = []
 
         def fake_run(argv, props, env, **kwargs):
@@ -1354,13 +1354,13 @@ class BoundedObservationTests(unittest.TestCase):
         self.assertEqual(seen_envs[-1].get('XDG_STATE_HOME'), '/var/tmp/custom-xdg-state')
 
         with patch.dict(os.environ, {'POD_STATE_HOME': 'relative/pod-state'}, clear=False):
-            with self.assertRaises(ce_pod_reads.Problem) as err:
+            with self.assertRaises(om_pod_reads.Problem) as err:
                 native.pod_objectives()
         self.assertEqual(err.exception.code, 'pod_state_home_invalid')
 
         live_native = fam.Native('os')
         with patch.dict(os.environ, {'POD_STATE_HOME': '/tmp/hidden-by-private-tmp'}, clear=False):
-            with self.assertRaises(ce_pod_reads.Problem) as err:
+            with self.assertRaises(om_pod_reads.Problem) as err:
                 live_native.pod_objectives()
         self.assertEqual(err.exception.code, 'pod_state_home_inaccessible')
 
@@ -1368,12 +1368,12 @@ class BoundedObservationTests(unittest.TestCase):
         native = fam.Native('os')
         with patch.object(native, '_run_unit', return_value=(0, b'{"ended":[]}', b'')) as run:
             result = native.pod_overlay_end(
-                'agy-gemini', observed_at=1_791_000_000.75, source='ce-quota:fixture',
+                'agy-gemini', observed_at=1_791_000_000.75, source='om-quota:fixture',
             )
         self.assertEqual(result, {'ok': True})
         run.assert_called_once_with(
             hb.pod_command('models', 'overlay', 'end', '--when', 'reset:agy-gemini',
-                           '--at', '2026-10-03T04:00:00Z', '--source', 'ce-quota:fixture', '--json'),
+                           '--at', '2026-10-03T04:00:00Z', '--source', 'om-quota:fixture', '--json'),
             [*hb.observe_props(),
              f'ReadWritePaths={hb.HOME / ".config/pod"} {hb.HOME / ".local/state/pod"}'],
             write=True, timeout=15.0,
@@ -1381,12 +1381,12 @@ class BoundedObservationTests(unittest.TestCase):
 
         with patch.object(native, '_run_unit', return_value=(0, b'{"ended":null}', b'')):
             self.assertFalse(native.pod_overlay_end(
-                'codex', observed_at=1_791_000_000, source='ce-quota:fixture',
+                'codex', observed_at=1_791_000_000, source='om-quota:fixture',
             )['ok'])
         with patch.object(native, '_run_unit') as unexpected:
             for pool, observed_at, source in (
-                ('all', 1_791_000_000, 'ce-quota:fixture'),
-                ('codex', float('inf'), 'ce-quota:fixture'),
+                ('all', 1_791_000_000, 'om-quota:fixture'),
+                ('codex', float('inf'), 'om-quota:fixture'),
                 ('claude-max', 1_791_000_000, '--all'),
             ):
                 with self.subTest(pool=pool, observed_at=observed_at, source=source):
@@ -1413,7 +1413,7 @@ class BoundedObservationTests(unittest.TestCase):
                     'soft_drained_agents': [],
                 })
                 return types.SimpleNamespace(
-                    returncode=0, stdout=payload.encode(), stderr=f'\nce-read-complete:{unit}:0\n'.encode(),
+                    returncode=0, stdout=payload.encode(), stderr=f'\nom-read-complete:{unit}:0\n'.encode(),
                 )
             return types.SimpleNamespace(
                 returncode=0,
@@ -1493,7 +1493,7 @@ class BoundedObservationTests(unittest.TestCase):
             self.assertNotIn(FAKE_KEY, joined)
             sep = cmd.index('--')
             inner = cmd[sep + 1:]
-            self.assertEqual(inner[0:4], ['/bin/sh', '-c', inner[2], 'ce-pod'])
+            self.assertEqual(inner[0:4], ['/bin/sh', '-c', inner[2], 'om-pod'])
             self.assertEqual(inner[4], str(hb.HOME / '.local/bin/pod'))
             self.assertEqual(inner[5:], expected_tail)
 

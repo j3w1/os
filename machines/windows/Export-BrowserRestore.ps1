@@ -103,7 +103,7 @@ function Invoke-Reencrypt([string]$Source,[string]$Target) {
     if ($E.ExitCode -ne 0) {throw "age could not encrypt to the transport recipient: $($EErr.Result.Trim())"}
 }
 
-$Work=Join-Path ([IO.Path]::GetTempPath()) ('ce-'+$Store+'-export-'+[guid]::NewGuid().ToString('N'))
+$Work=Join-Path ([IO.Path]::GetTempPath()) ('om-'+$Store+'-export-'+[guid]::NewGuid().ToString('N'))
 $Done=$false
 $env:GIT_LFS_SKIP_SMUDGE='1'
 try {

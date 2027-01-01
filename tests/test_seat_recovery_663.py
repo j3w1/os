@@ -16,7 +16,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_pod_reads as pod_reads  # noqa: E402
+import om_pod_reads as pod_reads  # noqa: E402
 from test_seat_report import CoordinatorRegistry, OrcaRuns  # noqa: E402
 
 
@@ -31,7 +31,7 @@ CURRENT_READ_1165 = ['orchestration', 'run-current', '--from', DIRECTOR_HANDLE_1
 
 def director_record_1165(**changes):
     """A settled, running Director record as the launcher writes it."""
-    import ce_roles_thin as rt
+    import om_roles_thin as rt
 
     route, session = rt.default_route('director'), '11111111-2222-4333-8444-555555555555'
     return dict(rt.placement('director'), schema=rt.SCHEMA, state='running', host='local', boot_id=BOOT_1165,
@@ -43,7 +43,7 @@ def director_record_1165(**changes):
 
 def director_process_1165(record):
     """What the process census reads for that Director while its provider is live."""
-    import ce_roles_thin as rt
+    import om_roles_thin as rt
 
     return {'process': {'pid': 912, 'start_ticks': '12'}, 'handle': record['terminal'],
             'pane_key': 'tab-new:leaf-new', 'argv': rt.provider_argv(record), 'scope': ['none']}
@@ -95,8 +95,8 @@ class ManifestReconcileAndUnifiedReportTests(unittest.TestCase):
     """#663 Items 1 & 4 + a1.2/a1.3/a1.4/a1.6: real manifest writers, real resume-all contract, bounded report."""
 
     def test_reconcile_manifest_entries_matches_exact_old_handle_for_rebound_director_and_skips_historical(self):
-        import ce_admin_store as st
-        import ce_orca_resume as resume
+        import om_admin_store as st
+        import om_orca_resume as resume
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp) / 'orca-resume'
@@ -164,7 +164,7 @@ class ManifestReconcileAndUnifiedReportTests(unittest.TestCase):
             self.assertEqual(after1['entries'][0]['reason'], 'manual_resume')
 
     def test_format_seat_recovery_report_includes_back_fresh_held_cleanup_errors_and_bounds_length(self):
-        import ce_orca_maintenance as om
+        import om_orca_maintenance as om
 
         # 1) BACK + FRESH + HELD
         summary = {
@@ -198,7 +198,7 @@ class ManifestReconcileAndUnifiedReportTests(unittest.TestCase):
         self.assertIn('manifest_reconcile', err_text)
         self.assertIn('lead_not_running', err_text)
 
-        # 3) 25 held rows stay bounded under the 2400-char ce_owner_requests limit (a1.6)
+        # 3) 25 held rows stay bounded under the 2400-char om_owner_requests limit (a1.6)
         many_held = {
             'ok': False,
             'roles': {'items': [
@@ -214,12 +214,12 @@ class ManifestReconcileAndUnifiedReportTests(unittest.TestCase):
         self.assertIn('more; run sudo omctl tasks roles report --json', bounded)
 
     def test_resume_boot_owed_analyst_only_persists_once_and_builds_full_fallback_without_collapsing_conflicts(self):
-        import ce_admin_store as st
-        import ce_coordinator_launch as cl
-        import ce_core as c
-        import ce_orca_maintenance as om
-        import ce_orca_resume as resume
-        import ce_roles_thin as rt
+        import om_admin_store as st
+        import om_coordinator_launch as cl
+        import om_core as c
+        import om_orca_maintenance as om
+        import om_orca_resume as resume
+        import om_roles_thin as rt
 
         with tempfile.TemporaryDirectory() as tmp:
             store = st.Store(pathlib.Path(tmp) / 'admin')
@@ -256,7 +256,7 @@ class ManifestReconcileAndUnifiedReportTests(unittest.TestCase):
             captured_summaries = []
             notice_mock = Mock(return_value={'state': 'sent'})
             # 1a) Default native=None readiness check on Analyst-only boot raises NoReadiness -> deferred without notice (a4.5)
-            import ce_orca as orca_mod
+            import om_orca as orca_mod
             with patch.object(st, 'boot_id', return_value='boot-now'), \
                  patch.object(rt.RoleRecords, 'rows', return_value=[]), \
                  patch.object(resume, '_check_stage_d_fence'), \
@@ -451,7 +451,7 @@ class ManifestReconcileAndUnifiedReportTests(unittest.TestCase):
         by_inst = {i['workspace_instance_id']: i for i in first['analysts']['items']}
         # Unique lead-dispatched Analyst gets exact installed command vector (a3.7)
         expected_fb = (
-            f"{c.INSTALLED}/bin/ce-coordinator-launch start --role analyst "
+            f"{c.INSTALLED}/bin/om-coordinator-launch start --role analyst "
             f"--repo os --task sample-plan --dispatcher lead --analyst-scope cross-repo "
             f"--resume claude claude-opus-5-5 xhigh"
         )
@@ -461,12 +461,12 @@ class ManifestReconcileAndUnifiedReportTests(unittest.TestCase):
         self.assertNotIn('fallback', by_inst['inst-race'])
 
     def test_a10_stopped_administration_and_adopted_role_deferral(self):
-        import ce_admin_store as st
-        import ce_coordinator_launch as cl
-        import ce_orca_maintenance as om
-        import ce_orca_resume as resume
-        import ce_orca_status_prune as saved_profile
-        import ce_roles_thin as rt
+        import om_admin_store as st
+        import om_coordinator_launch as cl
+        import om_orca_maintenance as om
+        import om_orca_resume as resume
+        import om_orca_status_prune as saved_profile
+        import om_roles_thin as rt
 
         with tempfile.TemporaryDirectory() as tmp:
             store = st.Store(pathlib.Path(tmp) / 'admin')
@@ -545,12 +545,12 @@ class ManifestReconcileAndUnifiedReportTests(unittest.TestCase):
 
     def test_a11_role_only_retry_and_cli_deferred(self):
         import types
-        import ce_admin_store as st
-        import ce_coordinator_launch as cl
-        import ce_orca
-        import ce_orca_maintenance as om
-        import ce_orca_resume as resume
-        import ce_roles_thin as rt
+        import om_admin_store as st
+        import om_coordinator_launch as cl
+        import om_orca
+        import om_orca_maintenance as om
+        import om_orca_resume as resume
+        import om_roles_thin as rt
 
         with tempfile.TemporaryDirectory() as tmp:
             store = st.Store(pathlib.Path(tmp) / 'admin')
@@ -571,7 +571,7 @@ class ManifestReconcileAndUnifiedReportTests(unittest.TestCase):
                 route, record = one_route_1304(
                     rt, before=lambda: role_rows[0].update(boot_id=BOOT_1165, terminal='term_dir-new'))
 
-                from ce_admin_fam_pod import Native as PodNative
+                from om_admin_fam_pod import Native as PodNative
                 reconciled_payloads = []
                 notice_m = Mock(return_value={'state': 'sent'})
                 seen_orca_argvs = []
@@ -719,19 +719,19 @@ class ManifestReconcileAndUnifiedReportTests(unittest.TestCase):
             self.assertIn('terminal_list_incomplete', retry_def.get('report', ''))
             import contextlib
             import io
-            import ce_stage_d
-            import ce_orca_window
+            import om_hold
+            import om_orca_window
             cli_buf = io.StringIO()
-            with patch.object(ce_orca, 'require_host'), \
-                 patch.object(ce_orca, 'management', contextlib.nullcontext), \
-                 patch.object(ce_stage_d, 'assert_no_hold'), \
-                 patch.object(ce_orca_window, 'ready_owed'), \
-                 patch.object(ce_orca_window, '_service', return_value={'InvocationID': '1' * 32}), \
-                 patch('ce_orca_restart.record_pass'), \
+            with patch.object(om_orca, 'require_host'), \
+                 patch.object(om_orca, 'management', contextlib.nullcontext), \
+                 patch.object(om_hold, 'assert_no_hold'), \
+                 patch.object(om_orca_window, 'ready_owed'), \
+                 patch.object(om_orca_window, '_service', return_value={'InvocationID': '1' * 32}), \
+                 patch('om_orca_restart.record_pass'), \
                  patch.object(resume, 'resume_boot_owed', return_value=retry_def), \
                  patch.object(resume, 'settlement', return_value=([], [])), \
                  patch('sys.stdout', cli_buf):
-                rc_cli = ce_orca.main(['resume-owed', 'apply'])
+                rc_cli = om_orca.main(['resume-owed', 'apply'])
             self.assertEqual(rc_cli, 1)
             self.assertIn('terminal_list_incomplete', cli_buf.getvalue())
 
@@ -784,7 +784,7 @@ class AnalystProviderSessionAndResumeTests(unittest.TestCase):
     """#663 Item 2 + a1.5: Analyst records keep provider_session and --resume uses O_NOFOLLOW status lookup."""
 
     def test_analyst_launch_record_stores_provider_session(self):
-        import ce_coordinator_launch as cl
+        import om_coordinator_launch as cl
 
         session = '12345678-1234-4123-8123-123456789abc'
         nonce = session.replace('-', '')
@@ -811,9 +811,9 @@ class AnalystProviderSessionAndResumeTests(unittest.TestCase):
         self.assertEqual(cl._analyst_record_session(rec), session)
 
     def test_analyst_resume_session_allows_positive_fnf_and_refuses_dangling_symlink_eloop(self):
-        import ce_coordinator_launch as cl
-        import ce_core as c
-        import ce_roles_thin as rt
+        import om_coordinator_launch as cl
+        import om_core as c
+        import om_roles_thin as rt
 
         session = '12345678-1234-4123-8123-123456789abc'
         nonce = session.replace('-', '')
@@ -842,7 +842,7 @@ class AnalystProviderSessionAndResumeTests(unittest.TestCase):
                  patch.object(c, 'env_values', return_value={'CLAUDE_CONFIG_DIR': str(claude_dir)}), \
                  patch.object(rt, 'status_path', return_value=status_file), \
                  patch.object(rt, 'read_status_file', side_effect=FileNotFoundError('missing')), \
-                 patch('ce_orca_proc.session_file', return_value=transcript), \
+                 patch('om_orca_proc.session_file', return_value=transcript), \
                  patch.object(cl, 'PROC', fake_proc), \
                  patch.object(rt, 'agent_executable', return_value=sys.executable):
                 got_session, got_proj = cl._analyst_resume_session(prior, fp, route)
@@ -855,7 +855,7 @@ class AnalystProviderSessionAndResumeTests(unittest.TestCase):
                  patch.object(c, 'env_values', return_value={'CLAUDE_CONFIG_DIR': str(claude_dir)}), \
                  patch.object(rt, 'status_path', return_value=status_file), \
                  patch.object(rt, 'read_status_file', side_effect=OSError(errno.ELOOP, 'Too many levels of symbolic links')), \
-                 patch('ce_orca_proc.session_file', return_value=transcript), \
+                 patch('om_orca_proc.session_file', return_value=transcript), \
                  patch.object(cl, 'PROC', fake_proc), \
                  patch.object(rt, 'agent_executable', return_value=sys.executable):
                 with self.assertRaises(cl.Refused):
@@ -866,12 +866,12 @@ class CarriedStandingRoles1165Tests(unittest.TestCase):
     """#1165 Part 1a: what an earlier pass of one boot recorded is proved again before any role counts as BACK."""
 
     def setUp(self):
-        import ce_admin
-        import ce_admin_store as st
-        import ce_coordinator_launch as cl
-        import ce_orca_maintenance as om
-        import ce_orca_resume as resume
-        import ce_roles_thin as rt
+        import om_admin
+        import om_admin_store as st
+        import om_coordinator_launch as cl
+        import om_orca_maintenance as om
+        import om_orca_resume as resume
+        import om_roles_thin as rt
 
         self.resume, self.om, self.rt = resume, om, rt
         tmp = tempfile.TemporaryDirectory()
@@ -890,13 +890,13 @@ class CarriedStandingRoles1165Tests(unittest.TestCase):
         self.analysts = {'ok': True, 'items': [], 'errors': []}
         for context in (
             self.registry.reader(),
-            patch.object(ce_admin.c, 'config', return_value={'repos': ('os', 'pod')}),
-            patch.object(ce_admin, 'POLICY', self.root / 'admin.json'),
+            patch.object(om_admin.c, 'config', return_value={'repos': ('os', 'pod')}),
+            patch.object(om_admin, 'POLICY', self.root / 'admin.json'),
             patch.object(st, 'boot_id', return_value=BOOT_1165),
             patch.object(rt, 'standing_role_process', self.process),
             patch.object(resume, '_directory', side_effect=lambda p, **kw: os.open(p, os.O_RDONLY | os.O_DIRECTORY)),
             patch.object(resume, '_OWNER_UID', os.getuid()),
-            patch.object(ce_admin.c, 'uidgid', return_value=(os.getuid(), os.getgid())),
+            patch.object(om_admin.c, 'uidgid', return_value=(os.getuid(), os.getgid())),
             patch.object(resume, '_check_stage_d_fence'),
             patch.object(cl, 'scan_folder_analyst_records', return_value={'ok': True, 'records': [], 'errors': []}),
         ):
@@ -957,7 +957,7 @@ class CarriedStandingRoles1165Tests(unittest.TestCase):
         return record, self.enterContext(patch.object(self.rt, 'recover_standing_roles', side_effect=recover))
 
     def run_pass(self, **kwargs):
-        from ce_admin_fam_pod import Native
+        from om_admin_fam_pod import Native
 
         def call(argv, **_):
             self.calls.append(list(argv[1:]))
@@ -1002,7 +1002,7 @@ class CarriedStandingRoles1165Tests(unittest.TestCase):
         pane = {'worktreePath': record['worktree']}
         argv = ['claude', '--plugin-dir', '/fixture/orca-agent-view', '--dangerously-skip-permissions',
                 '--effort', 'high', '--resume', record['provider_session']]
-        with patch('ce_orca_restart._current_claude_session', return_value=record['provider_session']):
+        with patch('om_orca_restart._current_claude_session', return_value=record['provider_session']):
             self.rt.require_exit_session(None, RUNTIME_1165, pane, argv, {}, record, route)
             self.assertTrue(self.rt._standing_launch_drifted(record, pane, argv, proc=self.root / 'proc'))
 
@@ -1034,12 +1034,12 @@ class CarriedStandingRoles1165Tests(unittest.TestCase):
         return desk
 
     def check_director_guard_refusal(self, *, reassociate):
-        import ce_admin
+        import om_admin
 
         rt, desk = self.rt, self.desk()
         records = rt.RoleRecords(self.store)
         records.change('lead', 'pod', lambda _: None, create=dict(director_record_1165(), **rt.placement('lead', 'pod')))
-        refused = ce_admin.Refusal('identity_epoch_changed', 'Epoch changed.')
+        refused = om_admin.Refusal('identity_epoch_changed', 'Epoch changed.')
         check = Mock(side_effect=[None, refused] if reassociate else [refused])
         res = rt.recover_standing_roles(self.store, desk, proc=self.root / 'proc',
                                         effect_check=check, fence_in_place=True)
@@ -1055,14 +1055,14 @@ class CarriedStandingRoles1165Tests(unittest.TestCase):
         self.check_director_guard_refusal(reassociate=True)
 
     def test_refusal_in_director_exit_guard_stops_before_the_next_role(self):
-        import ce_admin
+        import om_admin
 
         rt, record = self.rt, self.live()
         desk = self.restored_desk(record)
         self.process.side_effect = rt.RoleProblem('held', 'rebind_launch_unverified', 'Missing fence.')
         records = rt.RoleRecords(self.store)
         records.change('lead', 'pod', lambda _: None, create=dict(director_record_1165(), **rt.placement('lead', 'pod')))
-        check = Mock(side_effect=ce_admin.Refusal('administration_stopped', 'Stopped.'))
+        check = Mock(side_effect=om_admin.Refusal('administration_stopped', 'Stopped.'))
         result = rt.recover_standing_roles(self.store, desk, proc=self.root / 'proc',
                                             effect_check=check, fence_in_place=True)
         check.assert_called_once()
@@ -1072,7 +1072,7 @@ class CarriedStandingRoles1165Tests(unittest.TestCase):
         self.assertFalse(any(call[:2] == ('terminal', 'send') for call in desk.calls))
 
     def test_refusal_while_publishing_a_relaunched_director_preserves_the_attempt(self):
-        import ce_admin
+        import om_admin
 
         rt, record = self.rt, self.live()
         desk = self.restored_desk(record)
@@ -1081,7 +1081,7 @@ class CarriedStandingRoles1165Tests(unittest.TestCase):
                        status_nonce=record['status_nonce'], attempt='a' * 24, pty='pty-1')
         records = rt.RoleRecords(self.store)
         records.change('director', None, lambda row: row.update(pending=pending))
-        check = Mock(side_effect=ce_admin.Refusal('identity_epoch_changed', 'Epoch changed.'))
+        check = Mock(side_effect=om_admin.Refusal('identity_epoch_changed', 'Epoch changed.'))
         result = rt.recover_standing_roles(self.store, desk, proc=self.root / 'proc',
                                             effect_check=check, fence_in_place=True)
         check.assert_called_once()
@@ -1152,7 +1152,7 @@ class CarriedStandingRoles1165Tests(unittest.TestCase):
         shell = dict(pid=3456, start_ticks='9', session=3456)
         with patch.object(rt, '_retained_session_file', return_value=True), \
                 patch.object(rt, '_reopened_provider', return_value=(old, ['claude', '--resume', record['provider_session']])), \
-                patch('ce_orca_restart._current_claude_session', return_value=record['provider_session']), \
+                patch('om_orca_restart._current_claude_session', return_value=record['provider_session']), \
                 patch.object(rt, 'require_idle_shell', return_value=shell), \
                 patch.object(rt, '_is_trusted_shell', return_value=True), patch.object(rt, '_read_bounded_nul_words', return_value=['-zsh']), \
                 patch.object(rt, '_prove_session_absent', return_value=True), \
@@ -1219,7 +1219,7 @@ class CarriedStandingRoles1165Tests(unittest.TestCase):
         pane = director_replies_1165(record)[tuple(PANE_READ_1165)]['result']['terminal']
         with patch.object(self.rt, 'orca_pane_identity', return_value={'session': RUNTIME_1165}), \
                 patch.object(self.rt, '_rebind_claude_status', return_value=None), \
-                patch('ce_orca_restart._current_claude_session', return_value=None), \
+                patch('om_orca_restart._current_claude_session', return_value=None), \
                 self.assertRaises(self.rt.RoleProblem):
             self.rt.require_exit_session(None, RUNTIME_1165, pane, ['claude'], {'pid': 12, 'start_ticks': '5'},
                                          record, record['effective_route'])
@@ -1434,7 +1434,7 @@ class CarriedStandingRoles1165Tests(unittest.TestCase):
                 self.sealed('term_dir-old')
                 self.owed_proof('run_holder_missing')
                 self.state['boot_resume']['pending_full_recovery'] = True
-                with patch('ce_coordinator_launch.recover_restored_coordinators', return_value=answer) as recover:
+                with patch('om_coordinator_launch.recover_restored_coordinators', return_value=answer) as recover:
                     out = self.run_desk(self.desk(), retry=True)
                 recover.call_args.kwargs['effect_check']()
                 self.assertEqual(out['coordinators'], answer)
@@ -1741,7 +1741,7 @@ class CarriedStandingRoles1165Tests(unittest.TestCase):
         self.marker(resumed=[director], pending_full_recovery=False, owed=[
             self.saved(role='lead', project='pod', old_handle='term_lead-old', capture=None)])
         claim = {'label': 'coordinator', 'status': 'back', 'old_handle': 'term_dir-old', 'fenced': True, 'associated': True}
-        with patch('ce_coordinator_launch.recover_restored_coordinators',
+        with patch('om_coordinator_launch.recover_restored_coordinators',
                    return_value={'ok': True, 'state': 'ran', 'items': [claim], 'errors': []}):
             out = self.run_pass()
         self.assertEqual([row['role'] for row in out['resumed']], ['director'])
@@ -1779,7 +1779,7 @@ class ProvedRecoveryOutcomes1165Tests(unittest.TestCase):
                 'coordinators': {'items': list(coordinators)}}
 
     def test_a_standing_role_without_both_proofs_is_held_everywhere(self):
-        import ce_orca_maintenance as om
+        import om_orca_maintenance as om
 
         director = {'role': 'director', 'label': 'Director', 'status': 'back', 'code': 'reconciled_live'}
         for proof, code in (({}, 'unfenced'), ({'fenced': True}, 'unassociated'),
@@ -1792,7 +1792,7 @@ class ProvedRecoveryOutcomes1165Tests(unittest.TestCase):
                 self.assertIn(f'HELD Director ({code})', report)
 
     def test_a_shortened_report_still_names_the_held_seat_and_the_error(self):
-        import ce_orca_maintenance as om
+        import om_orca_maintenance as om
 
         summary = self.summary(
             [{'label': 'Director', 'status': 'held', 'code': 'run_holder_missing'}],
@@ -1804,8 +1804,8 @@ class ProvedRecoveryOutcomes1165Tests(unittest.TestCase):
         self.assertIn('prune failed', report)
 
     def test_manifests_hold_unproved_and_contested_seats_and_keep_the_manual_disposition(self):
-        import ce_orca_maintenance as om
-        import ce_orca_resume as resume
+        import om_orca_maintenance as om
+        import om_orca_resume as resume
 
         back = {'label': 'coordinator', 'status': 'back', 'code': 'already_live_idle'}
         held = {'role': 'lead', 'label': 'pod lead', 'status': 'held', 'code': 'run_holder_missing'}

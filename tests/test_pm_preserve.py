@@ -1,13 +1,13 @@
-"""The Password Manager store's backup lane and its restore (ce_pm_preserve, PES #149 R14), mocked.
+"""The Password Manager store's backup lane and its restore (om_pm_preserve, PES #149 R14), mocked.
 
-A temporary folder stands in for /var/lib/ce-secrets-broker (a real ce_pm_store store with synthetic values) and for
+A temporary folder stands in for /var/lib/om-secrets-broker (a real om_pm_store store with synthetic values) and for
 the lane's root-only state; the state repository is a real bare repository with Git LFS over file:// beside a real CE
-Hermes preservation on main and a real OM Browser backup on ce-browser (test_hermes_preserve.ApplyCase); age, zstd and
+Hermes preservation on main and a real OM Browser backup on om-browser (test_hermes_preserve.ApplyCase); age, zstd and
 tar are real (skipped when absent). Nothing of this machine is read, and no network is used.
 
 What must hold: a plan changes nothing; a backup is refused for a store in a refused state or a broker journal with
 an open entry; the store's document is read under the broker's write lock and no plaintext reaches the disk; the
-payload lands on its own branch with no history and leaves main and ce-browser untouched; backup.json names a
+payload lands on its own branch with no history and leaves main and om-browser untouched; backup.json names a
 generation only once a fresh clone read it back; the laptop-1 round trip prints the same digest on both sides; a scratch
 import verifies in memory and writes nothing; a live import asks the owner's word, keeps a rollback copy, refuses when
 the store changed meanwhile, and restores a fresh copy exactly; the transport key goes after any apply that decrypted.
@@ -31,17 +31,17 @@ import uuid
 from unittest.mock import patch
 
 import support  # noqa: F401  (first: kit/lib on the path, pwd and the network guarded)
-import ce_browser_preserve as P
-import ce_hermes_paths as hp
-import ce_hermes_preserve as pr
-import ce_manage
-import ce_password_manager as pm
-import ce_pm_api as api
-import ce_pm_preserve as X
-import ce_pm_store as pms
+import om_browser_preserve as P
+import om_hermes_paths as hp
+import om_hermes_preserve as pr
+import om_manage
+import om_password_manager as pm
+import om_pm_api as api
+import om_pm_preserve as X
+import om_pm_store as pms
 import test_browser_preserve as browser_tests
 import test_hermes_preserve as hermes_tests
-from ce_dev import model
+from omctl import model
 
 AGE = all(shutil.which(t) for t in ('age', 'age-keygen', 'zstd'))
 LFS = bool(shutil.which('git-lfs'))
@@ -124,7 +124,7 @@ class Machine:
     def __init__(self):
         self.t = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.t.name)
-        self.broker = self.root / 'var/lib/ce-secrets-broker'
+        self.broker = self.root / 'var/lib/om-secrets-broker'
         self.broker.mkdir(parents=True)
         os.chmod(self.broker, 0o700)
         self.recipient = None
@@ -138,9 +138,9 @@ class Machine:
         e = self.stack.enter_context
         e(patch.object(pms, 'STATE', self.broker))
         e(patch.object(pm, 'STATE', self.broker))
-        e(patch.object(X, 'STATE', self.root / 'var/lib/ce-dev/password-manager'))
+        e(patch.object(X, 'STATE', self.root / 'var/lib/om/password-manager'))
         e(patch.object(X, 'require_host'))
-        e(patch.object(X, 'ce_version', return_value='4.5.0'))
+        e(patch.object(X, 'om_version', return_value='4.5.0'))
         e(patch.object(X, 'ask_word', side_effect=self.ask_word))
         e(patch.object(X, 'is_root', return_value=True))
         e(patch.object(hp, 'read_settings', side_effect=lambda repos=None: dict(hp.SETTINGS_DEFAULT, **dict(
@@ -405,7 +405,7 @@ HOOK = browser_tests.HOOK.replace('refs/heads/ce-browser', 'refs/heads/ce-passwo
 @unittest.skipUnless(AGE and LFS, 'age, zstd and git-lfs are needed for the repository tests')
 class RepositoryTests(hermes_tests.ApplyCase):
     """The lane on a real bare repository with Git LFS over file://, beside OM Hermes's main and OM Browser's
-    ce-browser branch."""
+    om-browser branch."""
 
     def setUp(self):
         super().setUp()
@@ -442,7 +442,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         return [r for r in X.rows() if r.get('kind') == kind]
 
     def browser_backup(self):
-        """A real OM Browser backup on ce-browser, through the browser lane's own command."""
+        """A real OM Browser backup on om-browser, through the browser lane's own command."""
         b = browser_tests.Machine().__enter__()
         self.addCleanup(b.__exit__, None, None, None)
         b.recipient, b.settings = self.m.recipient, self.m.settings
@@ -465,7 +465,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertEqual(code, 0)
         for words in ('to j3w1/private-state, branch ce-password-manager', 'at generation 1: 3 accounts (prod 2, dev 1), '
                       '3 passwords', 'never (no verified backup of this store)', 'a new branch', '(private)',
-                      'main (OM Hermes) and ce-browser are never touched', 'GitHub meters LFS storage',
+                      'main (OM Hermes) and om-browser are never touched', 'GitHub meters LFS storage',
                       'Run sudo omctl secrets backup apply'):
             self.assertIn(words, out)
         self.assertIsNone(self.ref(X.BRANCH))
@@ -473,16 +473,16 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertIsNone(self.m.backed())
         assert_clean(self, out, 'the plan')
 
-    def test_a_backup_lands_on_its_own_branch_leaves_main_and_ce_browser_alone_and_is_counted(self):
+    def test_a_backup_lands_on_its_own_branch_leaves_main_and_om_browser_alone_and_is_counted(self):
         self.assertEqual(self.apply(), 0)
         self.browser_backup()
-        main, browser = self.ref('main'), self.ref('ce-browser')
-        browser_tree = self.tree('ce-browser')
+        main, browser = self.ref('main'), self.ref('om-browser')
+        browser_tree = self.tree('om-browser')
         before = self.m.live()
         code, out = self.publish()
         self.assertEqual(code, 0, out)
-        self.assertEqual((self.ref('main'), self.ref('ce-browser')), (main, browser), 'main and ce-browser untouched')
-        self.assertEqual(self.tree('ce-browser'), browser_tree)
+        self.assertEqual((self.ref('main'), self.ref('om-browser')), (main, browser), 'main and om-browser untouched')
+        self.assertEqual(self.tree('om-browser'), browser_tree)
         [payload] = self.payloads()
         stamp = pathlib.PurePosixPath(payload).name[:-len('.tar.zst.age')]
         self.assertRegex(stamp, r'^\d{8}T\d{6}Z$')
@@ -535,7 +535,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertEqual(self.remote('rev-parse', X.BRANCH + '~1').strip(), first)
         self.assertEqual(len(self.payloads()), 2)
         self.assertEqual((self.m.backed()['generation'], X.status()['pending_changes']), (3, 0))
-        self.assertEqual((self.ref('main'), self.ref('ce-browser')), (main, browser))
+        self.assertEqual((self.ref('main'), self.ref('om-browser')), (main, browser))
 
     def test_the_backup_writes_no_plaintext_anywhere(self):
         with writes() as seen:
@@ -813,7 +813,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertEqual(sorted(entry['partition'] for entry in audit), ['dev', 'dev', 'prod', 'prod'])
         self.assertTrue(all(entry['action'] == 'backup' and entry['outcome'] == 'ok' for entry in audit))
 
-    def test_the_cap_is_shared_and_ce_hermes_keeps_its_reserve(self):
+    def test_the_cap_is_shared_and_om_hermes_keeps_its_reserve(self):
         self.assertEqual(self.apply(), 0)
         hermes = sum(pr.commit_objects('r', 'main').values())
         pr.checkout('r', 'main')
@@ -853,7 +853,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
             pr.readback('r', self.head())
         self.assertNotIn(oid, fetched)
         browser = self.base / 'browser-checkout'
-        pr.checkout('r', 'ce-browser', browser)
+        pr.checkout('r', 'om-browser', browser)
         self.assertEqual(P.published_backups('r', browser), [])
         self.change()
         self.assertEqual(self.apply(), 0)
@@ -1179,7 +1179,7 @@ class RestoreTests(unittest.TestCase):
 
     def test_the_word_is_typed_at_a_terminal_and_never_pre_authorized(self):
         quiet = contextlib.redirect_stdout(io.StringIO())
-        with patch.object(ce_manage, 'AUTO', {X.CONFIRM}), patch.object(X.sys, 'stdin', Stdin(False)), \
+        with patch.object(om_manage, 'AUTO', {X.CONFIRM}), patch.object(X.sys, 'stdin', Stdin(False)), \
                 self.assertRaisesRegex(X.Refused, 'at a terminal is required'):
             ASK_WORD('Replace?')
         with patch.object(X.sys, 'stdin', Stdin(True)), patch('builtins.input', return_value='yes'), quiet, \

@@ -1,0 +1,74 @@
+[Unit]
+Description=@I_TEMPLATE_TITLE@: Chromium on the j3w1 profile, CDP on a one-client socket (managed by omctl)
+Requires=@I_PREFIX@-display.service @I_PREFIX@-session.service
+After=@I_PREFIX@-display.service @I_PREFIX@-session.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/home
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=j3w1
+Group=j3w1
+SupplementaryGroups=@I_GROUP@
+Slice=@I_SLICE@
+WorkingDirectory=/
+Environment=LANG=C.UTF-8
+# The launcher refuses a missing, foreign, in-use or downgraded profile and a locked key store (exit
+# 10-18, never restarted), then runs /usr/lib/chromium/chromium on --remote-debugging-pipe and serves
+# the pipe on @I_RUNTIME@/cdp.sock to one client at a time. Chromium and every child it starts,
+# a native-messaging host included, stay in this unit's cgroup.
+# The fixed root entry proves the manager PID view before dropping privileges. Only namespace
+# kernel facts are read as root; the profile reader runs after permanent owner/capability drop.
+ExecCondition=+/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-launch profile-check@I_ARGV@
+@I_DOWNLOAD_MOUNT_CHECK@ExecStart=/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-launch browser@I_ARGV@
+# A crash (or Chromium exiting on its own) restarts it; a deliberate stop does not (the launcher exits 0).
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=10 11 12 13 14 15 16 17 18
+# SIGTERM reaches the launcher alone: it asks Chromium to close over the pipe, so the session is saved.
+KillMode=mixed
+TimeoutStartSec=120
+TimeoutStopSec=45
+# A renderer killed for memory is a crashed tab, not a reason to stop the browser.
+OOMPolicy=continue
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateTmp=yes
+PrivatePIDs=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Left unset on purpose, so Chromium's own sandbox works: RestrictNamespaces= (it makes user, PID and
+# network namespaces), SystemCallFilter= (it installs its own seccomp-BPF and needs chroot and unshare),
+# MemoryDenyWriteExecute= (V8 compiles code), PrivateDevices= and PrivateIPC= (shared memory with Xvnc).
+ReadWritePaths=@I_RUNTIME@
+BindPaths=@I_RUNTIME@/X11:/tmp/.X11-unix
+# The home is an empty read-only tmpfs: the profile, session and downloads are writable, the projects
+# and worktrees readable (unpacked extensions under development), and nothing else of j3w1's, ~/.ssh
+# included, is there.
+BindPaths=-@I_DATA@ @I_DOWNLOADS_BIND@
+BindReadOnlyPaths=-/home/j3w1/dev -/home/j3w1/worktrees
+# @I_TEMPLATE_TITLE@'s managed Chromium policy, for this Chromium only and the only managed policy it reads: every release
+# stages it in @I_POLICIES@. No "-": without that folder this unit does not start, and the
+# launcher refuses (exit 16) a CE extension or native host when it does not see a valid policy here.
+BindReadOnlyPaths=@I_POLICIES@:/etc/chromium/policies/managed
+InaccessiblePaths=-/run/dbus
+
+[Install]
+WantedBy=multi-user.target

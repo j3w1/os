@@ -9,13 +9,13 @@ import unittest
 import support  # noqa: F401  (kit/lib on the path)
 from support import ROOT
 
-import ce_inventory as inventory
-import ce_review_risk as risk
+import om_inventory as inventory
+import om_review_risk as risk
 
 # The review_risk line of .pod/config.yaml. It runs the program of the target base, never the candidate's.
-COMMAND = 'python3 -I -c "$(git --no-replace-objects cat-file blob "$POD_BASE^{commit}:kit/lib/ce_review_risk.py")" --pod'
-PROGRAM, ROLES = 'kit/lib/ce_review_risk.py', 'docs/agents/ROLES.md'
-PROGRAMFILE = 'kit/lib/ce_demo.py'
+COMMAND = 'python3 -I -c "$(git --no-replace-objects cat-file blob "$POD_BASE^{commit}:kit/lib/om_review_risk.py")" --pod'
+PROGRAM, ROLES = 'kit/lib/om_review_risk.py', 'docs/agents/ROLES.md'
+PROGRAMFILE = 'kit/lib/om_demo.py'
 
 
 class PodAnswerTests(unittest.TestCase):
@@ -57,7 +57,7 @@ class PodAnswerTests(unittest.TestCase):
                               'tests/ui/demo.mjs': 'new\n', 'kit/browser/ui/static/demo.css': 'new\n',
                               'docs/images/a.png': 'x'})
         self.assertEqual(self.answer(commit), (0, 'review-fast'))
-        for path in (PROGRAMFILE, 'kit/lib/ce_new.py', 'docs/images/new.svg', 'unknown', 'tests/new_helper.py',
+        for path in (PROGRAMFILE, 'kit/lib/om_new.py', 'docs/images/new.svg', 'unknown', 'tests/new_helper.py',
                      'docs/agents/NEW.md', 'tests/test_release_new.py', 'docs/build/new.md.py', 'docs/new/A.md',
                      '.github/x.css', '.github/x.png', 'kit/x.woff2', 'vendor/x.css'):
             with self.subTest(path):
@@ -74,7 +74,7 @@ class PodAnswerTests(unittest.TestCase):
                      'update-index', '--add', '--cacheinfo', f'160000,{self.base},README.md')),
                  'renamed light to light': lambda: self.git('mv', 'README.md', 'site/new.css'),
                  'program renamed to a light name': lambda: self.git('mv', PROGRAMFILE, 'site/moved.css'),
-                 'light renamed to a program': lambda: self.git('mv', 'README.md', 'kit/lib/ce_other.py')}
+                 'light renamed to a program': lambda: self.git('mv', 'README.md', 'kit/lib/om_other.py')}
         for case, step in steps.items():
             with self.subTest(case):
                 self.git('reset', '-q', '--hard', self.base)

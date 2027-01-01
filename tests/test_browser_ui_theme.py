@@ -42,10 +42,10 @@ SELECTED_CARD_RING = ('card', 'selected+focus-visible')
 SELECTED_CARD_RING_TARGET = 'card: selected focus-visible ring geometry'
 SELECTED_CARD_UPSTREAM = ('1px', 'dashed', '-2px')
 SELECTED_CARD_SHIPPED = ('2px', 'solid', '-3px')
-INPUT_HOVER_ROLE = 'ce-input-hover-bg'
+INPUT_HOVER_ROLE = 'om-input-hover-bg'
 #: The exact 5.0.148 chrome of the Passwords pending sign-in card (lead decision): one lock colour, referenced only by the card's
 #: border and by its nested warning badge's border and fill. Not a new warning palette.
-PENDING_EDGE_ROLE = 'ce-pending-edge'
+PENDING_EDGE_ROLE = 'om-pending-edge'
 PENDING_EDGE_TARGET = 'pending sign-in card and badge chrome'
 INPUT_COMPONENTS = {'text-field', 'textarea', 'search-field', 'select'}
 #: The @supports branches the sheet draws besides media: SPEC-5.0 scrollbars (WebKit/Chromium pill, Firefox thin).
@@ -1490,7 +1490,7 @@ class LockTests(unittest.TestCase):
         self.lock = json.loads((ROOT / 'theme.lock.json').read_text())
 
     def test_the_lock_records_the_browser_ui_integration(self):
-        self.assertEqual(self.lock['integration'], {'id': 'ce-dev', 'version': '3', 'kind': 'other'})
+        self.assertEqual(self.lock['integration'], {'id': 'om', 'version': '3', 'kind': 'other'})
         self.assertTrue(set(GEN.UI_COMPONENTS) <= set(self.lock['components']))
         rows = [d for d in self.lock['deviations'] if d['component'] == GEN.UI_LOCK_COMPONENT]
         self.assertEqual({d['kind'] for d in rows}, {'substituted', 'host-rule', 'omitted'})
@@ -1540,7 +1540,7 @@ class LockTests(unittest.TestCase):
 
 DRIVER = r'''
 const path = require('path'), fs = require('fs');
-const { chromium } = require(path.join(process.env.CE_THEME_MODULES, 'playwright-core'));
+const { chromium } = require(path.join(process.env.OM_THEME_MODULES, 'playwright-core'));
 function measure(targets) {
   const alpha = (c) => { const m = /rgba?\(([^)]+)\)/.exec(c); if (!m) return 1;
                          const p = m[1].split(/[\s,\/]+/).filter(Boolean); return p.length > 3 ? parseFloat(p[3]) : 1; };
@@ -1629,7 +1629,7 @@ def live_reason():
 # ---------------------------------------------------------------- diff markers (#755)
 
 STATIC = ROOT / 'kit/browser/ui/static'
-#: The three roles a diff marker reads from the shared theme (theme.css) and kit (ce-ui.css):
+#: The three roles a diff marker reads from the shared theme (theme.css) and kit (om-ui.css):
 #: --color-diff-added-gutter / --diff-add, --color-diff-removed-gutter / --diff-del, and --color-text-muted / --muted.
 DX_ROLES = {'dx-add': 'var(--color-diff-added-gutter)', 'dx-del': 'var(--color-diff-removed-gutter)', 'dx-zero': 'var(--color-text-muted)'}
 #: What the sync defines those roles as, and what a marker computes to in a browser.
@@ -1643,10 +1643,10 @@ DX_MARKER = re.compile(
     r"""|(?<![\w.])[+−][0-9]+\s?/\s?[+−-]?[0-9]+""", re.I)
 #: Where a signed count or sign is drawn, each through the shared class: file -> lines that must carry it.
 DX_VERIFIED = {
-    'ce-dashboard.js': ['C.diff(w.add, w.del)'],
+    'om-dashboard.js': ['C.diff(w.add, w.del)'],
 }
 #: The carried CEUI.diff renderer is the only place that emits the new marker markup directly.
-CE_UI_DIFF_RENDERER = (
+OM_UI_DIFF_RENDERER = (
     'const diff = (add, del) => `<span class="diff" aria-label="ahead ${esc(add)}, behind ${esc(del)}">'
     '<span class="${add > 0 ? \'diff-add\' : \'diff-zero\'}">+${esc(add)}</span>'
     '<span class="diff-sep">/</span>'
@@ -1658,7 +1658,7 @@ def uncoloured_markers(name, text):
     """Lines that draw a signed count with no diff-marker class on the same line."""
     return ['%s:%d: %s' % (name, n, line.strip()[:100]) for n, line in enumerate(text.splitlines(), 1)
             if DX_MARKER.search(line) and 'dx-' not in line and 'dxClass' not in line
-            and (name, line.strip()) != ('ce-ui.js', CE_UI_DIFF_RENDERER)]
+            and (name, line.strip()) != ('om-ui.js', OM_UI_DIFF_RENDERER)]
 
 
 class DiffMarkerTests(unittest.TestCase):
@@ -1688,16 +1688,16 @@ class DiffMarkerTests(unittest.TestCase):
                        "box.textContent = n + '+'", "rows.push(['+', 0, j + 1, b[j]]);"):
             with self.subTest(spared=spared):
                 self.assertEqual(uncoloured_markers('x.js', spared), [])
-        self.assertEqual(uncoloured_markers('ce-ui.js', CE_UI_DIFF_RENDERER), [])
-        self.assertEqual(len(uncoloured_markers('x.js', CE_UI_DIFF_RENDERER)), 1)
+        self.assertEqual(uncoloured_markers('om-ui.js', OM_UI_DIFF_RENDERER), [])
+        self.assertEqual(len(uncoloured_markers('x.js', OM_UI_DIFF_RENDERER)), 1)
         self.assertEqual(len(uncoloured_markers('x.js', 'return `${CEUI.diff(a, b)} +${n}`;')), 1)
 
     def test_the_carried_renderer_exports_the_three_coloured_diff_markers(self):
-        helper = (STATIC / 'ce-ui.js').read_text()
-        self.assertIn(CE_UI_DIFF_RENDERER, [line.strip() for line in helper.splitlines()])
+        helper = (STATIC / 'om-ui.js').read_text()
+        self.assertIn(OM_UI_DIFF_RENDERER, [line.strip() for line in helper.splitlines()])
         self.assertRegex(helper, r'window\.CEUI = \{[^}]*\bdiff,')
 
-        css = (STATIC / 'ce-ui.css').read_text()
+        css = (STATIC / 'om-ui.css').read_text()
         for marker, role, colour in (('add', 'diff-add', DX_VALUES['--color-diff-added-gutter']),
                                      ('del', 'diff-del', DX_VALUES['--color-diff-removed-gutter']),
                                      ('zero', 'disabled', '#a3676b')):
@@ -1718,15 +1718,15 @@ class DiffMarkerTests(unittest.TestCase):
         for name, value in DX_VALUES.items():
             with self.subTest(role=name):
                 self.assertEqual(re.findall(r'(?m)^\s*%s: ([^;]+);' % re.escape(name), theme), [value])
-        kit = (STATIC / 'ce-ui.css').read_text()
+        kit = (STATIC / 'om-ui.css').read_text()
         self.assertIn('--diff-add: #82d9a0;', kit)
         self.assertIn('--diff-del: #e53935;', kit)
 
     def test_nothing_that_looks_like_a_diff_marker_is_left_for_the_other_families(self):
         # Checked in #755 and left as they are: Releases, Agents, popups and Steps ("N behind" is a count of releases,
         # "N+" a count with more behind it), Browser, Phone and Passwords (no signed counts).
-        for name in ('ce-releases.js', 'ce-steps.js', 'ce-work-read.js', 'ce-work-pages.js', 'ce-agents.js',
-                     'ce-usage.js', 'viewer.js', 'ce-phone.js', 'ce-phone-link.js', 'ce-passwords.js'):
+        for name in ('om-page-releases.js', 'om-page-steps.js', 'om-work-read.js', 'om-work-pages.js', 'om-page-agents.js',
+                     'om-page-usage.js', 'viewer.js', 'om-phone.js', 'om-phone-link.js', 'om-passwords.js'):
             with self.subTest(file=name):
                 self.assertEqual(uncoloured_markers(name, (STATIC / name).read_text()), [])
 
@@ -1738,7 +1738,7 @@ class ChromiumComputedColourTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         modules = live_reason()[0]
-        cls.tmp = tempfile.TemporaryDirectory(prefix='ce-theme-')
+        cls.tmp = tempfile.TemporaryDirectory(prefix='om-theme-')
         work = pathlib.Path(cls.tmp.name)
         shutil.copy(SHEET, work / 'theme.css')
         (work / 'probe.css').write_text('.probe-highlight { color: Highlight; } .probe-highlighttext { color: HighlightText; }\n'
@@ -1766,7 +1766,7 @@ class ChromiumComputedColourTests(unittest.TestCase):
         (work / 'input.json').write_text(json.dumps({'chromium': str(CHROMIUM), 'url': (work / 'page.html').as_uri(),
                                                      'targets': targets, 'force': force, 'forced': forced}))
         (work / 'driver.cjs').write_text(DRIVER)
-        env = dict(os.environ, CE_THEME_MODULES=str(modules))
+        env = dict(os.environ, OM_THEME_MODULES=str(modules))
         p = subprocess.run(['node', str(work / 'driver.cjs'), str(work / 'input.json')], cwd=work, env=env,
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
         if p.returncode:

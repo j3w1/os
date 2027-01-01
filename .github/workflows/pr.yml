@@ -19,6 +19,7 @@ jobs:
       modules: ${{ steps.select.outputs.modules }}
       recovery: ${{ steps.select.outputs.recovery }}
       orca_stop: ${{ steps.select.outputs.orca_stop }}
+      browser_file_dialog: ${{ steps.select.outputs.browser_file_dialog }}
       hermes_windows: ${{ steps.select.outputs.hermes_windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,7 +38,7 @@ jobs:
           python3 - <<'PY'
           import os, pathlib, re, runpy, subprocess, sys
           sys.path.insert(0, 'kit/lib')
-          from ce_ci_plan import release_focus_plan
+          from om_ci_plan import release_focus_plan
 
           # Check ownership once, before starting any of the test jobs, including a focused run.
           groups = runpy.run_path('tools/ci-groups.py')
@@ -50,6 +51,7 @@ jobs:
           paths = set(os.fsdecode(result.stdout).split('\0')) - {''} if result.returncode == 0 else None
           recovery = runpy.run_path('tools/build-release.py')['pr_recovery_required'](paths)
           orca_stop = runpy.run_path('tools/try-orca-stop.py')['needed'](paths)
+          browser_file_dialog = runpy.run_path('tools/try-browser-file-dialog.py')['needed'](paths)
           hermes_windows = not paths or bool(paths & {
               'machines/windows/Export-HermesRestore.ps1', 'tests/hermes_windows.py', '.github/workflows/pr.yml'})
           modules = []
@@ -62,6 +64,7 @@ jobs:
               print('modules=' + ','.join(modules), file=out)
               print('recovery=' + str(recovery).lower(), file=out)
               print('orca_stop=' + str(orca_stop).lower(), file=out)
+              print('browser_file_dialog=' + str(browser_file_dialog).lower(), file=out)
               print('hermes_windows=' + str(hermes_windows).lower(), file=out)
           PY
 
@@ -112,6 +115,32 @@ jobs:
       - name: Stop a stand-in service that stops, and one that hangs
         run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT "$(command -v python3)" -B tools/try-orca-stop.py
 
+  browser_file_dialog:
+    name: Browser file dialogs in Arch container
+    needs: plan
+    if: ${{ needs.plan.outputs.browser_file_dialog == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prove GTK 3 Save As / Open File dialogs with Arch gdk-pixbuf2, glycin and bubblewrap
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined \
+            -e GITHUB_ACTIONS=true \
+            -v "$GITHUB_WORKSPACE:/work:ro" \
+            archlinux:base \
+            bash -euo pipefail -c '
+              pacman -Syu --noconfirm --needed \
+                python python-gobject gtk3 gdk-pixbuf2 glycin bubblewrap \
+                xorg-server-xvfb shared-mime-info adwaita-icon-theme
+              python3 -B /work/tools/try-browser-file-dialog.py
+            '
+
   hermes_windows:
     name: Hermes Windows transfer timeouts
     needs: plan
@@ -128,7 +157,7 @@ jobs:
   verify:
     name: PR checks passed
     if: ${{ !cancelled() }}
-    needs: [plan, checks, recovery, orca_stop, hermes_windows]
+    needs: [plan, checks, recovery, orca_stop, browser_file_dialog, hermes_windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -140,6 +169,8 @@ jobs:
           TRIAL: ${{ needs.recovery.result }}
           STOP_REQUIRED: ${{ needs.plan.outputs.orca_stop }}
           STOP_TRIAL: ${{ needs.orca_stop.result }}
+          BROWSER_DIALOG_REQUIRED: ${{ needs.plan.outputs.browser_file_dialog }}
+          BROWSER_DIALOG_TRIAL: ${{ needs.browser_file_dialog.result }}
         run: |
           set -euo pipefail
           test "$PLAN" = success
@@ -151,6 +182,10 @@ jobs:
           case "${STOP_REQUIRED-false}:${STOP_TRIAL-skipped}" in
             true:success|false:skipped) ;;
             *) echo "::error::Unexpected Orca stop trial result ($STOP_REQUIRED:$STOP_TRIAL)"; exit 1 ;;
+          esac
+          case "${BROWSER_DIALOG_REQUIRED-false}:${BROWSER_DIALOG_TRIAL-skipped}" in
+            true:success|false:skipped) ;;
+            *) echo "::error::Unexpected browser file-dialog trial result ($BROWSER_DIALOG_REQUIRED:$BROWSER_DIALOG_TRIAL)"; exit 1 ;;
           esac
       - name: Require the Windows transfer test when selected
         if: ${{ needs.plan.outputs.hermes_windows != 'false' && needs.hermes_windows.result != 'success' }}

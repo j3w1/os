@@ -1,0 +1,10 @@
+[Unit]
+Description=OS status slow inputs cache refresh timer (GitHub and Git)
+Requisite=om-monitor.timer
+After=om-monitor.timer
+PartOf=om-monitor.timer
+
+[Timer]
+OnActiveSec=1s
+OnUnitInactiveSec=300s
+AccuracySec=1s

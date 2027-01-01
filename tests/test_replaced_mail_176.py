@@ -8,10 +8,10 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
-import ce_admin_fam_pod as fam_pod
-import ce_admin_store as st
-import ce_monitor as mon
-from ce_roles_thin import RoleRecords
+import om_admin_fam_pod as fam_pod
+import om_admin_store as st
+import om_monitor as mon
+from om_roles_thin import RoleRecords
 
 NOW = 1_798_400_000.0
 

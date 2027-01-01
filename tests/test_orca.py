@@ -10,7 +10,7 @@ from unittest.mock import call, patch
 
 import support
 from support import ROOT, BUS_REFUSAL
-import ce_orca as orca
+import om_orca as orca
 
 
 class OrcaStagingTests(unittest.TestCase):
@@ -26,7 +26,7 @@ class OrcaStagingTests(unittest.TestCase):
         self.management_patch.start();self.addCleanup(self.management_patch.stop)
         self.guard_patch=patch.object(orca,'lifecycle_guard')
         self.guard_patch.start();self.addCleanup(self.guard_patch.stop)
-        self.contract_patch=patch('ce_project_contract.enforce')
+        self.contract_patch=patch('om_project_contract.enforce')
         self.contract_patch.start();self.addCleanup(self.contract_patch.stop)
         self.registry_lock_patch=patch.object(orca,'lock',lambda path:contextlib.nullcontext())
         self.registry_lock_patch.start();self.addCleanup(self.registry_lock_patch.stop)
@@ -92,15 +92,15 @@ class OrcaStagingTests(unittest.TestCase):
         self.assertEqual(rc,0);r.assert_not_called();cap.assert_not_called()
 
     def test_write_policy_rolls_back_when_verification_fails(self):
-        import ce_manage
+        import om_manage
         with tempfile.TemporaryDirectory() as d:
             unit=pathlib.Path(d)/'orca-serve.service';drop=pathlib.Path(d)/'orca-serve.service.d'
             unit.write_text('ORIGINAL')
             bad={'service':{},'errors':['User=MISSING'],'inspected':True,'detail':'','scope':'x'}
             with patch.object(orca,'UNIT',unit),patch.object(orca,'DROP',drop), \
                  patch.object(orca,'ROLLBACK',pathlib.Path(d)/'rollback'), \
-                 patch.object(ce_manage,'ROLLBACK',pathlib.Path(d)/'rollback'), \
-                 patch.object(ce_manage,'STATE',pathlib.Path(d)/'install-files.json'),patch.object(ce_manage,'confirm'), \
+                 patch.object(om_manage,'ROLLBACK',pathlib.Path(d)/'rollback'), \
+                 patch.object(om_manage,'STATE',pathlib.Path(d)/'install-files.json'),patch.object(om_manage,'confirm'), \
                  patch.object(orca,'HOME',pathlib.Path(d)/'home'), \
                  patch.object(orca,'uidgid',return_value=(os.getuid(),os.getgid())), \
                  patch.object(orca,'config',return_value={'repos':['demo'],'writable_profiles':['.cache']}), \
@@ -123,7 +123,7 @@ class OrcaStatusTests(unittest.TestCase):
 
     def test_the_host_marker_is_refused_to_a_mocked_test(self):
         with patch.object(orca, 'PENDING', support.ORCA_PENDING_GUARD), \
-                self.assertRaisesRegex(AssertionError, 'host Orca pending marker /var/lib/ce-dev/orca-pending.json'):
+                self.assertRaisesRegex(AssertionError, 'host Orca pending marker /var/lib/om/orca-pending.json'):
             orca.pending()
 
     def test_unreadable_service_is_not_verified(self):
@@ -136,9 +136,9 @@ class OrcaStatusTests(unittest.TestCase):
         props = 'LoadState=loaded\nActiveState=active\nMainPID=4242\nNoNewPrivileges=no'
         with patch.object(orca, 'capture', return_value=(0, props)), \
                 patch.object(orca, 'orca_runtime_violations', return_value=[]), \
-                patch('ce_orca_update.server_pid', return_value=server), \
-                patch('ce_orca_update._exe_name', return_value=init), \
-                patch('ce_context.inspect', return_value={'euid':1000,**ctx}) as inspected, \
+                patch('om_orca_update.server_pid', return_value=server), \
+                patch('om_orca_update._exe_name', return_value=init), \
+                patch('om_context.inspect', return_value={'euid':1000,**ctx}) as inspected, \
                 patch.object(orca,'uidgid',return_value=(1000,1000)):
             self.inspected = inspected
             return orca.status()
@@ -152,8 +152,8 @@ class OrcaStatusTests(unittest.TestCase):
         props = 'LoadState=loaded\nActiveState=active\nMainPID=4242\nNoNewPrivileges=no'
         with patch.object(orca, 'capture', return_value=(0, props)), \
                 patch.object(orca, 'orca_runtime_violations', return_value=[]), \
-                patch('ce_orca_update.server_pid', side_effect=ValueError('cannot be inspected')), \
-                patch('ce_context.inspect', return_value={'pid': 4242, 'euid':1000, 'no_new_privileges': 0}), \
+                patch('om_orca_update.server_pid', side_effect=ValueError('cannot be inspected')), \
+                patch('om_context.inspect', return_value={'pid': 4242, 'euid':1000, 'no_new_privileges': 0}), \
                 patch.object(orca,'uidgid',return_value=(1000,1000)):
             st = orca.status()
         self.assertEqual((st['namespace_init'], st['namespace_problem']), ('unknown', 'cannot be inspected'),
@@ -185,7 +185,7 @@ class OrcaStatusTests(unittest.TestCase):
         self.assertEqual(self.running({'pid':4242,'no_new_privileges':0})['errors'],[])
         self.assertIn('not j3w1',' '.join(self.running({'pid':4242,'no_new_privileges':0,'euid':0})['errors']))
     def test_lifecycle_gates_fail_closed_on_uninspectable(self):
-        text=(ROOT/'kit/lib/ce_orca.py').read_text()
+        text=(ROOT/'kit/lib/om_orca.py').read_text()
         self.assertIn("Cannot verify trusted-owner policy: ",text)
         self.assertIn("Cannot verify Orca policy before start: ",text)
 
@@ -200,7 +200,7 @@ class OrcaActivationTests(unittest.TestCase):
         self.q=patch.object(orca,'PENDING',self.pending);self.q.start()
         self.gen=patch.object(orca,'GENERATION',pathlib.Path(self.t.name)/'orca-generation.json');self.gen.start()
         self.guard=patch.object(orca,'lifecycle_guard');self.guard.start()
-        self.contract=patch('ce_project_contract.enforce');self.contract.start()
+        self.contract=patch('om_project_contract.enforce');self.contract.start()
 
     def tearDown(self):
         self.contract.stop();self.guard.stop();self.gen.stop();self.q.stop();self.t.cleanup()
@@ -213,8 +213,8 @@ class OrcaActivationTests(unittest.TestCase):
         self.pending.write_text(json.dumps({'staged_at':'t','generation':'g'}))
         calls=[]
         with patch.object(orca,'status',return_value=self.clean()), \
-             patch('ce_orca_window._service',return_value={'ActiveState':'inactive','MainPID':'0','ControlGroup':''}), \
-             patch('ce_orca_window._write_once'), \
+             patch('om_orca_window._service',return_value={'ActiveState':'inactive','MainPID':'0','ControlGroup':''}), \
+             patch('om_orca_window._write_once'), \
              patch.object(orca,'_service_facts',return_value={'InvocationID':'fixture-activation','ActiveState':'active',
                                                            'MainPID':'4242','ActiveEnterTimestampMonotonic':'1000000'}), \
              patch.object(orca,'run',side_effect=lambda a,**k:calls.append(a)), \
@@ -267,13 +267,13 @@ class HotUpdateSilenceTests(unittest.TestCase):
     a warning that cannot apply is a warning people learn to skip."""
 
     def test_hot_only_branch_says_nothing_about_restarting(self):
-        for rel in ('kit/lib/ce_install.py','kit/lib/ce_release.py'):
+        for rel in ('kit/lib/om_install.py','kit/lib/om_release.py'):
             self.assertNotIn('Orca runtime unaffected; no restart required.',(ROOT/rel).read_text())
 
     def test_the_release_report_never_offers_a_restart(self):
         """A release stages policy; the report names activation as the owner's next
         step and never says the updater restarted anything."""
-        src=(ROOT/'kit/lib/ce_release.py').read_text()
+        src=(ROOT/'kit/lib/om_release.py').read_text()
         self.assertIn('sudo omctl host orca activate apply',src)
         self.assertNotIn('activate_now',src)
 
@@ -281,23 +281,23 @@ class HotUpdateSilenceTests(unittest.TestCase):
 class OrcaCommandTests(unittest.TestCase):
     """Mocked. Orca skills and pairing use the vendor tool, not guesses."""
     def test_skills_vendor_detection_not_guessed(self):
-        s=(ROOT/'kit/lib/ce_orca.py').read_text();self.assertIn("if not a.apply:cmd+=['--dry-run']",s);self.assertNotIn('github-copilot,junie',s)
+        s=(ROOT/'kit/lib/om_orca.py').read_text();self.assertIn("if not a.apply:cmd+=['--dry-run']",s);self.assertNotIn('github-copilot,junie',s)
     def test_no_foreground_unrestricted_mobile_runner(self):
-        s=(ROOT/'kit/lib/ce_orca.py').read_text();self.assertIn('90-ce-pairing.conf',s);self.assertNotIn("run(['AppRun','serve'",s)
+        s=(ROOT/'kit/lib/om_orca.py').read_text();self.assertIn('90-om-pairing.conf',s);self.assertNotIn("run(['AppRun','serve'",s)
 
 
 class NativeMobilePairTests(unittest.TestCase):
     """#355: mocked native offers; no pairing operation reaches this host."""
 
     def test_owner_guard_reason_is_specific_and_precedes_the_address_read(self):
-        from ce_dev.model import Refused
+        from omctl.model import Refused
         reasons = (
             ('Run omctl auth heal apply as j3w1, not root and not through sudo.', 'requires j3w1 without sudo'),
             ('Credential configuration requires the owner shell. Exit the coding sandbox first.', 'requires an ordinary owner login shell outside Orca'),
             ('Authentication repair requires an interactive owner terminal (stdin and stdout).', 'requires interactive stdin and stdout'))
         for guard_reason, expected in reasons:
             with self.subTest(reason=guard_reason), patch.object(orca, 'require_host'), \
-                    patch('ce_auth_heal.require_owner_terminal', side_effect=Refused(guard_reason)), \
+                    patch('om_auth_heal.require_owner_terminal', side_effect=Refused(guard_reason)), \
                     patch.object(orca, 'capture') as address, patch.object(orca.subprocess, 'run') as native:
                 with self.assertRaisesRegex(Refused, expected):
                     orca.main(['pair', '--mobile'])
@@ -313,7 +313,7 @@ class NativeMobilePairTests(unittest.TestCase):
             if argv[0] == 'tailscale':
                 return subprocess.CompletedProcess(argv, 0, '100.64.0.39\n', 'Warning: fixture warning\n')
             return subprocess.CompletedProcess(argv, 0, json.dumps(offer))
-        with patch.object(orca, 'require_host'), patch('ce_auth_heal.require_owner_terminal'), \
+        with patch.object(orca, 'require_host'), patch('om_auth_heal.require_owner_terminal'), \
                 patch.object(orca.subprocess, 'run', side_effect=command), \
                 patch.object(orca, 'capture', return_value=(0, '100.64.0.39\nWarning: fixture warning')), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
@@ -325,8 +325,8 @@ class NativeMobilePairTests(unittest.TestCase):
 
     def test_exit_127_address_capture_refuses_without_a_native_offer(self):
         import subprocess
-        from ce_dev.model import Refused
-        with patch.object(orca, 'require_host'), patch('ce_auth_heal.require_owner_terminal'), \
+        from omctl.model import Refused
+        with patch.object(orca, 'require_host'), patch('om_auth_heal.require_owner_terminal'), \
                 patch.object(orca, 'capture', return_value=(127, "FileNotFoundError: [Errno 2] No such file or directory: 'tailscale'")), \
                 patch.object(orca.subprocess, 'run', return_value=subprocess.CompletedProcess(
                     ['tailscale', 'ip', '-4'], 127, '', 'sh: tailscale: command not found\n')) as command, \
@@ -341,7 +341,7 @@ class NativeMobilePairTests(unittest.TestCase):
         import subprocess
         offer = {'ok': True, 'result': {'available': True, 'scope': 'mobile',
                  'qr': ' ▄█▀\n █▄▀\n', 'pairingUrl': 'PRIVATE-OFFER-FIXTURE'}}
-        with patch('ce_auth_heal.require_owner_terminal') as guard, \
+        with patch('om_auth_heal.require_owner_terminal') as guard, \
                 patch.object(orca, 'require_host'), \
                 patch.object(orca.subprocess, 'run', side_effect=[
                     subprocess.CompletedProcess([], 0, '100.64.0.39\n'),
@@ -374,12 +374,12 @@ class NativeMobilePairTests(unittest.TestCase):
 
     def test_unreadable_or_non_tailnet_address_refuses_before_native_offer(self):
         import subprocess
-        from ce_dev.model import Refused
+        from omctl.model import Refused
         for result in ((1, '100.64.0.39'), (0, ''), (0, 'unreadable'), (0, '192.0.2.20'),
                        (0, '100.1.2.3'), (0, 'fd7a:115c:a1e0::1'),
                        (0, '100.64.0.39\n100.64.0.40'), OSError('address read failed')):
             with self.subTest(result=result), patch.object(orca, 'require_host'), \
-                    patch('ce_auth_heal.require_owner_terminal'), \
+                    patch('om_auth_heal.require_owner_terminal'), \
                     patch.object(orca.subprocess, 'run', **(
                         {'side_effect': result} if isinstance(result, Exception) else {
                             'return_value': subprocess.CompletedProcess([], result[0], result[1])})) as native, \
@@ -395,9 +395,9 @@ class NativeMobilePairTests(unittest.TestCase):
                                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     def test_non_owner_terminal_refuses_before_native_offer(self):
-        from ce_dev.model import Refused
+        from omctl.model import Refused
         with patch.object(orca, 'require_host'), \
-                patch('ce_auth_heal.require_owner_terminal', side_effect=Refused('fixture')), \
+                patch('om_auth_heal.require_owner_terminal', side_effect=Refused('fixture')), \
                 patch.object(orca.subprocess, 'run') as native:
             with self.assertRaises(Refused):
                 orca.main(['pair', '--mobile'])
@@ -412,7 +412,7 @@ class NativeMobilePairTests(unittest.TestCase):
                     subprocess.TimeoutExpired(['fixture'], 60, output='PRIVATE-OFFER-FIXTURE')]
         for failure in failures:
             with self.subTest(failure=type(failure).__name__), \
-                    patch.object(orca, 'require_host'), patch('ce_auth_heal.require_owner_terminal'), \
+                    patch.object(orca, 'require_host'), patch('om_auth_heal.require_owner_terminal'), \
                     patch.object(orca, 'capture', return_value=(0, '100.64.0.39')), \
                     patch.object(orca.subprocess, 'run', side_effect=[
                         subprocess.CompletedProcess([], 0, '100.64.0.39\n'), failure]), \
@@ -465,18 +465,18 @@ class OrcaReposTests(unittest.TestCase):
         return run
 
     def plan(self, home, registered, repos, setups, apply=False):
-        import ce_orca
+        import om_orca
         for name in registered:
             if name != 'uncloned':
                 (home / 'dev' / name / '.git/objects').mkdir(parents=True)
                 (home / 'dev' / name / '.git/HEAD').write_text('ref: refs/heads/main\n')
         calls = []
-        with patch.object(ce_orca, 'HOME', home), \
-             patch.object(ce_orca, 'config', return_value={'repos': registered}), \
-             patch.object(ce_orca, 'run', side_effect=self.orca(repos, setups, calls)), \
-             patch.object(ce_orca.os, 'geteuid', return_value=1000), \
+        with patch.object(om_orca, 'HOME', home), \
+             patch.object(om_orca, 'config', return_value={'repos': registered}), \
+             patch.object(om_orca, 'run', side_effect=self.orca(repos, setups, calls)), \
+             patch.object(om_orca.os, 'geteuid', return_value=1000), \
              contextlib.redirect_stdout(io.StringIO()) as out:
-            code = ce_orca.repos(apply=apply)
+            code = om_orca.repos(apply=apply)
         return code, calls, out.getvalue()
 
     def test_missing_projects_are_added_and_bases_set_only_with_apply(self):
@@ -511,18 +511,18 @@ class OrcaReposTests(unittest.TestCase):
         self.assertIn('left as you set it', out)
 
     def test_it_never_runs_as_root_and_a_silent_orca_is_an_error(self):
-        import ce_orca, types
-        with patch.object(ce_orca.os, 'geteuid', return_value=0), self.assertRaisesRegex(ValueError, 'as j3w1'):
-            ce_orca.repos()
-        with patch.object(ce_orca, 'run', return_value=types.SimpleNamespace(returncode=1, stdout='', stderr='not paired')), \
+        import om_orca, types
+        with patch.object(om_orca.os, 'geteuid', return_value=0), self.assertRaisesRegex(ValueError, 'as j3w1'):
+            om_orca.repos()
+        with patch.object(om_orca, 'run', return_value=types.SimpleNamespace(returncode=1, stdout='', stderr='not paired')), \
              self.assertRaisesRegex(ValueError, 'not paired'):
-            ce_orca.repos_plan()
+            om_orca.repos_plan()
 
 
 class ClaudeCheckoutTrustTests(unittest.TestCase):
     def setUp(self):
-        import ce_core as core
-        import ce_project_create as projects
+        import om_core as core
+        import om_project_create as projects
         self.projects = projects
         self.home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.checkout = support.git_repo(self.home / 'dev/demo', home=self.home)
@@ -604,15 +604,15 @@ class ClaudeCheckoutTrustTests(unittest.TestCase):
         self.delay.assert_not_called()
 
     def test_competing_save_before_replace_is_not_overwritten(self):
-        import ce_admin_store
-        write = ce_admin_store.write_atomic
+        import om_admin_store
+        write = om_admin_store.write_atomic
         refusal = json.dumps({'projects': {self.key: {'hasTrustDialogAccepted': False}}, 'new': 1}).encode()
 
         def compete(path, data, *args, **kwargs):
             self.file.write_bytes(refusal)
             return write(path, data, *args, **kwargs)
 
-        with patch.object(ce_admin_store, 'write_atomic', side_effect=compete) as writes:
+        with patch.object(om_admin_store, 'write_atomic', side_effect=compete) as writes:
             orca.repos_apply()
         self.assertEqual(self.file.read_bytes(), refusal)
         self.assertTrue(self.added)
@@ -653,13 +653,13 @@ class ClaudeCheckoutTrustTests(unittest.TestCase):
         self.delay.assert_not_called()
 
     def test_lost_twice_reports_one_plain_sentence_on_create_and_direct_apply(self):
-        import ce_admin_store
+        import om_admin_store
         lost = b'{"owner": "last save"}\n'
         self.delay.side_effect = lambda _: self.file.write_bytes(lost)
         for via_create in (True, False):
             self.added = False
             self.delay.reset_mock()
-            with patch.object(ce_admin_store, 'write_atomic', wraps=ce_admin_store.write_atomic) as writes:
+            with patch.object(om_admin_store, 'write_atomic', wraps=om_admin_store.write_atomic) as writes:
                 if via_create:
                     message = self.projects.orca_sync('demo')
                 else:
@@ -677,9 +677,9 @@ class UnknownMarkerAndIndexTests(unittest.TestCase):
     """#322/#323 completion-12 (A12-05, A12-08): an unreadable marker or index is unknown, never absent."""
 
     def setUp(self):
-        import ce_orca_window
+        import om_orca_window
         import test_orca_maintenance as maintenance
-        self.Unknown, self.fail_path, self.errors = ce_orca_window.Unknown, maintenance.fail_path, (
+        self.Unknown, self.fail_path, self.errors = om_orca_window.Unknown, maintenance.fail_path, (
             maintenance.EACCES, maintenance.EIO)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -722,7 +722,7 @@ class UnknownMarkerAndIndexTests(unittest.TestCase):
                 self.assertIn('sudo omctl host orca status --json', str(e.exception))
 
     def test_activate_and_the_update_snapshot_refuse_an_unknown_marker(self):
-        import ce_orca_update
+        import om_orca_update
         for name, breakage in self.bad_markers():
             with self.subTest(name), breakage(), patch.object(orca, 'require_host'):
                 out = io.StringIO()
@@ -731,7 +731,7 @@ class UnknownMarkerAndIndexTests(unittest.TestCase):
                 self.assertNotIn('Nothing staged', out.getvalue())
                 for allow in (False, True):
                     with self.assertRaises(ValueError):
-                        ce_orca_update.policy_snapshot(allow)
+                        om_orca_update.policy_snapshot(allow)
 
     def test_the_pending_notice_names_an_unknown_marker_and_its_readback(self):
         # S2: the status notice says unknown with the readback, never 'Policy staged at unknown (generation None)'.
@@ -795,15 +795,15 @@ class UnknownMarkerAndIndexTests(unittest.TestCase):
 
 
 class StageDOrcaOwnerFenceTests(unittest.TestCase):
-    """ce_orca owner Stop before DRAINED, final native boundary, lifecycle ops, and readable status/plan."""
+    """om_orca owner Stop before DRAINED, final native boundary, lifecycle ops, and readable status/plan."""
 
     def _hold_path(self):
-        import ce_stage_d as stage_d
-        return stage_d.HOLD_ROOT / 'var/lib/ce-dev-stage-d/hold'
+        import om_hold as stage_d
+        return stage_d.HOLD_ROOT / 'var/lib/om-hold/hold'
 
     def test_owner_stop_refuses_before_drained_and_at_final_boundary_when_held(self):
-        import ce_stage_d as stage_d
-        import ce_orca_window as ow
+        import om_hold as stage_d
+        import om_orca_window as ow
 
         hold = self._hold_path()
         hold.write_text('hold')

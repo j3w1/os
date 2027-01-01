@@ -27,7 +27,7 @@ import zlib
 
 import support
 from support import ROOT, git, tool
-import ce_protected_tree as pt
+import om_protected_tree as pt
 import test_claude_link as links
 
 
@@ -37,9 +37,9 @@ class ReviewRiskPathTests(unittest.TestCase):
         self.repo = directory / 'repo'
         self.repo.mkdir()
         installed = directory / 'installed'
-        self.checker = installed / 'lib/ce_review_risk.py'
+        self.checker = installed / 'lib/om_review_risk.py'
         self.policy = installed / 'docs/agents/ROLES.md'
-        for source, target in ((ROOT / 'kit/lib/ce_review_risk.py', self.checker),
+        for source, target in ((ROOT / 'kit/lib/om_review_risk.py', self.checker),
                                (ROOT / 'docs/agents/ROLES.md', self.policy)):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
@@ -68,9 +68,9 @@ class ReviewRiskPathTests(unittest.TestCase):
                               cwd=self.repo, capture_output=True, text=True)
 
     def test_risky_candidate_requires_a_card(self):
-        paths = ('kit/lib/ce_telegram_relay.py',
-                 'kit/lib/ce_secrets.py', 'kit/lib/ce_browser_ctl/login.py',
-                 'kit/lib/ce_polkit.py')
+        paths = ('kit/lib/om_telegram_relay.py',
+                 'kit/lib/om_secrets.py', 'kit/lib/om_browser_ctl/login.py',
+                 'kit/lib/om_polkit.py')
         for path in paths:
             self.write(path)
         result = self.check(self.commit())
@@ -86,7 +86,7 @@ class ReviewRiskPathTests(unittest.TestCase):
         self.assertIn('Continue checking eligibility', result.stdout)
 
     def test_rename_out_of_a_risky_path_requires_a_card(self):
-        old = 'kit/lib/ce_secrets.py'
+        old = 'kit/lib/om_secrets.py'
         self.write(old)
         base = self.commit()
         self.git('mv', old, 'notes.txt')
@@ -113,7 +113,7 @@ class ReviewRiskPathTests(unittest.TestCase):
         self.assertEqual(profile(self.base, self.base, 'complex'), 'review-deep')
         self.assertEqual(profile(self.base, self.base, 'unproved'), 'review-deep')
         self.assertEqual(profile('missing-base', self.base), 'review-deep')
-        self.write('kit/lib/ce_secrets.py')
+        self.write('kit/lib/om_secrets.py')
         self.assertEqual(profile(self.base, self.commit()), 'review-deep')
         self.git('reset', '--hard', self.base)
         for i in range(8):
@@ -121,6 +121,17 @@ class ReviewRiskPathTests(unittest.TestCase):
         self.assertEqual(profile(self.base, self.commit()), 'review-fast')
         self.git('mv', 'README.md', 'renamed.md')
         self.assertEqual(profile(self.base, self.commit()), 'review-deep')
+
+    def test_review_risk_paths_match_tracked_files_and_drop_legacy_prefix(self):
+        from fnmatch import fnmatchcase
+        import om_review_risk as rr
+
+        patterns = rr.risk_paths((ROOT / 'docs/agents/ROLES.md').read_text(encoding='utf-8'))
+        tracked = [p for p in git(ROOT, 'ls-files', '-z').stdout.split('\0') if p]
+        unmatched = [pat for pat in patterns if not any(fnmatchcase(path, pat) for path in tracked)]
+        legacy = [pat for pat in patterns if re.search(r'(?<![A-Za-z0-9])ce[_-]', pat)]
+        self.assertEqual(unmatched, [], f'review-risk-paths entries match no tracked file: {unmatched}')
+        self.assertEqual(legacy, [], f'review-risk-paths entries still use legacy prefix: {legacy}')
 
 
 class ManifestTests(unittest.TestCase):
@@ -194,7 +205,7 @@ class ManifestTests(unittest.TestCase):
         root = self.archive({
             '.gitattributes': (ROOT / '.gitattributes').read_text(),
             'site/pages/start.html': '<h1>Start</h1>',
-            'docs/site/BROWSER.md': '# Browser',
+            'docs/browser/BROWSER.md': '# Browser',
         })
         result = self.run_without_git(root)
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -965,17 +976,17 @@ class ReleaseFocusSelectionTests(unittest.TestCase):
             (self.tests / f'{name}.py').touch()
 
     def test_release_focus_unions_file_readers_imports_and_test_helpers(self):
-        from ce_ci_plan import release_focus_modules
+        from om_ci_plan import release_focus_modules
 
         (self.tests / 'fixture_reader.py').write_text("INPUT = 'kit/browser/ui/static/widget.js'\n")
         (self.tests / 'test_helper_reader.py').write_text("import fixture_reader\n")
         (self.tests / 'test_direct.py').write_text(
-            "from ce_work import projection\nINPUT = '../ui/static/widget.js'\n")
+            "from om_work import projection\nINPUT = '../ui/static/widget.js'\n")
         (self.tests / 'test_similar_name.py').write_text("INPUT = 'old-widget.js'\n")
         (self.tests / 'fixture_guide.py').write_text('"""Example: open widget.js."""\n')
         (self.tests / 'test_guide_reader.py').write_text("import fixture_guide\n")
         (self.tests / 'test_changed.py').touch()
-        paths = ['kit/browser/ui/static/widget.js', 'kit/lib/ce_work/projection.py', 'tests/test_changed.py']
+        paths = ['kit/browser/ui/static/widget.js', 'kit/lib/om_work/projection.py', 'tests/test_changed.py']
         self.assertEqual(release_focus_modules(self.root, paths), [
             'test_browser_ui_releases', 'test_browser_ui_s0', 'test_browser_ui_topbar_more',
             'test_changed', 'test_cli', 'test_direct', 'test_docs', 'test_helper_reader',
@@ -985,10 +996,10 @@ class ReleaseFocusSelectionTests(unittest.TestCase):
             'test_changed', 'test_cli', 'test_direct', 'test_docs', 'test_inventory', 'test_tools',
         ])
         self.assertIn('test_direct', release_focus_modules(
-            self.root, ['kit/lib/ce_work/projection.py'], narrow=True))
+            self.root, ['kit/lib/om_work/projection.py'], narrow=True))
 
     def test_release_focus_refuses_an_unknown_required_module(self):
-        from ce_ci_plan import release_focus_modules
+        from om_ci_plan import release_focus_modules
 
         (self.tests / 'test_browser_ui_s0.py').unlink()
         with self.assertRaisesRegex(ValueError, '^Unknown test modules: test_browser_ui_s0$'):
@@ -998,12 +1009,12 @@ class ReleaseFocusSelectionTests(unittest.TestCase):
             release_focus_modules(self.root, [], narrow=True)
 
     def test_release_focus_follows_fixtures_exported_by_other_test_modules(self):
-        from ce_ci_plan import release_focus_modules
+        from om_ci_plan import release_focus_modules
 
-        (self.tests / 'test_orders.py').write_text("import ce_orders\n")
+        (self.tests / 'test_orders.py').write_text("import om_orders\n")
         (self.tests / 'test_item_tags.py').write_text("import test_orders as fixture\n")
         (self.tests / 'test_shipment.py').write_text("import test_item_tags as fixture\n")
-        paths = ['kit/lib/ce_orders.py']
+        paths = ['kit/lib/om_orders.py']
         wide = release_focus_modules(self.root, paths)
         self.assertIn('test_orders', wide)
         self.assertIn('test_item_tags', wide)
@@ -1016,7 +1027,7 @@ class ReleaseFocusSelectionTests(unittest.TestCase):
 
 class DeliveryPolicyTests(unittest.TestCase):
     def test_refuses_missing_invalid_and_capacity_increasing_policy(self):
-        from ce_delivery_policy import read_policy
+        from om_delivery_policy import read_policy
 
         reviewed = read_policy()
         with tempfile.TemporaryDirectory() as directory:
@@ -1056,7 +1067,7 @@ class DeliveryPolicyTests(unittest.TestCase):
                 read_policy(candidate)
 
     def test_pod_drift_uses_effective_caps_and_leaves_owner_settings_alone(self):
-        from ce_delivery_policy import pod_capacity_drift, read_policy
+        from om_delivery_policy import pod_capacity_drift, read_policy
 
         policy = read_policy()
         config = {'status': 'ok', 'max_active_workers': 24, 'merge_authorization': 'person',
@@ -1071,16 +1082,16 @@ class DeliveryPolicyTests(unittest.TestCase):
         self.assertIn('unavailable', pod_capacity_drift(policy, {'status': 'invalid'}))
 
     def test_installed_pod_readback_refuses_oversized_output(self):
-        import ce_release
+        import om_release
 
         noisy = [sys.executable, '-c', 'import sys; sys.stdout.buffer.write(b"x" * 3_000_000)']
-        with (patch.object(ce_release.inst, 'DEST', ROOT / 'kit'),
-              patch.object(ce_release, 'as_owner', return_value=noisy)):
-            self.assertEqual(ce_release.installed_pod_capacity_drift(), 'Effective Pod configuration unavailable')
+        with (patch.object(om_release.inst, 'DEST', ROOT / 'kit'),
+              patch.object(om_release, 'as_owner', return_value=noisy)):
+            self.assertEqual(om_release.installed_pod_capacity_drift(), 'Effective Pod configuration unavailable')
 
     def test_guide_numbers_match_the_policy_and_no_github_workflow_exists(self):
         import yaml
-        from ce_delivery_policy import read_policy
+        from om_delivery_policy import read_policy
 
         policy = read_policy()
         workflows = ROOT / '.github/workflows'
@@ -1173,10 +1184,10 @@ class ParallelSuiteTests(unittest.TestCase):
                 'class Fixture(unittest.TestCase):\n'
                 '    @classmethod\n'
                 '    def setUpClass(cls):\n'
-                '        if os.environ["CE_TEST_TIMING_BEHAVIOR"] == "abort":\n'
+                '        if os.environ["OM_TEST_TIMING_BEHAVIOR"] == "abort":\n'
                 '            raise RuntimeError("fixture failure")\n'
                 '    def test_one(self):\n'
-                '        if os.environ["CE_TEST_TIMING_BEHAVIOR"] == "skip":\n'
+                '        if os.environ["OM_TEST_TIMING_BEHAVIOR"] == "skip":\n'
                 '            self.skipTest("fixture skip")\n'
                 'class OtherFixture(unittest.TestCase):\n'
                 '    def test_two(self):\n'
@@ -1186,7 +1197,7 @@ class ParallelSuiteTests(unittest.TestCase):
             unit = ('test_timing_fixture', ['test_timing_fixture'], 1, {})
             results = {}
             for behavior in ('run', 'skip', 'abort'):
-                with patch.dict(os.environ, {'PYTHONPATH': directory, 'CE_TEST_TIMING_BEHAVIOR': behavior}):
+                with patch.dict(os.environ, {'PYTHONPATH': directory, 'OM_TEST_TIMING_BEHAVIOR': behavior}):
                     results[behavior] = runner.run_unit(unit)
         ran, skipped, aborted = (results[mode] for mode in ('run', 'skip', 'abort'))
         self.assertEqual((ran['code'], skipped['code']), (0, 0))
@@ -2142,14 +2153,14 @@ class ParallelSuiteTests(unittest.TestCase):
                 '            support.git_repo(repo, {"sample.txt": "ok\\n"})\n'
                 '            out = support.git(repo, "rev-parse", "--is-inside-work-tree").stdout.strip()\n'
                 '            self.assertEqual(out, "true")\n'
-                '    def test_direct_installed_ce_program_still_refused(self):\n'
+                '    def test_direct_installed_om_program_still_refused(self):\n'
                 '        with self.assertRaises(native_guard.DefaultNativePortCalled):\n'
-                '            subprocess.run(["/usr/local/lib/ce-dev/orca-terminal/git", "--version"], check=False)\n',
+                '            subprocess.run(["/usr/local/lib/om/orca-terminal/git", "--version"], check=False)\n',
                 encoding='utf-8',
             )
             polluted = os.pathsep.join([
-                '/usr/local/lib/ce-dev/orca-terminal',
-                '/usr/local/lib/ce-dev/orca-terminal/',
+                '/usr/local/lib/om/orca-terminal',
+                '/usr/local/lib/om/orca-terminal/',
                 str(repo_wrapper),
                 str(repo_wrapper) + '/',
                 str(wrapper_link),
@@ -2164,7 +2175,7 @@ class ParallelSuiteTests(unittest.TestCase):
                 ))
                 refused = runner.run_unit((
                     'test_wrapper_path_fixture_direct',
-                    ['test_wrapper_path_fixture.WrapperPathFixture.test_direct_installed_ce_program_still_refused'],
+                    ['test_wrapper_path_fixture.WrapperPathFixture.test_direct_installed_om_program_still_refused'],
                     0,
                 ))
         self.assertEqual(clean['code'], 0, clean['output'])
@@ -2227,9 +2238,9 @@ class InstalledFilesGuardTests(unittest.TestCase):
                     'A hosted machine is user 1001. Use os.getuid(), the account that owns the files the test makes.')
 
     def test_the_hidden_folders_are_the_ones_the_kit_installs_to(self):
-        import ce_core
+        import om_core
         import landlock
-        self.assertLessEqual({str(ce_core.INSTALLED), str(ce_core.ETC)}, set(landlock.INSTALLED))
+        self.assertLessEqual({str(om_core.INSTALLED), str(om_core.ETC)}, set(landlock.INSTALLED))
 
     def test_a_command_with_no_write_can_write_only_elsewhere(self):
         with tempfile.TemporaryDirectory() as refused, tempfile.TemporaryDirectory() as allowed:
@@ -2300,7 +2311,7 @@ class InstalledFilesGuardTests(unittest.TestCase):
         for live in (False, True):
             with self.subTest(live=live), patch.object(runner, 'LIVE', live), \
                     patch.object(landlock, 'hide_installed') as hide, \
-                    patch.dict(os.environ, BASH_ENV='/usr/local/lib/ce-dev/templates/orca-bash-env.sh'):
+                    patch.dict(os.environ, BASH_ENV='/usr/local/lib/om/templates/orca-bash-env.sh'):
                 runner.hide_installed()
                 self.assertEqual(hide.call_count, 0 if live else 1)
                 self.assertEqual('BASH_ENV' in os.environ, live)
@@ -2316,7 +2327,7 @@ class RunnerPriorityTests(unittest.TestCase):
     """#1314: a test run lowers its own priority; the release gate's runs keep theirs."""
 
     def nice(self, start, **extra):
-        env = {name: value for name, value in os.environ.items() if name != 'CE_DEV_FULL_GATE_LOCK'}
+        env = {name: value for name, value in os.environ.items() if name != 'OM_FULL_GATE_LOCK'}
         code = ('import importlib.util, os, sys\n'
                 'os.nice(int(sys.argv[2]) - os.getpriority(os.PRIO_PROCESS, 0))\n'
                 'spec = importlib.util.spec_from_file_location("runner", sys.argv[1])\n'
@@ -2333,7 +2344,7 @@ class RunnerPriorityTests(unittest.TestCase):
 
     def test_a_run_of_the_release_gate_keeps_its_priority(self):
         now = os.getpriority(os.PRIO_PROCESS, 0)
-        self.assertEqual(self.nice(now, CE_DEV_FULL_GATE_LOCK='/tmp/ce-dev-full-gate.lock'), now)
+        self.assertEqual(self.nice(now, OM_FULL_GATE_LOCK='/tmp/om-full-gate.lock'), now)
 
     def test_the_program_lowers_itself_before_it_starts_anything(self):
         source = (ROOT / 'tools/run-tests.py').read_text()
@@ -2364,7 +2375,7 @@ if name == 'verify-release.py':
             log = root / 'calls.jsonl'
             result = subprocess.run(['bash', str(root / 'tests/run.sh'), *words], capture_output=True, text=True,
                                     env=dict(os.environ, P1_GATE_LOG=str(log), P1_VERIFY_EXIT=str(verify),
-                                             CE_DEV_FULL_GATE_LOCK=str(root / 'ce-dev-full-gate.lock')))
+                                             OM_FULL_GATE_LOCK=str(root / 'om-full-gate.lock')))
             calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
             return result, calls
 
@@ -2377,11 +2388,11 @@ if name == 'verify-release.py':
                 (root / 'tools').mkdir()
                 lock = root / 'full-gate.lock'
                 script = self.script()
-                self.assertEqual(script.count('/tmp/ce-dev-full-gate.lock'), 1)
-                (root / 'tests/run.sh').write_text(script.replace('/tmp/ce-dev-full-gate.lock', str(lock)))
+                self.assertEqual(script.count('/tmp/om-full-gate.lock'), 1)
+                (root / 'tests/run.sh').write_text(script.replace('/tmp/om-full-gate.lock', str(lock)))
                 (root / 'tools/run-tests.py').write_text(
-                    'import os; print("lock=" + os.environ.get("CE_DEV_FULL_GATE_LOCK", ""))')
-                env = {name: value for name, value in os.environ.items() if name != 'CE_DEV_FULL_GATE_LOCK'}
+                    'import os; print("lock=" + os.environ.get("OM_FULL_GATE_LOCK", ""))')
+                env = {name: value for name, value in os.environ.items() if name != 'OM_FULL_GATE_LOCK'}
                 done = subprocess.run(['bash', str(root / 'tests/run.sh'), *words], env=env, capture_output=True, text=True)
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertIn('lock=' + (str(lock) if named else '') + '\n', done.stdout)
@@ -2425,7 +2436,7 @@ class WholeSuiteLockTests(unittest.TestCase):
     code is the suite's own."""
     STUB = """import json, os, pathlib, sys
 with open(os.environ['LOCK_LOG'], 'a') as stream:
-    timing = os.environ.get('CE_DEV_SUITE_LOCK_WAIT_US')
+    timing = os.environ.get('OM_SUITE_LOCK_WAIT_US')
     stream.write(json.dumps([pathlib.Path(__file__).name, *sys.argv[1:], timing, os.path.exists('/proc/self/fd/9')]) + '\\n')
 sys.exit(int(os.environ.get('LOCK_EXIT', '0')) if pathlib.Path(__file__).name == 'run-tests.py' else 0)
 """
@@ -2442,11 +2453,11 @@ sys.exit(int(os.environ.get('LOCK_EXIT', '0')) if pathlib.Path(__file__).name ==
         for name in self.NAMES:
             (self.root / ('tools/' + name + '.py')).write_text(self.STUB)
         self.log = self.root / 'calls.jsonl'
-        self.lock = self.root / 'ce-dev-full-gate.lock'
+        self.lock = self.root / 'om-full-gate.lock'
 
     def start(self, *words, exit_code=0, path=None, runtime=None):
         env = dict(os.environ, LOCK_LOG=str(self.log), LOCK_EXIT=str(exit_code),
-                   CE_DEV_FULL_GATE_LOCK=str((runtime or self.root) / 'ce-dev-full-gate.lock'))
+                   OM_FULL_GATE_LOCK=str((runtime or self.root) / 'om-full-gate.lock'))
         if path is not None:
             env['PATH'] = path
         return subprocess.Popen([shutil.which('bash'), str(self.root / 'tests/run.sh'), *words], env=env,
@@ -2639,8 +2650,8 @@ sys.exit(int(os.environ.get('LOCK_EXIT', '0')) if pathlib.Path(__file__).name ==
             encoding='utf-8',
         )
         polluted = os.pathsep.join([
-            '/usr/local/lib/ce-dev/orca-terminal',
-            '/usr/local/lib/ce-dev/orca-terminal/',
+            '/usr/local/lib/om/orca-terminal',
+            '/usr/local/lib/om/orca-terminal/',
             str(repo_wrapper),
             str(repo_wrapper) + '/',
             str(wrapper_link),
@@ -2658,7 +2669,7 @@ class ToolShapeTests(unittest.TestCase):
     """Every tool runs on its own, returns an exit code and says PASS or FAIL."""
 
     def test_watch_has_no_terminal_input_and_starts_no_agent_or_model(self):
-        tree = ast.parse((ROOT / 'kit/lib/ce_monitor.py').read_text())
+        tree = ast.parse((ROOT / 'kit/lib/om_monitor.py').read_text())
         watch = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name.startswith('watch')]
         self.assertEqual(sorted(node.name for node in watch),
                          ['watch', 'watch_change', 'watch_ci', 'watch_mail', 'watch_quiet',
@@ -2682,20 +2693,20 @@ class ToolShapeTests(unittest.TestCase):
         runner = tool('run-tests')
         header = '=' * 70 + '\nFAIL: test_demo (test_x.Demo)\n' + '-' * 70 + '\nAssertionError: boom\n'
         raw = (
-            '..ce-x: subprocess said: permission denied on /run/ce-admin/om\n'
+            '..om-x: subprocess said: permission denied on /run/om-admin/om\n'
             '...\n'
             '.F.\n'
             + header
         )
         out = runner.failure_log(raw)
         self.assertIn('(passed=5; showing failures only)\n', out)
-        self.assertIn('ce-x: subprocess said: permission denied on /run/ce-admin/om', out)
+        self.assertIn('om-x: subprocess said: permission denied on /run/om-admin/om', out)
         self.assertIn('FAIL: test_demo', out)
         self.assertNotIn('\n...\n', out)
         self.assertNotIn('\n.F.\n', out)
 
     def test_command_reference_escapes_table_pipes_while_preserving_raw_help_and_fenced_examples(self):
-        from ce_dev import cli, registry
+        from omctl import cli, registry
 
         renderer = tool('render-command-reference')
         rendered = renderer.render()
@@ -2784,8 +2795,8 @@ class SuiteHygieneTests(unittest.TestCase):
         for wrapper, real_name in ((support._socket_connect, '_REAL_SOCKET_CONNECT'),
                                    (support._socket_connect_ex, '_REAL_SOCKET_CONNECT_EX')):
             with self.subTest(wrapper=wrapper.__name__), patch.object(support, real_name, return_value=0) as real:
-                for address in ('/run/ce-secrets/broker.sock', b'/run/ce-secrets/relay.sock',
-                                '/run/ce-secrets/../ce-secrets/broker.sock'):
+                for address in ('/run/om-secrets/broker.sock', b'/run/om-secrets/relay.sock',
+                                '/run/om-secrets/../om-secrets/broker.sock'):
                     with self.assertRaises(AssertionError):
                         wrapper(Mock(), address)
                 real.assert_not_called()
@@ -2797,12 +2808,12 @@ class SuiteHygieneTests(unittest.TestCase):
         probe = textwrap.dedent("""
             import pathlib, sys
             sys.path[:0] = sys.argv[1:3]
-            import ce_core
-            ce_core.LOCAL_REG = pathlib.Path(sys.argv[3])       # the host's registry, with one live preview
+            import om_core
+            om_core.LOCAL_REG = pathlib.Path(sys.argv[3])       # the host's registry, with one live preview
             if sys.argv[4] == 'mocked':
                 import support
-            import ce_monitor
-            health = ce_monitor.collect_preview_health(systemctl_runner=lambda argv, timeout: (1, ''))
+            import om_monitor
+            health = om_monitor.collect_preview_health(systemctl_runner=lambda argv, timeout: (1, ''))
             print(health['status'], sorted(health['items']))
         """)
         record = {'id': 'made-up', 'project': 'example', 'port': 20001, 'access': 'public', 'health_path': '/',
@@ -2813,17 +2824,17 @@ class SuiteHygieneTests(unittest.TestCase):
             path.write_text(json.dumps(record))
             seen = [subprocess.run([sys.executable, '-c', probe, str(ROOT / 'kit/lib'), str(ROOT / 'tests'), tmp, mode],
                                    capture_output=True, text=True, timeout=30,
-                                   env={**os.environ, 'CE_LIVE_TESTS': '0'}) for mode in ('host', 'mocked')]
+                                   env={**os.environ, 'OM_LIVE_TESTS': '0'}) for mode in ('host', 'mocked')]
         self.assertIn('made-up', seen[0].stdout, seen[0].stderr)
         self.assertEqual(seen[1].stdout, 'none []\n', seen[1].stderr)
 
     def test_the_owner_is_never_resolved_through_this_machine(self):
         import pwd
-        import ce_core
+        import om_core
         if support.LIVE:
             self.skipTest('the guard is lifted for live runs')
         with self.assertRaises(KeyError):
-            pwd.getpwnam(ce_core.OWNER)
+            pwd.getpwnam(om_core.OWNER)
 
 
 class HygieneCacheTests(unittest.TestCase):
@@ -2849,7 +2860,7 @@ class HygieneCacheTests(unittest.TestCase):
             return result
 
         result = run({
-            'imports.py': 'import ce_core\n' + good,
+            'imports.py': 'import om_core\n' + good,
             'guard.py': good + 'class Late: pass\n',
             'live.py': 'import support\nclass LiveUngated: pass\n' + main,
         })

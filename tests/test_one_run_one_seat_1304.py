@@ -17,8 +17,8 @@ import support  # noqa: E402,F401  (the suite's guard comes before any kit modul
 from test_coordinator_recovery_1166 import (  # noqa: E402
     CLAUDE, OLD, OTHER_RUN, OTHER_SESSION, PANE, RUN, SESSION, CoordinatorDesk, fenced_argv,
 )
-import ce_coordinator_launch as cl  # noqa: E402
-import ce_pod_reads as pod_reads  # noqa: E402
+import om_coordinator_launch as cl  # noqa: E402
+import om_pod_reads as pod_reads  # noqa: E402
 
 
 class OneRunOneSeatTests(CoordinatorDesk):
@@ -92,7 +92,7 @@ class OneRunOneSeatTests(CoordinatorDesk):
         self.job('job-two', run=OTHER_RUN)
         self.desk.run(OTHER_RUN, 'term_other-1', 4, 'tab-other:leaf-other')
         self.receipt('term_other-1', provider_session=OTHER_SESSION, objective='job-two', run=OTHER_RUN)
-        from ce_coordinator_launch import recover_restored_coordinators
+        from om_coordinator_launch import recover_restored_coordinators
         out = recover_restored_coordinators(self.desk)
         self.assertEqual([(item['status'], item['code']) for item in out['items']], [('held', 'duplicate_worktree_objectives')] * 2)
         self.assertEqual((self.desk.sent(), self.desk.closed(), self.desk.uses(), self.created()), ([], [], [], []))
@@ -175,13 +175,13 @@ class OneRunOneSeatTests(CoordinatorDesk):
             self.desk.run(run, f'term_seat-{number}', 1, f'tab-{number}:leaf-{number}')
 
     def test_a_check_that_ran_out_of_time_makes_its_own_seat_wait_and_no_other(self):
-        import ce_core
+        import om_core
         self.coordinators(8)
 
         def step(_adapter, _guard, row, _view, item, **_options):
             time.sleep(0.01 * (int(row.objective[-1]) % 3))       # The pool hands the seats to its threads in any order.
             if row.objective == 'job-5':
-                ce_core.note_unanswered('process scan')
+                om_core.note_unanswered('process scan')
             raise cl._hold_seat('coordinator_session_unproved', 'Nothing proves it.')
 
         with patch.object(cl, '_recover_coordinator', step):
@@ -191,7 +191,7 @@ class OneRunOneSeatTests(CoordinatorDesk):
         self.assertEqual(len(items), 8)
 
     def test_a_seat_whose_run_or_folder_cannot_be_read_holds_only_itself(self):
-        import ce_seat_report as report
+        import om_seat_report as report
         self.coordinators(3)
         real = report._read_run
         for error, waits in ((ValueError('odd'), False), (subprocess.TimeoutExpired('orca', 1), False), (OSError('gone'), False)):
@@ -252,7 +252,7 @@ class OneRunOneSeatTests(CoordinatorDesk):
 
         self.desk.orca = on_second_branch
         out, item = self.recover()
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
         self.assertEqual({key: item.get(key) for key in ('status', 'code', 'fenced', 'associated')},
                          {'status': 'back', 'code': 'fenced_in_place', 'fenced': True, 'associated': True}, item)
         self.assertEqual(self.desk.runs[RUN]['coordinator_handle'], item['handle'])

@@ -374,7 +374,7 @@ def decrypt_age(ciphertext, identity):
     # stage only bounded ciphertext in a fresh exclusive file, never a private key.
     require(isinstance(ciphertext, bytes) and 0 < len(ciphertext) <= MAX_FILE,
             'Unexpected ciphertext input size.')
-    source = tempfile.NamedTemporaryFile(mode='w+b', prefix='ce-ssh-recovery-', suffix='.age', delete=False)
+    source = tempfile.NamedTemporaryFile(mode='w+b', prefix='om-ssh-recovery-', suffix='.age', delete=False)
     info, failure = None, None
     try:
         info = os.fstat(source.fileno())

@@ -2446,23 +2446,23 @@
      "bytes": 12240656793.6
     },
     {
-     "name": "ce-browser-desktop.service",
+     "name": "om-browser-desktop.service",
      "bytes": 5153960755.2
     },
     {
-     "name": "ce-demo-desktop.service",
+     "name": "om-demo-desktop.service",
      "bytes": 3328599654.4
     },
     {
-     "name": "ce-hermes-gateway.service",
+     "name": "om-hermes-gateway.service",
      "bytes": 2040109465.6
     },
     {
-     "name": "ce-admin-relay.service",
+     "name": "om-admin-relay.service",
      "bytes": 1288490188.8
     },
     {
-     "name": "ce-monitor-collector.service",
+     "name": "om-monitor-collector.service",
      "bytes": 837518622.72
     },
     {

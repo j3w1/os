@@ -11,20 +11,20 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
-import ce_machine_update as update
-import ce_kit
-import ce_orca_update
+import om_machine_update as update
+import om_kit
+import om_orca_update
 
 # The installed release is a fact about the machine, which a mocked maintenance run must
-# supply rather than read: /usr/local/lib/ce-dev is not present on a runner, and a test
+# supply rather than read: /usr/local/lib/om is not present on a runner, and a test
 # that consults it is testing the box it happens to run on.
 INSTALLED_OK = {'state': 'ok', 'version': '2.16.2', 'source_commit': 'a' * 40,
                 'source_tree': 'b' * 40, 'manifest_digest': None, 'schema_version': 1,
-                'path': '/usr/local/lib/ce-dev/release.json', 'detail': None}
+                'path': '/usr/local/lib/om/release.json', 'detail': None}
 
 
 def installed(record=None):
-    return patch.object(ce_kit, 'installed_release', return_value=record or INSTALLED_OK)
+    return patch.object(om_kit, 'installed_release', return_value=record or INSTALLED_OK)
 
 
 _BOUNDARY = None
@@ -33,8 +33,8 @@ _BOUNDARY = None
 def setUpModule():
     global _BOUNDARY
     _BOUNDARY = contextlib.ExitStack()
-    _BOUNDARY.enter_context(patch('ce_orca_window._service', return_value={'ActiveState': 'inactive', 'MainPID': '0', 'ControlGroup': ''}))
-    _BOUNDARY.enter_context(patch('ce_orca_window._write_once'))
+    _BOUNDARY.enter_context(patch('om_orca_window._service', return_value={'ActiveState': 'inactive', 'MainPID': '0', 'ControlGroup': ''}))
+    _BOUNDARY.enter_context(patch('om_orca_window._write_once'))
 
 
 def tearDownModule():
@@ -261,7 +261,7 @@ class MachineUpdateTests(unittest.TestCase):
         The comparison already tells them apart; treating both as unread would let a tool
         the lock records, and the machine no longer has, read as merely uncomparable.
         """
-        import ce_toolchain as tc
+        import om_toolchain as tc
         with tempfile.TemporaryDirectory() as folder:
             lock = pathlib.Path(folder) / 'lock.json'
             lock.write_text(json.dumps({'schema_version': 1,
@@ -304,9 +304,9 @@ class MachineUpdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             with patch.object(update, 'PENDING', pathlib.Path(folder) / 'pending'), \
                  patch.object(update, 'STATE', pathlib.Path(folder) / 'state'), \
-                 patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()), \
+                 patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()), \
                  installed({'state': 'missing', 'version': None, 'detail': 'no release record'}), \
-                 patch.object(ce_orca_update, 'owner_admin'), \
+                 patch.object(om_orca_update, 'owner_admin'), \
                  patch.object(update, 'confirm') as confirm, \
                  patch.object(update, 'run') as run:
                 with self.assertRaisesRegex(ValueError, 'cannot be identified'):
@@ -317,7 +317,7 @@ class MachineUpdateTests(unittest.TestCase):
                 confirm.assert_not_called()
 
     def test_the_machine_lock_records_the_installed_release_not_the_checkout(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         root = pathlib.Path(__file__).resolve().parents[1]
         pinned = json.loads((root / 'kit/templates/toolchain.json').read_text())
         resolved = {'tools': {'npm': {}, 'oh_my_zsh': 'a' * 40, 'orca': pinned['orca']}}
@@ -353,7 +353,7 @@ class MachineUpdateTests(unittest.TestCase):
             state = pathlib.Path(folder) / 'state.json'
             state.write_text(json.dumps({'phase': 'accepted', 'updated_at': 'previous-run'}))
             with patch.object(update, 'PENDING', pending), patch.object(update, 'STATE', state), \
-                    patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()), \
+                    patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()), \
                     patch.object(update, 'run') as run:
                 with self.assertRaises(ValueError):
                     update.apply(pathlib.Path(folder), 'dev', self.system_plan([]), {update.SYSTEM})
@@ -363,15 +363,15 @@ class MachineUpdateTests(unittest.TestCase):
             self.assertEqual((recorded['phase'], recorded['failed_phase']), ('failed', 'preflight'))
 
     def test_dev_requires_drained_before_stopping_orca_or_pacman(self):
-        import ce_orca_update
+        import om_orca_update
         import contextlib
         with tempfile.TemporaryDirectory() as folder:
             with patch.object(update, 'PENDING', pathlib.Path(folder) / 'pending'), \
                  patch.object(update, 'STATE', pathlib.Path(folder) / 'state'), \
-                 patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()), \
-                 patch('ce_network.query', return_value={'healthy': True}), \
+                 patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()), \
+                 patch('om_network.query', return_value={'healthy': True}), \
                  patch.object(update, 'capture', return_value=(0, 'active')), \
-                 installed(), patch.object(ce_orca_update, 'owner_admin'), \
+                 installed(), patch.object(om_orca_update, 'owner_admin'), \
                  patch.object(update, 'confirm', side_effect=ValueError('not drained')) as confirm, \
                  patch.object(update, 'run') as run:
                 with self.assertRaisesRegex(ValueError, 'not drained'):
@@ -382,16 +382,16 @@ class MachineUpdateTests(unittest.TestCase):
                 run.assert_not_called()
 
     def test_package_approval_precedes_orca_stop(self):
-        import ce_orca_update
+        import om_orca_update
         import contextlib
         with tempfile.TemporaryDirectory() as folder:
             with patch.object(update, 'PENDING', pathlib.Path(folder) / 'pending'), \
                  patch.object(update, 'STATE', pathlib.Path(folder) / 'state'), \
-                 patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()), \
-                 patch('ce_network.query', return_value={'healthy': True}), \
+                 patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()), \
+                 patch('om_network.query', return_value={'healthy': True}), \
                  patch.object(update, 'capture', return_value=(0, 'active')), \
-                 installed(), patch.object(ce_orca_update, 'owner_admin'), \
-                 patch('ce_orca_window.remember_run_drained'), \
+                 installed(), patch.object(om_orca_update, 'owner_admin'), \
+                 patch('om_orca_window.remember_run_drained'), \
                  patch.object(update, 'confirm', side_effect=[None, ValueError('packages declined')]) as confirm, \
                  patch.object(update, 'run') as run:
                 with self.assertRaisesRegex(ValueError, 'packages declined'):
@@ -402,15 +402,15 @@ class MachineUpdateTests(unittest.TestCase):
                 run.assert_not_called()
 
     def test_dev_activates_staged_policy_before_orca_latest_update(self):
-        import ce_orca
-        import ce_orca_update
+        import om_orca
+        import om_orca_update
         import contextlib
         with tempfile.TemporaryDirectory() as folder:
             events = []
             resolved = {'packages': ['git'], 'tools': {'npm': {}, 'oh_my_zsh': 'a'*40, 'orca': 'v1.0.0'}}
             with patch.object(update, 'PENDING', pathlib.Path(folder) / 'pending'), \
                  patch.object(update, 'STATE', pathlib.Path(folder) / 'state'), \
-                 patch('ce_network.query', return_value={'healthy': True}), \
+                 patch('om_network.query', return_value={'healthy': True}), \
                  patch.object(update, 'capture', return_value=(0, 'active')), \
                  installed(), \
                  patch.object(update, 'confirm'), \
@@ -419,13 +419,13 @@ class MachineUpdateTests(unittest.TestCase):
                  patch.object(update, '_install_user_tools'), \
                  patch.object(update, '_verified_versions', return_value={}), \
                  patch.object(update, '_record_versions'), \
-                 patch.object(ce_orca_update, 'stopped'), patch.object(ce_orca_update, 'owner_admin'), \
-                 patch.object(ce_orca, 'pending', return_value=None), \
-                 patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()), \
-                 patch.object(ce_orca, 'management', return_value=contextlib.nullcontext()), \
-                 patch.object(ce_orca, 'activate_now', side_effect=lambda _, **_window: events.append('activate')), \
-                 patch('ce_orca_window.run_drained', return_value=None), patch('ce_orca_window.remember_run_drained'), \
-                 patch.object(ce_orca_update, 'apply', side_effect=lambda *_command: (events.append('orca-update') or {'version': 'v1.0.0'})):
+                 patch.object(om_orca_update, 'stopped'), patch.object(om_orca_update, 'owner_admin'), \
+                 patch.object(om_orca, 'pending', return_value=None), \
+                 patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()), \
+                 patch.object(om_orca, 'management', return_value=contextlib.nullcontext()), \
+                 patch.object(om_orca, 'activate_now', side_effect=lambda _, **_window: events.append('activate')), \
+                 patch('om_orca_window.run_drained', return_value=None), patch('om_orca_window.remember_run_drained'), \
+                 patch.object(om_orca_update, 'apply', side_effect=lambda *_command: (events.append('orca-update') or {'version': 'v1.0.0'})):
                 update.apply(pathlib.Path(folder), 'dev', resolved)
             self.assertEqual(events, ['activate', 'orca-update'])
 
@@ -435,9 +435,9 @@ class MachineUpdateTests(unittest.TestCase):
             with patch.object(update, 'PENDING', root / 'pending'), \
                  patch.object(update, 'STATE', root / 'state'), \
                  patch.object(update, 'LOCK', root / 'lock'), \
-                 patch('ce_network.query', return_value={'healthy': True}), \
+                 patch('om_network.query', return_value={'healthy': True}), \
                  patch.object(update, 'confirm'), \
-                 installed(), patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()), \
+                 installed(), patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()), \
                  patch.object(update, 'run', side_effect=RuntimeError('pacman failed')):
                 with self.assertRaises(RuntimeError):
                     update.apply(root, 'dev', self.system_plan(['git']), {update.SYSTEM})
@@ -462,7 +462,7 @@ class RequiredServiceBoundaryTests(unittest.TestCase):
                     patch.object(update, '_preflight', return_value=False), \
                     patch.object(update, '_apply_system'), patch.object(update, '_verified_versions', return_value=[]), \
                     patch.object(update, '_record_versions'), patch.object(update, 'reboot_pending', return_value=False), \
-                    patch.object(ce_orca_update, 'management', side_effect=contextlib.nullcontext), \
+                    patch.object(om_orca_update, 'management', side_effect=contextlib.nullcontext), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
                 resolved = {'packages': ['runc'], 'tools': {}, 'blocked': {}}
                 with patch.object(update, 'resolved_for', return_value=True):
@@ -488,7 +488,7 @@ class RequiredServiceBoundaryTests(unittest.TestCase):
             self.assertNotIn('complete', out.getvalue())
 
     def test_system_keeps_package_tools_hermes_order_without_reentering_global_configuration(self):
-        import ce_install
+        import om_install
         calls = []
         for only in (None, ['hermes']):
             resolved = {'packages': ['runc'], 'only': only}
@@ -498,7 +498,7 @@ class RequiredServiceBoundaryTests(unittest.TestCase):
                     patch.object(update, 'run', side_effect=lambda argv, **kw: calls.append('packages')), \
                     patch.object(update, '_install_user_tools', side_effect=lambda *a: calls.append('tools')), \
                     patch.object(update, '_apply_hermes', side_effect=lambda *a: calls.append('hermes')), \
-                    patch.object(ce_install, 'configure_units') as configure:
+                    patch.object(om_install, 'configure_units') as configure:
                 update._apply_system(support.ROOT / 'kit', resolved, frozenset({update.SYSTEM}), False, lambda *a: None)
                 self.assertEqual(calls, ['packages', 'tools', 'hermes'] if only is None else ['hermes'])
                 configure.assert_not_called()
@@ -527,7 +527,7 @@ class CandidateCompletionTests(unittest.TestCase):
         self.lock.write_text(json.dumps({'schema_version': 1, 'versions': {}, 'rebuild_release_pending': True}))
         for target, value in (('PENDING', self.pending), ('LOCK', self.lock)):
             patcher = patch.object(update, target, value); patcher.start(); self.addCleanup(patcher.stop)
-        patcher = patch.object(ce_kit, 'INSTALLED', self.installed); patcher.start(); self.addCleanup(patcher.stop)
+        patcher = patch.object(om_kit, 'INSTALLED', self.installed); patcher.start(); self.addCleanup(patcher.stop)
 
     def record(self, pins=None, **over):
         pins = self.PINS if pins is None else pins
@@ -636,8 +636,8 @@ class ScopeTests(unittest.TestCase):
 
     def run_scope(self, scope, *, orca_active=True, pending=None, orca_after='v1.4.100',
                   new_orca='v9.9.9', only=None, only_tools=None, restricted=False, outside=(), hermes=None):
-        import ce_orca
-        import ce_toolchain as tc
+        import om_orca
+        import om_toolchain as tc
 
         def run(argv, **kw):
             self.argv.append(list(argv))
@@ -668,9 +668,9 @@ class ScopeTests(unittest.TestCase):
             stack.enter_context(patch.object(update, 'LOCK', self.lock))
             stack.enter_context(patch.object(update, 'PENDING', self.var / 'pending.json'))
             stack.enter_context(patch.object(update, 'STATE', self.var / 'state.json'))
-            stack.enter_context(patch.object(ce_kit, 'INSTALLED', self.installed))
+            stack.enter_context(patch.object(om_kit, 'INSTALLED', self.installed))
             stack.enter_context(patch.object(update, 'uidgid', return_value=(os.getuid(), os.getgid())))
-            stack.enter_context(patch('ce_network.query', return_value={'healthy': True}))
+            stack.enter_context(patch('om_network.query', return_value={'healthy': True}))
             self.run_command = stack.enter_context(patch.object(update, 'run', side_effect=run))
             stack.enter_context(patch.object(update, 'capture', side_effect=capture))
             stack.enter_context(patch.object(update, 'confirm', side_effect=lambda msg, phrase: self.phrases.append(phrase)))
@@ -683,17 +683,17 @@ class ScopeTests(unittest.TestCase):
             stack.enter_context(patch.object(tc, '_restricted', return_value=restricted))
             # The npm launchers after the install: stated (`outside`), never read from this host.
             stack.enter_context(patch.object(update, 'npm_outside_lock', return_value=set(outside)))
-            stack.enter_context(patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()))
-            stack.enter_context(patch.object(ce_orca_update, 'owner_admin', side_effect=lambda: self.events.append('owner-admin')))
-            stack.enter_context(patch.object(ce_orca_update, 'stopped'))
-            stack.enter_context(patch.object(ce_orca_update, 'apply', side_effect=orca_update))
-            stack.enter_context(patch.object(ce_orca, 'management', return_value=contextlib.nullcontext()))
-            stack.enter_context(patch.object(ce_orca, 'pending', return_value=pending))
-            stack.enter_context(patch.object(ce_orca, 'status', return_value={'inspected': False}))
-            stack.enter_context(patch.object(ce_orca, 'activate_now', side_effect=lambda how, **_window: self.events.append('activate-' + how)))
+            stack.enter_context(patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()))
+            stack.enter_context(patch.object(om_orca_update, 'owner_admin', side_effect=lambda: self.events.append('owner-admin')))
+            stack.enter_context(patch.object(om_orca_update, 'stopped'))
+            stack.enter_context(patch.object(om_orca_update, 'apply', side_effect=orca_update))
+            stack.enter_context(patch.object(om_orca, 'management', return_value=contextlib.nullcontext()))
+            stack.enter_context(patch.object(om_orca, 'pending', return_value=pending))
+            stack.enter_context(patch.object(om_orca, 'status', return_value={'inspected': False}))
+            stack.enter_context(patch.object(om_orca, 'activate_now', side_effect=lambda how, **_window: self.events.append('activate-' + how)))
             # The run's DRAINED becomes Orca windows (their own tests: test_orca_window); here they record nothing.
-            stack.enter_context(patch('ce_orca_window.run_drained', return_value=None))
-            self.remembered = stack.enter_context(patch('ce_orca_window.remember_run_drained'))
+            stack.enter_context(patch('om_orca_window.run_drained', return_value=None))
+            self.remembered = stack.enter_context(patch('om_orca_window.remember_run_drained'))
             out = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             update.apply(self.kit, 'dev', resolved, frozenset(scope))
         self.out = out.getvalue()
@@ -765,7 +765,7 @@ class ScopeTests(unittest.TestCase):
         # PES #102 review F1 and delta review N1: OM Hermes's typed apply runs with no new privileges. The tools then
         # run in CE's confined owner unit; a selected tool that does not run there fails verification, and a unit
         # that cannot start fails it too. Files never stand in for the run.
-        import ce_maintenance_inputs as inputs, ce_toolchain as tc
+        import om_maintenance_inputs as inputs, om_toolchain as tc
         values = {'claude': '9.0.0', 'junie': '999.1', 'agy': PINNED['agy'], 'pnpm': PINNED['pnpm'], 'codex': PINNED['npm_packages']['@openai/codex'],
                   'vercel': PINNED['npm_packages']['vercel'],
                   'neonctl': PINNED['npm_packages']['neonctl']}
@@ -786,7 +786,7 @@ class ScopeTests(unittest.TestCase):
     def test_a_refused_preflight_replaces_the_last_accepted_record(self):
         # PES #102 review F4: a DNS refusal left the previous run's "accepted" as the record Hermes reads back.
         self.var.joinpath('state.json').write_text(json.dumps({'phase': 'accepted', 'scope': 'system'}))
-        with patch('ce_network.query', return_value={'healthy': False}), \
+        with patch('om_network.query', return_value={'healthy': False}), \
                 patch.object(update, 'STATE', self.var / 'state.json'), \
                 patch.object(update, 'PENDING', self.var / 'pending.json'), \
                 patch.object(update, 'run', side_effect=AssertionError('changed something')), \
@@ -798,7 +798,7 @@ class ScopeTests(unittest.TestCase):
     def test_a_selected_run_never_updates_hermes_whatever_its_inputs_say(self):
         # PES #102 review F2: a Hermes step smuggled into a selected plan must not build or activate Hermes.
         resolved = {'only': ['codex'], 'hermes': {'action': 'update', 'pin': {'tag': 'v2026.10.1'}}}
-        with patch('ce_hermes_update.system_update', side_effect=AssertionError('updated Hermes')), \
+        with patch('om_hermes_update.system_update', side_effect=AssertionError('updated Hermes')), \
                 patch.object(update, 'governed_boundary'):
             update._apply_hermes(resolved, lambda *a: None)
         self.assertNotIn('hermes_result', resolved)
@@ -809,7 +809,7 @@ class ScopeTests(unittest.TestCase):
         phases = []
         for only in (['hermes'], ['codex', 'hermes']):
             resolved = {'only': only, 'hermes': dict(plan)}
-            with self.subTest(only=only), patch('ce_hermes_update.system_update', return_value={'action': 'activated'}) as built, \
+            with self.subTest(only=only), patch('om_hermes_update.system_update', return_value={'action': 'activated'}) as built, \
                     patch.object(update, 'governed_boundary'):
                 update._apply_hermes(resolved, phases.append)
             built.assert_called_once_with(plan)
@@ -817,19 +817,19 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(phases, ['hermes', 'hermes'])
         staged = {'action': 'staged', 'detail': 'Hermes is not running; v0.21.8 is staged'}
         resolved = {'only': ['hermes'], 'hermes': dict(plan)}
-        with patch('ce_hermes_update.system_update', return_value=staged), patch.object(update, 'governed_boundary'):
+        with patch('om_hermes_update.system_update', return_value=staged), patch.object(update, 'governed_boundary'):
             update._apply_hermes(resolved, phases.append)
         self.assertEqual(resolved['hermes_result'], staged, 'staged for restart apply is an outcome, not a failure')
         for answer, words in ((dict(return_value={'action': 'blocked', 'detail': 'a Hermes chat is open'}), 'chat is open'),
                               (dict(side_effect=TimeoutError('build timed out')), 'build timed out')):
-            with self.subTest(words), patch('ce_hermes_update.system_update', **answer), \
+            with self.subTest(words), patch('om_hermes_update.system_update', **answer), \
                     patch.object(update, 'governed_boundary'), self.assertRaisesRegex(Exception, words):
                 update._apply_hermes({'only': ['hermes'], 'hermes': dict(plan)}, phases.append)
-        with patch('ce_hermes_update.system_update', side_effect=AssertionError('built a blocked plan')), \
+        with patch('om_hermes_update.system_update', side_effect=AssertionError('built a blocked plan')), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, 'Hermes not updated: offline'):
             update._apply_hermes({'only': ['hermes'], 'hermes': {'action': 'blocked', 'detail': 'offline'}}, phases.append)
         full = {'hermes': dict(plan)}
-        with patch('ce_hermes_update.system_update', side_effect=TimeoutError('build timed out')), \
+        with patch('om_hermes_update.system_update', side_effect=TimeoutError('build timed out')), \
                 patch.object(update, 'governed_boundary'), contextlib.redirect_stdout(io.StringIO()):
             update._apply_hermes(full, phases.append)
         self.assertEqual(full['hermes_result']['action'], 'failed', 'a full run still only warns')
@@ -847,7 +847,7 @@ class ScopeTests(unittest.TestCase):
         def run(answer):
             with patch.object(update, '_command', side_effect=AssertionError('ran npm')), \
                     patch.object(update, '_owned_dir', side_effect=AssertionError('prepared a pnpm folder')), \
-                    patch('ce_hermes_update.system_update', **answer) as built:
+                    patch('om_hermes_update.system_update', **answer) as built:
                 found = self.run_scope({update.SYSTEM}, only=['hermes'], only_tools={'hermes': 'v0.21.8'}, hermes=step)
             built.assert_called_once_with(step)
             return found
@@ -866,13 +866,13 @@ class ScopeTests(unittest.TestCase):
     def test_a_selected_run_reads_only_the_pins_it_owns(self):
         # R4319 F2: every pin was computed before the selection filtered them, so a proven-absent node (unnamed)
         # failed a Hermes-only run; a full run still requires it.
-        import ce_hermes_update, ce_toolchain
+        import om_hermes_update, om_toolchain
         rows = {'hermes': {'installed': 'v0.21.8+' + 'b' * 40, 'reviewed': 'v0.21.7+' + 'a' * 40},
                 'node': {'installed': None}, 'oh-my-zsh': {'installed': None}, 'claude': {'installed': None},
                 'junie': {'installed': None}, 'agy': {'installed': None}, 'pnpm': {'installed': None}}
         pin = {'tag': 'v0.21.8', 'commit': 'b' * 40}
-        with patch.object(ce_hermes_update, 'installed_pin', return_value=pin), \
-                patch.object(ce_toolchain, 'version_order', return_value=1):
+        with patch.object(om_hermes_update, 'installed_pin', return_value=pin), \
+                patch.object(om_toolchain, 'version_order', return_value=1):
             self.assertEqual(update._verified_pins(rows, {'only': ['hermes'], 'tools': {}}, {update.SYSTEM}),
                              {('hermes',): pin})
             with self.assertRaises(TypeError):
@@ -949,7 +949,7 @@ class ScopeTests(unittest.TestCase):
              patch.object(update, 'refreshable_candidate', return_value=None), \
              patch.object(update, '_verified_pins', return_value={}), \
              patch.object(update, 'package_versions', return_value={}), \
-             patch('ce_kit.INSTALLED', self.var / 'nothing-installed'):
+             patch('om_kit.INSTALLED', self.var / 'nothing-installed'):
             update._record_versions(pathlib.Path(__file__).resolve().parents[1] / 'kit', rows, {}, {update.SYSTEM})
         versions = json.loads(self.lock.read_text())['versions']
         self.assertEqual(versions['codex'], '1.2.3', 'the recorded fact stays')
@@ -1048,13 +1048,13 @@ class ScopeTests(unittest.TestCase):
     def test_orca_retires_proved_stale_marker_under_existing_lock_and_skips_activation_restart(self):
         """Composed host update --orca classifies/retires proved-stale under its held management lock
         and skips the separate activation restart, keeping pending/unknown behavior and one updater."""
-        import ce_core, ce_orca, ce_orca_window, syslog
+        import om_core, om_orca, om_orca_window, syslog
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         root = pathlib.Path(tmp.name) / 'stale-orca'
         home, drop = root / 'home', root / 'dropins'
         home.mkdir(parents=True); drop.mkdir(parents=True)
         unit, pending_file, lock_file = root / 'orca-serve.service', root / 'orca-pending.json', str(root / 'orca.lock')
-        unit.write_text(ce_orca._unit_template())
+        unit.write_text(om_orca._unit_template())
         gen, inv = 'c14bb8916127d723', 'inv-stale-1'
         good_st = {'inspected': True, 'errors': [], 'service': {'ActiveState': 'active', 'InvocationID': inv},
                    'context': {'no_new_privileges': 0}, 'namespace_init': None, 'namespace_problem': None}
@@ -1069,24 +1069,24 @@ class ScopeTests(unittest.TestCase):
             pending_file.write_text(marker_text)
             phases, events = [], []
             resolved = {'packages': ['git'], 'blocked': {}, 'tools': {'npm': {}, 'oh_my_zsh': 'a' * 40, 'orca': 'v9.9.9'}}
-            with patch.object(ce_orca, 'PENDING', pending_file), patch.object(ce_orca, 'UNIT', unit), \
-                 patch.object(ce_orca, 'DROP', drop), patch.object(ce_orca_update, 'HOME', home), \
-                 patch.object(ce_orca_update, 'LOCK', lock_file), \
-                 patch.object(ce_orca_update, 'lock', wraps=ce_orca_update.lock) as lock_spy, \
-                 patch.object(ce_core, 'config', return_value={'repos': ['demo'], 'writable_profiles': ['.cache']}), \
-                 patch.object(ce_orca_update, 'capture', return_value=(0, dropins)), \
+            with patch.object(om_orca, 'PENDING', pending_file), patch.object(om_orca, 'UNIT', unit), \
+                 patch.object(om_orca, 'DROP', drop), patch.object(om_orca_update, 'HOME', home), \
+                 patch.object(om_orca_update, 'LOCK', lock_file), \
+                 patch.object(om_orca_update, 'lock', wraps=om_orca_update.lock) as lock_spy, \
+                 patch.object(om_core, 'config', return_value={'repos': ['demo'], 'writable_profiles': ['.cache']}), \
+                 patch.object(om_orca_update, 'capture', return_value=(0, dropins)), \
                  patch.object(pathlib.Path, 'lstat', autospec=True,
                               side_effect=lambda p: root_owned(real_lstat(p)) if (p == unit or p.parent == drop) else real_lstat(p)), \
-                 patch.object(ce_orca, 'status', return_value=good_st), \
-                 patch.object(ce_orca, 'policy_state', return_value=pol), \
-                 patch.object(ce_orca, 'activate_now', side_effect=lambda how, **_w: events.append('activate-' + how)), \
-                 patch.object(ce_orca_update, 'apply', side_effect=lambda cmd: (events.append(('orca-update', cmd)) or {'version': 'v9.9.9'})), \
-                 patch('ce_stage_d.assert_no_hold'), \
-                 patch('ce_orca_window.run_drained', return_value=None), \
+                 patch.object(om_orca, 'status', return_value=good_st), \
+                 patch.object(om_orca, 'policy_state', return_value=pol), \
+                 patch.object(om_orca, 'activate_now', side_effect=lambda how, **_w: events.append('activate-' + how)), \
+                 patch.object(om_orca_update, 'apply', side_effect=lambda cmd: (events.append(('orca-update', cmd)) or {'version': 'v9.9.9'})), \
+                 patch('om_hold.assert_no_hold'), \
+                 patch('om_orca_window.run_drained', return_value=None), \
                  patch.object(syslog, 'openlog'), patch.object(syslog, 'syslog') as log:
                 last.clear()
                 last.update(phases=phases, events=events, lock_spy=lock_spy, log=log)
-                with ce_orca_update.management():
+                with om_orca_update.management():
                     update._apply_orca(self.kit, resolved, True, phases.append)
                 return phases, events, lock_spy, log
 
@@ -1121,7 +1121,7 @@ class ScopeTests(unittest.TestCase):
         last['log'].assert_not_called()
 
         # Unknown/malformed marker: still refuses with Unknown before activation or updater.
-        with self.assertRaises(ce_orca_window.Unknown):
+        with self.assertRaises(om_orca_window.Unknown):
             run_composed('{"generation":', good_pol)
         self.assertTrue(pending_file.exists())
         self.assertEqual(last['phases'], [])
@@ -1152,7 +1152,7 @@ class ScopeTests(unittest.TestCase):
                     'tools': {'npm': {}, 'oh_my_zsh': 'a' * 40}}
         with tempfile.TemporaryDirectory() as d, patch.object(update, 'STATE', pathlib.Path(d) / 'state.json'), \
                 patch.object(update, 'run') as run, patch.object(update, 'confirm') as confirm, \
-                patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()):
+                patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()):
             with self.assertRaises(ValueError) as e:
                 update.apply(self.kit, 'dev', resolved, update.ALL)
             state = json.loads((pathlib.Path(d) / 'state.json').read_text())
@@ -1193,7 +1193,7 @@ class ScopePlanTests(unittest.TestCase):
     """Each part is looked up on its own, so one that cannot be resolved fails only itself."""
 
     def plan(self, scope, orca, strict=False):
-        import ce_orca_update as ou
+        import om_orca_update as ou
         with patch.object(update, 'latest_npm', return_value={'pnpm': '1.0.0'}), \
              patch.object(update, 'latest_omz', return_value='b' * 40), \
              patch.object(update, 'claude_latest', return_value={'version': '2.2.0', 'sha256': 'c' * 64}), \
@@ -1219,7 +1219,7 @@ class ScopePlanTests(unittest.TestCase):
 
     def test_an_orca_plan_runs_no_package_lookup(self):
         with patch.object(update, 'latest_npm', side_effect=AssertionError('asked npm')):
-            import ce_orca_update as ou
+            import om_orca_update as ou
             with patch.object(ou, 'plan', return_value={'action': 'update', 'latest': {'version': 'v2.0.0'}}):
                 result = update.plan(KIT, 'dev', strict=True, scope={update.ORCA})
         self.assertEqual(result['tools'], {'orca': 'v2.0.0'})
@@ -1336,7 +1336,7 @@ class ScopePlanTests(unittest.TestCase):
         self.assertIn('vercel 63.1.2 kept', text)
 
     def test_an_unreadable_running_version_refuses_rather_than_guessing(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         seen = {name: {'state': 'present', 'value': '1.0.0', 'source': 'metadata', 'reason': ''}
                 for name in update.NPM_NAMES}
         seen['vercel'] = {'state': 'unknown', 'value': None, 'source': 'metadata', 'reason': 'package.json not readable'}
@@ -1364,7 +1364,7 @@ class ScopePlanTests(unittest.TestCase):
         self.assertEqual(git.call_args.args[0][0], '/usr/bin/git')
 
     def test_verification_names_an_unselected_tool_that_moved_and_reports_one_that_does_not_run(self):
-        import ce_kit, ce_toolchain as tc
+        import om_kit, om_toolchain as tc
         npm = {'pnpm': '12.11.2', '@openai/codex': '0.162.1', 'vercel': '63.1.2',
                'neonctl': '8.3.4'}
         rows = {name: {'tool': name, 'installed': npm[package], 'source': 'executable'}
@@ -1374,7 +1374,7 @@ class ScopePlanTests(unittest.TestCase):
         resolved = {'only': ['pnpm'], 'tools': {'npm': dict(npm)}, 'before': before}
 
         def verify(changed):
-            with patch.object(ce_kit, 'installed_release', return_value={'state': 'ok', 'version': '4.3.11', 'detail': None}), \
+            with patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '4.3.11', 'detail': None}), \
                     patch.object(tc, 'compare', return_value=list(changed.values())), \
                     patch.object(tc, '_restricted', return_value=False), \
                     patch.object(update, 'tool_identities', side_effect=identities({n: r['installed'] for n, r in changed.items()})), \
@@ -1397,7 +1397,7 @@ class ScopePlanTests(unittest.TestCase):
     def verify_rows(self, resolved, files, ran, restricted, unit=None, after=None, outside=()):
         """_verified_versions over compare as it behaves: executing yields `ran`, reading files yields `files`, and
         the confined unit's answer (`unit`) replaces those tools' rows; `after` is what the files identify now."""
-        import ce_kit, ce_maintenance_inputs as inputs, ce_toolchain as tc
+        import om_kit, om_maintenance_inputs as inputs, om_toolchain as tc
         asked = []
 
         def compare(kit, installed_kit=None, reviewed_kit=None, execute=False, observed=None):
@@ -1412,7 +1412,7 @@ class ScopePlanTests(unittest.TestCase):
             if isinstance(unit, Exception):
                 raise unit
             return {tool: dict(unit[tool]) for tool in tools}
-        with patch.object(ce_kit, 'installed_release', return_value={'state': 'ok', 'version': '4.3.12', 'detail': None}), \
+        with patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '4.3.12', 'detail': None}), \
                 patch.object(tc, 'compare', side_effect=compare), patch.object(tc, '_restricted', return_value=restricted), \
                 patch.object(inputs, 'verified_launchers', side_effect=confined_unit), \
                 patch.object(update, 'tool_identities', side_effect=identities(
@@ -1433,7 +1433,7 @@ class ScopePlanTests(unittest.TestCase):
         # PES #102 review F1 and delta review N1: under OM Hermes's typed apply (NoNewPrivileges) this process runs no
         # owner launcher. 6a05726 then accepted matching files instead, so a pnpm launcher that exits 77 passed.
         # The same executing observations now run in CE's confined owner unit, and only its answer counts.
-        import ce_toolchain as tc
+        import om_toolchain as tc
         npm = {'pnpm': '12.11.2', '@openai/codex': '0.162.1', 'vercel': '63.1.2',
                'neonctl': '8.3.4'}
         files = self.tool_rows(npm, 'metadata')
@@ -1495,7 +1495,7 @@ class ScopePlanTests(unittest.TestCase):
 
     def test_a_tool_that_cannot_be_read_before_the_run_refuses_it_before_any_change(self):
         # PES #102 delta review F6: an unreadable before-identity was recorded as None and never compared.
-        import ce_toolchain as tc
+        import om_toolchain as tc
         found = {'claude': tc.unknown('the claude launcher points at /tmp/x'), 'junie': tc.missing('junie is absent'),
                  'agy': tc.seen('1.5.14', 'metadata'),
                  'node': tc.seen('24', 'executable'), 'oh-my-zsh': tc.seen('a' * 40, 'metadata'),
@@ -1512,7 +1512,7 @@ class ScopePlanTests(unittest.TestCase):
     def test_a_same_version_launcher_outside_the_lock_is_disclosed_before_it_moves(self):
         # PES #102 review F5: vercel 63.1.2 from a global install, and 63.1.2 in CE's tree too, moved into CE's lock
         # with no word in the plan: versions alone cannot see it, the launcher's target can.
-        import ce_toolchain as tc
+        import om_toolchain as tc
         npm = {'pnpm': '12.10.1', '@openai/codex': '0.162.1', 'vercel': '63.1.2',
                'neonctl': '8.3.4'}
         with tempfile.TemporaryDirectory() as d:
@@ -1552,7 +1552,7 @@ class ScopePlanTests(unittest.TestCase):
         # SEAL #97 R10, installed acceptance of 4.3.13: `--only vercel`, the remedy `update pins` names, found vercel
         # 63.1.2 already the newest and changed nothing, so vercel kept running from a global install and the pins
         # refusal stayed. A named tool's launcher outside the lock is a move of its own, shown on its line.
-        import ce_toolchain as tc
+        import om_toolchain as tc
         npm = {'pnpm': '12.10.1', '@openai/codex': '0.162.1', 'vercel': '63.1.2',
                'neonctl': '8.3.4'}
         with tempfile.TemporaryDirectory() as d:
@@ -1600,10 +1600,10 @@ class ScopePlanTests(unittest.TestCase):
                 self.assertEqual(update.only_lines(KIT, result), ['vercel 63.1.2 (already the newest)'])
 
     def test_a_discovery_failure_is_recorded_as_discovery(self):
-        import ce_orca_update
+        import om_orca_update
         with tempfile.TemporaryDirectory() as d, patch.object(update, 'STATE', pathlib.Path(d) / 'state.json'), \
-                patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()), \
-                patch.object(ce_orca_update, 'lifecycle_guard'), \
+                patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()), \
+                patch.object(om_orca_update, 'lifecycle_guard'), \
                 patch.object(update, 'plan', side_effect=ValueError('Cannot resolve latest version with npm: E503')):
             with self.assertRaisesRegex(ValueError, 'E503'):
                 update.apply_tools(KIT, 'dev', {'pnpm'})
@@ -1613,7 +1613,7 @@ class ScopePlanTests(unittest.TestCase):
     def test_only_names_known_tools(self):
         self.assertEqual(update.only_tools('codex, claude'), {'codex', 'claude'})
         self.assertEqual(update.only_tools('hermes'), {'hermes'})               # 4.3.19: OM Hermes alone
-        for bad in ('', 'codex,orca', 'pod', 'ce-hermes', '../x'):
+        for bad in ('', 'codex,orca', 'pod', 'om-hermes', '../x'):
             with self.subTest(bad), self.assertRaises(ValueError):
                 update.only_tools(bad)
 
@@ -1641,12 +1641,12 @@ class LeanOnlyTests(unittest.TestCase):
         return {'only': ['vercel'], 'tools': {'npm': {'vercel': '62.7.0'}}, 'packages': [], 'blocked': {}}
 
     def test_only_takes_the_orca_lock_and_checks_guard_before_planning(self):
-        import ce_orca_update
+        import om_orca_update
         calls = []
         with patch.object(update, 'plan', side_effect=lambda *a, **k: (calls.append('plan'), self.resolved())[1]), \
                 patch.object(update, '_installed_tools', return_value={'vercel': '62.5.0'}), \
-                patch.object(ce_orca_update, 'lifecycle_guard', side_effect=lambda: calls.append('guard')), \
-                patch.object(ce_orca_update, 'management', side_effect=lambda: (calls.append('lock'), contextlib.nullcontext())[1]), \
+                patch.object(om_orca_update, 'lifecycle_guard', side_effect=lambda: calls.append('guard')), \
+                patch.object(om_orca_update, 'management', side_effect=lambda: (calls.append('lock'), contextlib.nullcontext())[1]), \
                 patch.object(update, '_apply_locked', side_effect=lambda kit, role, resolved, scope, started: calls.append(
                     (resolved['only'], sorted(scope), started))), contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(update.apply_tools(KIT, 'dev', {'vercel'}), 0)
@@ -1654,10 +1654,10 @@ class LeanOnlyTests(unittest.TestCase):
         self.assertIn('Updating vercel 62.5.0 -> 62.7.0. Nothing else changes.', out.getvalue())
 
     def test_a_tool_already_the_newest_changes_nothing_and_still_records_the_run(self):
-        import ce_orca, ce_orca_update
+        import om_orca, om_orca_update
         with tempfile.TemporaryDirectory() as d, patch.object(update, 'STATE', pathlib.Path(d) / 'state.json'), \
-                patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()), \
-                patch.object(ce_orca_update, 'lifecycle_guard'), \
+                patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()), \
+                patch.object(om_orca_update, 'lifecycle_guard'), \
                 patch.object(update, 'plan', return_value=self.resolved()), \
                 patch.object(update, '_installed_tools', return_value={'vercel': '62.7.0'}), \
                 patch.object(update, '_apply_locked', side_effect=AssertionError('installed anyway')), \
@@ -1671,7 +1671,7 @@ class LeanOnlyTests(unittest.TestCase):
             update.apply_tools(KIT, 'edge', {'vercel'})
 
     def test_only_agy_repairs_reviewed_hash_drift_without_discovering_upstream(self):
-        import ce_orca_update
+        import om_orca_update
         pin = json.loads((KIT / 'templates/toolchain.json').read_text())
         version = pin['agy']
         with tempfile.TemporaryDirectory() as d, contextlib.ExitStack() as stack:
@@ -1681,9 +1681,9 @@ class LeanOnlyTests(unittest.TestCase):
             binary.write_bytes(b'rewritten')
             stack.enter_context(patch.object(update, 'HOME', home))
             stack.enter_context(patch.object(update, 'uidgid', return_value=(os.getuid(), os.getgid())))
-            stack.enter_context(patch('ce_toolchain.observe', return_value={'state': 'present', 'value': version}))
-            stack.enter_context(patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()))
-            stack.enter_context(patch.object(ce_orca_update, 'lifecycle_guard'))
+            stack.enter_context(patch('om_toolchain.observe', return_value={'state': 'present', 'value': version}))
+            stack.enter_context(patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()))
+            stack.enter_context(patch.object(om_orca_update, 'lifecycle_guard'))
             stack.enter_context(patch.object(update, '_installed_tools', return_value={'agy': version}))
             upstream = stack.enter_context(patch.object(update, 'agy_published'))
             apply = stack.enter_context(patch.object(update, '_apply_locked'))
@@ -1694,7 +1694,7 @@ class LeanOnlyTests(unittest.TestCase):
             upstream.assert_not_called()
 
     def test_only_agy_migrates_a_legacy_launcher_at_the_published_version(self):
-        import ce_orca_update
+        import om_orca_update
         version = '1.5.24'
         published = {'version': version, 'url': update.AGY_URL_PREFIX + '1.5.24-123/linux-x64/cli_linux_x64.tar.gz',
                      'sha512': 'a' * 128}
@@ -1707,10 +1707,10 @@ class LeanOnlyTests(unittest.TestCase):
             launcher.parent.mkdir()
             launcher.symlink_to(binary)
             stack.enter_context(patch.object(update, 'HOME', home))
-            stack.enter_context(patch('ce_toolchain.HOME', home))
-            stack.enter_context(patch('ce_toolchain.LAUNCHERS', {'agy': launcher}))
-            stack.enter_context(patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()))
-            stack.enter_context(patch.object(ce_orca_update, 'lifecycle_guard'))
+            stack.enter_context(patch('om_toolchain.HOME', home))
+            stack.enter_context(patch('om_toolchain.LAUNCHERS', {'agy': launcher}))
+            stack.enter_context(patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()))
+            stack.enter_context(patch.object(om_orca_update, 'lifecycle_guard'))
             stack.enter_context(patch.object(update, '_installed_tools', return_value={'agy': version}))
             stack.enter_context(patch.object(update, 'agy_published', return_value=published))
             apply = stack.enter_context(patch.object(update, '_apply_locked'))
@@ -1720,7 +1720,7 @@ class LeanOnlyTests(unittest.TestCase):
 
     def test_only_hermes_compares_releases_as_the_toolchain_reads_them(self):
         # 4.3.19: the Hermes row is tag+commit; the plan's pin is compared the same way, so "current" is a no-op.
-        import ce_orca, ce_orca_update
+        import om_orca, om_orca_update
         current = {'tag': 'v0.21.7', 'commit': 'a' * 40}
         newer = {'tag': 'v0.21.8', 'commit': 'b' * 40}
         installed = {'hermes': 'v0.21.7+' + 'a' * 40}
@@ -1731,8 +1731,8 @@ class LeanOnlyTests(unittest.TestCase):
                         'hermes': {'action': action, 'pin': pin}, 'packages': [], 'blocked': {}}
             with self.subTest(action), tempfile.TemporaryDirectory() as d, \
                     patch.object(update, 'STATE', pathlib.Path(d) / 'state.json'), \
-                    patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()), \
-                    patch.object(ce_orca_update, 'lifecycle_guard'), \
+                    patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()), \
+                    patch.object(om_orca_update, 'lifecycle_guard'), \
                     patch.object(update, 'plan', return_value=resolved), \
                     patch.object(update, '_installed_tools', return_value=installed), \
                     patch.object(update, '_apply_locked', side_effect=lambda kit, role, resolved, scope, started: installs.append(
@@ -1745,11 +1745,11 @@ class LeanOnlyTests(unittest.TestCase):
         # SEAL #97 R10, installed acceptance of 4.3.13: the plan's relink was never consulted, so the run took the
         # "already the newest" exit and vercel stayed outside CE's lock. The old early exit
         # reads it, and a regression that fails there must not read this host.
-        import ce_orca, ce_orca_update
+        import om_orca, om_orca_update
         installs = []
         with tempfile.TemporaryDirectory() as d, patch.object(update, 'STATE', pathlib.Path(d) / 'state.json'), \
-                patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()), \
-                patch.object(ce_orca_update, 'lifecycle_guard'), \
+                patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()), \
+                patch.object(om_orca_update, 'lifecycle_guard'), \
                 patch.object(update, 'plan', return_value=dict(self.resolved(), relinked=['vercel'])), \
                 patch.object(update, '_installed_tools', return_value={'vercel': '62.7.0'}), \
                 patch.object(update, 'tool_snapshot', return_value={}), \
@@ -1762,10 +1762,10 @@ class LeanOnlyTests(unittest.TestCase):
         self.assertIn("vercel runs from outside OS's lock and moves into it at that same version", out.getvalue())
 
     def test_an_already_current_tool_run_does_not_touch_retired_runtime_artifacts(self):
-        import ce_orca_update
+        import om_orca_update
         with tempfile.TemporaryDirectory() as d, patch.object(update,'STATE',pathlib.Path(d)/'state.json'), \
-                patch.object(ce_orca_update,'management',return_value=contextlib.nullcontext()), \
-                patch.object(ce_orca_update,'lifecycle_guard'), \
+                patch.object(om_orca_update,'management',return_value=contextlib.nullcontext()), \
+                patch.object(om_orca_update,'lifecycle_guard'), \
                 patch.object(update,'plan',return_value=self.resolved()), \
                 patch.object(update,'_installed_tools',return_value={'vercel':'62.7.0'}), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -1776,13 +1776,13 @@ class LeanOnlyTests(unittest.TestCase):
 
     def test_every_other_tool_is_read_before_the_selected_install(self):
         # PES #102 review F6: verification can only hold the other tools to what was read before anything moved.
-        import ce_orca_update
+        import om_orca_update
         seen = {}
         with patch.object(update, 'plan', return_value=self.resolved()), \
                 patch.object(update, '_installed_tools', return_value={'vercel': '62.5.0'}), \
                 patch.object(update, 'tool_snapshot', return_value={'claude': '2.1.300', 'pnpm': '12.10.1'}) as snapshot, \
-                patch.object(ce_orca_update, 'lifecycle_guard'), \
-                patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()), \
+                patch.object(om_orca_update, 'lifecycle_guard'), \
+                patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()), \
                 patch.object(update, '_apply_locked', side_effect=lambda kit, role, resolved, scope, started: seen.update(resolved)), \
                 contextlib.redirect_stdout(io.StringIO()):
             update.apply_tools(KIT, 'dev', {'vercel'})
@@ -1792,7 +1792,7 @@ class LeanOnlyTests(unittest.TestCase):
     def test_every_exit_after_the_lock_records_this_run_not_the_last_one(self):
         # PES #102 delta review F4: a lifecycle refusal, an unreadable installed identity and an unreadable tool before
         # the run left the previous run's record (a vercel verify failure) as the outcome Hermes read back.
-        import ce_orca_update
+        import om_orca_update
         refusals = {'lifecycle': ('lifecycle_guard', 'preflight'), 'discovery': ('plan', 'discovery'),
                     'installed identity': ('only_changes', 'preflight'), 'snapshot': ('tool_snapshot', 'preflight')}
         for name, (where, part) in refusals.items():
@@ -1805,16 +1805,16 @@ class LeanOnlyTests(unittest.TestCase):
                 written.append(a[1])
                 return real(*a, **k)
             with self.subTest(name), contextlib.ExitStack() as stack:
-                for p in (patch.object(ce_orca_update if where == 'lifecycle_guard' else update, where,
+                for p in (patch.object(om_orca_update if where == 'lifecycle_guard' else update, where,
                                        side_effect=ValueError(name + ' refused')),
                           patch.object(update, 'record_phase', side_effect=record),
-                          patch.dict(os.environ, {update.ATTEMPT_ENV: 'a' * 32, 'CE_ADMIN_OPERATION': 'op-0123456789ab'}),
-                          patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()),
+                          patch.dict(os.environ, {update.ATTEMPT_ENV: 'a' * 32, 'OM_ADMIN_OPERATION': 'op-0123456789ab'}),
+                          patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()),
                           patch.object(update, '_apply_locked', side_effect=AssertionError('installed anyway')),
                           contextlib.redirect_stdout(io.StringIO())):
                     stack.enter_context(p)
                 if where != 'lifecycle_guard':
-                    stack.enter_context(patch.object(ce_orca_update, 'lifecycle_guard'))
+                    stack.enter_context(patch.object(om_orca_update, 'lifecycle_guard'))
                 if where != 'plan':
                     stack.enter_context(patch.object(update, 'plan', return_value=self.resolved()))
                 if where != 'only_changes':
@@ -1837,11 +1837,11 @@ class LeanOnlyTests(unittest.TestCase):
             outputs = {}
             for words in (['plan', '--only', 'pnpm', '--json'], ['plan', '--only', 'pnpm']):
                 buf = io.StringIO()
-                with self.subTest(repair=repair, words=words), patch('ce_dev.cli.detect_role', return_value='dev'), \
+                with self.subTest(repair=repair, words=words), patch('omctl.cli.detect_role', return_value='dev'), \
                         patch.object(update, 'plan', return_value=plan), \
                         patch.object(update, 'only_changes', return_value=[('pnpm', '12.9.0', '12.10.1')]), \
                         contextlib.redirect_stdout(buf):
-                    self.assertEqual(ce_kit.update_main(words, here=ce_kit.INSTALLED), 0)
+                    self.assertEqual(om_kit.update_main(words, here=om_kit.INSTALLED), 0)
                 outputs[words[-1]] = buf.getvalue()
             data = json.loads(outputs['--json'])
             self.assertEqual((data['relocked'], data['repair']), ({'vercel': '63.1.2'}, repair))
@@ -1853,7 +1853,7 @@ class LeanOnlyTests(unittest.TestCase):
 
     def test_an_incomplete_npm_tree_is_rebuilt_by_the_selected_run(self):
         # Repair even when all versions match and every launcher points into the tree.
-        import ce_orca_update, ce_toolchain as tc
+        import om_orca_update, om_toolchain as tc
         npm = {'pnpm': '12.10.1', '@openai/codex': '0.162.1', 'vercel': '63.1.2',
                'neonctl': '8.3.4'}
         with tempfile.TemporaryDirectory() as d, contextlib.ExitStack() as stack:
@@ -1874,8 +1874,8 @@ class LeanOnlyTests(unittest.TestCase):
             for p in (patch.object(update, 'NPM_TREES', tree.parent), patch.dict(tc.LAUNCHERS, launchers),
                       patch.object(update, 'latest_npm', return_value={'pnpm': npm['pnpm']}),
                       patch.object(update, 'running_npm', return_value=dict(npm)),
-                      patch.object(ce_orca_update, 'management', return_value=contextlib.nullcontext()),
-                      patch.object(ce_orca_update, 'lifecycle_guard'),
+                      patch.object(om_orca_update, 'management', return_value=contextlib.nullcontext()),
+                      patch.object(om_orca_update, 'lifecycle_guard'),
                       patch.object(update, 'only_changes', return_value=[('pnpm', npm['pnpm'], npm['pnpm'])])):
                 stack.enter_context(p)
             self.assertIn('installation never completed', update.npm_tree_problem())
@@ -1931,7 +1931,7 @@ class PinnedBootstrapTests(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.scratch = pathlib.Path(scratch.name)
-        claude_scratch = patch.object(update, 'CLAUDE_SCRATCH', self.scratch / 'ce-dev-claude')
+        claude_scratch = patch.object(update, 'CLAUDE_SCRATCH', self.scratch / 'om-claude')
         claude_scratch.start()
         self.addCleanup(claude_scratch.stop)
         self.claude_payload = b'ce selected binary'
@@ -1964,15 +1964,15 @@ class PinnedBootstrapTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, \
              patch.object(update, 'LOCK', pathlib.Path(d) / 'lock.json'), \
              self.orca_root(pathlib.Path(d), current_exists), \
-             patch.object(ce_orca_update, 'management', lambda: contextlib.nullcontext()), \
-             patch.object(ce_orca_update, 'lifecycle_guard'), \
+             patch.object(om_orca_update, 'management', lambda: contextlib.nullcontext()), \
+             patch.object(om_orca_update, 'lifecycle_guard'), \
              patch.object(update, 'capture', return_value=(active_rc, 'active' if active_rc == 0 else 'inactive')), \
              patch.object(update, '_install_user_tools') as tools, \
              patch.object(update, 'install_pod') as pod, \
-             patch.object(ce_orca_update, 'install_pinned_release') as first, \
+             patch.object(om_orca_update, 'install_pinned_release') as first, \
              patch.object(update, '_verified_versions', return_value={'orca': {'installed': 'v1'}}), \
              patch.object(update, 'package_versions', return_value={}), \
-             patch.object(ce_orca_update, 'ROOT', pathlib.Path(d) / ('opt-present' if current_exists else 'opt-absent')), \
+             patch.object(om_orca_update, 'ROOT', pathlib.Path(d) / ('opt-present' if current_exists else 'opt-absent')), \
              patch.object(update, 'latest_npm', side_effect=AssertionError('asked upstream')), \
              contextlib.redirect_stdout(io.StringIO()):
             try:
@@ -2041,7 +2041,7 @@ class PinnedBootstrapTests(unittest.TestCase):
         self.assertEqual(seen, ['{"installed": true}', None])
 
     def test_resolve_npm_lock_signal_kill_reports_plain_message(self):
-        cmd = ['/usr/bin/npm', '--prefix', '/tmp/ce-npm-lock-deadbeef', 'install', '--package-lock-only']
+        cmd = ['/usr/bin/npm', '--prefix', '/tmp/om-npm-lock-deadbeef', 'install', '--package-lock-only']
         for rc, expected in ((-9, 'killed by SIGKILL while resolving the npm lock'),
                              (137, 'killed by SIGKILL while resolving the npm lock'),
                              (-15, 'killed by SIGTERM while resolving the npm lock')):
@@ -2054,7 +2054,7 @@ class PinnedBootstrapTests(unittest.TestCase):
                 message = str(exc.exception)
                 self.assertIn(expected, message)
                 self.assertNotIn('--package-lock-only', message)
-                self.assertNotIn('ce-npm-lock-', message)
+                self.assertNotIn('om-npm-lock-', message)
 
     def test_pinned_installers_receive_the_pinned_identities(self):
         argv = []
@@ -2076,7 +2076,7 @@ class PinnedBootstrapTests(unittest.TestCase):
             update._install_user_tools(resolved, self.KIT, pinned=True)
         agy_inst.assert_called_once_with(tools['agy'], tools['agy_url'], tools['agy_sha512'], tools['agy_sha256'])
         flat = [' '.join(a) for a in argv]
-        self.assertTrue(any(re.fullmatch(r'/usr/bin/env XDG_CACHE_HOME=(/\S+/ce-installer-claude)/cache '
+        self.assertTrue(any(re.fullmatch(r'/usr/bin/env XDG_CACHE_HOME=(/\S+/om-installer-claude)/cache '
                                          r'\1/claude install '
                                          + re.escape(tools['claude']), a)
                             for a in flat), flat)
@@ -2265,7 +2265,7 @@ class PinnedBootstrapTests(unittest.TestCase):
             update.install_claude(self.KIT, pin, pin['claude'], pin['claude_sha256'])
         installer.assert_not_called()
         readback.assert_not_called()
-        self.assertFalse((update.CLAUDE_SCRATCH / 'ce-installer-claude').exists())
+        self.assertFalse((update.CLAUDE_SCRATCH / 'om-installer-claude').exists())
 
     def test_an_interrupted_claude_installer_reclaims_only_its_scratch_before_retry(self):
         import signal
@@ -2279,7 +2279,7 @@ class PinnedBootstrapTests(unittest.TestCase):
         owner_state = home / '.claude'
         owner_state.mkdir()
         (owner_state / 'settings.json').write_text('owner settings')
-        unrelated = self.scratch / 'ce-installer-unrelated'
+        unrelated = self.scratch / 'om-installer-unrelated'
         unrelated.mkdir()
         (unrelated / 'artifact').write_bytes(b'other installer')
 
@@ -2344,7 +2344,7 @@ class PinnedBootstrapTests(unittest.TestCase):
 
         pin = self.claude_pin()
         update.CLAUDE_SCRATCH.mkdir(mode=0o711)
-        stage = update.CLAUDE_SCRATCH / 'ce-installer-claude'
+        stage = update.CLAUDE_SCRATCH / 'om-installer-claude'
         stage.mkdir()
         orphan = stage / 'orphan'
         orphan.write_bytes(b'partial download')
@@ -2368,7 +2368,7 @@ class PinnedBootstrapTests(unittest.TestCase):
 
         pin = self.claude_pin()
         holder_pid = self.scratch / 'holder-pid'
-        stage = update.CLAUDE_SCRATCH / 'ce-installer-claude'
+        stage = update.CLAUDE_SCRATCH / 'om-installer-claude'
         orphan = stage / 'partial-download'
         holding = (
             'import os, pathlib, signal, sys\n'
@@ -2475,7 +2475,7 @@ class PinnedBootstrapTests(unittest.TestCase):
             with self.subTest(ok), contextlib.ExitStack() as stack:
                 for p in base:
                     stack.enter_context(p)
-                stack.enter_context(patch('ce_toolchain.pod_material',
+                stack.enter_context(patch('om_toolchain.pod_material',
                                           return_value={'version': pin['pod']['version'], 'bundle_digest': digest}))
                 stack.enter_context(patch.object(update, 'pod_installed',
                                                  return_value={'version': pin['pod']['version'],
@@ -2503,9 +2503,9 @@ class FirstOrcaInstallTests(unittest.TestCase):
     def test_refuses_when_a_current_release_exists(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d); (root / 'current').mkdir()
-            with patch.object(ce_orca_update, 'ROOT', root), patch.object(ce_orca_update, 'release_by_tag') as fetch:
+            with patch.object(om_orca_update, 'ROOT', root), patch.object(om_orca_update, 'release_by_tag') as fetch:
                 with self.assertRaisesRegex(ValueError, 'already installed'):
-                    ce_orca_update.install_pinned_release('v1.4.206', 'a' * 64, 1)
+                    om_orca_update.install_pinned_release('v1.4.206', 'a' * 64, 1)
             fetch.assert_not_called()
 
     def test_swaps_pointers_atomically_and_repoints_launchers_before_the_marker(self):
@@ -2517,15 +2517,15 @@ class FirstOrcaInstallTests(unittest.TestCase):
             launchers = {pathlib.Path(d) / 'bin' / 'orca': str(root / 'current/resources/bin/orca-ide')}
             def prepare(sel, tid):
                 staged.mkdir(parents=True); return staged
-            with patch.object(ce_orca_update, 'ROOT', root), patch.object(ce_orca_update, 'release_by_tag', return_value=selected), \
-                 patch.object(ce_orca_update, 'prepare', side_effect=prepare), \
-                 patch.object(ce_orca_update, 'replace_link', side_effect=lambda p, t: order.append(('link', str(p)))), \
-                 patch.object(ce_orca_update, 'launchers', return_value=launchers), \
-                 patch.object(ce_orca_update, 'validate_release', side_effect=lambda *a: order.append(('validate',))), \
-                 patch.object(ce_orca_update, 'atomic', side_effect=lambda p, t, *a: order.append(('marker', str(p), t))), \
-                 patch.object(ce_orca_update, 'save', side_effect=lambda j, phase: order.append(('journal', phase, j.get('kind')))), \
-                 patch.object(ce_orca_update, 'fsync_directory'), contextlib.redirect_stdout(io.StringIO()):
-                ce_orca_update.install_pinned_release('v1.4.206', 'a' * 64, 1)
+            with patch.object(om_orca_update, 'ROOT', root), patch.object(om_orca_update, 'release_by_tag', return_value=selected), \
+                 patch.object(om_orca_update, 'prepare', side_effect=prepare), \
+                 patch.object(om_orca_update, 'replace_link', side_effect=lambda p, t: order.append(('link', str(p)))), \
+                 patch.object(om_orca_update, 'launchers', return_value=launchers), \
+                 patch.object(om_orca_update, 'validate_release', side_effect=lambda *a: order.append(('validate',))), \
+                 patch.object(om_orca_update, 'atomic', side_effect=lambda p, t, *a: order.append(('marker', str(p), t))), \
+                 patch.object(om_orca_update, 'save', side_effect=lambda j, phase: order.append(('journal', phase, j.get('kind')))), \
+                 patch.object(om_orca_update, 'fsync_directory'), contextlib.redirect_stdout(io.StringIO()):
+                om_orca_update.install_pinned_release('v1.4.206', 'a' * 64, 1)
             self.assertTrue((root / 'releases' / 'v1.4.206').is_dir(), 'staged tree renamed into place')
         kinds = [o[0] for o in order]
         self.assertEqual(order[0], ('journal', 'promoting', 'first-install'))
@@ -2535,10 +2535,10 @@ class FirstOrcaInstallTests(unittest.TestCase):
         self.assertEqual([o for o in order if o[0] == 'marker'][0][2], 'v1.4.206\n')
 
     def test_release_by_tag_refuses_a_mismatched_answer(self):
-        with patch.object(ce_orca_update, 'response') as resp, patch.object(ce_orca_update, 'release_metadata', return_value={'version': 'v1.4.205'}):
+        with patch.object(om_orca_update, 'response') as resp, patch.object(om_orca_update, 'release_metadata', return_value={'version': 'v1.4.205'}):
             resp.return_value.__enter__.return_value.read.return_value = b'{}'
             with self.assertRaisesRegex(ValueError, 'answered with'):
-                ce_orca_update.release_by_tag('v1.4.206')
+                om_orca_update.release_by_tag('v1.4.206')
 
 
 
@@ -2550,7 +2550,7 @@ class MissingComponentTests(unittest.TestCase):
 
     def found(self, role='dev', missing=('age',), printed='age 1.3.2-1', installed='', observed=None, rc=0,
               ahead=(1, ''), installed_rc=None):
-        import ce_install, ce_toolchain as tc
+        import om_install, om_toolchain as tc
         pins = json.loads((self.KIT / 'templates/toolchain.json').read_text())
         base = {'claude': pins['claude'], 'junie': pins['junie_build'], 'oh-my-zsh': pins['oh_my_zsh']['commit'],
                 'orca': pins['orca'], 'pod': pins['pod']['version'], 'pnpm': pins['pnpm'],
@@ -2569,7 +2569,7 @@ class MissingComponentTests(unittest.TestCase):
             if argv[:2] == ['pacman', '-Q']:
                 return (installed_rc if installed_rc is not None else 0 if installed else 1), installed
             raise AssertionError(argv)
-        with patch.object(ce_install, 'missing_packages', return_value=list(missing)), \
+        with patch.object(om_install, 'missing_packages', return_value=list(missing)), \
              patch.object(update, 'capture', side_effect=capture), \
              patch.object(tc, 'observations', return_value=observations):
             return update.missing_components(self.KIT, role)
@@ -2605,7 +2605,7 @@ class MissingComponentTests(unittest.TestCase):
         self.assertIn('could not say whether the sync database is newer', f['package_blocked'])
 
     def test_only_proven_absent_tools_install_and_nothing_present_moves(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         f = self.found(missing=(), observed={'claude': tc.missing('absent'), 'pod': tc.missing('absent'),
                                              'agy': tc.unknown('not inspectable here'),
                                              'codex': tc.seen('9.9.9', 'metadata')})
@@ -2623,7 +2623,7 @@ class MissingComponentTests(unittest.TestCase):
         self.assertEqual((f['packages'], f['tools']), (['age'], []), 'edge has no developer tools')
 
     def apply(self, found, fail=None, verified=True, lock=None, pacman_fails=False):
-        import ce_install, ce_orca, ce_toolchain as tc
+        import om_install, om_orca, om_toolchain as tc
         calls = []
         record = lambda name: (lambda *a, **k: calls.append(name) or (_ for _ in ()).throw(ValueError('boom'))
                                if fail == name else calls.append(name))
@@ -2638,8 +2638,8 @@ class MissingComponentTests(unittest.TestCase):
              patch.object(update, 'confirm', side_effect=lambda msg, word: calls.append('confirm ' + word)), \
              patch.object(update, 'run', side_effect=run), \
              patch.object(update, 'package_versions', return_value={'age': '1.3.2-1', 'glibc': '2.44-1'}), \
-             patch.object(ce_install, 'missing_packages', return_value=[]), \
-             patch('ce_network.query', return_value={'healthy': True}), \
+             patch.object(om_install, 'missing_packages', return_value=[]), \
+             patch('om_network.query', return_value={'healthy': True}), \
              patch.object(update, 'install_claude', side_effect=record('claude')), \
              patch.object(update, 'install_pod', side_effect=record('pod')), \
              patch.object(update, 'install_npm_locked', side_effect=record('npm')), \
@@ -2743,14 +2743,14 @@ class BrowserEngineTests(unittest.TestCase):
 
     def inputs(self, deps=None, records=None):
         deps = dict(self.DEPS if deps is None else deps)
-        manifest = json.dumps({'name': 'ce-browser-engine', 'version': '0.1.0', 'private': True, 'dependencies': deps,
+        manifest = json.dumps({'name': 'om-browser-engine', 'version': '0.1.0', 'private': True, 'dependencies': deps,
                                'devDependencies': {'typescript': '5.9.3'}}, indent=2) + '\n'
-        packages = {'': {'name': 'ce-browser-engine', 'version': '0.1.0', 'dependencies': deps,
+        packages = {'': {'name': 'om-browser-engine', 'version': '0.1.0', 'dependencies': deps,
                          'devDependencies': {'typescript': '5.9.3'}},
                     **{'node_modules/' + k: self.record(k, v) for k, v in deps.items()},
                     'node_modules/typescript': self.record('typescript', '5.9.3', dev=True)}
         packages.update(records or {})
-        return manifest, json.dumps({'name': 'ce-browser-engine', 'lockfileVersion': 3, 'requires': True,
+        return manifest, json.dumps({'name': 'om-browser-engine', 'lockfileVersion': 3, 'requires': True,
                                      'packages': packages}, indent=2) + '\n'
 
     @contextlib.contextmanager
@@ -2869,9 +2869,9 @@ class BrowserEngineTests(unittest.TestCase):
             self.assertNotIn('previous engine stays current', str(e.exception))
 
     def test_the_engine_lives_outside_every_worker_writable_path(self):
-        import ce_install
+        import om_install
         tree = str(update.ENGINE_TREES.relative_to(update.HOME))
-        for profile in ce_install.PROFILES:
+        for profile in om_install.PROFILES:
             self.assertFalse(tree == profile or tree.startswith(profile.rstrip('/') + '/'), profile)
 
 

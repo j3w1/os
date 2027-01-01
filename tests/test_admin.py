@@ -29,16 +29,16 @@ from unittest.mock import Mock, patch
 
 import support  # noqa: F401
 from celive import requires_live
-import ce_admin as adm
-import ce_admin_capabilities as caps
-import ce_admin_credential as cred
-import ce_admin_exec as ex
-import ce_admin_fam_dev as dev
-import ce_admin_families as families
-import ce_admin_store as st
-import ce_context
-import ce_machine_update as update
-import ce_peer
+import om_admin as adm
+import om_admin_capabilities as caps
+import om_admin_credential as cred
+import om_admin_exec as ex
+import om_admin_fam_dev as dev
+import om_admin_families as families
+import om_admin_store as st
+import om_context
+import om_machine_update as update
+import om_peer
 
 OWNER_TG = '111111111'
 OWNER_ID = 4242
@@ -72,7 +72,7 @@ class CredentialDiagnosticTests(unittest.TestCase):
     def test_refused_socket_emits_only_bounded_diagnosis_and_never_payload(self):
         conn = Mock()
         conn.getsockopt.return_value = struct.pack('3i', 1, 0, 0)
-        conn.getpeername.return_value = '\0abc/unit/ce-govr-aaaaaaaaaaaa-1.service/step'
+        conn.getpeername.return_value = '\0abc/unit/om-govr-aaaaaaaaaaaa-1.service/step'
         output = io.StringIO()
         raw = 'gho_' + 'Z' * 36
         with patch.object(cred.socket, 'socket', return_value=conn), patch.object(cred.os, 'dup', return_value=91), \
@@ -82,7 +82,7 @@ class CredentialDiagnosticTests(unittest.TestCase):
         conn.sendall.assert_not_called()
         record = json.loads(output.getvalue())
         self.assertEqual(record['category'], 'credential_refused')
-        self.assertEqual(record['unit'], 'ce-govr-aaaaaaaaaaaa-1.service')
+        self.assertEqual(record['unit'], 'om-govr-aaaaaaaaaaaa-1.service')
         self.assertNotIn(raw, output.getvalue())
         self.assertLess(len(output.getvalue()), 1024)
 
@@ -156,7 +156,7 @@ class AdminCase(unittest.TestCase):
         stack.enter_context(patch.object(adm.c, 'config', return_value={'repos': REGISTERED}))
         stack.enter_context(patch.object(st, 'boottime_ns', side_effect=self.clock))
         stack.enter_context(patch.object(adm, 'owner_telegram_id', return_value=OWNER_TG))
-        import ce_telegram_relay as telegram
+        import om_telegram_relay as telegram
         stack.enter_context(patch.object(telegram, 'SERVED_BASE', SERVED_BASE, create=True))
         stack.enter_context(patch.object(st, 'boot_id', return_value='boot-1'))
         # pacman's lock is this machine's: a test holds it by creating this file.
@@ -174,7 +174,7 @@ class AdminCase(unittest.TestCase):
         self.admin.refresh_policy()
 
     def hermes(self, kind='hermes-gateway'):
-        return {'kind': kind, 'peer': 'hermes', 'unit': 'ce-hermes.service', 'scope': None}
+        return {'kind': kind, 'peer': 'hermes', 'unit': 'om-hermes.service', 'scope': None}
 
     def integration(self):
         """Existing installed-root admission actor for planner/executor/source fixtures.
@@ -199,7 +199,7 @@ class AdminCase(unittest.TestCase):
     def launches(self):
         return [a for a in self.runner.argvs if a and a[0] == 'systemd-run']
 
-    def owner_run(self, unit='ce-admin-0123456789ab.service', capability='owner.exec'):
+    def owner_run(self, unit='om-admin-0123456789ab.service', capability='owner.exec'):
         """A running operation whose last step runs in `unit`."""
         op = self.store.create({'capability': capability, 'class': 'D', 'args': {}, 'state': 'requested',
                                 'steps': [{'n': 1, 'unit': unit, 'state': 'running'}]})
@@ -222,7 +222,7 @@ class RoleSupersessionTests(AdminCase):
     def role_op(self, when, action='resume', project='pod', role='lead', state='succeeded',
                 incarnation='new-incarnation', generation=None, exit_of=None, **changes):
         import datetime as dt
-        from ce_roles_thin import placement, runtime_binding
+        from om_roles_thin import placement, runtime_binding
 
         start = dt.datetime(2026, 9, 23, 10, tzinfo=dt.timezone.utc) + dt.timedelta(seconds=when * 10)
         observed = start + dt.timedelta(seconds=3)
@@ -290,7 +290,7 @@ class RoleSupersessionTests(AdminCase):
         self.assertEqual(self.store.read(old['id'])['role_supersession']['operation'], later['id'])
 
     def test_a_witness_removed_before_the_write_leaves_the_unknown_untouched(self):
-        from ce_roles_thin import settle_superseded, superseding_bindings
+        from om_roles_thin import settle_superseded, superseding_bindings
 
         old = self.role_op(1, state='unknown', incarnation='old-incarnation')
         later = self.role_op(2, exit_of=old)
@@ -323,7 +323,7 @@ class RoleSupersessionTests(AdminCase):
         self.assertEqual(self.store.read(old['id']), old)
 
     def test_a_changed_native_identity_invalidates_the_witness_under_lock(self):
-        from ce_roles_thin import settle_superseded, superseding_bindings
+        from om_roles_thin import settle_superseded, superseding_bindings
 
         old = self.role_op(1, state='unknown', incarnation='old-incarnation')
         later = self.role_op(2, exit_of=old)
@@ -333,7 +333,7 @@ class RoleSupersessionTests(AdminCase):
         self.assertEqual(self.store.read(old['id']), old)
 
     def test_native_status_needs_the_physical_worktree_proof(self):
-        from ce_roles_thin import proof_binding
+        from om_roles_thin import proof_binding
 
         old = self.role_op(1, state='unknown', incarnation='old-incarnation')
         later = self.role_op(2, action='status', exit_of=old)
@@ -365,7 +365,7 @@ class RoleSupersessionTests(AdminCase):
                 who = {'kind': kind}
                 caller = {'authority': 'fixed'} if kind == 'typed-caller' else None
                 def request(target, at_generation):
-                    with patch('ce_roles_thin.binding_generation', return_value=at_generation):
+                    with patch('om_roles_thin.binding_generation', return_value=at_generation):
                         identity = self.admin.request_identity(cap, target, who, source, 'stable-ref',
                                                                verified_caller=caller)
                     return dict(identity, capability=cap.id, args=target, verified_caller=caller)
@@ -415,7 +415,7 @@ class RoleReconcileSelfSettleTests(AdminCase):
 
     def setUp(self):
         super().setUp()
-        from ce_roles_thin import RoleRecords, placement
+        from om_roles_thin import RoleRecords, placement
         for role, project in (('director', 'os'), ('lead', 'pod'), ('lead', 'example.com')):
             RoleRecords(self.store).change(role, project, lambda row: None, create={
                 'role': role, 'project': project, 'branch': placement(role, project)['branch'],
@@ -432,12 +432,12 @@ class RoleReconcileSelfSettleTests(AdminCase):
 
     def reconcile_front(self, role='lead', project='pod', live=True):
         """One root-side dev.roles.reconcile, run by its real family front."""
-        import ce_roles_thin
+        import om_roles_thin
         args = {'role': role} if role == 'director' else {'role': role, 'project': project}
         op = self.store.create({'capability': 'dev.roles.reconcile', 'args': args, 'state': 'starting'})
-        with patch.object(ce_roles_thin, 'Native', return_value=self.Orca(live)):
+        with patch.object(om_roles_thin, 'Native', return_value=self.Orca(live)):
             try:
-                ce_roles_thin._front_role(op, args, {'kind': 'typed-caller'}, admin=self.admin)
+                om_roles_thin._front_role(op, args, {'kind': 'typed-caller'}, admin=self.admin)
             except Exception:
                 pass
         return self.store.read(op['id'])
@@ -494,7 +494,7 @@ class RoleReconcileSelfSettleTests(AdminCase):
 
     def test_an_op_that_named_more_than_its_role_or_ran_steps_is_never_settled(self):
         branch = self.stale(role='director', args={'role': 'director', 'branch': 'orca/ce-director'})
-        stepped = self.stale(steps=[{'n': 1, 'unit': 'ce-admin-0123456789ab.service', 'state': 'unknown'}])
+        stepped = self.stale(steps=[{'n': 1, 'unit': 'om-admin-0123456789ab.service', 'state': 'unknown'}])
         self.reconcile_front(role='director')
         self.reconcile_front()
         self.admin.reconcile()
@@ -502,7 +502,7 @@ class RoleReconcileSelfSettleTests(AdminCase):
         self.assertEqual(self.store.read(stepped['id']), stepped)
 
     def test_evidence_changed_before_the_write_leaves_the_unknown_untouched(self):
-        from ce_roles_thin import reconcile_verifications, settle_reconcile_verified
+        from om_roles_thin import reconcile_verifications, settle_reconcile_verified
         old = self.stale()
         later = self.reconcile_front()
         found = reconcile_verifications(self.store.list(), self.store.meta()['instance'])
@@ -511,15 +511,15 @@ class RoleReconcileSelfSettleTests(AdminCase):
         self.assertEqual(self.store.read(old['id']), old)
 
     def test_a_reconcile_that_cannot_verify_a_role_creates_no_operation_per_tick(self):
-        import ce_roles_thin
-        from ce_roles_thin import RoleRecords
+        import om_roles_thin
+        from om_roles_thin import RoleRecords
         old = self.stale()
         before = sorted(op['id'] for op in self.store.list())
         for _ in range(3):                                  # three ticks: the reconcile reads, the admin settles
             for live in (False, OSError('Orca did not answer')):
                 orca = self.Orca(live)
                 try:
-                    ce_roles_thin.lifecycle('reconcile', 'lead', 'pod', store=self.store, native=orca)
+                    om_roles_thin.lifecycle('reconcile', 'lead', 'pod', store=self.store, native=orca)
                 except OSError:
                     pass
                 self.assertEqual(orca.reads, ['term_lead-1'])
@@ -531,7 +531,7 @@ class RoleReconcileSelfSettleTests(AdminCase):
 
 class OwnerRequestAvailabilityTests(AdminCase):
     def test_A2_owner_store_availability_has_its_own_refusal_code(self):
-        import ce_owner_requests as requests
+        import om_owner_requests as requests
         root = requests.Requests(self.store).root
         root.mkdir(mode=0o755)
         root.chmod(0o755)
@@ -624,7 +624,7 @@ class CapabilityTableTests(unittest.TestCase):
 
 
 class RetiredCapabilityTests(AdminCase):
-    """A capability a release removed (ce_admin_capabilities.RETIRED): its stored operations are still shown and
+    """A capability a release removed (om_admin_capabilities.RETIRED): its stored operations are still shown and
     the owner can settle one; nothing admits, plans or lists it again."""
 
     def setUp(self):
@@ -659,7 +659,7 @@ class RetiredCapabilityTests(AdminCase):
             caps.recorded('exceptional.run')    # never in a RETIRED map: still unknown
 
     def test_a_retired_capability_is_never_admitted_planned_or_listed(self):
-        import ce_admin_cli as acli
+        import om_admin_cli as acli
         for ident in caps.RETIRED:
             with self.subTest(ident):
                 for who in (self.integration(), self.hermes(), {'kind': 'owner', 'peer': 'owner', 'unit': None, 'scope': None}):
@@ -689,7 +689,7 @@ class RetiredCapabilityTests(AdminCase):
         self.assertEqual(self.launches(), [])
 
     def test_a_stored_operation_of_a_retired_capability_is_shown_and_listed(self):
-        import ce_admin_cli as acli
+        import om_admin_cli as acli
         for ident in caps.RETIRED:
             with self.subTest(ident):
                 op = self.stored(ident)
@@ -712,7 +712,7 @@ class RetiredCapabilityTests(AdminCase):
         self.assertEqual(self.launches(), [])
 
     def test_unrecognized_unknown_does_not_block_later_native_readback(self):
-        import ce_admin_cli as cli
+        import om_admin_cli as cli
 
         def store_unknown(capability):
             op = self.store.create({'capability': capability, 'state': 'requested', 'steps': []})
@@ -758,7 +758,7 @@ class RetiredCapabilityTests(AdminCase):
     def test_a_stored_conditional_maintenance_parent_and_its_child_stay_records(self):
         """#403: conditional maintenance is removed. A parent an earlier release left running, with its receipts, hold
         and roster, is shown, listed, announced and settled like any retired record; its child never gets an effect."""
-        import ce_admin_cli as acli
+        import om_admin_cli as acli
         parent = self.stored('dev.maintenance.conditional', 'running')
         maintenance = {'receipts': {'effect:0': {'op': 'op-0123456789ab', 'client_ref': 'maintenance:' + 'a' * 40}},
                        'hold': {'code': 'safe_point', 'reason': 'A lead has not confirmed its safe point.',
@@ -799,7 +799,7 @@ class RetiredCapabilityTests(AdminCase):
     def test_stored_lead_quota_operations_show_list_and_settle_with_no_role_restored(self):
         """#403: the lead quota fallback is removed. Its stored operations, as an earlier release wrote them (full
         args, quota_result, a complete restoration receipt), stay records; an UNKNOWN one settles like any other."""
-        import ce_admin_cli as acli
+        import om_admin_cli as acli
         args = {'subject': 'lead', 'project': 'os', 'direction': 'fallback', 'trigger': 'owner'}
         owner = {'kind': 'owner', 'session': 'session-7.scope'}
         def restored(o, result):
@@ -909,7 +909,7 @@ class StoreTests(unittest.TestCase):
 
     def test_the_modes_are_normal_and_stopped_and_every_change_bumps_the_epoch(self):
         epoch = self.store.state()['epoch']
-        self.store.set_mode('stopped', by='telegram-owner', reason='/ce_stop')
+        self.store.set_mode('stopped', by='telegram-owner', reason='/os_stop')
         self.assertEqual(self.store.state()['epoch'], epoch + 1)
         self.store.set_mode('normal', by='hermes-gateway', reason='resume')
         self.assertEqual((self.store.state()['mode'], self.store.state()['epoch']), ('normal', epoch + 2))
@@ -1093,7 +1093,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_a_retired_key_is_refused_by_the_reader(self):
         # 4.1.0 deleted the compat:4.0 tolerance: the release migrates these away before it installs
-        # (ce_release.retired_preflight), so a reader that still meets one refuses it.
+        # (om_release.retired_preflight), so a reader that still meets one refuses it.
         with tempfile.TemporaryDirectory() as t:
             path = pathlib.Path(t) / 'admin.json'
             retired = {'routine_repair': ['dev.unit.start'], 'objective_projects': ['os'],
@@ -1130,7 +1130,7 @@ class RefusalJournalTests(AdminCase):
     def test_caller_admission_logs_sender_failure(self):
         denied = PermissionError(errno.EACCES, FAKE_GH, '/proc/' + FAKE_GH)
         req = {'v': 1, 'op': 'operation.capabilities', 'sender': {'handle': FAKE_GH}}
-        with patch('ce_admin_callers._role_sender', side_effect=denied):
+        with patch('om_admin_callers._role_sender', side_effect=denied):
             reply, journal = self.refusal(req, {'kind': 'orca-question'}, Mock())
         self.assertEqual(reply['error'], 'caller_binding')
         self.assertIn('"field":"sender"', journal)
@@ -1140,9 +1140,9 @@ class RefusalJournalTests(AdminCase):
         self.assertNotIn(FAKE_GH, journal)
 
     def test_standing_caller_logs_the_local_denial_when_the_owner_observation_fails(self):
-        import ce_admin_callers as callers
-        import ce_hermes_broker as broker
-        import ce_roles_thin as roles
+        import om_admin_callers as callers
+        import om_hermes_broker as broker
+        import om_roles_thin as roles
 
         def local_observation(*args, **kwargs):
             try:
@@ -1178,8 +1178,8 @@ class RefusalJournalTests(AdminCase):
     def test_typed_operation_logs_safe_validation_reason(self):
         req = {'v': 1, 'op': 'operation.request', 'sender': {}, 'client_ref': 'fixture',
                'authority': {'duty': 'fixture'}}
-        with (patch('ce_admin_callers._role_sender'), patch('ce_admin_callers.recipient_binding'),
-              patch('ce_admin_callers._native_check')):
+        with (patch('om_admin_callers._role_sender'), patch('om_admin_callers.recipient_binding'),
+              patch('om_admin_callers._native_check')):
             for capability, args, code, field, message in (
                 (FAKE_GH, {}, 'unknown_capability', 'capability', 'Unknown capability'),
                 ('admin.ops', {'wait_seconds': FAKE_GH}, 'range', 'args.wait_seconds', 'must be an integer'),
@@ -1209,8 +1209,8 @@ class RefusalJournalTests(AdminCase):
         self.assertIn('The request contains unknown fields.', journal)
         _, journal = self.refusal(req, who, Mock())
         self.assertIn('Supply this caller native handle and pane', journal)
-        with (patch('ce_admin_callers._role_sender'), patch('ce_admin_callers.recipient_binding'),
-              patch('ce_admin_callers._native_check')):
+        with (patch('om_admin_callers._role_sender'), patch('om_admin_callers.recipient_binding'),
+              patch('om_admin_callers._native_check')):
             reply, journal = self.refusal(req, who, Mock())
         self.assertEqual(reply['error'], 'missing')
         self.assertIn('"field":"args.id"', journal)
@@ -1219,8 +1219,8 @@ class RefusalJournalTests(AdminCase):
     def test_typed_list_length_diagnostic_uses_only_the_schema_limit(self):
         req = {'v': 1, 'op': 'operation.request', 'sender': {}, 'capability': 'dev.roles.switch',
                'args': {'targets': [{}] * 17}, 'client_ref': 'fixture', 'authority': {'card': 'Fixture'}}
-        with (patch('ce_admin_callers._role_sender'), patch('ce_admin_callers.recipient_binding'),
-              patch('ce_admin_callers._native_check')):
+        with (patch('om_admin_callers._role_sender'), patch('om_admin_callers.recipient_binding'),
+              patch('om_admin_callers._native_check')):
             reply, journal = self.refusal(req, {'kind': 'orca-question'}, Mock())
         self.assertIn('17 entries', reply['message'])
         self.assertIn('"field":"args.targets"', journal)
@@ -1283,7 +1283,7 @@ class AdmissionTests(AdminCase):
                     self.admin.verify_source({'kind': 'telegram', 'update_id': served}, self.hermes(), caps.get('work.handover'))
 
     def test_missing_shared_namespace_fails_closed_before_any_source_lookup(self):
-        import ce_telegram_relay as telegram
+        import om_telegram_relay as telegram
         self.set_up()
         with patch.object(telegram, 'SERVED_BASE', None), self.assertRaises(adm.Refusal) as error:
             self.admin.verify_source({'kind': 'telegram'}, self.hermes(), caps.get('work.handover'))
@@ -1404,7 +1404,7 @@ class AdmissionTests(AdminCase):
                 with self.assertRaises(adm.Refusal) as e:
                     self.comment()
                 self.assertEqual(e.exception.code, 'source_unavailable')
-                self.assertIn('systemctl restart ce-telegram-relay.service', str(e.exception))
+                self.assertIn('systemctl restart om-telegram-relay.service', str(e.exception))
         self.assertEqual(self.store.list(), [])
 
     def test_a_forwarded_message_or_a_bots_result_is_information_never_the_owners_instruction(self):
@@ -1450,7 +1450,7 @@ class AdmissionTests(AdminCase):
         for kind in ('hermes-gateway', 'hermes-chat'):
             with self.subTest(kind), self.assertRaises(adm.Refusal) as e:
                 self.admin.request(dict(req, source={'kind': 'chat'} if kind == 'hermes-chat' else req['source']),
-                                   dict(self.hermes(kind), unit='ce-hermes-chat-1.service'))
+                                   dict(self.hermes(kind), unit='om-hermes-chat-1.service'))
             self.assertEqual(e.exception.code, 'client_ref')
             self.assertIn('client_ref', str(e.exception))
         for bad in ('', 'bad ref!', '-leading', 'x' * 65, 7):
@@ -1498,7 +1498,7 @@ class AdmissionTests(AdminCase):
     def test_an_issue_is_cited_by_its_number_and_holds_while_only_its_comments_move_it(self):
         # A comment added to the issue moves its updated_at; the instruction (title and body) is the same.
         # Editing it is a different instruction: read it again.
-        import ce_admin_fam_github as gh
+        import om_admin_fam_github as gh
         self.set_up()
         issue = {'number': 62, 'id': 3_000_000_001, 'title': 'Tidy the footer', 'body': 'Please tidy the footer.',
                  'user': {'login': 'j3w1', 'id': OWNER_ID}, 'updated_at': '2026-10-05T10:00:00Z'}
@@ -1537,10 +1537,10 @@ class AdmissionTests(AdminCase):
 
     def test_a_chat_is_a_source_only_in_a_chat_the_owner_opened(self):
         self.set_up()
-        chat = dict(self.hermes('hermes-chat'), unit='ce-hermes-chat-1.service')
+        chat = dict(self.hermes('hermes-chat'), unit='om-hermes-chat-1.service')
         reply = self.ask({'v': 3, 'capability': 'work.handover', 'source': {'kind': 'chat'},
                           'args': {'summary': 'Please handle the requested work.'}}, chat)
-        self.assertEqual(self.store.read(reply['op']['id'])['source'], {'kind': 'chat', 'unit': 'ce-hermes-chat-1.service'})
+        self.assertEqual(self.store.read(reply['op']['id'])['source'], {'kind': 'chat', 'unit': 'om-hermes-chat-1.service'})
         with self.assertRaises(adm.Refusal) as e:
             self.comment(source={'kind': 'chat'})
         self.assertEqual(e.exception.code, 'source')
@@ -1589,7 +1589,7 @@ class AdmissionTests(AdminCase):
         self.assertEqual(len(self.relay.notices()), 1)
 
     def test_a_planners_notice_is_sent_first_escaped_and_never_part_of_the_plan_binding(self):
-        import ce_admin_families as families
+        import om_admin_families as families
         self.set_up()
         order, relay = [], self.admin.relay
 
@@ -1617,14 +1617,14 @@ class AdmissionTests(AdminCase):
         self.assertFalse(op['notice']['sent'])
 
     def test_an_inbox_record_failure_never_holds_the_work_or_skips_the_notice(self):
-        import ce_admin_families as families
+        import om_admin_families as families
         self.set_up()
         order, relay = [], self.admin.relay
         def watching(req):
             if req['op'] == 'notice.send':
                 order.append(('notice', len(self.launches())))
             return relay(req)
-        with patch('ce_owner_requests.record_notice', side_effect=OSError('private inbox unavailable')), \
+        with patch('om_owner_requests.record_notice', side_effect=OSError('private inbox unavailable')), \
                 patch.object(families, 'planner', return_value=lambda args, ctx: {'notice': 'Work starts now.'}), \
                 patch.object(self.admin, 'relay', watching), self.assertLogs(level='WARNING') as logs:
             reply = self.comment()
@@ -1804,7 +1804,7 @@ class AdmissionTests(AdminCase):
         self.assertEqual(e.exception.code, 'client_ref')
 
     def test_a_detached_family_front_runs_in_its_own_root_unit_without_waiting_for_hermes(self):
-        import ce_admin_families as families
+        import om_admin_families as families
         self.set_up()
         ran = []
         cap = caps.get('work.handover')
@@ -1818,14 +1818,14 @@ class AdmissionTests(AdminCase):
             reply = self.admin._start(op, cap, detached=True)
             self.assertEqual(reply['run'], 'front-detached')
             launch = self.runner.argvs[-1]
-            self.assertIn('--unit=ce-govf-' + op['id'][3:], launch)
+            self.assertIn('--unit=om-govf-' + op['id'][3:], launch)
             self.assertIn('--property=NoNewPrivileges=yes', launch)
             self.assertEqual(launch[-3:], [str(adm.SETTLE_BIN), '--front', op['id']])
-            self.admin.run_front(op['id'])          # what ce-admin-settle --front runs in that unit
+            self.admin.run_front(op['id'])          # what om-admin-settle --front runs in that unit
         self.assertEqual(ran, [(op['id'], args, 'front')])
         with patch.object(families, 'front', return_value=None):      # no front: the broker runs it, as before
             self.assertEqual(self.admin._start(self.store.read(op['id']), cap, detached=True)['run'], 'already')
-        self.assertEqual(ce_context.classify('0::/ce-gov.slice/ce-govf-' + op['id'][3:] + '.service', 1, 0),
+        self.assertEqual(om_context.classify('0::/om-gov.slice/om-govf-' + op['id'][3:] + '.service', 1, 0),
                          'CE GOVERNED FRONT — ROOT, ONE REQUESTED CHANGE')
 
     def test_a_cancel_reaches_a_starting_operation_and_no_further_step_starts(self):
@@ -1844,7 +1844,7 @@ class AdmissionTests(AdminCase):
         self.set_up()
         op = self.owner_run()
         self.admin.cancel(op, self.hermes())
-        self.assertIn(['systemctl', 'stop', '--no-block', 'ce-admin-0123456789ab.service'], self.runner.argvs)
+        self.assertIn(['systemctl', 'stop', '--no-block', 'om-admin-0123456789ab.service'], self.runner.argvs)
         self.assertNotIn('left_running', self.store.read(op)['cancel'])
         planned = self.store.create({'capability': 'github.identity', 'class': 'O', 'args': {}, 'state': 'requested',
                                      'steps': []})
@@ -1885,7 +1885,7 @@ class AdmissionTests(AdminCase):
         self.assertEqual(self.store.read(op['id'])['state'], 'failed')
 
     def test_a_front_that_died_is_read_back_never_left_holding_its_locks(self):
-        import ce_admin_families as families
+        import om_admin_families as families
         self.set_up()
         op = self.store.create({'capability': 'pod.objective.start', 'state': 'requested', 'steps': []})
         for s in ('planned', 'starting', 'running'):
@@ -1902,7 +1902,7 @@ class HermesConfirmationTests(AdminCase):
 
     def setUp(self):
         super().setUp()
-        import ce_hermes_paths as hp
+        import om_hermes_paths as hp
         import pwd
         self.home = self.tmp / 'hermes'
         self.home.mkdir(mode=0o700)
@@ -2590,7 +2590,7 @@ db.close()
         self.assertEqual(self.confirm()['state'], 'unknown')
 
     def test_unknown_on_linked_home_hardlinks_and_unsafe_sidecars(self):
-        import ce_hermes_paths as hp
+        import om_hermes_paths as hp
         self.database()
         linked = self.tmp / 'linked'
         linked.symlink_to(self.home, target_is_directory=True)
@@ -2653,8 +2653,8 @@ db.close()
         with patch.object(self.admin, 'relay', side_effect=AssertionError('no relay control callback')):
             self.assertEqual(self.confirm()['state'], 'ok')
         self.assertNotIn('status', self.relay.ops())
-        gone = Mock(check=Mock(side_effect=ce_peer.Refusal('caller', 'synthetic: the relay process changed')))
-        with patch.object(adm, 'hermes_confirm') as reader, self.assertRaises(ce_peer.Refusal):
+        gone = Mock(check=Mock(side_effect=om_peer.Refusal('caller', 'synthetic: the relay process changed')))
+        with patch.object(adm, 'hermes_confirm') as reader, self.assertRaises(om_peer.Refusal):
             self.admin.internal(dict(request, identity='ok'), {'kind': 'relay'}, gone)
         reader.assert_not_called()
 
@@ -2786,10 +2786,10 @@ class HermesConfirmationBoundaryTests(unittest.TestCase):
                            if isinstance(node, ast.Name) and node.id == 'hermes_confirm'
                            or isinstance(node, ast.Attribute) and node.attr == 'hermes_confirm'
                            or isinstance(node, ast.alias) and node.name == 'hermes_confirm')
-        self.assertEqual(callers, ['lib/ce_admin.py'], 'audit any new reader caller and its unit before shipping it')
+        self.assertEqual(callers, ['lib/om_admin.py'], 'audit any new reader caller and its unit before shipping it')
         units = {path.name: path.read_text() for path in (kit / 'templates').glob('*.service')
-                 if '/bin/ce-admin-admission' in path.read_text()}
-        self.assertEqual(set(units), {'ce-gov-admission@.service', 'ce-owner-requests@.service'})
+                 if '/bin/om-admin-admission' in path.read_text()}
+        self.assertEqual(set(units), {'om-gov-admission@.service', 'om-owner-requests@.service'})
         for name, text in units.items():
             props, section = {}, None
             for line in text.splitlines():
@@ -2801,7 +2801,7 @@ class HermesConfirmationBoundaryTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(props.get('ProtectHome'), ['read-only'])
                 self.assertEqual(props.get('ReadWritePaths'),
-                                 ['/var/lib/ce-dev/admin /run/ce-admin /etc/ce-dev/admin'])
+                                 ['/var/lib/om/admin /run/om-admin /etc/om/admin'])
                 self.assertNotIn('BindPaths', props, 'no writable bind may override the protected Hermes home')
                 self.assertNotIn('TemporaryFileSystem', props)
                 self.assertNotIn('RootDirectory', props)
@@ -2809,9 +2809,9 @@ class HermesConfirmationBoundaryTests(unittest.TestCase):
 
     def test_confirmation_needs_no_widened_admission_sandbox(self):
         # #227: the live confirmation reaches the store with the relay's attested identity, so the admission units
-        # keep their capped boundary: no ce-admin group, no added capability, no network, no relay control access.
+        # keep their capped boundary: no om-admin group, no added capability, no network, no relay control access.
         kit = support.ROOT / 'kit'
-        for name in ('ce-gov-admission@.service', 'ce-owner-requests@.service'):
+        for name in ('om-gov-admission@.service', 'om-owner-requests@.service'):
             props = {}
             for line in (kit / 'templates' / name).read_text().splitlines():
                 if '=' in line and not line.startswith(('#', '[')):
@@ -2825,11 +2825,11 @@ class HermesConfirmationBoundaryTests(unittest.TestCase):
                 self.assertEqual(props.get('NoNewPrivileges'), ['yes'])
                 self.assertEqual(props.get('PrivateNetwork'), ['yes'])
                 self.assertEqual(props.get('RestrictAddressFamilies'), ['AF_UNIX'])
-        import ce_telegram_relay as telegram
-        self.assertEqual(telegram.CONTROL_GROUP, 'ce-admin', 'the relay control socket stays 0660 to ce-admin')
+        import om_telegram_relay as telegram
+        self.assertEqual(telegram.CONTROL_GROUP, 'om-admin', 'the relay control socket stays 0660 to om-admin')
         members = [line.split() for path in (kit / 'templates').glob('*.sysusers')
-                   for line in path.read_text().splitlines() if line.startswith('m ') and line.split()[2:3] == ['ce-admin']]
-        self.assertEqual(members, [['m', 'ce-telegram', 'ce-admin']], 'root is not added to the relay control group')
+                   for line in path.read_text().splitlines() if line.startswith('m ') and line.split()[2:3] == ['om-admin']]
+        self.assertEqual(members, [['m', 'om-telegram', 'om-admin']], 'root is not added to the relay control group')
 
 
 class HermesConfirmationNamespaceTests(unittest.TestCase):
@@ -2859,7 +2859,7 @@ class HermesConfirmationNamespaceTests(unittest.TestCase):
             import tempfile
 
             sys.path.insert(0, sys.argv[1])
-            import ce_admin
+            import om_admin
 
             assert os.getuid() == os.geteuid() == 0
             parent_namespaces = json.loads(sys.argv[5])
@@ -2886,7 +2886,7 @@ class HermesConfirmationNamespaceTests(unittest.TestCase):
             report = {'scope': 'rootless user/mount/network namespaces; synthetic SQLite only',
                       'native_hermes_runs': 0, 'sqlite_version': sqlite3.sqlite_version,
                       'distinct_namespaces': True, 'cases': []}
-            with tempfile.TemporaryDirectory(prefix='ce-confirm-') as tmp:
+            with tempfile.TemporaryDirectory(prefix='om-confirm-') as tmp:
                 source, readonly = Path(tmp) / 'source', Path(tmp) / 'readonly'
                 source.mkdir(mode=0o700)
                 readonly.mkdir(mode=0o700)
@@ -2924,7 +2924,7 @@ class HermesConfirmationNamespaceTests(unittest.TestCase):
                     def confirm(label, path, expected, connections):
                         before, before_alias = fingerprint(source), fingerprint(readonly)
                         opened = opens[0]
-                        result = ce_admin.hermes_confirm([{'message_id': 50, 'date': 1790000000}],
+                        result = om_admin.hermes_confirm([{'message_id': 50, 'date': 1790000000}],
                                                         owner='111111111', home=path, uid=0)
                         assert result == expected, result
                         assert opens[0] - opened == connections
@@ -2954,7 +2954,7 @@ class HermesConfirmationNamespaceTests(unittest.TestCase):
             print(json.dumps(report))
         ''')
         parent_namespaces = {name: os.stat('/proc/self/ns/' + name).st_ino for name in ('user', 'mnt', 'net')}
-        with tempfile.TemporaryDirectory(prefix='ce-confirm-ns-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-confirm-ns-') as tmp:
             result = subprocess.run([*namespace, sys.executable, '-B', '-I', '-c', code,
                                      str(support.ROOT / 'kit/lib'), tmp, programs['mount'], programs['umount'],
                                      json.dumps(parent_namespaces)], env=env, cwd='/', capture_output=True, text=True,
@@ -3076,14 +3076,14 @@ class StopAndResumeTests(AdminCase):
 
     def running_owner_unit(self, capability='owner.exec'):
         op = self.store.create({'capability': capability, 'class': 'D', 'args': {}, 'state': 'requested',
-                                'steps': [{'n': 1, 'unit': 'ce-admin-0123456789ab.service', 'state': 'running'}]})
+                                'steps': [{'n': 1, 'unit': 'om-admin-0123456789ab.service', 'state': 'running'}]})
         for s in ('planned', 'starting', 'running'):
             self.store.update(op['id'], lambda o, s=s: o.update(state=s))
         return op['id']
 
     def test_a_stop_lets_a_release_finish(self):
         self.set_up()
-        unit = 'ce-govr-0123456789ab-1.service'
+        unit = 'om-govr-0123456789ab-1.service'
         op_id = self.running_owner_unit('dev.release.install')
         self.store.update(op_id, lambda op: op['steps'][0].update(unit=unit))
         self.assertNotIn('left_running', self.admin.stop('owner', 'stop'))
@@ -3099,33 +3099,33 @@ class StopAndResumeTests(AdminCase):
         stored = (self.store.ops / (op['id'] + '.result.1.json')).read_text()
         self.assertNotIn('ghp_' + 'a' * 36, stored)
 
-    def test_ce_stop_tells_the_owner_what_a_package_transaction_keeps_running(self):
+    def test_om_stop_tells_the_owner_what_a_package_transaction_keeps_running(self):
         self.set_up()
         op_id = self.running_owner_unit()
         self.pacman_lock.write_text('')
-        reply = self.command('ce_stop')
+        reply = self.command('os_stop')
         self.assertIn(op_id, reply)
         self.assertIn('package transaction', reply)
-        for notice in (reply, self.command('ce_status')):
+        for notice in (reply, self.command('os_status')):
             self.assertIn('From your SSH session, run sudo omctl host admin resume apply.', notice)
-            self.assertNotIn('/ce_resume', notice)
-        self.assertNotIn(['systemctl', 'stop', '--no-block', 'ce-admin-0123456789ab.service'], self.runner.argvs)
+            self.assertNotIn('/om_resume', notice)
+        self.assertNotIn(['systemctl', 'stop', '--no-block', 'om-admin-0123456789ab.service'], self.runner.argvs)
 
     def test_a_stop_ends_a_retired_3x_owner_unit_too_and_never_crashes_on_it(self):
         self.set_up()
         op_id = self.running_owner_unit('exceptional.run')       # a 3.x row 4.0.0 retired, still running
         self.assertEqual(self.admin.stop('owner', 'stop')['mode'], 'stopped')
-        self.assertIn(['systemctl', 'stop', '--no-block', 'ce-admin-0123456789ab.service'], self.runner.argvs)
+        self.assertIn(['systemctl', 'stop', '--no-block', 'om-admin-0123456789ab.service'], self.runner.argvs)
         self.assertEqual(self.store.read(op_id)['state'], 'cancel-requested')
 
-    def test_ce_stop_holds_new_work_and_lets_running_work_stop_at_a_safe_point(self):
+    def test_om_stop_holds_new_work_and_lets_running_work_stop_at_a_safe_point(self):
         self.set_up()
         running = self.comment()['op']['id']
         waiting = self.store.create({'capability': 'github.identity', 'class': 'O', 'args': {}, 'state': 'requested',
                                      'steps': []})
         self.store.update(waiting['id'], lambda o: o.update(state='planned'))
         before = len(self.runner.argvs)
-        self.assertIn('stopped', self.command('ce_stop'))
+        self.assertIn('stopped', self.command('os_stop'))
         self.assertEqual(self.store.state()['mode'], 'stopped')
         self.assertEqual(self.store.read(running)['state'], 'cancel-requested')
         self.assertEqual(self.store.read(waiting['id'])['state'], 'interrupted')
@@ -3133,22 +3133,22 @@ class StopAndResumeTests(AdminCase):
         with self.assertRaises(adm.Refusal) as e:
             self.comment(number=63)
         self.assertEqual(e.exception.code, 'stopped')
-        self.assertIn('resumed', self.command('ce_resume'))
+        self.assertIn('resumed', self.command('om_resume'))
         after = self.comment(number=63)          # admitted again; it waits while the stopping work holds the repo
         self.assertEqual((after['op']['state'], after['waiting_on']), ('planned', [running]))
 
     def test_commands_come_only_from_the_owners_direct_messages(self):
         self.set_up()
         with self.assertRaises(adm.Refusal):
-            self.command('ce_stop', from_id=222)
+            self.command('os_stop', from_id=222)
         self.assertEqual(self.store.state()['mode'], 'normal')
-        for retired in ('ce_observe', 'ce_pending'):
+        for retired in ('om_observe', 'om_pending'):
             with self.subTest(retired), self.assertRaises(adm.Refusal):
                 self.command(retired)
-        self.assertIn('Running', self.command('ce_status'))
+        self.assertIn('Running', self.command('os_status'))
 
     def test_a_fifo_or_link_planted_at_hermes_own_record_never_blocks_admission(self):
-        # Review (security M1): Hermes owns the path; a FIFO there must not hang root admission (and /ce_stop).
+        # Review (security M1): Hermes owns the path; a FIFO there must not hang root admission (and /os_stop).
         with tempfile.TemporaryDirectory() as t:
             home = pathlib.Path(t)
             os.mkfifo(home / adm.GATEWAY_STATE)
@@ -3195,17 +3195,17 @@ class StopAndResumeTests(AdminCase):
         with self.assertRaisesRegex(adm.Refusal, 'only accepts an agent question'):
             self.admin.internal({'v': 1, 'op': 'roles.advisor', 'project': 'os', 'advisor_enabled': False,
                                  'sender': 'term_x'}, {'kind': 'orca-question'}, peer=object())
-        self.assertFalse(hasattr(__import__('ce_roles_thin'), 'advisor_internal'))
+        self.assertFalse(hasattr(__import__('om_roles_thin'), 'advisor_internal'))
 
     def test_internal_routes_work_wake_only_for_verified_orca_peers_without_fds(self):
-        import ce_monitor
-        from ce_owner_requests import Refused as OwnerRefused
+        import om_monitor
+        from om_owner_requests import Refused as OwnerRefused
 
         self.set_up()
         req = {'v': 1, 'op': 'work.wake', 'ci_run': '123',
                'sender': {'handle': 'term_coord', 'pane': 'tab-1:leaf-1'}}
         peer = object()
-        with patch.object(ce_monitor, 'schedule_wake',
+        with patch.object(om_monitor, 'schedule_wake',
                           return_value={'ok': True, 'wake': 'wake:fixture', 'run': 'run_coord', 'state': 'recorded'}) as sched:
             reply = self.admin.internal(req, {'kind': 'orca-question'}, peer)
         self.assertEqual(reply['state'], 'recorded')
@@ -3296,12 +3296,12 @@ class StopAndResumeTests(AdminCase):
             req['source'] = source
         return self.admin._control(caps.get('admin.resume'), req['args'], who or self.hermes(), req)
 
-    def test_ce_resume_says_when_nothing_was_stopped(self):
+    def test_om_resume_says_when_nothing_was_stopped(self):
         # Review (UX m3): it always answered "resumed".
         self.set_up()
-        self.assertIn('was not stopped', self.command('ce_resume'))
-        self.command('ce_stop')
-        self.assertIn('resumed', self.command('ce_resume'))
+        self.assertIn('was not stopped', self.command('om_resume'))
+        self.command('os_stop')
+        self.assertIn('resumed', self.command('om_resume'))
 
     def test_hermes_stops_on_any_request_and_resumes_only_on_the_owners_instruction(self):
         self.set_up()
@@ -3318,7 +3318,7 @@ class StopAndResumeTests(AdminCase):
         self.assertEqual(reply['mode'], 'normal')
 
     def test_a_message_from_before_the_stop_never_undoes_it(self):
-        # The owner said "resume" yesterday, then /ce_stop today: that old message is not today's answer.
+        # The owner said "resume" yesterday, then /os_stop today: that old message is not today's answer.
         self.set_up()
         self.message(941, -600)                       # the owner's latest message, written before the stop
         self.stop_at()
@@ -3350,19 +3350,19 @@ class StopAndResumeTests(AdminCase):
                              'content_sha256': 'b' * 64})
         self.assertEqual(e.exception.code, 'source')
         self.assertEqual(self.store.state()['mode'], 'stopped')
-        chat = dict(self.hermes('hermes-chat'), unit='ce-hermes-chat-1.service')
+        chat = dict(self.hermes('hermes-chat'), unit='om-hermes-chat-1.service')
         self.assertEqual(self.resume({'kind': 'chat'}, chat)['mode'], 'normal')
 
     def test_a_stop_ends_owner_level_runs_and_lists_what_pacmans_lock_left_running(self):
         self.set_up()
-        first = self.owner_run('ce-admin-0123456789ab.service')
+        first = self.owner_run('om-admin-0123456789ab.service')
         reply = self.stop_at()
         self.assertNotIn('left_running', reply)
-        self.assertIn(['systemctl', 'stop', '--no-block', 'ce-admin-0123456789ab.service'], self.runner.argvs)
+        self.assertIn(['systemctl', 'stop', '--no-block', 'om-admin-0123456789ab.service'], self.runner.argvs)
         self.assertEqual(self.store.read(first)['state'], 'cancel-requested')
         self.store.update(first, lambda o: o.update(state='unknown'))        # its unit settled
         self.admin.resume('owner', 'test')
-        second = self.owner_run('ce-admin-ba9876543210.service')
+        second = self.owner_run('om-admin-ba9876543210.service')
         governed = self.owner_run(adm.GOVX + '0123456789ab-1.service', capability='github.issue.comment')
         self.pacman_lock.write_text('')
         before = len(self.runner.argvs)
@@ -3422,7 +3422,7 @@ class TransactionTests(AdminCase):
             self.assertTrue(release.wait(5))
             finished.set()
 
-        with patch.dict(os.environ, CE_ADMIN_OPERATION=op['id']), patch.object(adm, 'Admin', return_value=self.admin), \
+        with patch.dict(os.environ, OM_ADMIN_OPERATION=op['id']), patch.object(adm, 'Admin', return_value=self.admin), \
                 patch.object(update, 'run', side_effect=pacman), patch.object(update, '_install_user_tools') as tools, \
                 futures.ThreadPoolExecutor(1) as pool:
             future = pool.submit(update._apply_system, self.tmp, {'packages': ['synthetic']}, frozenset({update.SYSTEM}),
@@ -3497,7 +3497,7 @@ class ReservationTests(AdminCase):
     def test_a_waiting_operation_whose_start_refuses_with_a_value_error_is_never_stranded(self):
         # #180's queue fixer: a stale-first start raised an owner-requests Refused (a ValueError), which `except
         # Refusal` missed, so the operation stayed planned with no waiting_on and nothing would ever start it.
-        from ce_owner_requests import Refused as OwnerRefused
+        from om_owner_requests import Refused as OwnerRefused
         self.set_up()
         first = self.request(1)['op']['id']
         second = self.request(2)['op']['id']
@@ -3731,7 +3731,7 @@ class OwnerPrincipalTests(unittest.TestCase):
             'someone else\'s sudo': dict(proc=self.proc(), sudo='1001'),
             'a service (no loginuid)': dict(proc=self.proc(loginuid='4294967295')),
             'no terminal': dict(proc=self.proc(), tty=False),
-            'an admin agent unit': dict(proc=self.proc(cgroup='0::/ce.slice/ce-workloads.slice/ce-admin-0123456789ab.service\n')),
+            'an admin agent unit': dict(proc=self.proc(cgroup='0::/om.slice/om-workloads.slice/om-admin-0123456789ab.service\n')),
             'a local, not SSH, session': dict(proc=self.proc(), run=lambda *a, **k: Mock(
                 returncode=0, stdout='Remote=no\nService=login\nType=tty\nState=active\nUser=1000\n')),
         }
@@ -3830,11 +3830,11 @@ class CredentialTests(AdminCase):
                                                          'consumers': list(consumers)}}}
 
     def deliver(self, unit, name, catalog=None, admit=None):
-        import ce_secrets
+        import om_secrets
         admitted = admit or (lambda cat, cap, cr: cat['native_placements'][cr]
                              if 'admin-executor' in cat['native_placements'][cr]['consumers']
-                             else (_ for _ in ()).throw(ce_secrets.Refusal('not for the admin executor')))
-        with patch.object(ce_secrets, 'admit', side_effect=admitted), patch.object(cred, 'open_owned', return_value=HOSTS):
+                             else (_ for _ in ()).throw(om_secrets.Refusal('not for the admin executor')))
+        with patch.object(om_secrets, 'admit', side_effect=admitted), patch.object(cred, 'open_owned', return_value=HOSTS):
             return cred.deliver(unit, name, self.store, catalog_reader=lambda: catalog or self.catalog(), owner_uid=1000)
 
     def test_a_starting_step_gets_its_instructions_and_its_listed_credential_once(self):
@@ -3847,15 +3847,15 @@ class CredentialTests(AdminCase):
             self.deliver(unit, 'github-native')
 
     def test_private_policy_only_reaches_booked_writes_once(self):
-        import ce_privacy
+        import om_privacy
         ident, unit = self.start_step('github.issue.comment')
-        name = ce_privacy.WORDS
-        with patch.object(ce_privacy, 'policy_file', return_value=b'literal:MauveMoon') as read:
+        name = om_privacy.WORDS
+        with patch.object(om_privacy, 'policy_file', return_value=b'literal:MauveMoon') as read:
             with self.assertRaises(cred.Refused):
                 self.deliver(unit, name)
-            self.store.update(ident, lambda o: o['steps'][-1]['credentials'].extend([name, ce_privacy.REVIEWS]))
+            self.store.update(ident, lambda o: o['steps'][-1]['credentials'].extend([name, om_privacy.REVIEWS]))
             with self.assertRaises(cred.Refused):
-                self.deliver(unit, ce_privacy.REVIEWS)
+                self.deliver(unit, om_privacy.REVIEWS)
             self.assertEqual(self.deliver(unit, name), b'literal:MauveMoon')
             with self.assertRaises(cred.Refused):
                 self.deliver(unit, name)
@@ -3871,7 +3871,7 @@ class CredentialTests(AdminCase):
         with self.assertRaises(cred.Refused):
             self.deliver(adm.GOVX + 'ffffffffffff-1.service', 'step')
         with self.assertRaises(cred.Refused):
-            self.deliver('ce-hermes.service', 'step')
+            self.deliver('om-hermes.service', 'step')
         self.store.update(op_id, lambda o: o.update(state='running'))
         self.store.update(op_id, lambda o: o.update(state='succeeded'))
         with self.assertRaises(cred.Refused):
@@ -3898,7 +3898,7 @@ class CredentialTests(AdminCase):
         with self.assertRaises(adm.Refusal):
             self.admin.stage(op_id, 'bundle', b'x' * (cred.MAX_STAGED + 1))
         argv = adm.launch_argv(op_id, 2, caps.get('github.identity'), wait=False, extra=('bundle',))
-        self.assertIn('--property=LoadCredential=bundle:/run/ce-admin/credential.sock', argv)
+        self.assertIn('--property=LoadCredential=bundle:/run/om-admin/credential.sock', argv)
 
     def test_stopping_administration_stops_credential_delivery(self):
         op_id, unit = self.start_step()
@@ -3907,9 +3907,9 @@ class CredentialTests(AdminCase):
             self.deliver(unit, 'step')
 
     def test_only_load_credential_addresses_are_understood(self):
-        self.assertEqual(cred.parse_address(b'\0abcd/unit/ce-govx-0123456789ab-1.service/github-native'),
-                         ('ce-govx-0123456789ab-1.service', 'github-native'))
-        for bad in (b'', b'/run/x', b'\0abcd/unit/ce-hermes.service/step', b'\0abcd/unit/ce-govx-0123456789ab-1.service/../x'):
+        self.assertEqual(cred.parse_address(b'\0abcd/unit/om-govx-0123456789ab-1.service/github-native'),
+                         ('om-govx-0123456789ab-1.service', 'github-native'))
+        for bad in (b'', b'/run/x', b'\0abcd/unit/om-hermes.service/step', b'\0abcd/unit/om-govx-0123456789ab-1.service/../x'):
             with self.subTest(bad):
                 with self.assertRaises(cred.Refused):
                     cred.parse_address(bad)
@@ -4030,13 +4030,13 @@ class ExecutorTests(unittest.TestCase):
         self.assertEqual(adm.handed_over(printed.encode()), None)
 
     def test_an_ephemeral_input_is_one_sealed_memory_file_of_named_texts(self):
-        import ce_delivery
-        fd = ce_delivery.sealed(json.dumps({'note': 'x' * 10}).encode())
+        import om_delivery
+        fd = om_delivery.sealed(json.dumps({'note': 'x' * 10}).encode())
         try:
             self.assertEqual(ex.ephemeral_input(fd), {'note': 'x' * 10})
         finally:
             os.close(fd)
-        fd = ce_delivery.sealed(json.dumps({'note': '\x01' * 16384}).encode())    # the largest note, escaped
+        fd = om_delivery.sealed(json.dumps({'note': '\x01' * 16384}).encode())    # the largest note, escaped
         try:
             self.assertEqual(len(ex.ephemeral_input(fd)['note']), 16384)
         finally:
@@ -4056,7 +4056,7 @@ class ExecutorTests(unittest.TestCase):
 # ---------- launching, settling, reconciling ----------
 
 class ReadbackRemoteTests(AdminCase):
-    """An unknown GitHub, git or edge effect is read back natively, in a ce-govx unit with the owner's
+    """An unknown GitHub, git or edge effect is read back natively, in a om-govx unit with the owner's
     login, before anything retries it; only a definite answer settles it; the owner (or Hermes on the
     owner's instruction, with its evidence) resolves the rest. A readback runs nothing."""
 
@@ -4072,8 +4072,8 @@ class ReadbackRemoteTests(AdminCase):
         return self.store.read(op['id'])
 
     def run_readback(self, op, comments):
-        import ce_admin_credential as cred
-        import ce_admin_exec as ex
+        import om_admin_credential as cred
+        import om_admin_exec as ex
         ran = []
 
         def unit(argv, timeout=60, stdin=b''):
@@ -4084,8 +4084,8 @@ class ReadbackRemoteTests(AdminCase):
             catalog = {'native_placements': {'github-native': {'kind': 'gh-hosts', 'class': 'NATIVE_NONEXPORTABLE',
                                                                'path': '/home/j3w1/.config/gh/hosts.yml',
                                                                'admitted_capabilities': ['github.issue.comment']}}}
-            import ce_secrets
-            with patch.object(ce_secrets, 'admit', side_effect=lambda cat, cap, cr: cat['native_placements'][cr]), \
+            import om_secrets
+            with patch.object(om_secrets, 'admit', side_effect=lambda cat, cap, cr: cat['native_placements'][cr]), \
                     patch.object(cred, 'open_owned', return_value=HOSTS):
                 step = json.loads(cred.deliver(unit + '.service', 'step', self.store,
                                                catalog_reader=lambda: catalog, owner_uid=1000))
@@ -4226,8 +4226,8 @@ class UncertainEffectTests(AdminCase):
         op = self.comment()['op']['id']
         self.admin.settle(op, 1, service_result='signal', state_root=self.tmp / 'none')
         self.assertEqual(self.store.read(op)['state'], 'unknown')
-        self.admin.stop('telegram-owner', '/ce_stop')
-        self.admin.resume('telegram-owner', '/ce_resume')
+        self.admin.stop('telegram-owner', '/os_stop')
+        self.admin.resume('telegram-owner', '/om_resume')
         self.assertEqual(self.store.read(op)['state'], 'unknown')
         self.assertEqual(self.comment(number=63)['run'], 'waiting')       # it still holds the repository
         broken = lambda _: (_ for _ in ()).throw(RuntimeError('synthetic readback failure'))
@@ -4255,7 +4255,7 @@ class UncertainEffectTests(AdminCase):
 
     def test_preview_close_marks_only_after_validation_and_before_ssh_write(self):
         from test_admin_edge import ROUTE, SMOKE
-        import ce_core as core
+        import om_core as core
         intent = {'dispatched': False}
         token = ex.DISPATCH.set(intent)
         self.addCleanup(ex.DISPATCH.reset, token)
@@ -4285,8 +4285,8 @@ class LauncherTests(AdminCase):
         props = [a.split('=', 1)[1] for a in argv if a.startswith('--property=')]
         for want in ('DynamicUser=yes', 'NoNewPrivileges=yes', 'ProtectHome=yes', 'ProtectProc=invisible',
                      'CapabilityBoundingSet=', 'PrivateDevices=yes', 'LimitCORE=0',
-                     'LoadCredential=step:/run/ce-admin/credential.sock',
-                     'LoadCredential=github-native:/run/ce-admin/credential.sock'):
+                     'LoadCredential=step:/run/om-admin/credential.sock',
+                     'LoadCredential=github-native:/run/om-admin/credential.sock'):
             self.assertIn(want, props)
         self.assertTrue(any(p.startswith('IPAddressDeny=') and '192.168.0.0/16' in p and '100.64.0.0/10' in p for p in props))
         self.assertTrue(any(p.startswith('ExecStopPost=+') for p in props))
@@ -4294,22 +4294,22 @@ class LauncherTests(AdminCase):
         self.assertNotIn('Status', ' '.join(argv))
         self.assertEqual(argv[-6:], ['--', adm.PYTHON, '-I', str(adm.EXEC_BIN), 'op-0123456789ab', '1'])
         self.assertIn('--expand-environment=no', argv)
-        self.assertIn('--slice=ce-gov.slice', argv)
+        self.assertIn('--slice=om-gov.slice', argv)
 
     def test_a_root_step_runs_installed_code_with_no_new_privileges_and_its_own_label(self):
         # M2: profile root (CE's own root operations) has its own unit kind.
         argv = adm.launch_argv('op-0123456789ab', 1, caps.get('dev.orca.maintain'), wait=False)
         props = [a.split('=', 1)[1] for a in argv if a.startswith('--property=')]
-        self.assertIn('--unit=ce-govr-0123456789ab-1', argv)
+        self.assertIn('--unit=om-govr-0123456789ab-1', argv)
         for want in ('User=root', 'NoNewPrivileges=yes', 'PrivateTmp=yes', 'LimitCORE=0',
-                     'LoadCredential=step:/run/ce-admin/credential.sock', 'StateDirectory=ce-govr/0123456789ab-1'):
+                     'LoadCredential=step:/run/om-admin/credential.sock', 'StateDirectory=om-govr/0123456789ab-1'):
             self.assertIn(want, props)
         self.assertNotIn('DynamicUser=yes', props)
         self.assertFalse([a for a in argv if a.startswith('--setenv') or a.startswith('-E')])
         self.assertEqual(argv[-6:], ['--', adm.PYTHON, '-I', str(adm.EXEC_BIN), 'op-0123456789ab', '1'])
-        self.assertTrue(adm.GOVX_UNIT.fullmatch('ce-govr-0123456789ab-1.service'))
-        import ce_context
-        self.assertEqual(ce_context.classify('0::/ce-gov.slice/ce-govr-0123456789ab-1.service', 1, 0),
+        self.assertTrue(adm.GOVX_UNIT.fullmatch('om-govr-0123456789ab-1.service'))
+        import om_context
+        self.assertEqual(om_context.classify('0::/om-gov.slice/om-govr-0123456789ab-1.service', 1, 0),
                          'CE GOVERNED ROOT STEP — ROOT, ONE REQUESTED STEP')
 
     def test_profiles_without_a_launcher_are_refused(self):
@@ -4339,7 +4339,7 @@ class LauncherTests(AdminCase):
         return out
 
     def test_a_step_that_ends_mails_last_and_its_result_never_depends_on_the_mail(self):
-        import ce_monitor
+        import om_monitor
         for fault in (None, OSError('Orca is down')):
             with self.subTest(fault=fault):
                 order = []
@@ -4348,7 +4348,7 @@ class LauncherTests(AdminCase):
                     order.append(('mail', op['state'], store.read(op['id'])['state']))
                     if fault:
                         raise fault
-                with patch.object(ce_monitor, 'mail_operation_end', side_effect=mail), \
+                with patch.object(om_monitor, 'mail_operation_end', side_effect=mail), \
                         patch.object(self.admin, 'start_waiting', side_effect=lambda: order.append('start waiting')):
                     out = self.settled({'ok': True, 'verdict': 'commented'}, capability='github.issue.comment')
                     self.assertEqual(out['state'], 'succeeded')
@@ -4472,7 +4472,7 @@ class LauncherTests(AdminCase):
         self.assertEqual(self.store.read(active_probe['id'])['state'], 'unknown')
 
     def test_readonly_probe_requires_explicit_record_class_o_in_reconcile(self):
-        import ce_admin_families as families
+        import om_admin_families as families
         self.set_up()
         # Missing, None, malformed, or conflicting class must not qualify as a read-only probe.
         self.assertFalse(adm.is_readonly_probe({'capability': 'edge.health'}))
@@ -4504,7 +4504,7 @@ class LauncherTests(AdminCase):
         self.assertNotEqual(row_gone.get('verdict'), adm.READONLY_PROBE_VERDICT)
 
     def test_reconcile_mark_gone_preserves_newer_live_step_appended_during_unit_check(self):
-        import ce_admin_families as families
+        import om_admin_families as families
         self.set_up()
         unit1 = adm.GOVX + '333333333333-1.service'
         unit2 = adm.GOVX + '333333333333-2.service'
@@ -4653,7 +4653,7 @@ class LauncherTests(AdminCase):
                 self.assertTrue(folder.is_dir())
 
     def test_reconcile_rebooted_no_step_front_preserves_fresh_executor_and_settles_old_boot(self):
-        import ce_admin_families as families
+        import om_admin_families as families
         self.set_up()
         with patch.object(st, 'boot_id', return_value='boot-0'):
             raced = self.store.create({'capability': 'edge.health', 'class': 'O', 'args': {}, 'state': 'requested',
@@ -4722,7 +4722,7 @@ class LauncherTests(AdminCase):
         self.assertEqual(len(published), 2)
 
     def test_reconcile_readonly_unknown_guards_races_active_readback_duplicates_and_settles_historical(self):
-        import ce_admin_families as families
+        import om_admin_families as families
         self.set_up()
         # 1. Historical already-recorded unknown step WITH settled_at legitimately auto-fails with exact verdict.
         hist_unit = adm.GOVX + '811111111111-1.service'
@@ -4958,7 +4958,7 @@ class LauncherTests(AdminCase):
                 self.assertFalse(folder.exists())
 
     def test_reconcile_unit_liveness_requires_exact_inactive_or_failed_and_historical_skips_unit_check(self):
-        import ce_admin_families as families
+        import om_admin_families as families
         self.set_up()
 
         # 1. For verified read-only class O, non-zero exit, empty output, malformed output, unfamiliar ActiveState,
@@ -5238,7 +5238,7 @@ class LauncherTests(AdminCase):
         self.assertEqual(eff_row['verdict'], 'the executor unit is gone without a settled result')
 
     def test_ended_guards_replacement_front_concurrent_terminal_and_reserved_planned_races(self):
-        import ce_admin_families as families
+        import om_admin_families as families
         self.set_up()
 
         # 1. Replacement front or concurrent terminal settlement between initial read and lock:
@@ -5357,8 +5357,8 @@ class LauncherTests(AdminCase):
         self.assertIn('its front ended (timeout)', eff_out['verdict'])
 
     def test_readback_guards_reclassification_and_superseding_races_and_skips_stale_fallback(self):
-        import ce_admin_families as families
-        import ce_roles_thin as roles_thin
+        import om_admin_families as families
+        import om_roles_thin as roles_thin
         self.set_up()
 
         # 1. End-to-end reclassification race (#590 a172.1): edge.health recorded class W with a running step;
@@ -5496,8 +5496,8 @@ class LauncherTests(AdminCase):
         self.store.path_of(ship['id']).unlink()
 
     def test_readback_revalidates_unchanged_and_skips_stale_announcement(self):
-        import ce_admin_families as families
-        import ce_roles_thin as roles_thin
+        import om_admin_families as families
+        import om_roles_thin as roles_thin
         self.set_up()
         supersedable_cap = next(iter(sorted(roles_thin.SUPERSEDABLE)))
 
@@ -5738,7 +5738,7 @@ class LauncherTests(AdminCase):
         self.assertEqual(self.store.read(current['id'])['state'], 'planned')   # the unknown outcome keeps its lock
 
     def test_reconcile_settles_unknown_work_only_from_native_readback(self):
-        import ce_admin_families as families
+        import om_admin_families as families
         self.set_up()
         made = []
         for cap_id in ('dev.orca.maintain', 'dev.hermes.configure', 'dev.unit.start'):
@@ -5754,7 +5754,7 @@ class LauncherTests(AdminCase):
         self.assertIn('native readback', self.store.read(made[0])['verdict'])
 
     def test_a_front_from_an_earlier_boot_is_unknown_until_its_readback_proves_it(self):
-        import ce_admin_families as families
+        import om_admin_families as families
         self.set_up()
         op = self.store.create({'capability': 'dev.orca.maintain', 'state': 'requested', 'steps': []})
         with patch.object(st, 'boot_id', return_value='boot-earlier'):
@@ -5779,7 +5779,7 @@ class LauncherTests(AdminCase):
             self.comment(client_ref='after')
 
     def test_failed_refused_and_unknown_ops_never_settle_with_empty_reason(self):
-        import ce_admin_cli as acli
+        import om_admin_cli as acli
         self.set_up()
 
         # 1. Helper refuses empty code or message fail-closed.
@@ -5886,11 +5886,11 @@ class LauncherTests(AdminCase):
         })
 
     def test_review_a1_typed_failure_regressions(self):
-        import ce_admin_cli as acli
-        import ce_admin_fam_owner as fam_owner
-        import ce_admin_fam_github as fam_github
-        import ce_admin_families as families
-        import ce_telegram_results as tr
+        import om_admin_cli as acli
+        import om_admin_fam_owner as fam_owner
+        import om_admin_fam_github as fam_github
+        import om_admin_families as families
+        import om_telegram_results as tr
         self.set_up()
 
         # a1.1: unknown -> safely-stopped clears failure; op_failure is gated by state.
@@ -5976,12 +5976,12 @@ class PeerTests(unittest.TestCase):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
         self.addCleanup(right.close)
-        peer = ce_peer.Peer(left, facts or (lambda pid, uid: {'pid': pid, 'uid': uid}))
+        peer = om_peer.Peer(left, facts or (lambda pid, uid: {'pid': pid, 'uid': uid}))
         self.addCleanup(peer.close)
         return peer
 
     def test_parallel_checks_keep_independent_pollers_on_the_same_pinned_fd(self):
-        real_poll = ce_peer.select.poll
+        real_poll = om_peer.select.poll
         release, entered = threading.Event(), threading.Event()
         active, count, lock = [False], [0], threading.Lock()
         registrations = []
@@ -6010,7 +6010,7 @@ class PeerTests(unittest.TestCase):
                 finally:
                     self.busy.release()
 
-        with patch.object(ce_peer.select, 'poll', Poll):
+        with patch.object(om_peer.select, 'poll', Poll):
             peer = self.kernel_peer()
             active[0] = True
             with futures.ThreadPoolExecutor(2) as pool:
@@ -6025,7 +6025,7 @@ class PeerTests(unittest.TestCase):
         self.assertEqual(set(registrations), {peer.fd}, 'every poll stays on the original pidfd')
 
     def test_real_kernel_peer_survives_the_bounded_parallel_read_shape(self):
-        from ce_admin_fam_pod import bounded_observations
+        from om_admin_fam_pod import bounded_observations
         import time
         peer = self.kernel_peer()
 
@@ -6041,7 +6041,7 @@ class PeerTests(unittest.TestCase):
         current = {'generation': 1}
         peer = self.kernel_peer(lambda pid, uid: dict(current))
         current['generation'] = 2
-        with self.assertRaises(ce_peer.Refusal) as failure:
+        with self.assertRaises(om_peer.Refusal) as failure:
             peer.check()
         self.assertEqual(failure.exception.code, 'caller')
 
@@ -6054,8 +6054,8 @@ class PeerTests(unittest.TestCase):
                 facts = Mock(return_value={'synthetic': 'stable'})
                 conn = Mock()
                 conn.getsockopt.side_effect = lambda level, option, *unused: (os.pidfd_open(child.pid)
-                    if option == ce_peer.SO_PEERPIDFD else struct.pack('3i', child.pid, os.getuid(), os.getgid()))
-                peer = ce_peer.Peer(conn, facts)
+                    if option == om_peer.SO_PEERPIDFD else struct.pack('3i', child.pid, os.getuid(), os.getgid()))
+                peer = om_peer.Peer(conn, facts)
                 self.addCleanup(peer.close)
                 facts.reset_mock()
 
@@ -6068,7 +6068,7 @@ class PeerTests(unittest.TestCase):
                     exit_connector()
                 else:
                     facts.side_effect = exit_connector
-                with self.assertRaises(ce_peer.Refusal) as failure:
+                with self.assertRaises(om_peer.Refusal) as failure:
                     peer.check()
                 self.assertEqual(failure.exception.code, 'caller')
                 if phase == 'before':
@@ -6079,7 +6079,7 @@ class PeerTests(unittest.TestCase):
     def test_closed_peer_still_refuses_as_caller(self):
         peer = self.kernel_peer()
         peer.close()
-        with self.assertRaises(ce_peer.Refusal) as failure:
+        with self.assertRaises(om_peer.Refusal) as failure:
             peer.check()
         self.assertEqual(failure.exception.code, 'caller')
 
@@ -6088,7 +6088,7 @@ class PeerTests(unittest.TestCase):
         conn.getsockopt.side_effect = OSError('unsupported')
         facts = Mock()
         with self.assertRaises(OSError):
-            ce_peer.Peer(conn, facts)
+            om_peer.Peer(conn, facts)
         facts.assert_not_called()
 
     def test_every_message_must_carry_the_connectors_credentials(self):
@@ -6098,27 +6098,27 @@ class PeerTests(unittest.TestCase):
         for ancillary in ([], [other], [good, good]):
             conn = Mock()
             conn.recvmsg.return_value = (b'{}', ancillary, 0, None)
-            with self.assertRaises(ce_peer.Refusal):
-                ce_peer.receive(conn, peer, 1024)
+            with self.assertRaises(om_peer.Refusal):
+                om_peer.receive(conn, peer, 1024)
         conn = Mock()
         conn.recvmsg.side_effect = [(b'{"a":', [good], 0, None), (b'1}', [other], 0, None)]
-        with self.assertRaises(ce_peer.Refusal):
-            ce_peer.receive(conn, peer, 1024)
+        with self.assertRaises(om_peer.Refusal):
+            om_peer.receive(conn, peer, 1024)
         conn = Mock()
         conn.recvmsg.side_effect = [(b'{"a": 1}\n', [good], 0, None)]
-        self.assertEqual(ce_peer.receive_json(conn, peer, 1024), {'a': 1})
+        self.assertEqual(om_peer.receive_json(conn, peer, 1024), {'a': 1})
 
     def test_duplicate_keys_and_oversized_requests_are_refused(self):
         peer = Mock(credentials=(1, 2, 2))
         good = (socket.SOL_SOCKET, socket.SCM_CREDENTIALS, struct.pack('3i', 1, 2, 2))
         conn = Mock()
         conn.recvmsg.side_effect = [(b'{"a": 1, "a": 2}\n', [good], 0, None)]
-        with self.assertRaises(ce_peer.Refusal):
-            ce_peer.receive_json(conn, peer, 1024)
+        with self.assertRaises(om_peer.Refusal):
+            om_peer.receive_json(conn, peer, 1024)
         conn = Mock()
         conn.recvmsg.side_effect = [(b'x' * 100, [good], 0, None)]
-        with self.assertRaises(ce_peer.Refusal):
-            ce_peer.receive(conn, peer, 50)
+        with self.assertRaises(om_peer.Refusal):
+            om_peer.receive(conn, peer, 50)
 
 
 # ---------- the Hermes broker as the governed front ----------
@@ -6126,12 +6126,12 @@ class PeerTests(unittest.TestCase):
 class BrokerFrontTests(AdminCase):
     def setUp(self):
         super().setUp()
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
         self.hb = hb
-        self.who = {'kind': 'gateway', 'unit': 'ce-hermes.service', 'scope': None}
+        self.who = {'kind': 'gateway', 'unit': 'om-hermes.service', 'scope': None}
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        stack.enter_context(patch('ce_admin.Admin', return_value=self.admin))
+        stack.enter_context(patch('om_admin.Admin', return_value=self.admin))
         stack.enter_context(patch.object(hb, 'local_previews', return_value={'status': 'ok', 'result': {'count': 0}}))
 
     def test_before_setup_a_request_is_refused_as_an_answer(self):
@@ -6179,9 +6179,9 @@ class BrokerFrontTests(AdminCase):
             self.assertEqual(self.store.list(), [])
 
     def test_before_activation_legacy_tools_cannot_start_a_probe(self):
-        import ce_hermes_paths as hp
+        import om_hermes_paths as hp
         with patch.object(self.hb, 'administrator_active', return_value=False), \
-                patch('ce_core.config', return_value={'repos': REGISTERED}), \
+                patch('om_core.config', return_value={'repos': REGISTERED}), \
                 patch.object(hp, 'read_settings', return_value=hp.validate_settings({})):
             with self.assertRaises(self.hb.Refusal) as error:
                 self.hb.dispatch({'action': 'observe.previews'}, self.who)
@@ -6202,7 +6202,7 @@ class BrokerFrontTests(AdminCase):
 
 class ProbeTests(unittest.TestCase):
     def runner(self, inside=None, hermes=None, worker=None, virtualization=None, filter_sends=None, filter_rc=0):
-        import ce_admin_probe as probe
+        import om_admin_probe as probe
         inside = dict({'uid': 61200, 'cap_eff_zero': True, 'nnp': True, 'home_hidden': True, 'proc_pids': 1,
                        'credential_readable_here': True, 'lan': {host: 'denied' for host in probe.UNREACHABLE},
                        'resolver': 'sent'}, **(inside or {}))
@@ -6215,14 +6215,14 @@ class ProbeTests(unittest.TestCase):
             self.calls.append(argv)
             if argv[0] == '/usr/bin/systemd-detect-virt':
                 return (0, virtualization + '\n', '') if virtualization else (1, 'none\n', '')
-            if argv[0] == 'systemd-run' and any(a.startswith('--unit=ce-govx-probe-filter-') for a in argv):
+            if argv[0] == 'systemd-run' and any(a.startswith('--unit=om-govx-probe-filter-') for a in argv):
                 out = filter_sends if isinstance(filter_sends, str) else json.dumps(filter_sends)
                 return filter_rc, out, ''
             if argv[0] == 'systemctl' and argv[1] == 'show':
                 return 0, '4242\n', ''
             if argv[0] == 'journalctl':
                 return 0, json.dumps(inside) + '\n', ''
-            if argv[0] == 'systemd-run' and any(a.startswith('--unit=ce-govx-probe-observer-') for a in argv):
+            if argv[0] == 'systemd-run' and any(a.startswith('--unit=om-govx-probe-observer-') for a in argv):
                 who = 'hermes' if any('observer-hermes' in a for a in argv) else 'worker'
                 return (0, json.dumps(seen[who]) + '\n', '') if seen[who] is not None else (1, '', 'boom')
             return 0, '', ''
@@ -6240,13 +6240,13 @@ class ProbeTests(unittest.TestCase):
         target = next(a for a in self.calls if a[0] == 'systemd-run' and '--no-block' in a)
         props = [a.split('=', 1)[1] for a in target if a.startswith('--property=')]
         self.assertIn('DynamicUser=yes', props)
-        self.assertIn('SetCredential=probe:CE-PROBE-SENTINEL', props)
+        self.assertIn('SetCredential=probe:OM-PROBE-SENTINEL', props)
         self.assertFalse([p for p in props if p.startswith('LoadCredential=')])
-        import ce_owner_pts
+        import om_owner_pts
         worker = next(a for a in self.calls if a[0] == 'systemd-run'
-                      and any(w.startswith('--unit=ce-govx-probe-observer-worker-') for w in a))
+                      and any(w.startswith('--unit=om-govx-probe-observer-worker-') for w in a))
         unit = next(w.split('=', 1)[1] for w in worker if w.startswith('--unit='))
-        for p in ce_owner_pts.properties(unit): self.assertIn('--property=' + p, worker)
+        for p in om_owner_pts.properties(unit): self.assertIn('--property=' + p, worker)
         self.assertNotIn('%n', ' '.join(worker))
 
     def test_any_observer_that_can_read_the_target_fails_the_probe(self):
@@ -6256,7 +6256,7 @@ class ProbeTests(unittest.TestCase):
                     self.assertEqual(self.result(**{who: {key: False}})['verdict'], 'FAIL')
 
     def test_a_target_with_capabilities_or_a_route_to_the_lan_fails(self):
-        import ce_admin_probe as probe
+        import om_admin_probe as probe
         self.assertEqual(self.result(inside={'cap_eff_zero': False})['verdict'], 'FAIL')
         # A locally accepted send (or an unexpected socket error) is not a proved filter denial.
         for seen in ('sent', 'error ENETUNREACH'):
@@ -6269,7 +6269,7 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.result(inside={'uid': 1000})['verdict'], 'FAIL')
 
     def test_nspawn_requires_a_separate_deny_all_control_before_network_is_not_tested(self):
-        import ce_admin_probe as probe
+        import om_admin_probe as probe
         inside = {'lan': {host: 'sent' for host in probe.UNREACHABLE}, 'resolver': 'sent'}
         r = self.result(inside=inside, virtualization='systemd-nspawn',
                         filter_sends={'127.0.0.1': 'sent', '::1': 'sent'})
@@ -6278,14 +6278,14 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual({row['check'] for row in untested}, set(probe.NETWORK_CHECKS))
         self.assertTrue(all(row['detail'] == probe.NETWORK_UNAVAILABLE for row in untested))
         self.assertEqual(probe.container_network_reason(r['network_control']), probe.NETWORK_UNAVAILABLE)
-        control = next(a for a in self.calls if any(x.startswith('--unit=ce-govx-probe-filter-') for x in a))
+        control = next(a for a in self.calls if any(x.startswith('--unit=om-govx-probe-filter-') for x in a))
         self.assertIn('--property=IPAddressDeny=any', control)
         self.assertIn('--property=IPAddressAllow=', control)
         self.assertIn(probe.FILTER_CONTROL_SCRIPT, control)
         self.assertIn('--wait', control)
 
     def test_container_detection_alone_or_a_working_or_broken_control_cannot_excuse_an_escape(self):
-        import ce_admin_probe as probe
+        import om_admin_probe as probe
         inside = {'lan': {host: 'sent' for host in probe.UNREACHABLE}}
         cases = [{'virtualization': None, 'filter_sends': {'127.0.0.1': 'sent', '::1': 'sent'}},
                  {'virtualization': 'lxc', 'filter_sends': {'127.0.0.1': 'sent', '::1': 'sent'}},
@@ -6300,7 +6300,7 @@ class ProbeTests(unittest.TestCase):
                 self.assertFalse(any(row['level'] == 'NOT_TESTED' for row in r['checks']))
 
     def test_missing_target_addresses_and_other_failures_still_fail_with_unavailable_filtering(self):
-        import ce_admin_probe as probe
+        import om_admin_probe as probe
         for changed in ({'lan': {'127.0.0.1': 'sent'}}, {'resolver': 'error ENETUNREACH'}, {'cap_eff_zero': False}):
             inside = dict({'lan': {host: 'sent' for host in probe.UNREACHABLE}, 'resolver': 'sent'}, **changed)
             with self.subTest(changed=changed):
@@ -6316,10 +6316,10 @@ class ProbeTests(unittest.TestCase):
 
     def test_a_control_timeout_fails_without_skipping_observers_or_target_cleanup(self):
         import subprocess
-        import ce_admin_probe as probe
+        import om_admin_probe as probe
         _, run = self.runner(inside={'lan': {host: 'sent' for host in probe.UNREACHABLE}}, virtualization='systemd-nspawn')
         def timeout(argv, **kwargs):
-            if any(a.startswith('--unit=ce-govx-probe-filter-') for a in argv):
+            if any(a.startswith('--unit=om-govx-probe-filter-') for a in argv):
                 raise subprocess.TimeoutExpired('synthetic-control', 20)
             return run(argv, **kwargs)
         with patch('os.geteuid', return_value=0), patch.object(adm, 'executor_digest', return_value='sha256:e'), \
@@ -6328,10 +6328,10 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(result['verdict'], 'FAIL')
         self.assertEqual(result['network_control']['error'], 'TimeoutExpired')
         self.assertTrue(any(a[:2] == ['systemctl', 'stop'] for a in self.calls))
-        self.assertTrue(any(any(x.startswith('--unit=ce-govx-probe-observer-worker-') for x in a) for a in self.calls))
+        self.assertTrue(any(any(x.startswith('--unit=om-govx-probe-observer-worker-') for x in a) for a in self.calls))
 
     def test_a_socket_or_store_that_is_not_installed_is_not_tested_never_refused(self):
-        r = self.result(exists=lambda path: not path.startswith('/run/ce-admin'))
+        r = self.result(exists=lambda path: not path.startswith('/run/om-admin'))
         self.assertEqual(r['verdict'], 'PARTIAL')
         absent = [c for c in r['checks'] if c['level'] == 'NOT_TESTED']
         self.assertEqual(len(absent), 4, absent)           # two sockets, two observers
@@ -6348,7 +6348,7 @@ class ProbeTests(unittest.TestCase):
             self.assertEqual(probe.probe(run=broken)['verdict'], 'PARTIAL')
 
     def test_the_probe_needs_root(self):
-        import ce_admin_probe as probe
+        import om_admin_probe as probe
         with patch('os.geteuid', return_value=1000):
             with self.assertRaises(SystemExit):
                 probe.probe(run=lambda *a, **k: (0, '', ''))
@@ -6376,55 +6376,55 @@ class ContextAndInstallTests(unittest.TestCase):
     def test_security_names_the_owner_request_socket_and_its_same_uid_limit(self):
         text = (support.ROOT / 'docs/secure/SECURITY.md').read_text().split('**Who may connect.**', 1)[1]
         text = text.split('**What runs, and the notice first.**', 1)[0]
-        for fact in ('/run/ce-admin/owner-requests.sock', '0660 root:j3w1', 'ce-owner-requests@.service',
+        for fact in ('/run/om-admin/owner-requests.sock', '0660 root:j3w1', 'om-owner-requests@.service',
                      'root admission program', "admission unit's sandbox",
                      'Orca agents', 'non-Orca owner', 'read Needs you for ordinary questions and the generated `work.status`', 'same-UID attribution',
                      'not isolation', 'no administrator authority'):
             self.assertIn(fact, text)
 
     def test_governed_units_are_labelled_and_never_mistaken_for_admin_agents(self):
-        cases = {'/ce.slice/ce-gov.slice/ce-govx-0123456789ab-1.service': 'CE GOVERNED EXECUTOR',
-                 '/system.slice/system-ce\\x2dgov\\x2dadmission.slice/ce-gov-admission@0-1-2.service':
+        cases = {'/om.slice/om-gov.slice/om-govx-0123456789ab-1.service': 'CE GOVERNED EXECUTOR',
+                 '/system.slice/system-om\\x2dgov\\x2dadmission.slice/om-gov-admission@0-1-2.service':
                      'CE ADMIN ADMISSION — ROOT, GOVERNED',
-                 '/system.slice/system-ce\\x2dgov\\x2dcredential.slice/ce-gov-credential@0-1-2.service':
+                 '/system.slice/system-om\\x2dgov\\x2dcredential.slice/om-gov-credential@0-1-2.service':
                      'CE CREDENTIAL SERVICE — ROOT, NO NETWORK',
-                 '/system.slice/system-ce\\x2downer\\x2drequests.slice/ce-owner-requests@0-1-2.service':
+                 '/system.slice/system-om\\x2downer\\x2drequests.slice/om-owner-requests@0-1-2.service':
                      'CE ADMIN ADMISSION — ROOT, GOVERNED',
-                 '/system.slice/ce-telegram-relay.service': 'CE TELEGRAM RELAY'}
+                 '/system.slice/om-telegram-relay.service': 'CE TELEGRAM RELAY'}
         for cgroup, label in cases.items():
             with self.subTest(cgroup):
-                self.assertEqual(ce_context.classify(cgroup, 1, 0), label)
-        self.assertEqual(ce_context.classify('/ce.slice/ce-gov.slice/ce-govx-0123456789ab-1.service', 0, 0),
+                self.assertEqual(om_context.classify(cgroup, 1, 0), label)
+        self.assertEqual(om_context.classify('/om.slice/om-gov.slice/om-govx-0123456789ab-1.service', 0, 0),
                          'CE GOVERNED EXECUTOR — ISOLATION MISMATCH')
-        for name in __import__('ce_install').ADMIN_UNITS:
-            self.assertFalse(name.startswith('ce-admin-'), name)
+        for name in __import__('om_install').ADMIN_UNITS:
+            self.assertFalse(name.startswith('om-admin-'), name)
 
-    def test_only_a_ce_admin_unit_where_systemd_starts_it_is_the_full_privilege_admin_agent(self):
-        # The label opens the owner's secrets and sudo guidance (ce_secrets.OWNER_MODES): a unit or cgroup
+    def test_only_a_om_admin_unit_where_systemd_starts_it_is_the_full_privilege_admin_agent(self):
+        # The label opens the owner's secrets and sudo guidance (om_secrets.OWNER_MODES): a unit or cgroup
         # that merely carries the name, nested in a sandbox or started in another slice, never gets it.
         agent = 'CE ADMIN AGENT — FULL OWNER PRIVILEGE'
-        unit = '/ce.slice/ce-workloads.slice/ce-admin-0123456789ab.service'
+        unit = '/om.slice/om-workloads.slice/om-admin-0123456789ab.service'
         for cgroup in ('0::' + unit, unit, '0::' + unit + '/payload'):
             with self.subTest(cgroup):
-                self.assertEqual(ce_context.classify(cgroup, 0, 1000), agent)
-        borrowed = ('0::/system.slice/ce-admin-0123456789ab.service',
-                    '0::/user.slice/user-1000.slice/user@1000.service/app.slice/ce-admin-0123456789ab.service',
-                    '0::/ce.slice/ce-workloads.slice/ce-agent-0123456789ab.service/ce-admin-0123456789ab.service',
-                    '0::/ce.slice/ce-gov.slice/ce-admin-0123456789ab.service',
-                    '0::/ce.slice/ce-workloads.slice/orca-serve.service/ce-admin-0123456789ab.service',
-                    '0::/user.slice/ce.slice/ce-workloads.slice/ce-admin-0123456789ab.service',
-                    '0::/ce.slice/ce-workloads.slice/ce-admin-0123456789ab.scope',
-                    '0::/ce.slice/ce-workloads.slice/x-ce-admin-0123456789ab.service')
+                self.assertEqual(om_context.classify(cgroup, 0, 1000), agent)
+        borrowed = ('0::/system.slice/om-admin-0123456789ab.service',
+                    '0::/user.slice/user-1000.slice/user@1000.service/app.slice/om-admin-0123456789ab.service',
+                    '0::/om.slice/om-workloads.slice/om-agent-0123456789ab.service/om-admin-0123456789ab.service',
+                    '0::/om.slice/om-gov.slice/om-admin-0123456789ab.service',
+                    '0::/om.slice/om-workloads.slice/orca-serve.service/om-admin-0123456789ab.service',
+                    '0::/user.slice/om.slice/om-workloads.slice/om-admin-0123456789ab.service',
+                    '0::/om.slice/om-workloads.slice/om-admin-0123456789ab.scope',
+                    '0::/om.slice/om-workloads.slice/x-om-admin-0123456789ab.service')
         for cgroup in borrowed:
             for nnp in (0, 1):
                 with self.subTest(cgroup, nnp=nnp):
-                    label = ce_context.classify(cgroup, nnp, 1000)
+                    label = om_context.classify(cgroup, nnp, 1000)
                     self.assertFalse(label.startswith('CE ADMIN AGENT'), label)
                     self.assertNotEqual(label, agent)
-        self.assertEqual(ce_context.classify(borrowed[2], 1, 1000), 'CE CODING SANDBOX')
+        self.assertEqual(om_context.classify(borrowed[2], 1, 1000), 'CE CODING SANDBOX')
 
     def test_install_writes_the_administrator_and_enables_none_of_it(self):
-        import ce_install as inst
+        import om_install as inst
         docs = inst.admin_documents(support.ROOT / 'kit/templates')
         self.assertIn(inst.ADMIN_SYSUSERS, docs)
         for name in inst.ADMIN_UNITS:
@@ -6439,14 +6439,14 @@ class ContextAndInstallTests(unittest.TestCase):
         argvs = [c for c in calls if c[0] != 'write']
         self.assertIn(['systemd-sysusers', inst.ADMIN_SYSUSERS, inst.RELAY_SYSUSERS], argvs)
         # The store exists after install (status works), still stopped and not activated.
-        self.assertIn(['/usr/bin/python3', '-I', str(support.ROOT / 'kit/bin/ce-admin-settle'), '--init'], argvs)
-        self.assertIn('/etc/systemd/system/ce-telegram-relay.service', docs)
+        self.assertIn(['/usr/bin/python3', '-I', str(support.ROOT / 'kit/bin/om-admin-settle'), '--init'], argvs)
+        self.assertIn('/etc/systemd/system/om-telegram-relay.service', docs)
         for argv in argvs:
-            self.assertFalse([w for w in argv if w.startswith(('ce-gov', 'ce-telegram', 'ce-monitor'))], argv)
-        self.assertNotIn(['systemctl', 'try-restart', 'ce-hermes-broker.socket'], argvs)
+            self.assertFalse([w for w in argv if w.startswith(('om-gov', 'om-telegram', 'om-monitor'))], argv)
+        self.assertNotIn(['systemctl', 'try-restart', 'om-hermes-broker.socket'], argvs)
 
     def test_a_changed_broker_socket_is_recreated_once_so_messages_carry_credentials(self):
-        import ce_install as inst
+        import om_install as inst
         calls = []
         with patch.object(inst, 'DEST', support.ROOT / 'kit'), \
                 patch.object(inst, 'cleanup_stale_units', return_value=[]), \
@@ -6454,19 +6454,19 @@ class ContextAndInstallTests(unittest.TestCase):
                 patch.object(inst, 'run', side_effect=lambda argv, **k: calls.append(argv)), \
                 patch.object(inst, 'quiet', side_effect=lambda argv, **k: calls.append(argv)):
             inst.configure_units()
-        self.assertEqual(calls.count(['systemctl', 'try-restart', 'ce-hermes-broker.socket']), 1)
-        self.assertNotIn('enable', [w for argv in calls if 'ce-hermes-broker.socket' in argv for w in argv])
+        self.assertEqual(calls.count(['systemctl', 'try-restart', 'om-hermes-broker.socket']), 1)
+        self.assertNotIn('enable', [w for argv in calls if 'om-hermes-broker.socket' in argv for w in argv])
 
     def test_the_broker_socket_passes_credentials_and_the_broker_runs_isolated_python(self):
-        sock = (support.ROOT / 'kit/templates/ce-hermes-broker.socket').read_text()
-        unit = (support.ROOT / 'kit/templates/ce-hermes-broker@.service').read_text()
+        sock = (support.ROOT / 'kit/templates/om-hermes-broker.socket').read_text()
+        unit = (support.ROOT / 'kit/templates/om-hermes-broker@.service').read_text()
         self.assertIn('PassCredentials=yes', sock)
         self.assertIn('ExecStart=/usr/bin/python3 -I ', unit)
-        for name in ('ce-gov-admission.socket', 'ce-gov-credential.socket'):
+        for name in ('om-gov-admission.socket', 'om-gov-credential.socket'):
             text = (support.ROOT / 'kit/templates' / name).read_text()
             self.assertIn('Accept=yes', text)
-        self.assertIn('SocketMode=0600', (support.ROOT / 'kit/templates/ce-gov-credential.socket').read_text())
-        self.assertIn('PassCredentials=yes', (support.ROOT / 'kit/templates/ce-gov-admission.socket').read_text())
+        self.assertIn('SocketMode=0600', (support.ROOT / 'kit/templates/om-gov-credential.socket').read_text())
+        self.assertIn('PassCredentials=yes', (support.ROOT / 'kit/templates/om-gov-admission.socket').read_text())
 
 
 
@@ -6475,7 +6475,7 @@ class ContinuityTests(AdminCase):
     resume or an old message does what it says."""
 
     def test_transient_announcement_marker_failure_keeps_unattempted_row_open(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         op = self.store.create({'capability': 'owner.exec', 'state': 'succeeded'})
         update = Requests.update
         writes = []
@@ -6495,7 +6495,7 @@ class ContinuityTests(AdminCase):
         self.assertEqual(self.store.read(op['id'])['announce_pending'], 'succeeded')
 
     def test_transient_start_notice_marker_failure_leaves_unstarted_notice_open(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         op = self.store.create({'capability': 'owner.exec', 'state': 'succeeded'})
         update = Requests.update
         writes = []
@@ -6516,7 +6516,7 @@ class ContinuityTests(AdminCase):
         self.assertEqual(Requests(self.store).settle_notices()['settled'], 1)
 
     def test_operation_notice_and_announcement_record_attempt_before_relay_io(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         requests = Requests(self.store, clock=self.admin.wall)
         for announce in (False, True):
             with self.subTest(announce=announce):
@@ -6541,7 +6541,7 @@ class ContinuityTests(AdminCase):
                 self.assertEqual(requests.settle_notices()['settled'], 0)
 
     def test_a_notice_settled_before_attempt_never_starts_a_sender(self):
-        from ce_owner_requests import Requests, record_notice
+        from om_owner_requests import Requests, record_notice
         requests = Requests(self.store, clock=self.admin.wall)
         op = self.store.create({'capability': 'owner.exec', 'state': 'succeeded'})
         row = record_notice(self.admin, op, 'notice', '<b>OM Hermes</b> · Fixture notice')
@@ -6553,7 +6553,7 @@ class ContinuityTests(AdminCase):
         self.assertNotIn('attempted_at', requests.get(row['id'])['delivery'])
 
     def test_marker_write_failure_suppresses_notice_and_announcement_sends(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         for announce in (False, True):
             with self.subTest(announce=announce):
                 op = self.store.create({'capability': 'owner.exec', 'state': 'succeeded'})
@@ -6622,14 +6622,14 @@ class ContinuityTests(AdminCase):
     def test_inbox_failure_still_sends_completion_and_keeps_failed_send_retry(self):
         self.set_up()
         reply = self.comment(body='Inbox failure fixture.')
-        with patch('ce_owner_requests.record_notice', side_effect=OSError('inbox unavailable')), \
+        with patch('om_owner_requests.record_notice', side_effect=OSError('inbox unavailable')), \
                 patch.object(self.admin, 'relay', side_effect=OSError('relay restarting')), \
                 self.assertLogs(level='WARNING') as logs:
             op = self.settle(reply, {'ok': False, 'outcome': 'failed', 'verdict': 'refused'})
         self.assertEqual(op['state'], 'failed')
         self.assertEqual(self.store.read(op['id'])['announce_pending'], 'failed')
         self.assertIn('Owner-request notice record failed', logs.output[0])
-        with patch('ce_owner_requests.record_notice', side_effect=ValueError('inbox still unavailable')), \
+        with patch('om_owner_requests.record_notice', side_effect=ValueError('inbox still unavailable')), \
                 self.assertLogs(level='WARNING'), patch.object(adm.c, 'iso_now', return_value=
                     __import__('datetime').datetime.fromisoformat(self.store.read(op['id'])['updated_at'])):
             self.assertEqual(self.admin.announce_pending(), 1)
@@ -6642,7 +6642,7 @@ class ContinuityTests(AdminCase):
     def test_inbox_settlement_failure_never_loses_the_completion_receipt(self):
         self.set_up()
         reply = self.comment()
-        with patch('ce_owner_requests.Requests.settle', side_effect=OSError('inbox write failed')), \
+        with patch('om_owner_requests.Requests.settle', side_effect=OSError('inbox write failed')), \
                 self.assertLogs(level='WARNING') as logs:
             op = self.settle(reply, {'ok': False, 'outcome': 'failed', 'verdict': 'refused'})
         self.assertEqual(self.store.read(op['id'])['announced'], {'failed': None})
@@ -6748,7 +6748,7 @@ class ContinuityTests(AdminCase):
         self.assertEqual(self.comment(source={'kind': 'telegram', 'update_id': 900})['op']['state'], 'running')
 
     def test_operations_read_plainly_with_their_result(self):
-        import ce_hermes_broker as b
+        import om_hermes_broker as b
         self.set_up()
         failed = self.settle(self.comment(body='one'), {'ok': False, 'outcome': 'failed', 'verdict': 'GitHub said 404'})
         running = self.comment(body='two')['op']
@@ -6786,7 +6786,7 @@ class StopControlFailClosedTests(AdminCase):
 
     def _sealed_input_fd(self, payload=b'secret-input-fixture'):
         import fcntl
-        fd = os.memfd_create('ce-test-input', os.MFD_ALLOW_SEALING)
+        fd = os.memfd_create('om-test-input', os.MFD_ALLOW_SEALING)
         os.write(fd, payload)
         os.lseek(fd, 0, os.SEEK_SET)
         fcntl.fcntl(fd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW)
@@ -6894,15 +6894,15 @@ class StopControlFailClosedTests(AdminCase):
                             self.admin.readback_remote(unknown['id'], force=True)
                         self.assertEqual(e.exception.code, 'control_state_unavailable')
 
-                        # 8. Control writes: stop, resume, cancel, start_waiting, /ce_stop, /ce_resume.
+                        # 8. Control writes: stop, resume, cancel, start_waiting, /os_stop, /om_resume.
                         for fn in (
                             lambda: self.admin.stop('owner', 'test stop'),
                             lambda: self.admin.resume('owner', 'test resume'),
                             lambda: self.admin.cancel(running['id'], owner),
                             lambda: self.admin.command({'v': 1, 'op': 'relay.command', 'update_id': 910, 'from_id': OWNER_TG,
-                                                        'chat_id': OWNER_TG, 'message_id': 1, 'command': 'ce_stop', 'received_at': 1}),
+                                                        'chat_id': OWNER_TG, 'message_id': 1, 'command': 'os_stop', 'received_at': 1}),
                             lambda: self.admin.command({'v': 1, 'op': 'relay.command', 'update_id': 911, 'from_id': OWNER_TG,
-                                                        'chat_id': OWNER_TG, 'message_id': 2, 'command': 'ce_resume', 'received_at': 1}),
+                                                        'chat_id': OWNER_TG, 'message_id': 2, 'command': 'om_resume', 'received_at': 1}),
                         ):
                             with self.assertRaises(adm.Refusal) as e:
                                 fn()
@@ -7031,7 +7031,7 @@ class StopControlFailClosedTests(AdminCase):
             self.store.state_path.write_bytes(saved_stopped)
 
     def test_eagain_on_protected_state_read_is_needs_check_and_distinct_from_real_lock_busy(self):
-        from ce_admin_fam_pod import exclusive
+        from om_admin_fam_pod import exclusive
         self.set_up()
         owner = {'kind': 'owner', 'peer': 'owner', 'session': 'session-7.scope'}
 
@@ -7257,7 +7257,7 @@ class StopControlFailClosedTests(AdminCase):
 
     def test_post_reservation_front_publication_remains_best_effort(self):
         self.set_up()
-        chat = dict(self.hermes('hermes-chat'), unit='ce-hermes-chat-1.service')
+        chat = dict(self.hermes('hermes-chat'), unit='om-hermes-chat-1.service')
         faults = []
 
         def starting():
@@ -7445,7 +7445,7 @@ class StopControlFailClosedTests(AdminCase):
 
     def test_cancel_stops_owner_unit_before_a_failed_control_read(self):
         self.set_up()
-        unit = 'ce-admin-0123456789ab.service'
+        unit = 'om-admin-0123456789ab.service'
         op_id = self.owner_run(unit)
         running = self.store.read(op_id)
         with self._inject_state_open_error(OSError(errno.EIO, 'cancel control read')):
@@ -7460,7 +7460,7 @@ class StopControlFailClosedTests(AdminCase):
 
     def test_stop_ignores_corrupt_operation_records_and_stops_healthy_owner_units(self):
         self.set_up()
-        unit = 'ce-admin-0123456789ab.service'
+        unit = 'om-admin-0123456789ab.service'
         op_id = self.owner_run(unit)
         bad = {'op-111111111111': '{corrupt json', 'op-222222222222': '[]',
                'op-333333333333': '{"id":"op-333333333333","state":[],"capability":"owner.exec"}'}
@@ -7478,7 +7478,7 @@ class StopControlFailClosedTests(AdminCase):
 
     def test_owner_receipt_settles_after_pacman_keeps_a_run_alive_during_a_failed_stop(self):
         self.set_up()
-        unit = 'ce-admin-0123456789ab.service'
+        unit = 'om-admin-0123456789ab.service'
         op_id = self.owner_run(unit)
         self.pacman_lock.write_text('')
         state_root = self.tmp / 'pacman-settle'
@@ -7639,7 +7639,7 @@ class StopControlFailClosedTests(AdminCase):
         self.assertEqual(len(self.launches()) - launches_before, 1)
 
     def _queue_detached_launcher_waiter(self):
-        """Reserve a real waiter with a custom detached launcher (ce-govf --launch) and return (first, second, handoff)."""
+        """Reserve a real waiter with a custom detached launcher (om-govf --launch) and return (first, second, handoff)."""
         self.set_up()
         first = self.comment(body='blocker')['op']['id']
         second_reply = self.comment(body='waiter')
@@ -7731,7 +7731,7 @@ class StopControlFailClosedTests(AdminCase):
                 self.admin.run_launch(second2, generation=handoff2['token'])
         self.assertTrue(self.store.read(second2).get('reserved'))
 
-        # While ce-govf is still active, reconcile leaves it alone (no duplicate unit).
+        # While om-govf is still active, reconcile leaves it alone (no duplicate unit).
         launches_before = len(self.launches())
         def active(argv, timeout=20):
             unit = adm.front_unit_name(second2, handoff2['token']) + '.service'
@@ -7901,8 +7901,8 @@ class SettleMountNamespaceTests(unittest.TestCase):
     def _load_settle_module(self):
         import importlib.machinery
         import importlib.util
-        path = support.ROOT / 'kit/bin/ce-admin-settle'
-        loader = importlib.machinery.SourceFileLoader('ce_admin_settle_bin', str(path))
+        path = support.ROOT / 'kit/bin/om-admin-settle'
+        loader = importlib.machinery.SourceFileLoader('om_admin_settle_bin', str(path))
         spec = importlib.util.spec_from_loader(loader.name, loader)
         mod = importlib.util.module_from_spec(spec)
         # Like the installer, loading the script runs its entry point. Use the
@@ -7917,10 +7917,10 @@ class SettleMountNamespaceTests(unittest.TestCase):
         for cap_id in ('dev.journal', 'edge.health', 'git.push'):
             with self.subTest(cap_id=cap_id):
                 props = adm.govx_props('op-0123456789ab', 1, caps.get(cap_id))
-                self.assertIn('TemporaryFileSystem=/etc/ce-dev:ro', props)
-                self.assertIn('BindReadOnlyPaths=-/etc/ce-dev/settings.toml', props)
+                self.assertIn('TemporaryFileSystem=/etc/om:ro', props)
+                self.assertIn('BindReadOnlyPaths=-/etc/om/settings.toml', props)
                 self.assertIn(
-                    'InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root -/var/lib/ce-dev',
+                    'InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root -/var/lib/om',
                     props,
                 )
                 self.assertIn('ProtectSystem=strict', props)
@@ -7965,21 +7965,21 @@ class SettleMountNamespaceTests(unittest.TestCase):
                 else:
                     self.assertEqual(restrictive, [])
 
-    def test_ce_admin_settle_prints_readable_redacted_error_line(self):
+    def test_om_admin_settle_prints_readable_redacted_error_line(self):
         import io
         mod = self._load_settle_module()
-        missing = FileNotFoundError(2, 'No such file or directory', '/etc/ce-dev/config.json')
+        missing = FileNotFoundError(2, 'No such file or directory', '/etc/om/config.json')
         for argv, expected_prefix in (
-            (['op-0123456789ab', '1'], 'ce-admin-settle'),
-            (['--init'], 'ce-admin-settle --init'),
-            (['--front', 'op-0123456789ab'], 'ce-admin-settle --front'),
-            (['--launch', 'op-0123456789ab'], 'ce-admin-settle --launch'),
-            (['--ended', 'op-0123456789ab'], 'ce-admin-settle --ended'),
-            (['--reconcile'], 'ce-admin-settle --reconcile'),
+            (['op-0123456789ab', '1'], 'om-admin-settle'),
+            (['--init'], 'om-admin-settle --init'),
+            (['--front', 'op-0123456789ab'], 'om-admin-settle --front'),
+            (['--launch', 'op-0123456789ab'], 'om-admin-settle --launch'),
+            (['--ended', 'op-0123456789ab'], 'om-admin-settle --ended'),
+            (['--reconcile'], 'om-admin-settle --reconcile'),
         ):
             with self.subTest(argv=argv):
                 buf = io.StringIO()
-                with patch.object(mod.ce_admin, 'Admin', side_effect=missing), \
+                with patch.object(mod.om_admin, 'Admin', side_effect=missing), \
                         patch.object(mod.sys, 'stderr', buf):
                     rc = mod.main(argv)
                 self.assertEqual(rc, 1)
@@ -7987,35 +7987,35 @@ class SettleMountNamespaceTests(unittest.TestCase):
                 self.assertEqual(len(lines), 1)
                 self.assertTrue(lines[0].startswith(expected_prefix + ': FileNotFoundError: '), lines[0])
                 self.assertIn('[Errno 2]', lines[0])
-                self.assertIn('/etc/ce-dev/config.json', lines[0])
+                self.assertIn('/etc/om/config.json', lines[0])
 
         # Secrets and newlines are scrubbed into one readable line.
         token = 'ghp_' + 'A' * 36
         secret_err = RuntimeError(f'failed talking to host\nAuthorization: Bearer {token}\npassword=supersecretvalue')
         buf = io.StringIO()
-        with patch.object(mod.ce_admin, 'Admin', side_effect=secret_err), \
+        with patch.object(mod.om_admin, 'Admin', side_effect=secret_err), \
                 patch.object(mod.sys, 'stderr', buf):
             rc = mod.main(['op-0123456789ab', '1'])
         self.assertEqual(rc, 1)
         lines = buf.getvalue().splitlines()
         self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith('ce-admin-settle: RuntimeError: '), lines[0])
+        self.assertTrue(lines[0].startswith('om-admin-settle: RuntimeError: '), lines[0])
         self.assertNotIn(token, lines[0])
         self.assertNotIn('supersecretvalue', lines[0])
         self.assertIn('[REDACTED]', lines[0])
 
         # An unlabelled secret must stay out even when redaction is unavailable.
-        import ce_redact
+        import om_redact
         buf = io.StringIO()
-        with patch.object(mod.ce_admin, 'Admin', side_effect=RuntimeError('unlabelled-value ' + token)), \
-                patch.object(ce_redact, 'sanitize', side_effect=RuntimeError('boom')), \
+        with patch.object(mod.om_admin, 'Admin', side_effect=RuntimeError('unlabelled-value ' + token)), \
+                patch.object(om_redact, 'sanitize', side_effect=RuntimeError('boom')), \
                 patch.object(mod.sys, 'stderr', buf):
             rc = mod.main(['op-0123456789ab', '1'])
         self.assertEqual(rc, 1)
         self.assertNotIn('unlabelled-value', buf.getvalue())
-        self.assertEqual(buf.getvalue().strip(), 'ce-admin-settle: RuntimeError: operation failed [REDACTED]')
+        self.assertEqual(buf.getvalue().strip(), 'om-admin-settle: RuntimeError: operation failed [REDACTED]')
         err = OSError(13, 'unlabelled-value', '/private/unlabelled-value')
-        self.assertNotIn('unlabelled-value', mod._format_error('ce-admin-settle', err))
+        self.assertNotIn('unlabelled-value', mod._format_error('om-admin-settle', err))
 
 
 if __name__ == '__main__':

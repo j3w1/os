@@ -22,7 +22,7 @@ import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'kit/lib'))
-from ce_privacy import MAX_BINARY_TEXT, PATTERNS, png_text
+from om_privacy import MAX_BINARY_TEXT, PATTERNS, png_text
 
 SKIP = {'.git', '.venv', '__pycache__', 'dist'}
 EXEMPT = {'tests/test_redact.py'}

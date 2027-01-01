@@ -18,10 +18,10 @@ from unittest.mock import patch
 import support
 from celive import requires_live
 from support import RETIRED_COMMANDS, ROOT, PROJECTS, fake_live
-import ce_access
-import ce_install
-from ce_dev import cli, completion, handlers, live, model, registry
-from ce_dev.model import Usage
+import om_access
+import om_install
+from omctl import cli, completion, handlers, live, model, registry
+from omctl.model import Usage
 
 DEV = registry.DEV
 
@@ -46,7 +46,7 @@ class RegistryIntegrityTests(unittest.TestCase):
                         short='--short' in flags, as_json='--json' in flags) + '\n')
 
     def test_tasks_reply_routes_exact_followup_text_and_sender(self):
-        import ce_owner_request_cli as requests
+        import om_owner_request_cli as requests
         ident = 'oq-' + 'a' * 24
         answer = 'Both checks passed.\n  <fixture> & result'
         for reply, rendered in (
@@ -68,7 +68,7 @@ class RegistryIntegrityTests(unittest.TestCase):
         self.assertIn('--json', help_text)
 
     def test_tasks_reply_only_parsers_preserve_opaque_text_and_help(self):
-        import ce_owner_request_cli as requests
+        import om_owner_request_cli as requests
 
         ident = 'oq-' + 'a' * 24
         queued = {'ok': True, 'state': 'queued', 'request_id': ident}
@@ -96,12 +96,12 @@ class RegistryIntegrityTests(unittest.TestCase):
                 send.assert_not_called()
 
     def test_wake_routes_self_only_arguments_to_authenticated_socket_and_says_the_rows_state(self):
-        import ce_operation_cli
+        import om_operation_cli
         for choice in (['--at', '2026-11-14T09:00:00+08:00'], ['--ci-run', '123']):
             with self.subTest(choice=choice), patch.object(cli, 'detect_role', return_value=DEV), \
                     patch('sys.stdout', new_callable=io.StringIO), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_self', 'ORCA_PANE_KEY': 'tab:leaf'}), \
-                    patch.object(ce_operation_cli, 'exchange', return_value={'ok': True, 'wake': 'wake-id'}) as send:
+                    patch.object(om_operation_cli, 'exchange', return_value={'ok': True, 'wake': 'wake-id'}) as send:
                 self.assertEqual(cli.run(['tasks', 'wake', *choice, '--json']), 0)
                 request = send.call_args.args[1]
                 self.assertEqual(request['op'], 'work.wake')
@@ -114,7 +114,7 @@ class RegistryIntegrityTests(unittest.TestCase):
                                   ({'ok': False, 'message': 'No wake was recorded: fixture.'}, 3, 'No wake was recorded')):
             with self.subTest(reply=reply), patch.object(cli, 'detect_role', return_value=DEV), \
                     patch('sys.stdout', new_callable=io.StringIO) as out, \
-                    patch.object(ce_operation_cli, 'exchange', return_value=reply):
+                    patch.object(om_operation_cli, 'exchange', return_value=reply):
                 self.assertEqual(cli.run(['tasks', 'wake', '--ci-run', '123']), code)
                 self.assertIn(text, out.getvalue())
         help_text = cli.render_help(['tasks', 'wake'], DEV, as_json=True)
@@ -124,14 +124,14 @@ class RegistryIntegrityTests(unittest.TestCase):
         with patch.object(cli, 'detect_role', return_value=DEV), \
                 patch('sys.stdout', new_callable=io.StringIO), \
                 patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_self', 'ORCA_PANE_KEY': 'tab:leaf'}), \
-                patch.object(ce_operation_cli, 'exchange', return_value={'ok': True, 'state': 'recorded'}) as send:
+                patch.object(om_operation_cli, 'exchange', return_value={'ok': True, 'state': 'recorded'}) as send:
             self.assertEqual(cli.run(['tasks', 'wake', '--ci-run', '49431232223', '--repo', 'j3w1/os', '--json']), 0)
             request = send.call_args.args[1]
             self.assertEqual(request['ci_run'], '49431232223')
             self.assertEqual(request['repo'], 'j3w1/os')
         with patch.object(cli, 'detect_role', return_value=DEV), \
                 patch('sys.stderr', new_callable=io.StringIO), \
-                patch.object(ce_operation_cli, 'exchange') as send, \
+                patch.object(om_operation_cli, 'exchange') as send, \
                 self.assertRaises(SystemExit) as bad_combo:
             cli.run(['tasks', 'wake', '--at', '2026-11-14T09:00:00+08:00', '--repo', 'j3w1/os'])
         self.assertEqual(bad_combo.exception.code, 2)
@@ -139,7 +139,7 @@ class RegistryIntegrityTests(unittest.TestCase):
 
 
     def test_ask_recommend_maps_one_based_cli_to_zero_based_owner_request(self):
-        import ce_owner_request_cli as requests
+        import om_owner_request_cli as requests
         for index in (1, 2):
             with self.subTest(index=index), patch.object(cli, 'detect_role', return_value=DEV), \
                     patch.object(requests, 'exchange', return_value={'ok': True}) as exchange, \
@@ -151,7 +151,7 @@ class RegistryIntegrityTests(unittest.TestCase):
         self.assertIn('one-based', cli.render_help(['tasks', 'ask'], DEV).lower())
 
     def test_ask_recommend_invalid_or_missing_options_never_reaches_socket(self):
-        import ce_owner_request_cli as requests
+        import om_owner_request_cli as requests
         cases = [(['--option', 'Local'], value) for value in ('0', '-1', '2', 'true', '1.0', '')]
         cases.append(([], '1'))
         for options, value in cases:
@@ -163,7 +163,7 @@ class RegistryIntegrityTests(unittest.TestCase):
                 exchange.assert_not_called()
 
     def test_ask_decision_checks_labels_recommendation_and_rendered_length(self):
-        import ce_owner_request_cli as requests
+        import om_owner_request_cli as requests
 
         short = ['--decision-option', 'Recommended', 'Keep the current route',
                  '--decision-option', 'Risky', 'Switch now']
@@ -195,7 +195,7 @@ class RegistryIntegrityTests(unittest.TestCase):
         self.assertEqual((req['option_labels'], req['recommend']), (['Safest', 'Risky'], 0))
 
     def test_ask_refuses_a_single_option_before_reaching_the_socket(self):
-        import ce_owner_request_cli as requests
+        import om_owner_request_cli as requests
         with patch.object(cli, 'detect_role', return_value=DEV), \
                 patch.object(requests, 'exchange', return_value={'ok': True}) as exchange, \
                 patch('sys.stdout', new_callable=io.StringIO), \
@@ -207,7 +207,7 @@ class RegistryIntegrityTests(unittest.TestCase):
             exchange.assert_not_called()
 
     def test_ask_without_options_never_reaches_the_socket(self):
-        import ce_owner_request_cli as requests
+        import om_owner_request_cli as requests
         with patch.object(cli, 'detect_role', return_value=DEV), \
                 patch.object(requests, 'exchange', return_value={'ok': True}) as exchange, \
                 patch('sys.stderr', new_callable=io.StringIO):
@@ -217,7 +217,7 @@ class RegistryIntegrityTests(unittest.TestCase):
             exchange.assert_not_called()
 
     def test_ask_placeholder_with_options_never_reaches_the_socket(self):
-        import ce_owner_request_cli as requests
+        import om_owner_request_cli as requests
         for question in ('', ' \t\n', ' QUESTION ', 'REFERENCE', 'Todo', 'tbd', '123456789', ' [Reference] '):
             with self.subTest(question=question), patch.object(requests, 'exchange') as exchange, \
                     patch('sys.stderr', new_callable=io.StringIO) as err:
@@ -228,7 +228,7 @@ class RegistryIntegrityTests(unittest.TestCase):
                 exchange.assert_not_called()
 
     def test_ask_check_reports_all_draft_fixes_without_sending(self):
-        import ce_owner_request_cli as requests
+        import om_owner_request_cli as requests
 
         choices = ['--option', 'Local (Recommended)', '--option', 'Try #43', '--recommend', '1']
         draft = '<b>' + 'W' * 30 + '</b>\nCheck #42 with the CE lead.'
@@ -261,7 +261,7 @@ class RegistryIntegrityTests(unittest.TestCase):
             exchange.assert_not_called()
 
     def test_ask_check_says_which_answers_approve_a_route_switch(self):
-        import ce_owner_request_cli as requests
+        import om_owner_request_cli as requests
 
         route = 'antigravity/claude-opus-5-5/medium'
         move = f'<b>Route switch: issue-1284</b>\n\n<b>TL;DR:</b> switch the issue-1284 coordinator to {route}'
@@ -281,7 +281,7 @@ class RegistryIntegrityTests(unittest.TestCase):
                 exchange.assert_not_called()
 
     def test_ask_check_does_not_stop_at_the_first_bad_part(self):
-        import ce_owner_request_cli as requests
+        import om_owner_request_cli as requests
 
         with patch.object(requests, 'exchange') as exchange, patch('sys.stdout', new_callable=io.StringIO) as out:
             self.assertEqual(requests.main([
@@ -297,7 +297,7 @@ class RegistryIntegrityTests(unittest.TestCase):
 
     def test_ask_command_registry_example_is_read_only(self):
         import shlex
-        import ce_owner_request_cli as requests
+        import om_owner_request_cli as requests
         spec = registry.by_path(('tasks', 'ask'))
         with patch.object(cli, 'detect_role', return_value=DEV), \
                 patch.object(requests, 'exchange', return_value={'ok': True}) as exchange, \
@@ -307,7 +307,7 @@ class RegistryIntegrityTests(unittest.TestCase):
             exchange.assert_not_called()
 
     def test_needs_you_prints_asking_agent_recommendation(self):
-        import ce_owner_request_cli as requests
+        import om_owner_request_cli as requests
         row = {'task': 'fixture', 'project': 'fixture', 'state': 'open', 'kind': 'question',
                'card_status': 'sent', 'question': 'Which?', 'id': 'oq-fixture',
                'recommendation': 'Asking agent recommends: Local'}
@@ -317,15 +317,15 @@ class RegistryIntegrityTests(unittest.TestCase):
         self.assertIn('Asking agent recommends: Local', out.getvalue())
 
     def test_tasks_status_reads_the_generated_view_from_the_owner_request_socket(self):
-        """The Director's fresh start reads the cached OS OM view without sudo: the same `work.status` read /om uses."""
-        import ce_owner_request_cli as requests
-        from ce_owner_requests import SOCKET
+        """The Director's fresh start reads the cached OS status view without sudo: the same `work.status` read /om uses."""
+        import om_owner_request_cli as requests
+        from om_owner_requests import SOCKET
         with patch.object(cli, 'detect_role', return_value=DEV), \
-                patch.object(requests, 'exchange', return_value={'ok': True, 'text': 'OS OM — fixture\nNeeds j3w1:'}) as exchange, \
+                patch.object(requests, 'exchange', return_value={'ok': True, 'text': 'OS status — fixture\nNeeds j3w1:'}) as exchange, \
                 patch('sys.stdout', new_callable=io.StringIO) as out:
             self.assertEqual(cli.run(['tasks', 'status']), 0)
         self.assertEqual(exchange.call_args.args[:2], (SOCKET, {'v': 1, 'op': 'work.status'}))
-        self.assertEqual(out.getvalue(), 'OS OM — fixture\nNeeds j3w1:\n')
+        self.assertEqual(out.getvalue(), 'OS status — fixture\nNeeds j3w1:\n')
         refused = {'ok': False, 'error': 'refused', 'message': 'Use the authenticated owner-request endpoint.'}
         with patch.object(requests, 'exchange', return_value=refused), \
                 patch('sys.stdout', new_callable=io.StringIO) as out, patch('sys.stderr', new_callable=io.StringIO) as err:
@@ -338,8 +338,8 @@ class RegistryIntegrityTests(unittest.TestCase):
     def test_removed_quota_commands_fail_as_unknown_commands(self):
         # #403: `tasks quota simulate|conserve|return` is removed with the lead quota fallback. Through the real front
         # door each fails as an unknown command, exit 2: no traceback, no socket, no admission.
-        import ce_admin
-        import ce_telegram_relay
+        import om_admin
+        import om_telegram_relay
         self.assertIsNone(registry.by_path(('tasks', 'quota')))
         for argv in (['tasks', 'quota', 'simulate', 'lead', 'os', 'apply'],
                      ['tasks', 'quota', 'conserve', 'lead', 'os', '--json', 'apply'],
@@ -347,8 +347,8 @@ class RegistryIntegrityTests(unittest.TestCase):
             with self.subTest(argv=argv), patch.object(cli, 'detect_role', return_value=DEV), \
                     patch('sys.stdout', new_callable=io.StringIO), \
                     patch('sys.stderr', new_callable=io.StringIO) as err, \
-                    patch.object(ce_telegram_relay, 'exchange') as exchange, \
-                    patch.object(ce_admin, 'Admin', side_effect=AssertionError('admission reached')):
+                    patch.object(om_telegram_relay, 'exchange') as exchange, \
+                    patch.object(om_admin, 'Admin', side_effect=AssertionError('admission reached')):
                 self.assertEqual(cli.run(argv), 2)
             self.assertIn('Unknown command: tasks quota', err.getvalue())
             self.assertNotIn('Traceback', err.getvalue())
@@ -357,14 +357,14 @@ class RegistryIntegrityTests(unittest.TestCase):
     def test_removed_lead_task_commands_fail_as_unknown_commands(self):
         # #403: `tasks lead` (start, answer, delivery) is removed with the lead task adapter. Through the real
         # front door each fails as an unknown command, exit 2, and nothing reaches the socket.
-        import ce_telegram_relay
+        import om_telegram_relay
         self.assertIsNone(registry.by_path(('tasks', 'lead')))
         for argv in (['tasks', 'lead', 'start', '--json'], ['tasks', 'lead', 'answer', '--json'],
                      ['tasks', 'lead', 'delivery', '--json'], ['tasks', 'lead']):
             with self.subTest(argv=argv), patch.object(cli, 'detect_role', return_value=DEV), \
                     patch('sys.stdin', io.StringIO('{}')), patch('sys.stdout', new_callable=io.StringIO), \
                     patch('sys.stderr', new_callable=io.StringIO) as err, \
-                    patch.object(ce_telegram_relay, 'exchange') as exchange:
+                    patch.object(om_telegram_relay, 'exchange') as exchange:
                 self.assertEqual(cli.run(argv), 2)
             self.assertIn('Unknown command: tasks lead', err.getvalue())
             self.assertNotIn('Traceback', err.getvalue())
@@ -392,8 +392,8 @@ class RegistryIntegrityTests(unittest.TestCase):
             self.assertIn(outcome, heal)
         self.assertIn('concurrent apply runs', heal)
     def test_auth_check_and_heal_dispatch_json_and_refused_exit_three(self):
-        import ce_auth_registry as auth
-        import ce_auth_heal as heal
+        import om_auth_registry as auth
+        import om_auth_heal as heal
         check = {'schema': auth.CHECK_SCHEMA, 'providers': [], 'summary': auth.summary([])}
         with patch.object(cli, 'detect_role', return_value=DEV), patch.object(auth, 'check', return_value=check), \
              patch.object(heal, 'repair_provider', side_effect=AssertionError('read-only plan')), \
@@ -432,7 +432,7 @@ class RegistryIntegrityTests(unittest.TestCase):
     def test_task_add_help_describes_only_the_new_add_option(self):
         add = registry.by_path(('tasks', 'add'))
         self.assertIn('--branch-prefix <prefix>', registry.HELP_OPTIONS[add.path])
-        self.assertIn('orca/internet-circle', cli.leaf_help(add))
+        self.assertIn('om/internet-circle', cli.leaf_help(add))
         self.assertIn('--branch-prefix', cli.leaf_help(add))
         for path in (('tasks', 'list'), ('tasks', 'remove')):
             self.assertNotIn('--branch-prefix <prefix>', registry.HELP_OPTIONS[path])
@@ -481,7 +481,7 @@ class RegistryIntegrityTests(unittest.TestCase):
         # Every delegate flag still needs a documented meaning somewhere.
         known = {opt.split()[0] for opt in registry.OPTION_HELP}
         lib = ROOT / 'kit/lib'
-        for path in (*lib.glob('ce_*.py'), *(lib / 'ce_work').glob('*.py')):
+        for path in (*lib.glob('om_*.py'), *(lib / 'om_work').glob('*.py')):
             for node in ast.walk(ast.parse(path.read_text())):
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'add_argument':
                     for arg in node.args:
@@ -518,7 +518,7 @@ class RegistryIntegrityTests(unittest.TestCase):
         change nothing without apply is proven where they live: test_pm_cli.py (set, remove and account read
         nothing; password, default, note, import, sync, restore and adopt plans write nothing), test_password_manager.py
         (password-manager) and the host browser tests (test_browser_host.py, test_browser_commands.py)."""
-        from ce_dev import cli
+        from omctl import cli
         for path in (('secrets', 'set'), ('secrets', 'remove'), ('secrets', 'account'), ('secrets', 'password-manager'),
                      ('secrets', 'password'), ('secrets', 'default'), ('secrets', 'note'), ('secrets', 'import'),
                      ('secrets', 'sync'), ('secrets', 'restore'), ('secrets', 'adopt'), ('host', 'browser')):
@@ -610,7 +610,7 @@ class ResolutionTests(unittest.TestCase):
 
     def test_top_level_unknown_option_is_not_an_incomplete_command(self):
         with self.assertRaises(Usage) as e:
-            cli.resolve(['--compat', 'ce-agent'], DEV)
+            cli.resolve(['--compat', 'om-agent'], DEV)
         self.assertEqual(str(e.exception), 'Unknown option: --compat')
         self.assertIn('omctl --help', e.exception.guidance)
 
@@ -643,10 +643,10 @@ class GuidanceTests(unittest.TestCase):
         self.assertIn('omctl help agents run', guidance)
 
     def test_unknown_project_suggests_the_near_match(self):
-        spec, rest = cli.resolve(['agents', 'run', 'ce-intker', 'codex'], DEV)
+        spec, rest = cli.resolve(['agents', 'run', 'om-intker', 'codex'], DEV)
         with self.assertRaises(Usage) as e:
             cli.check_arguments(spec, rest)
-        self.assertIn('Unknown project: ce-intker', str(e.exception))
+        self.assertIn('Unknown project: om-intker', str(e.exception))
         self.assertIn('demo-intake', e.exception.guidance)
 
     def test_unknown_tool_suggests_the_near_match(self):
@@ -666,7 +666,7 @@ class GuidanceTests(unittest.TestCase):
     def test_optional_and_repeating_arguments_are_not_required(self):
         spec, rest = cli.resolve(['agents', 'run', 'example.com', 'bash'], DEV)
         cli.check_arguments(spec, rest)
-        spec, rest = cli.resolve(['tasks', 'add', 'example.com', 'CE-1'], DEV)
+        spec, rest = cli.resolve(['tasks', 'add', 'example.com', 'OM-1'], DEV)
         cli.check_arguments(spec, rest)
 
     def test_help_flag_after_a_repeating_argument_belongs_to_the_tool(self):
@@ -809,7 +809,7 @@ class PublicApplyContractTests(unittest.TestCase):
                     words = ['tasks', 'roles', 'lead', 'os', verb, '--agent=' + agent, *gate]
                     with (self.subTest(argv=words), patch.object(cli, 'detect_role', return_value=DEV),
                           patch.object(live, 'values', side_effect=fake_live),
-                          patch('ce_roles_thin.lifecycle') as lifecycle,
+                          patch('om_roles_thin.lifecycle') as lifecycle,
                           patch('sys.stdout', new_callable=io.StringIO) as out,
                           patch('sys.stderr', new_callable=io.StringIO) as errors):
                         self.assertEqual(cli.run(words), 1)
@@ -961,7 +961,7 @@ class PublicApplyContractTests(unittest.TestCase):
 
     def test_the_access_rollback_timer_uses_the_word_apply(self):
         """The five-minute access rollback is the lockout safety net; the timer it arms must act."""
-        src = (ROOT / 'kit/lib/ce_access.py').read_text()
+        src = (ROOT / 'kit/lib/om_access.py').read_text()
         self.assertIn("'link', 'access',a.role,'rollback','apply']", src)
         spec, rest = cli.resolve(['link', 'access', 'dev', 'rollback', 'apply'], DEV)
         dispatch, _ = self.dispatched(spec.path, rest)
@@ -969,11 +969,11 @@ class PublicApplyContractTests(unittest.TestCase):
 
     def test_a_verb_that_is_itself_apply_acts_without_a_second_word(self):
         for path, rest in ((('link', 'access'), ['dev', 'apply']),
-                           (('preview', 'apply'), ['/p/.ce/deploy.yaml'])):
+                           (('preview', 'apply'), ['/p/.om/deploy.yaml'])):
             with self.subTest(path=path):
                 dispatch, _ = self.dispatched(path, rest)
                 self.assertEqual(dispatch.call_args.args[1], rest)
-        for path, rest in ((('preview', 'apply'), ['/p/.ce/deploy.yaml', 'apply']),
+        for path, rest in ((('preview', 'apply'), ['/p/.om/deploy.yaml', 'apply']),
                            (('host', 'update', 'apply'), ['apply']), (('host', 'update', 'pins'), ['apply'])):
             with self.subTest(path=path, rest=rest), self.assertRaises(Usage) as e:
                 cli.public_dispatch(registry.by_path(path), rest, self.invocation())
@@ -1094,22 +1094,22 @@ class PublicApplyContractTests(unittest.TestCase):
 
     def test_access_plan_and_status_do_not_create_transaction_state(self):
         with tempfile.TemporaryDirectory() as tmp, \
-             patch.object(ce_access, 'STATE', pathlib.Path(tmp) / 'access-transaction'), \
-             patch.object(ce_access, 'require_host'):
+             patch.object(om_access, 'STATE', pathlib.Path(tmp) / 'access-transaction'), \
+             patch.object(om_access, 'require_host'):
             with patch('sys.stdout', new_callable=io.StringIO):
-                self.assertEqual(ce_access.main(['dev', 'plan']), 0)
-                self.assertEqual(ce_access.main(['dev', 'status']), 0)
-            self.assertFalse(ce_access.STATE.exists())
+                self.assertEqual(om_access.main(['dev', 'plan']), 0)
+                self.assertEqual(om_access.main(['dev', 'status']), 0)
+            self.assertFalse(om_access.STATE.exists())
 
 
 class RemovedCompatibilityTests(unittest.TestCase):
     UNSUPPORTED = RETIRED_COMMANDS
 
     def test_obsolete_command_forms_are_usage_errors(self):
-        cases = (['ce-agent', 'run', 'x', 'codex'],
-                 ['ce-kit', 'status'],
+        cases = (['om-agent', 'run', 'x', 'codex'],
+                 ['om-kit', 'status'],
                 ['netw', '--report', '--json'],
-                 ['--compat', 'ce-agent', 'run', 'x', 'codex'])
+                 ['--compat', 'om-agent', 'run', 'x', 'codex'])
         for argv in cases:
             with self.subTest(argv=argv), patch.object(cli, 'detect_role', return_value=DEV), \
                  patch('sys.stderr', new_callable=io.StringIO) as err:
@@ -1157,14 +1157,14 @@ class RemovedCompatibilityTests(unittest.TestCase):
                 with self.assertRaises(Usage):
                     cli.public_dispatch(spec, [flag], model.Invocation(role=DEV))
 
-    def test_only_ce_dev_is_an_active_alias(self):
-        self.assertEqual(ce_install.ALIASES, ('omctl',))
-        for name in ce_install.ALIASES:
+    def test_only_om_is_an_active_alias(self):
+        self.assertEqual(om_install.ALIASES, ('omctl',))
+        for name in om_install.ALIASES:
             self.assertTrue((ROOT / 'kit/bin' / name).is_file(), name + ' must ship in kit/bin')
         for name in self.UNSUPPORTED:
             with self.subTest(name=name):
                 self.assertFalse((ROOT / 'kit/bin' / name).exists())
-                self.assertNotIn(name, ce_install.ALIASES)
+                self.assertNotIn(name, om_install.ALIASES)
 
 
 class PublicBrowserInstanceTests(unittest.TestCase):
@@ -1199,8 +1199,8 @@ class PublicBrowserInstanceTests(unittest.TestCase):
         cli.check_arguments(spec, words)
         # A mock at the delegate entry proves the actual public dispatcher reaches the right module,
         # while making all plan/apply examples safe, including preservation.
-        import ce_browser
-        with patch.object(ce_browser, 'main', return_value=0) as main, \
+        import om_browser
+        with patch.object(om_browser, 'main', return_value=0) as main, \
                 patch('sys.stdout', new_callable=io.StringIO):
             self.assertEqual(cli.public_dispatch(spec, words, model.Invocation(role=DEV)), 0)
         main.assert_called_once_with(words)
@@ -1249,11 +1249,11 @@ class PublicBrowserInstanceTests(unittest.TestCase):
             dispatch.assert_not_called()
 
     def test_unknown_flags_and_invalid_selectors_are_still_refused_without_native_operations(self):
-        import ce_browser
+        import om_browser
         spec = registry.by_path(self.PATH)
         for words in self.orders(['status', '--not-a-browser-option'], 'main'):
-            with self.subTest(words=words), patch.object(ce_browser, 'status_model') as status, \
-                    patch.object(ce_browser, 'host_required') as host, \
+            with self.subTest(words=words), patch.object(om_browser, 'status_model') as status, \
+                    patch.object(om_browser, 'host_required') as host, \
                     patch('sys.stderr', new_callable=io.StringIO) as errors, self.assertRaises(SystemExit) as error:
                 # Unknown options remain the delegate parser's responsibility; do not widen public policy.
                 cli.public_dispatch(spec, words, model.Invocation(role=DEV))
@@ -1263,7 +1263,7 @@ class PublicBrowserInstanceTests(unittest.TestCase):
             host.assert_not_called()
         for words in (['status', '--instance'], ['status', '--instance', 'unknown'],
                       ['status', '--instance', 'main', '--instance', 'main']):
-            with self.subTest(words=words), patch.object(ce_browser, '_main') as native, \
+            with self.subTest(words=words), patch.object(om_browser, '_main') as native, \
                     self.assertRaises(model.Refused):
                 cli.public_dispatch(spec, words, model.Invocation(role=DEV))
             native.assert_not_called()
@@ -1354,7 +1354,7 @@ class EnvelopeTests(unittest.TestCase):
 class ExtractionTests(unittest.TestCase):
     """Commands whose executables are gone, and the omctl commands that do the work."""
 
-    DELETED = ('ce-worktree', 'workspace-doctor', 'ce-home', 'ce-resources', 'ce-kit-status')
+    DELETED = ('om-worktree', 'workspace-doctor', 'om-home', 'om-resources', 'om-kit-status')
 
     def test_their_commands_still_resolve_and_reach_a_handler(self):
         for path in (('tasks', 'list'), ('tasks', 'add'), ('tasks', 'remove'),
@@ -1365,8 +1365,8 @@ class ExtractionTests(unittest.TestCase):
                 spec = registry.by_path(path)
                 self.assertTrue(spec.handler, spec.name + ' lost its implementation')
 
-    def test_the_console_drives_ce_dev_not_a_deleted_name(self):
-        for rel in ('kit/lib/ce_dev/net_probes.py',):
+    def test_the_console_drives_om_not_a_deleted_name(self):
+        for rel in ('kit/lib/omctl/net_probes.py',):
             source = (ROOT / rel).read_text()
             for name in self.DELETED:
                 with self.subTest(rel=rel, name=name):
@@ -1375,20 +1375,20 @@ class ExtractionTests(unittest.TestCase):
     def test_the_doctor_no_longer_resolves_workspace_doctor_through_path(self):
         """It was the kit's only PATH-dependent call site, so the alias could not be
         retired while it existed."""
-        source = (ROOT / 'kit/lib/ce_doctor.py').read_text()
+        source = (ROOT / 'kit/lib/om_doctor.py').read_text()
         self.assertNotIn("capture(['workspace-doctor'", source)
-        self.assertIn('ce_projects.audit(', source)
+        self.assertIn('om_projects.audit(', source)
 
-    def test_the_ce_kit_bootstrap_is_finally_gone(self):
+    def test_the_om_kit_bootstrap_is_finally_gone(self):
         """The update hands over to the checkout's omctl, never to a retired name."""
-        self.assertFalse((ROOT / 'kit/bin/ce-kit').exists())
-        source = (ROOT / 'kit/lib/ce_kit.py').read_text()
+        self.assertFalse((ROOT / 'kit/bin/om-kit').exists())
+        source = (ROOT / 'kit/lib/om_kit.py').read_text()
         self.assertIn("'kit/bin/omctl'", source,
                       'the handover must target the entry point, not a retired name')
 
     def test_the_workspace_audit_unit_calls_the_entry_point(self):
-        unit = (ROOT / 'kit/templates/ce-project-audit.service').read_text()
-        self.assertIn('/usr/local/lib/ce-dev/bin/omctl projects check', unit)
+        unit = (ROOT / 'kit/templates/om-project-audit.service').read_text()
+        self.assertIn('/usr/local/lib/om/bin/omctl projects check', unit)
         self.assertNotIn('/usr/local/bin/workspace-doctor', unit)
 
 
@@ -1415,7 +1415,7 @@ class ShippedInvocationTests(unittest.TestCase):
     exist and, for the entry point, to be followed by words the registry can parse.
     """
 
-    EXEC = re.compile(r'(?:kit/bin|/usr/local/lib/ce-dev/bin)/([A-Za-z0-9._-]+)([^\n]*)')
+    EXEC = re.compile(r'(?:kit/bin|/usr/local/lib/om/bin)/([A-Za-z0-9._-]+)([^\n]*)')
     WORD = re.compile(r'^[a-z][a-z0-9-]*$')
 
     def shipped(self):
@@ -1471,8 +1471,8 @@ class ImportHygieneTests(unittest.TestCase):
     def test_cli_imports_pull_in_no_heavy_or_domain_modules(self):
         """`--help`, completion and the edge role must work with python alone."""
         code = ('import sys; sys.path.insert(0, %r);'
-                'import ce_dev.cli, ce_dev.registry, ce_dev.completion;'
-                'bad = [m for m in ("yaml", "textual", "ce_orca", "ce_install", "ce_core")'
+                'import omctl.cli, omctl.registry, omctl.completion;'
+                'bad = [m for m in ("yaml", "textual", "om_orca", "om_install", "om_core")'
                 '       if m in sys.modules];'
                 'print(",".join(bad))' % str(ROOT / 'kit/lib'))
         out = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True,
@@ -1485,7 +1485,7 @@ class JsonEnvelopeContractTests(unittest.TestCase):
     """`status --json` printed the bare fleet object, which the plan forbids."""
 
     def payload(self):
-        from ce_dev import handlers, net_probes as probes, net_report as report
+        from omctl import handlers, net_probes as probes, net_report as report
 
         fleet = {'forge': type('M', (), {
             'name': 'forge', 'link': type('L', (), {'state': 'UP'})(),
@@ -1498,7 +1498,7 @@ class JsonEnvelopeContractTests(unittest.TestCase):
                             model.Invocation())
         return json.loads('\n'.join(printed))
 
-    def test_ce_dev_status_json_is_the_documented_envelope(self):
+    def test_om_status_json_is_the_documented_envelope(self):
         payload = self.payload()
         self.assertEqual(payload['schema_version'], model.SCHEMA_VERSION)
         self.assertEqual(payload['command'], 'status')
@@ -1514,15 +1514,15 @@ class ProductIdentityTests(unittest.TestCase):
 
     def test_report_header_names_the_current_product(self):
         from types import SimpleNamespace
-        from ce_dev import net_report as report
+        from omctl import net_report as report
         text = report.render({}, SimpleNamespace(summary='fixture'), [], True)
         self.assertEqual(text.splitlines()[0], 'OS — fleet report')
-        source = (ROOT / 'kit/lib/ce_dev/net_report.py').read_text()
+        source = (ROOT / 'kit/lib/omctl/net_report.py').read_text()
         self.assertNotIn('CE NETWORK', source)
         self.assertNotIn('CE DEVBOX', source)
 
     def test_the_header_is_still_painted_as_the_title(self):
-        from ce_dev import net_report as report, style
+        from omctl import net_report as report, style
         styled = style.Style(color=True, truecolor=True, emoji=True, width=80)
         painted = report._paint(report.TITLE + '\ncontext: x', styled)
         self.assertEqual(painted.splitlines()[0], styled.title(report.TITLE, 'plan'))
@@ -1549,8 +1549,8 @@ class UnsupportedCommandGuidanceTests(unittest.TestCase):
             return []
         # [\s\S] rather than [^.\n]: the first version could not cross a newline,
         # and a removed command recommendation split across two source lines.
-        # sat in ce_install.py for two releases because of it. The trailing (?!-)
-        # keeps unit names out: `ce-agent-4f2a….service` is an argument to type,
+        # sat in om_install.py for two releases because of it. The trailing (?!-)
+        # keeps unit names out: `om-agent-4f2a….service` is an argument to type,
         # not a command being recommended.
         pattern = re.compile(r'\b(?:Run|run|Use|use|Rerun|rerun)\b[^.]{0,60}?\b('
                              + '|'.join(re.escape(n) for n in self.UNSUPPORTED) + r')\b(?!-)')
@@ -1564,7 +1564,7 @@ class UnsupportedCommandGuidanceTests(unittest.TestCase):
                     out.append((node.lineno, m.group(1), text.strip()[:90]))
         return out
 
-    #: Prose installed to /etc/ce-dev/ and read by every agent. Not code, so the
+    #: Prose installed to /etc/om/ and read by every agent. Not code, so the
     #: ast-based scan cannot see it, and it is exactly the text an agent obeys.
     PROSE = ('kit/templates/AGENTS.md', 'kit/templates/agent-task-prompt.txt',
              'kit/templates/admin-deploy-prompt.txt')
@@ -1579,7 +1579,7 @@ class UnsupportedCommandGuidanceTests(unittest.TestCase):
         self.assertEqual(offenders, [], 'guidance naming unsupported commands:\n' + '\n'.join(offenders))
 
     def test_installed_agent_prose_names_no_unsupported_command(self):
-        """These files become /etc/ce-dev/AGENTS.md and the task prompts. An agent
+        """These files become /etc/om/AGENTS.md and the task prompts. An agent
         told to run a command that no longer exists wastes a turn discovering that,
         and the ast scan above cannot see prose."""
         offenders = []
@@ -1592,24 +1592,24 @@ class UnsupportedCommandGuidanceTests(unittest.TestCase):
         self.assertEqual(offenders, [], 'unsupported commands in installed agent prose:\n'
                          + '\n'.join(offenders))
 
-    def test_the_agent_exit_line_points_at_ce_dev(self):
-        source = (ROOT / 'kit/lib/ce_agent.py').read_text()
+    def test_the_agent_exit_line_points_at_omctl(self):
+        source = (ROOT / 'kit/lib/om_agent.py').read_text()
         self.assertIn('Run omctl agents status to inspect it.', source)
-        self.assertNotIn('Run ce-agent status to inspect it.', source)
+        self.assertNotIn('Run om-agent status to inspect it.', source)
 
 
 class MissingPathGuidanceTests(unittest.TestCase):
     """A nonexistent manifest produced `[Errno 2] No such file or directory`."""
 
     def test_a_missing_manifest_is_explained_not_raised(self):
-        spec, rest = cli.resolve(['preview', 'plan', '/path/to/a/known/.ce/deploy.yaml'], DEV)
+        spec, rest = cli.resolve(['preview', 'plan', '/path/to/a/known/.om/deploy.yaml'], DEV)
         with self.assertRaises(Usage) as e:
             cli.check_arguments(spec, rest)
         message, guidance = str(e.exception), e.exception.guidance
         self.assertIn('not found', message)
-        self.assertIn('/path/to/a/known/.ce/deploy.yaml', message)
+        self.assertIn('/path/to/a/known/.om/deploy.yaml', message)
         self.assertNotIn('Errno', message + guidance)
-        self.assertIn('.ce/deploy.yaml', guidance)
+        self.assertIn('.om/deploy.yaml', guidance)
         self.assertIn('To find one:', guidance)
         self.assertIn('omctl preview plan', guidance)
 
@@ -1680,12 +1680,12 @@ class LiveInterruptTests(unittest.TestCase):
 class TaskNameHintTests(unittest.TestCase):
     def test_a_dot_directory_is_not_offered_as_a_task(self):
         import tempfile, pathlib
-        from ce_dev import live
+        from omctl import live
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             for d in ('demo/real-task', 'demo/.orca-worktree-trash'):
                 (root / d).mkdir(parents=True)
-            with patch('ce_core.WORKTREES', root):
+            with patch('om_core.WORKTREES', root):
                 self.assertEqual(live._worktrees(), ('real-task',))
 
 
@@ -1711,22 +1711,22 @@ class MachineRoleTests(unittest.TestCase):
         self.assertIn('Usage: bash install.sh dev preflight|home|foundation|recovery', result.stdout)
 
     def test_cli_refuses_host_update_and_orca_apply_with_exit_3_when_stage_d_held(self):
-        import ce_stage_d as stage_d
-        import ce_kit
-        import ce_orca
+        import om_hold as stage_d
+        import om_kit
+        import om_orca
 
-        hold = stage_d.HOLD_ROOT / 'var/lib/ce-dev-stage-d/hold'
+        hold = stage_d.HOLD_ROOT / 'var/lib/om-hold/hold'
         hold.write_text('{"hold":true}\n')
         with patch.object(cli, 'detect_role', return_value='dev'), \
                 patch.object(cli.os, 'geteuid', return_value=0), \
-                patch.object(ce_kit, 'prepare_checkout') as prep, \
-                patch.object(ce_orca, 'require_host'), \
-                patch.object(ce_orca, 'owner_admin'), \
-                patch.object(ce_orca, 'confirm') as conf, \
+                patch.object(om_kit, 'prepare_checkout') as prep, \
+                patch.object(om_orca, 'require_host'), \
+                patch.object(om_orca, 'owner_admin'), \
+                patch.object(om_orca, 'confirm') as conf, \
                 patch('sys.stderr', new_callable=io.StringIO) as err:
             self.assertEqual(cli.run(['host', 'update', 'apply']), 3)
             self.assertEqual(cli.run(['host', 'orca', 'stop', 'apply']), 3)
-        self.assertIn('Stage D', err.getvalue())
+        self.assertIn('Maintenance hold', err.getvalue())
         prep.assert_not_called()
         conf.assert_not_called()
 
@@ -1746,8 +1746,8 @@ BUS = 'Failed to connect to system scope bus via local transport: Operation not 
 
 def _probes_edge_unavailable():
     """The marker omctl preview list prints where the edge section would be."""
-    import ce_preview
-    return ce_preview.EDGE_UNAVAILABLE
+    import om_preview
+    return om_preview.EDGE_UNAVAILABLE
 
 
 @requires_live
@@ -1775,32 +1775,32 @@ class EntryPointTests(unittest.TestCase):
     sandbox, so they are not aliases or public commands.
     """
 
-    PRIVATE = {'ce-firewall-check', 'ce-preview-exec', 'ce-sandbox-probe', 'ce-owner-pts', 'orca-serve-start',
+    PRIVATE = {'om-firewall-check', 'om-preview-exec', 'om-sandbox-probe', 'om-owner-pts', 'orca-serve-start',
                # The private viewer name's root TLS terminator (PES #147).
-               'ce-browser-tls',
+               'om-browser-tls',
                # OM Hermes: the build, the start guard, the broker, its MCP front, the
                # state helper that runs inside confined units, and the boundary probe.
-               'ce-hermes-build', 'ce-hermes-guard', 'ce-hermes-broker', 'ce-hermes-mcp',
-               'ce-assist-state', 'ce-hermes-probe', 'ce-hermes-boundary', 'ce-secrets-broker',
+               'om-hermes-build', 'om-hermes-guard', 'om-hermes-broker', 'om-hermes-mcp',
+               'om-assist-state', 'om-hermes-probe', 'om-hermes-boundary', 'om-secrets-broker',
                # The governed administrator (#62): executor step, settle/reconcile, credential delivery, admission.
-               'ce-admin-exec', 'ce-admin-settle', 'ce-admin-credential', 'ce-admin-admission', 'ce-telegram-relay',
-               # The monitor's sweep (ce-monitor.service).
-               'ce-monitor', 'ce-browser-launch',
+               'om-admin-exec', 'om-admin-settle', 'om-admin-credential', 'om-admin-admission', 'om-telegram-relay',
+               # The monitor's sweep (om-monitor.service).
+               'om-monitor', 'om-browser-launch',
                # Hermes's model-free scheduled OM digest, through the existing record broker.
-               'ce-om-digest',
+               'om-digest',
                # OM Browser's controller (its unit's main process) and the MCP adapter agents start.
-               'ce-browser-controller', 'ce-browser-mcp',
+               'om-browser-controller', 'om-browser-mcp',
                # The Password Manager extension's native-messaging host, which Chromium starts.
-               'ce-browser-native',
+               'om-browser-native',
                # The CE coordinator launcher (#216): Orca runs it by absolute path as a coordinator
                # terminal's command, and it starts only CE's admitted provider command.
-               'ce-coordinator-launch',
+               'om-coordinator-launch',
                # The kit-installed private Claude PreToolUse question adapter (#450).
-               'ce-agent-question-hook',
+               'om-agent-question-hook',
                # The kit-installed private Director <=2 KB state-card PreCompact/SessionStart hook (FF-2).
-               'ce-director-card-hook',
+               'om-director-card-hook',
                # The os lead's read-only Claude mail preview (PES #873).
-               'ce-lead-mail-hook', 'ce-pod-verifier'}
+               'om-lead-mail-hook', 'om-pod-verifier'}
 
     def test_kit_bin_holds_only_the_entry_point_and_the_private_helpers(self):
         shipped = {p.name for p in (ROOT / 'kit/bin').iterdir() if p.is_file()}
@@ -1813,7 +1813,7 @@ class CanonicalCommandTests(unittest.TestCase):
     def test_the_fleet_probes_name_only_canonical_groups(self):
         checked = 0
         for rel in ('net_probes.py', 'net_machines.py', 'net_report.py'):
-            path = ROOT / 'kit/lib/ce_dev' / rel
+            path = ROOT / 'kit/lib/omctl' / rel
             for node in ast.walk(ast.parse(path.read_text())):
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'ce' \
                         and node.args and isinstance(node.args[0], ast.Constant):
@@ -1836,7 +1836,7 @@ class NetProbeCommandTests(unittest.TestCase):
     MODULES = ('net_probes.py',)
 
     def source(self, rel):
-        return ast.parse((ROOT / 'kit/lib/ce_dev' / rel).read_text())
+        return ast.parse((ROOT / 'kit/lib/omctl' / rel).read_text())
 
     def leading_words(self, args):
         words = []
@@ -1917,7 +1917,7 @@ class NetProbeCommandTests(unittest.TestCase):
 
 class LinkTests(unittest.TestCase):
     def test_backoff_progression(self):
-        from ce_dev import net_machines as machines
+        from omctl import net_machines as machines
         l = machines.Link('edge')
         l.record(False, now=0)
         self.assertEqual(l.state, machines.RECONNECTING)
@@ -1928,7 +1928,7 @@ class LinkTests(unittest.TestCase):
         self.assertEqual((l.state, l.failures), (machines.UP, 0))
 
     def test_refused_is_not_tested_not_down(self):
-        from ce_dev import net_machines as machines
+        from omctl import net_machines as machines
         l = machines.Link('edge')
         l.record(False, refused=True)
         self.assertEqual(l.state, machines.NOT_TESTED)
@@ -1939,12 +1939,12 @@ class AuthProbeTests(unittest.TestCase):
         return json.loads((ROOT / 'tests/fixtures/auth_check.json').read_text())
 
     def check(self, payload):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         with patch.object(probes, 'capture', return_value=(1, json.dumps(payload))):
             return probes.auth()
 
     def test_live_check_unwraps_nonzero_envelope_and_keeps_real_rows(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         payload = self.fixture()
         with patch.object(probes, 'capture', return_value=(1, json.dumps(payload))) as run:
             p = probes.auth()
@@ -1959,8 +1959,8 @@ class AuthProbeTests(unittest.TestCase):
         self.assertEqual(p.data, payload['data'])
 
     def test_levels_cover_every_real_registry_state_and_applicability(self):
-        import ce_auth_registry as auth_registry
-        from ce_dev import net_probes as probes
+        import om_auth_registry as auth_registry
+        from omctl import net_probes as probes
         provider = auth_registry.by_id('github')
         for required in (True, False):
             for state in auth_registry.STATES:
@@ -1977,8 +1977,8 @@ class AuthProbeTests(unittest.TestCase):
                     self.assertEqual(probes.auth_level(row), row_level)
 
     def test_optional_failure_warns_even_when_backend_status_is_ok(self):
-        import ce_auth_registry as auth_registry
-        from ce_dev import net_probes as probes
+        import om_auth_registry as auth_registry
+        from omctl import net_probes as probes
         payload = self.fixture()
         rows = payload['data']['providers']
         for row in rows:
@@ -1989,8 +1989,8 @@ class AuthProbeTests(unittest.TestCase):
         self.assertEqual(self.check(payload).level, probes.WARN)
 
     def test_best_case_ignores_providers_not_verifiable_here(self):
-        import ce_auth_registry as auth_registry
-        from ce_dev import net_machines as machines, net_probes as probes
+        import om_auth_registry as auth_registry
+        from omctl import net_machines as machines, net_probes as probes
         payload = self.fixture()
         for row in payload['data']['providers']:
             row['verifiable'] = row['id'] not in ('junie', 'agy', 'hermes-codex')
@@ -2007,8 +2007,8 @@ class AuthProbeTests(unittest.TestCase):
         self.assertNotIn('auth-unhealthy', [c['id'] for c in machines.conditions(fleet)])
 
     def test_advisory_only_for_repairable_required_or_verifiable_faults(self):
-        import ce_auth_registry as auth_registry
-        from ce_dev import net_machines as machines, net_probes as probes
+        import om_auth_registry as auth_registry
+        from omctl import net_machines as machines, net_probes as probes
         provider = auth_registry.by_id('github')
         for required in (True, False):
             for verifiable in (True, False):
@@ -2031,8 +2031,8 @@ class AuthProbeTests(unittest.TestCase):
                                          expected)
 
     def test_missing_verifiable_metadata_keeps_the_existing_unknown_warning(self):
-        import ce_auth_registry as auth_registry
-        from ce_dev import net_probes as probes
+        import om_auth_registry as auth_registry
+        from omctl import net_probes as probes
         payload = self.fixture()
         for row in payload['data']['providers']:
             row.pop('verifiable', None)
@@ -2042,7 +2042,7 @@ class AuthProbeTests(unittest.TestCase):
         self.assertEqual(self.check(payload).level, probes.WARN)
 
     def test_refused_unparseable_or_unexpected_answers_are_not_inspectable(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         for out in (BUS, 'not json', '{}', 'null', '[]', '{"data": null}',
                     '{"data": {"providers": [{}], "summary": {}}}'):
             with self.subTest(out=out), patch.object(probes, 'capture', return_value=(1, out)):
@@ -2052,7 +2052,7 @@ class AuthProbeTests(unittest.TestCase):
                 self.assertEqual(p.rows, [])
 
     def test_malformed_row_fields_are_an_unavailable_check_not_a_render_crash(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         for key, value in (('detail', None), ('identity', []), ('required', 'yes'), ('state', 'NEW_STATE'),
                            ('verifiable', 'no')):
             payload = self.fixture()
@@ -2061,7 +2061,7 @@ class AuthProbeTests(unittest.TestCase):
                 self.assertEqual(self.check(payload).level, probes.NA)
 
     def test_periodic_checks_cache_for_ten_minutes_and_explicit_checks_force_refresh(self):
-        from ce_dev import net_machines as machines, net_probes as probes
+        from omctl import net_machines as machines, net_probes as probes
         fleet = machines.fleet()
         now = [1000.0]
         other = ('tailscale', 'context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
@@ -2098,7 +2098,7 @@ class AuthProbeTests(unittest.TestCase):
             self.assertEqual(run.call_count, 4, 'another fleet instance has its own first check')
 
     def test_refused_answer_is_cached_until_a_forced_check(self):
-        from ce_dev import net_machines as machines, net_probes as probes
+        from omctl import net_machines as machines, net_probes as probes
         dev = machines.fleet()['forge']
         with patch.object(probes, 'capture', side_effect=[(1, BUS), (1, json.dumps(self.fixture()))]) as run:
             self.assertEqual(dev.refresh_auth().level, probes.NA)
@@ -2108,7 +2108,7 @@ class AuthProbeTests(unittest.TestCase):
 
     def test_overlapping_cached_reads_share_one_completed_probe(self):
         import concurrent.futures, threading
-        from ce_dev import net_machines as machines, net_probes as probes
+        from omctl import net_machines as machines, net_probes as probes
         dev = machines.fleet()['forge']
         entered, release = threading.Event(), threading.Event()
         result = probes.Probe('auth', probes.OK, 'healthy')
@@ -2132,7 +2132,7 @@ class AuthProbeTests(unittest.TestCase):
 
     def test_snapshot_returns_while_cached_or_explicit_auth_refresh_is_running(self):
         import concurrent.futures, threading
-        from ce_dev import net_machines as machines, net_probes as probes
+        from omctl import net_machines as machines, net_probes as probes
         other = ('tailscale', 'context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
                  'orca_clients', 'lifecycle', 'dns', 'internet', 'agents', 'resources', 'previews',
                  'edge_checks', 'workstation')
@@ -2177,7 +2177,7 @@ class AuthProbeTests(unittest.TestCase):
     def test_snapshot_merge_cannot_drop_a_concurrent_auth_publication(self):
         import concurrent.futures, threading
         from collections.abc import Mapping
-        from ce_dev import net_machines as machines, net_probes as probes
+        from omctl import net_machines as machines, net_probes as probes
         fleet = machines.fleet()
         dev = fleet['forge']
         previous = dev.probes['auth']
@@ -2241,7 +2241,7 @@ class AuthProbeTests(unittest.TestCase):
 
 class ProbeCaptureTests(unittest.TestCase):
     def test_captured_children_cannot_read_the_terminal(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         result = subprocess.CompletedProcess(['mock-command'], 0, stdout='done\n')
         with patch.object(probes.subprocess, 'run', return_value=result) as run:
             self.assertEqual(probes.capture(['mock-command']), (0, 'done'))
@@ -2251,7 +2251,7 @@ class ProbeCaptureTests(unittest.TestCase):
 
 class ProbeTests(unittest.TestCase):
     def test_internet_checks_outbound_https_and_uses_a_second_endpoint(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         with patch.object(probes, 'capture', side_effect=[(22, ''), (0, '')]) as run:
             p = probes.internet()
         self.assertEqual(p.level, probes.OK)
@@ -2267,13 +2267,13 @@ class ProbeTests(unittest.TestCase):
         self.assertNotEqual(run.call_args_list[0].args[0][-1], run.call_args_list[1].args[0][-1])
 
     def test_internet_does_not_call_one_endpoint_twice_when_first_succeeds(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         with patch.object(probes, 'capture', return_value=(0, '')) as run:
             self.assertEqual(probes.internet().level, probes.OK)
         run.assert_called_once()
 
     def test_internet_failed_checks_and_refused_inspection_are_not_green(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         for answers, expected in (([(6, ''), (28, '')], probes.WARN),
                                   ([(127, 'FileNotFoundError: curl')], probes.NA),
                                   ([(1, BUS), (1, BUS)], probes.NA)):
@@ -2283,13 +2283,13 @@ class ProbeTests(unittest.TestCase):
             self.assertIn('dev outbound HTTPS', p.summary)
 
     def test_refused_probe_is_na(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         with patch.object(probes, 'capture', return_value=(1, BUS)):
             self.assertEqual(probes.orca().level, probes.NA)
             self.assertEqual(probes.projects_check().level, probes.NA)
 
     def test_workspace_doctor_grades_only_layout_and_authority_as_fail(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         def probe(findings, summary):
             payload = json.dumps({'schema_version': 2, 'summary': summary, 'findings': findings})
             with patch.object(probes, 'capture', return_value=(1, payload)):
@@ -2304,7 +2304,7 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(probe([], {'layout': 'PASS'}).level, probes.OK)
 
     def test_lifecycle_probe_reads_the_status_model(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         model_data = {'release': {'installed': '2.15.1', 'checkout': '2.16.0', 'source_state': 'CHECKOUT_NEWER',
                                   'integrity': 'PASS', 'failures': []},
                       'config': {'reconciled': True, 'drifted': []},
@@ -2329,7 +2329,7 @@ class ProbeTests(unittest.TestCase):
             self.assertEqual(probes.lifecycle().level, probes.FAIL)
 
     def test_a_lock_nothing_could_compare_names_what_it_could_not_read(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         model_data = {'release': {'installed': '2.16.2', 'checkout': '2.16.2', 'source_state': 'CURRENT',
                                   'integrity': 'PASS', 'failures': []},
                       'config': {'reconciled': True, 'drifted': []},
@@ -2349,12 +2349,12 @@ class ProbeTests(unittest.TestCase):
         self.assertNotIn('update available', p.summary)
 
     def test_lifecycle_probe_is_na_when_refused(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         with patch.object(probes, 'capture', return_value=(1, BUS)):
             self.assertEqual(probes.lifecycle().level, probes.NA)
 
     def test_doctor_levels(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         payload = json.dumps({'checks': [{'level': 'PASS', 'check': 'a', 'detail': ''},
                                          {'level': 'FAIL', 'check': 'b', 'detail': 'bad'}], 'not_tested': 0})
         with patch.object(probes, 'capture', return_value=(2, payload)):
@@ -2363,7 +2363,7 @@ class ProbeTests(unittest.TestCase):
         self.assertIn('1 fail', p.summary)
 
     def test_unparseable_json_is_fail_not_crash(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         with patch.object(probes, 'capture', return_value=(0, 'not json')):
             self.assertEqual(probes.projects().level, probes.FAIL)
 
@@ -2374,7 +2374,7 @@ class ProbeTests(unittest.TestCase):
         return json.dumps(d)
 
     def test_stranded_workspace_content_fails_the_orca_probe(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         payload = self.orca_payload(workspace_roots=[
             {'profile': 'local-default', 'path': '/home/j3w1/orca/workspaces',
              'source': 'client default', 'usable': False, 'in_use': True}])
@@ -2384,7 +2384,7 @@ class ProbeTests(unittest.TestCase):
         self.assertIn('stranded', p.summary)
 
     def test_unused_local_default_is_only_a_warning(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         payload = self.orca_payload(workspace_roots=[
             {'profile': 'local-default', 'path': '/home/j3w1/orca/workspaces',
              'source': 'client default', 'usable': False, 'in_use': False, 'reachable': True}])
@@ -2393,7 +2393,7 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(p.level, probes.WARN)
 
     def test_an_unreachable_local_default_is_a_row_but_not_a_warning(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         payload = self.orca_payload(workspace_roots=[
             {'profile': 'local-default', 'path': '/home/j3w1/orca/workspaces',
              'source': 'client default', 'usable': False, 'in_use': False, 'reachable': False}])
@@ -2404,7 +2404,7 @@ class ProbeTests(unittest.TestCase):
         self.assertIn('/home/j3w1/orca/workspaces', [r[1].split(' (')[0] for r in p.rows])
 
     def test_an_unusable_reachable_root_warns(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         payload = self.orca_payload(workspace_roots=[
             {'profile': 'local-default', 'path': '/home/j3w1/orca/workspaces',
              'source': 'client default', 'usable': False, 'in_use': False, 'reachable': True}])
@@ -2412,7 +2412,7 @@ class ProbeTests(unittest.TestCase):
             self.assertEqual(probes.orca().level, probes.WARN)
 
     def test_usable_workspace_root_keeps_the_probe_clean(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         payload = self.orca_payload(workspace_roots=[
             {'profile': 'local-default', 'path': '/home/j3w1/worktrees',
              'source': 'host override for forge', 'usable': True, 'in_use': True}])
@@ -2422,7 +2422,7 @@ class ProbeTests(unittest.TestCase):
         self.assertNotIn('workspace', p.summary)
 
     def test_real_failures_survive_a_partially_refused_report(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         payload = json.dumps({'checks': [{'level': 'FAIL', 'check': 'orca-workspace-writable', 'detail': 'bad'},
                                          {'level': 'NOT_TESTED', 'check': 'orca-isolation', 'detail': BUS}],
                               'not_tested': 1})
@@ -2432,14 +2432,14 @@ class ProbeTests(unittest.TestCase):
         self.assertIn('1 fail', p.summary)
 
     def test_a_reply_that_is_not_json_is_still_classified_as_refused(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         with patch.object(probes, 'capture', return_value=(1, BUS)):
             self.assertEqual(probes.doctor().level, probes.NA)
 
     LISTING = ('LOCAL\n{"expires_at": "2026-09-20T00:00:00Z", "id": "demo"}\nEDGE\n')
 
     def test_an_unreachable_edge_does_not_discard_the_local_previews(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         out = self.LISTING + _probes_edge_unavailable() + '\nThe edge appliance did not answer'
         with patch.object(probes, 'capture', return_value=(1, out)):
             p = probes.previews()
@@ -2449,7 +2449,7 @@ class ProbeTests(unittest.TestCase):
         self.assertIn(('local', 'demo', '2026-09-20T00:00:00Z'), p.rows)
 
     def test_a_healthy_fleet_lists_both_halves(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         out = self.LISTING + '{"expires_at": "2026-09-20T00:00:00Z", "id": "demo"}\n{"id": "two"}'
         with patch.object(probes, 'capture', return_value=(0, out)):
             p = probes.previews()
@@ -2457,8 +2457,8 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(p.summary, '1 local, 2 edge')
 
     def test_the_listing_the_preview_command_prints_is_the_listing_the_probes_read(self):
-        import ce_preview
-        from ce_dev import net_probes as probes
+        import om_preview
+        from omctl import net_probes as probes
         with tempfile.TemporaryDirectory() as d:
             reg = pathlib.Path(d)
             routes = {}
@@ -2466,19 +2466,19 @@ class ProbeTests(unittest.TestCase):
                 (reg / (ident + '.json')).write_text(json.dumps({'id': ident, 'expires_at': 'x'}, indent=2))
                 routes[ident + '.dev.example.com'] = {'kind': 'preview', 'expires_at': 2000000000}
             buf = io.StringIO()
-            with patch.object(ce_preview, 'LOCAL_REG', reg), patch.object(ce_preview, 'require_host'), \
-                 patch.object(ce_preview, 'lock', lambda *a, **k: contextlib.nullcontext()), \
-                 patch.object(ce_preview, 'local_list', lambda: ce_preview.local_main(['list'])), \
-                 patch.object(ce_preview, 'edge_routes', return_value=routes), \
+            with patch.object(om_preview, 'LOCAL_REG', reg), patch.object(om_preview, 'require_host'), \
+                 patch.object(om_preview, 'lock', lambda *a, **k: contextlib.nullcontext()), \
+                 patch.object(om_preview, 'local_list', lambda: om_preview.local_main(['list'])), \
+                 patch.object(om_preview, 'edge_routes', return_value=routes), \
                  patch('os.geteuid', return_value=os.getuid() or 1001), contextlib.redirect_stdout(buf):
-                ce_preview.deploy_main(['list'])
+                om_preview.deploy_main(['list'])
             out = buf.getvalue()
         with patch.object(probes, 'capture', return_value=(0, out)):
             p = probes.previews()
         self.assertEqual(p.summary, '2 local, 2 edge')
 
     def test_pending_activation_points_at_activate(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         payload = self.orca_payload(pending_activation={'staged_at': 't', 'generation': 'g'})
         with patch.object(probes, 'capture', return_value=(0, payload)):
             p = probes.orca()
@@ -2487,8 +2487,8 @@ class ProbeTests(unittest.TestCase):
         self.assertFalse(any('restart' in str(r) for r in p.rows))
 
     def test_staged_time_is_local_for_people_but_source_is_unchanged(self):
-        from ce_core import local_time
-        from ce_dev import net_probes as probes
+        from om_core import local_time
+        from omctl import net_probes as probes
         staged = '2026-09-27T09:27:29+00:00'
         payload = self.orca_payload(pending_activation={'staged_at': staged, 'generation': 'g'})
         with patch.object(probes, 'capture', return_value=(0, payload)):
@@ -2497,11 +2497,11 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(p.data['pending_activation']['staged_at'], staged)
 
     def test_admin_session_rows_display_local_time_without_rewriting_jsonl(self):
-        from ce_core import local_time
-        from ce_dev import net_probes as probes
+        from om_core import local_time
+        from omctl import net_probes as probes
         with tempfile.TemporaryDirectory() as d:
             home = pathlib.Path(d)
-            path = home / '.local/state/ce-dev/reports/admin-agent-sessions.jsonl'
+            path = home / '.local/state/om/reports/admin-agent-sessions.jsonl'
             path.parent.mkdir(parents=True)
             timestamp = '2026-09-27T09:27:29+00:00'
             path.write_text(json.dumps({'event': 'start', 'ts': timestamp, 'repo': 'demo'}) + '\n')
@@ -2510,7 +2510,7 @@ class ProbeTests(unittest.TestCase):
             self.assertIn(timestamp, path.read_text())
 
     def test_worktree_rows_report_the_branch_git_names(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         with tempfile.TemporaryDirectory() as d:
             home = pathlib.Path(d)
             for task in ('named', 'detached', 'plain'):
@@ -2529,7 +2529,7 @@ class RestrictedNetworkTests(unittest.TestCase):
     """What a context cannot read is not a remote outage; what an authorized one sees is not hidden."""
 
     def test_workstation_reachability_uses_observed_addresses_without_credentials(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         peers = {name.lower(): {'online': True, 'ips': ['100.64.0.' + str(i)]}
                  for i, name in enumerate(('laptop-1', 'laptop-2', 'DESK2'), 1)}
         with patch.object(probes.socket, 'create_connection') as connect, \
@@ -2546,7 +2546,7 @@ class RestrictedNetworkTests(unittest.TestCase):
                 self.assertIn('TCP/22 reachable', p.summary)
 
     def test_workstation_closed_port_reports_tcp_reachability_only(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         with patch.object(probes.socket, 'create_connection', side_effect=OSError('closed')), \
              patch.object(probes, '_run', side_effect=AssertionError('no SSH command')), \
              patch.object(probes, 'capture', side_effect=AssertionError('no credential lookup')):
@@ -2556,7 +2556,7 @@ class RestrictedNetworkTests(unittest.TestCase):
         self.assertNotIn('SSH', p.summary)
 
     def test_workstation_missing_address_or_offline_peer_never_guesses_an_endpoint(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         with patch.object(probes.socket, 'create_connection', side_effect=AssertionError('no TCP probe')), \
              patch.object(probes, '_run', side_effect=AssertionError('no SSH command')), \
              patch.object(probes, 'capture', side_effect=AssertionError('no credential lookup')):
@@ -2568,7 +2568,7 @@ class RestrictedNetworkTests(unittest.TestCase):
             self.assertIsNone(probes.workstation('laptop-2', {}).data['ip'])
 
     def test_roster_snapshot_uses_no_legacy_workstation_credentials_and_never_probes_apps(self):
-        from ce_dev import net_machines as machines, net_probes as probes
+        from omctl import net_machines as machines, net_probes as probes
         roster = ('laptop-1', 'laptop-2', 'DESK2')
         peers = {name.lower(): {'online': True, 'ips': [address]}
                  for name, address in zip(roster, ('198.51.100.10', '198.51.100.16', '198.51.100.22'), strict=True)}
@@ -2594,7 +2594,7 @@ class RestrictedNetworkTests(unittest.TestCase):
         self.assertEqual(set(fleet), {'forge', 'ce-edge', 'laptop-1', 'laptop-2', 'desk2'})
 
     def test_unavailable_tailnet_and_missing_roster_members_stay_not_tested(self):
-        from ce_dev import net_machines as machines, net_probes as probes
+        from omctl import net_machines as machines, net_probes as probes
         ordinary = ('context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
                     'orca_clients', 'lifecycle', 'dns', 'internet', 'agents', 'resources',
                     'previews', 'edge_checks')
@@ -2618,7 +2618,7 @@ class RestrictedNetworkTests(unittest.TestCase):
                                  machines.DOWN if level == probes.OK and peers else machines.NOT_TESTED)
 
     def ssh(self, config):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         d = tempfile.TemporaryDirectory()
         home = pathlib.Path(d.name)
         if config is not None:
@@ -2627,7 +2627,7 @@ class RestrictedNetworkTests(unittest.TestCase):
         return d, patch.object(probes, 'HOME', home)
 
     def test_a_rejected_key_in_an_owner_context_is_a_real_edge_failure(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             key = root / 'gateway_id'
@@ -2664,7 +2664,7 @@ class RestrictedNetworkTests(unittest.TestCase):
             self.assertIn(('fail', 'nginx', ''), p_bad.rows)
 
     def test_no_identity_here_means_the_edge_was_not_inspected(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             d, home = self.ssh('Host gateway\n')
@@ -2698,7 +2698,7 @@ class RestrictedNetworkTests(unittest.TestCase):
                 unreadable_key.chmod(0o600)
 
     def test_workstation_acceptance_is_not_tested_without_an_identity(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         d, home = self.ssh(None)
 
         class Port:
@@ -2712,10 +2712,10 @@ class RestrictedNetworkTests(unittest.TestCase):
         self.assertNotIn('FAILED', acceptance)
 
     def test_gateway_checks_under_sudo_report_not_tested_and_name_unprivileged_command(self):
-        import ce_doctor as doctor
-        from ce_dev import net_probes as probes
+        import om_doctor as doctor
+        from omctl import net_probes as probes
 
-        with patch('ce_core.os.geteuid', return_value=0), \
+        with patch('om_core.os.geteuid', return_value=0), \
                 patch.object(probes, 'edge_call', side_effect=AssertionError('must not probe gateway as root')):
             p = probes.edge_checks()
         self.assertEqual(p.level, probes.NA)
@@ -2737,18 +2737,18 @@ class RestrictedNetworkTests(unittest.TestCase):
             node_row=lambda *a, **kw: ('INFO', 'node', 'mocked'),
             edge_call=no_edge,
         )
-        with patch('ce_core.os.geteuid', return_value=0), \
+        with patch('om_core.os.geteuid', return_value=0), \
                 patch.multiple(doctor, **mocked_doctor), \
-                patch('ce_network.query', return_value={'healthy': True}), \
-                patch('ce_toolchain.observe', return_value={'state': 'unknown', 'reason': 'mocked'}), \
-                patch('ce_tailnet.firewall', return_value={'status': 'NOT_TESTED', 'detail': 'mocked'}), \
-                patch('ce_tailnet.listener', return_value={'status': 'NOT_TESTED', 'detail': 'mocked'}), \
-                patch('ce_orca.status', return_value={'service': {}, 'errors': [], 'context': None, 'inspected': False,
+                patch('om_network.query', return_value={'healthy': True}), \
+                patch('om_toolchain.observe', return_value={'state': 'unknown', 'reason': 'mocked'}), \
+                patch('om_tailnet.firewall', return_value={'status': 'NOT_TESTED', 'detail': 'mocked'}), \
+                patch('om_tailnet.listener', return_value={'status': 'NOT_TESTED', 'detail': 'mocked'}), \
+                patch('om_orca.status', return_value={'service': {}, 'errors': [], 'context': None, 'inspected': False,
                                                       'pending_activation': None, 'detail': 'mocked', 'scope': 'mocked'}), \
-                patch('ce_projects.audit', return_value=[]), \
-                patch('ce_hermes.doctor_rows', return_value=[]), \
-                patch('ce_browser.doctor_rows', return_value=[]), \
-                patch('ce_orca_restart.baseline_row', return_value=None):
+                patch('om_projects.audit', return_value=[]), \
+                patch('om_hermes.doctor_rows', return_value=[]), \
+                patch('om_browser.doctor_rows', return_value=[]), \
+                patch('om_orca_restart.baseline_row', return_value=None):
             rows = doctor.check_rows(edge=True)
         edge_rows = [r for r in rows if r['check'] == 'edge:reachable']
         self.assertEqual(len(edge_rows), 1)
@@ -2759,7 +2759,7 @@ class RestrictedNetworkTests(unittest.TestCase):
 
 class TaskStateTests(unittest.TestCase):
     def test_tasks_carry_their_working_state(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         with tempfile.TemporaryDirectory() as d:
             home = pathlib.Path(d)
             for task in ('clean', 'dirty', 'broken', 'bare'):
@@ -2780,7 +2780,7 @@ class TaskStateTests(unittest.TestCase):
         self.assertIn('1 dirty', p.summary)
 
     def test_tasks_leave_a_stale_linked_worktree_index_untouched(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         with tempfile.TemporaryDirectory() as directory:
             home = pathlib.Path(directory)
             repo = home / 'repo'
@@ -2815,7 +2815,7 @@ class TaskStateTests(unittest.TestCase):
 
 class WorkspaceConditionTests(unittest.TestCase):
     def machine_with(self, roots):
-        from ce_dev import net_machines as machines, net_probes as probes
+        from omctl import net_machines as machines, net_probes as probes
         m = machines.fleet()
         m['forge'].probes['orca'] = probes.Probe(
             'orca', probes.FAIL, 's', [],
@@ -2824,34 +2824,34 @@ class WorkspaceConditionTests(unittest.TestCase):
         return m
 
     def test_condition_raised_only_when_content_is_stranded(self):
-        from ce_dev import net_machines as machines
+        from omctl import net_machines as machines
         conds = machines.conditions(self.machine_with(
             [{'profile': 'local-default', 'path': '/home/j3w1/orca/workspaces',
               'source': 'client default', 'usable': False, 'in_use': True}]))
         self.assertIn('orca-workspace-unwritable', [c['id'] for c in conds])
 
     def test_no_condition_for_an_unused_local_default(self):
-        from ce_dev import net_machines as machines
+        from omctl import net_machines as machines
         conds = machines.conditions(self.machine_with(
             [{'profile': 'local-default', 'path': '/home/j3w1/orca/workspaces',
               'source': 'client default', 'usable': False, 'in_use': False}]))
         self.assertNotIn('orca-workspace-unwritable', [c['id'] for c in conds])
 
     def test_no_condition_when_root_is_usable(self):
-        from ce_dev import net_machines as machines
+        from omctl import net_machines as machines
         conds = machines.conditions(self.machine_with(
             [{'profile': 'local-default', 'path': '/home/j3w1/worktrees',
               'source': 'host override for forge', 'usable': True, 'in_use': True}]))
         self.assertNotIn('orca-workspace-unwritable', [c['id'] for c in conds])
 
     def test_tool_prefers_sibling_kit_bin(self):
-        from ce_dev import net_probes as probes
+        from omctl import net_probes as probes
         self.assertEqual(probes.tool('omctl'), str(ROOT / 'kit/bin/omctl'))
-        self.assertTrue(probes.tool('no-such-tool').startswith('/usr/local/lib/ce-dev/bin/'),
+        self.assertTrue(probes.tool('no-such-tool').startswith('/usr/local/lib/om/bin/'),
                         'the fallback must be the installed tree, not a retiring alias')
 
     def test_kit_drift_condition_comes_from_the_lifecycle_integrity_verdict(self):
-        from ce_dev import net_machines as machines, net_probes as probes
+        from omctl import net_machines as machines, net_probes as probes
         fleet = machines.fleet()
         dev = fleet['forge']
         dev.probes['lifecycle'] = probes.Probe('lifecycle', probes.FAIL, 's', data={
@@ -2862,7 +2862,7 @@ class WorkspaceConditionTests(unittest.TestCase):
         self.assertEqual([c for c in machines.conditions(fleet) if c['id'] == 'kit-drift'], [])
 
     def test_workspace_findings_become_the_right_conditions(self):
-        from ce_dev import net_machines as machines, net_probes as probes
+        from omctl import net_machines as machines, net_probes as probes
         fleet = machines.fleet()
         dev = fleet['forge']
         dev.probes['projects-check'] = probes.Probe('projects-check', probes.WARN, '', data={
@@ -2877,7 +2877,7 @@ class WorkspaceConditionTests(unittest.TestCase):
                          'advisories and pending activation are not workspace conditions')
 
     def test_conditions_from_snapshot(self):
-        from ce_dev import net_machines as machines, net_probes as probes
+        from omctl import net_machines as machines, net_probes as probes
         fleet = machines.fleet()
         dev = fleet['forge']
         dev.probes['orca'] = probes.Probe('orca', probes.WARN, 'inactive', data={
@@ -2890,7 +2890,7 @@ class WorkspaceConditionTests(unittest.TestCase):
         self.assertIn('workspace-missing-dir', ids)
 
     def test_gateway_enabled_fleet_keeps_edge_machine_and_probes(self):
-        from ce_dev import net_machines as machines, net_probes as probes
+        from omctl import net_machines as machines, net_probes as probes
         ok_probe = probes.Probe('stub', probes.OK, 'ok', data={})
         edge_probe = probes.Probe('edge', probes.WARN, 'nginx down',
                                   data={'link': 'up', 'checks': {'nginx-active': '1', 'tls-renewal': '0', 'expiry': '0'}})
@@ -2910,7 +2910,7 @@ class WorkspaceConditionTests(unittest.TestCase):
             self.assertIn({'id': 'edge-nginx-down', 'machine': 'ce-edge', 'detail': 'nginx not active'}, conds)
 
     def test_gateway_free_fleet_omits_edge_machine_and_probes(self):
-        from ce_dev import net_machines as machines, net_probes as probes
+        from omctl import net_machines as machines, net_probes as probes
         ok_probe = probes.Probe('stub', probes.OK, 'ok', data={})
         other = ('tailscale', 'context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
                  'orca_clients', 'lifecycle', 'dns', 'internet', 'agents', 'resources', 'previews', 'workstation')
@@ -2935,7 +2935,7 @@ class WorkspaceConditionTests(unittest.TestCase):
 
 class ReportTests(unittest.TestCase):
     def test_headless_report_waits_for_a_completed_auth_answer(self):
-        from ce_dev import net_machines as machines, net_probes as probes, net_report as report
+        from omctl import net_machines as machines, net_probes as probes, net_report as report
         result = probes.Probe('auth', probes.FAIL, 'required provider missing')
         ctx = probes.Probe('context', probes.INFO, 'owner', data={'owner': True})
         with patch.object(probes, 'context', return_value=ctx), \
@@ -2948,7 +2948,7 @@ class ReportTests(unittest.TestCase):
         check.assert_called_once()
 
     def test_snapshot_internet_check_is_visible_in_headless_status(self):
-        from ce_dev import net_machines as machines, net_probes as probes, net_report as report
+        from omctl import net_machines as machines, net_probes as probes, net_report as report
         fleet = machines.fleet()
         internet = probes.Probe('internet', probes.OK, 'dev outbound HTTPS reachable')
         other = ('tailscale', 'context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
@@ -2963,7 +2963,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn(internet.as_dict(), reported['machines']['forge']['probes'])
 
     def test_render_smoke(self):
-        from ce_dev import net_machines as machines, net_probes as probes, net_report as report
+        from omctl import net_machines as machines, net_probes as probes, net_report as report
         fleet = machines.fleet()
         ctx = probes.Probe('context', probes.NA, 'ORCA CONFINED — ACTIVATION PENDING', data={'owner': False})
         text = report.render(fleet, ctx, [{'id': 'x', 'detail': 'y'}], owner=False)

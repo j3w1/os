@@ -1,6 +1,6 @@
 # Development network
 
-## OS Network
+## Network
 
 This example uses two workstations, a development host called `forge` and a gateway.
 Replace documentation addresses and example domains with the verified values for your network.

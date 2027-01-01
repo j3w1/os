@@ -11,12 +11,12 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import support  # noqa: F401
 
-from ce_browser_ctl import Config, tools
-from ce_browser_ctl.control import Session
-from ce_browser_ctl.fold import DISPLAY_QUERY, FOLD, FoldSpec
-from ce_browser_ctl.mcp import McpConnection
-from ce_browser_ctl.server import Controller
-from ce_browser_ctl.phone import NAME as DEV_PHONE
+from om_browser_ctl import Config, tools
+from om_browser_ctl.control import Session
+from om_browser_ctl.fold import DISPLAY_QUERY, FOLD, FoldSpec
+from om_browser_ctl.mcp import McpConnection
+from om_browser_ctl.server import Controller
+from om_browser_ctl.phone import NAME as DEV_PHONE
 from test_browser_fold import display_listing, display_row
 
 PNG = b'\x89PNG\r\n\x1a\n' + struct.pack('>I4sII', 13, b'IHDR', 12, 10)

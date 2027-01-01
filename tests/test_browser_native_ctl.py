@@ -1,5 +1,5 @@
 """The Password Manager extension's requests and the private viewer's Password Manager panel, controller side
-(kit/lib/ce_browser_ctl/native.py, fill.py and the facade's panel calls, #137 R9 and R13), mocked: the native host's
+(kit/lib/om_browser_ctl/native.py, fill.py and the facade's panel calls, #137 R9 and R13), mocked: the native host's
 requests over the controller's socket as the native_host principal, the owner's panel through the UI facade, a fake
 vault behind the broker client, and test_browser_login's scripted site behind the engine protocol.
 kit/browser/extension/PROTOCOL.md is the contract.
@@ -26,10 +26,10 @@ from unittest.mock import patch
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
 
-import ce_password_manager as pm
-from ce_browser_ctl import facade, fill, native, server
-from ce_browser_ctl.control import Refused, Session
-from ce_browser_ctl.engine import EngineError
+import om_password_manager as pm
+from om_browser_ctl import facade, fill, native, server
+from om_browser_ctl.control import Refused, Session
+from om_browser_ctl.engine import EngineError
 from test_browser_login import (A, C, DEV, F, LAN, PAGES, PASSWORD, PROD, USERNAME, Case, P, Tab,
                                 field)
 from test_browser_controller import FakeDesktop
@@ -208,7 +208,7 @@ class NativeTests(Base):
             self.never(w, TYPED)
         self.go(body)
 
-    def test_only_the_installed_ce_extension_is_answered(self):
+    def test_only_the_installed_om_extension_is_answered(self):
         # DELTAB-1: an extension loaded under the CE id from another folder (Load unpacked of a copy with the CE key),
         # or the CE id disabled, gets nothing that needs the owner's control.
         async def body(w, host, ui):
@@ -217,7 +217,7 @@ class NativeTests(Base):
             control.takeover('owner')
             self.assertTrue((await host('native.save_offer', **ask))['ok'])
             ce = w.site.extensions[0]
-            for change, word in (({'path': str(w.home / 'Downloads/ce-browser/copy')}, 'another folder'),
+            for change, word in (({'path': str(w.home / 'Downloads/om-browser/copy')}, 'another folder'),
                                  ({'enabled': False}, 'disabled')):
                 w.site.extensions = [dict(ce, **change)]
                 with self.subTest(change=change):
@@ -305,7 +305,7 @@ class PanelTests(Base):
             self.assertEqual(rows[worked]['create']['path'], '/web/127-0-0-1-9100/demo-user-example-test/')
             for row in listed['offers']:
                 self.assertNotIn('password', row)
-            # The path comes from ce_pm_api.suggested_path: a taken one in the same partition gets -2.
+            # The path comes from om_pm_api.suggested_path: a taken one in the same partition gets -2.
             w.vault.add('/web/shop-example-test/buyer/', ['https://shop.example.test'], alias=PROD, label='Taken')
             w.vault.add('/web/127-0-0-1-9100/demo-user-example-test/', ['https://other.example.test'], alias=PROD)
             w.ctl.native.forget_tree()

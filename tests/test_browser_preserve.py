@@ -1,4 +1,4 @@
-"""OM Browser backup and restore (ce_browser_preserve), mocked: a fake profile and session in a temporary
+"""OM Browser backup and restore (om_browser_preserve), mocked: a fake profile and session in a temporary
 folder, real age, zstd and tar, and every root-only path, unit and credential patched.
 
 What must hold: a plan publishes nothing; a backup is refused without a recipient or with a DEST that is
@@ -28,15 +28,15 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401  (kit/lib on the path)
-import ce_browser as B
-import ce_browser_launch as L
-import ce_browser_preserve as P
-import ce_hermes_paths as hp
-import ce_hermes_preserve as pr
-import ce_manage
-from ce_browser_ui import settings as ui_settings
+import om_browser as B
+import om_browser_launch as L
+import om_browser_preserve as P
+import om_hermes_paths as hp
+import om_hermes_preserve as pr
+import om_manage
+from om_browser_ui import settings as ui_settings
 import test_hermes_preserve as hermes_tests
-from ce_dev import model
+from omctl import model
 
 AGE = all(shutil.which(t) for t in ('age', 'age-keygen', 'zstd'))
 #: The real checks and systemd-creds calls, kept before any test patches the seams.
@@ -62,9 +62,9 @@ def _audit(event, args):
 sys.addaudithook(_audit)
 #: Every unit a live restore needs stopped: what writes the profile, the session and the credential, the controller,
 #: and the two sockets that start the controller on any connection (HOST-1).
-HELD = (B.BROWSER_UNIT, B.SESSION_UNIT, B.DISPLAY_UNIT, 'ce-browser-controller.service', 'ce-browser-controller.socket',
-        'ce-browser-ui.socket', 'ce-browser-ui-tls.socket', 'ce-browser-tls.socket', 'ce-browser-tls.service',
-        'ce-browser-tls-renew.service', 'ce-browser-tls-renew.timer')
+HELD = (B.BROWSER_UNIT, B.SESSION_UNIT, B.DISPLAY_UNIT, 'om-browser-controller.service', 'om-browser-controller.socket',
+        'om-browser-ui.socket', 'om-browser-ui-tls.socket', 'om-browser-tls.socket', 'om-browser-tls.service',
+        'om-browser-tls-renew.service', 'om-browser-tls-renew.timer')
 SECRET = b'SENTINEL-UNLOCK-SECRET-4b9d0e'
 COOKIE = 'COOKIE-PLAINTEXT-7f3a'
 
@@ -162,7 +162,7 @@ def tar_bytes(members) -> bytes:
 
 
 class Machine:
-    """Every path ce_browser_preserve touches, in one temporary folder; units, credential and owner patched."""
+    """Every path om_browser_preserve touches, in one temporary folder; units, credential and owner patched."""
 
     def __init__(self):
         self.t = tempfile.TemporaryDirectory()
@@ -171,14 +171,14 @@ class Machine:
         self.home = r / 'home'
         self.bin = r / 'bin'
         self.bin.mkdir()
-        self.paths = {L: dict(HOME=self.home, DATA=self.home / '.local/share/ce-browser',
-                              PROFILE=self.home / '.local/share/ce-browser/profiles/j3w1',
-                              SESSION=self.home / '.local/share/ce-browser/session',
-                              STATE=self.home / '.local/state/ce-browser', DOWNLOADS=self.home / 'Downloads/ce-browser',
+        self.paths = {L: dict(HOME=self.home, DATA=self.home / '.local/share/om-browser',
+                              PROFILE=self.home / '.local/share/om-browser/profiles/j3w1',
+                              SESSION=self.home / '.local/share/om-browser/session',
+                              STATE=self.home / '.local/state/om-browser', DOWNLOADS=self.home / 'Downloads/om-browser',
                               DBUS_DAEMON=self.bin / 'dbus-daemon', KEYRING_DAEMON=self.bin / 'gnome-keyring-daemon',
                               BUSCTL=self.bin / 'busctl', CHROMIUM=self.bin / 'chromium', PROC=r / 'proc'),
-                      P: dict(STATE=r / 'var/lib/ce-dev/browser'),
-                      B: dict(CREDENTIAL_FILE=r / 'etc/ce-dev/browser/keyring.cred')}
+                      P: dict(STATE=r / 'var/lib/om/browser'),
+                      B: dict(CREDENTIAL_FILE=r / 'etc/om/browser/keyring.cred')}
         self.units = {B.BROWSER_UNIT: True, B.SESSION_UNIT: True}
         self.events = []
         self.spawned = []
@@ -206,14 +206,14 @@ class Machine:
         e(patch.object(P, 'systemctl', side_effect=self.systemctl))
         e(patch.object(P, 'read_secret', side_effect=self.read_secret))
         e(patch.object(P, 'encrypt_credential', side_effect=self.encrypt_credential))
-        e(patch.object(P, 'ce_version', return_value='4.4.0'))
+        e(patch.object(P, 'om_version', return_value='4.4.0'))
         e(patch.object(P, 'installed_chromium', return_value=(154, 0, 8037, 97)))
         # Restore guidance reads viewer settings too: never this machine's /etc file.
-        e(patch.object(ui_settings, 'PATH', self.root / 'etc/ce-dev/browser-ui.json'))
+        e(patch.object(ui_settings, 'PATH', self.root / 'etc/om/browser-ui.json'))
         e(patch.object(ui_settings, 'OWNER_UID', os.getuid()))
         e(patch.object(hp, 'read_settings', side_effect=lambda repos=None: dict(hp.SETTINGS_DEFAULT, **dict(
             {'state_repo': 'j3w1/private-state', **self.settings}, age_recipient=self.recipient or ''))))
-        e(patch.object(ce_manage, 'confirm', side_effect=lambda message, phrase: self.events.append(('confirm', phrase))))
+        e(patch.object(om_manage, 'confirm', side_effect=lambda message, phrase: self.events.append(('confirm', phrase))))
         real_popen, real_run = subprocess.Popen, subprocess.run
 
         # None stands for an inherited environment, so a test can tell it from one built from nothing.
@@ -314,7 +314,7 @@ class BackupTests(unittest.TestCase):
         self.addCleanup(self.m.__exit__, None, None, None)
         self.key = self.m.owner_key()
         self.m.browser()
-        self.dest = self.m.dest_dir() / 'ce-browser.tar.zst.age'
+        self.dest = self.m.dest_dir() / 'om-browser.tar.zst.age'
 
     def backup(self, *extra):
         return run_main('backup', str(self.dest), *extra)
@@ -338,7 +338,7 @@ class BackupTests(unittest.TestCase):
         self.m.recipient = None
         with self.assertRaises(P.Refused) as e:
             self.backup('apply')
-        self.assertIn('age_recipient in /etc/ce-dev/hermes.json', str(e.exception))
+        self.assertIn('age_recipient in /etc/om/hermes.json', str(e.exception))
         self.assertIn('Nothing was backed up', str(e.exception))
         self.assertEqual(self.m.events, [])
 
@@ -379,19 +379,19 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.m.events, [], 'every refusal comes before anything is stopped or read')
 
     def test_worker_writable_folders_come_from_the_registry_and_the_host_convention(self):
-        import ce_core
+        import om_core
         cfg = {'repos': ['os'], 'writable_profiles': ['.config/gh']}
-        with patch.object(ce_core, 'config', return_value=cfg):
+        with patch.object(om_core, 'config', return_value=cfg):
             for rel, expected in (('worktrees/os/x.age', True), ('dev/os/x.age', True),
                                   ('.config/gh/x.age', True), ('evidence/a/x.age', True), ('archive/x.age', True),
-                                  ('.cache/ce-dev/tasks/x.age', True), ('backups/x.age', False)):
+                                  ('.cache/om/tasks/x.age', True), ('backups/x.age', False)):
                 with self.subTest(rel):
                     self.assertEqual(WORKER_WRITABLE(self.m.home / rel), expected)
-            for rel in ('.orca','.local/share/pki','.local/state/ce-dev/orca-bin'):
+            for rel in ('.orca','.local/share/pki','.local/state/om/orca-bin'):
                 with self.subTest(retained_runtime=rel):
                     self.assertTrue(WORKER_WRITABLE(self.m.home/rel/'x.age'),
                                     'retiring Orca confinement must not widen backup admission')
-        with patch.object(ce_core, 'config', side_effect=OSError):
+        with patch.object(om_core, 'config', side_effect=OSError):
             self.assertTrue(WORKER_WRITABLE(self.m.home / 'worktrees/x.age'), 'the host convention without a registry')
 
     def test_the_browser_is_stopped_for_the_copy_and_started_again(self):
@@ -582,7 +582,7 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.m.events[-1], ('systemctl', 'start', B.BROWSER_UNIT))
         self.assertFalse(self.dest.exists())
 
-    def test_without_a_ce_profile_or_its_keyring_there_is_nothing_to_back_up(self):
+    def test_without_a_om_profile_or_its_keyring_there_is_nothing_to_back_up(self):
         (L.SESSION / 'data/keyrings/login.keyring').unlink()
         with self.assertRaisesRegex(P.Refused, 'key store never ran'):
             self.backup()
@@ -595,8 +595,8 @@ class BackupTests(unittest.TestCase):
 class RestoreTests(unittest.TestCase):
     def test_restore_holds_all_viewer_transports_and_the_renewal_timer(self):
         self.assertEqual(P.HELD, HELD)
-        for name in ('ce-browser-ui-tls.socket', 'ce-browser-tls.socket', 'ce-browser-tls.service',
-                     'ce-browser-tls-renew.service', 'ce-browser-tls-renew.timer'):
+        for name in ('om-browser-ui-tls.socket', 'om-browser-tls.socket', 'om-browser-tls.service',
+                     'om-browser-tls-renew.service', 'om-browser-tls-renew.timer'):
             self.assertIn(name, P.STOP_ALL.split(), 'restore guidance must prevent socket/timer reactivation')
 
     """Backup with the owner's recipient; the laptop-1 step re-encrypts to the transport key; import here."""
@@ -606,7 +606,7 @@ class RestoreTests(unittest.TestCase):
         self.addCleanup(self.m.__exit__, None, None, None)
         self.key = self.m.owner_key()
         self.m.browser()
-        self.backup = self.m.dest_dir() / 'ce-browser.tar.zst.age'
+        self.backup = self.m.dest_dir() / 'om-browser.tar.zst.age'
         run_main('backup', str(self.backup), 'apply')
         self.m.events.clear()
         self.m.units = {B.BROWSER_UNIT: False, B.SESSION_UNIT: False}
@@ -629,6 +629,54 @@ class RestoreTests(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             code = P.restore_import(str(path), 'live', do_apply)
         return code, out.getvalue()
+
+    def _restore_preferences(self, content, *, scratch=False):
+        pref = L.PROFILE / 'Default/Preferences'
+        if content is None:
+            pref.unlink()
+        else:
+            pref.write_bytes(content)
+        self.backup = self.backup.with_name('preferences.tar.zst.age')
+        self.assertEqual(run_main('backup', str(self.backup), 'apply')[0], 0)
+        pref.write_bytes(b'{"later": true}')
+        (L.PROFILE / 'SingletonLock').unlink()
+        path = self.imported()
+        if scratch:
+            code, output = run_main('restore', '--import', str(path), '--target', 'scratch', 'apply')
+        else:
+            code, output = self.run_live_import(path)
+        self.assertEqual(code, 0)
+        self.assertNotIn('private-test-value', output)
+        if scratch:
+            self.assertTrue(pref.read_bytes() == b'{"later": true}')
+            folder, = self.scratch()
+            pref = P.scratch_root() / folder / 'profile/Default/Preferences'
+        return pref.read_bytes() if pref.exists() else None
+
+    def test_live_restore_relocates_only_the_two_previous_download_folders(self):
+        def content(folder):
+            return ('{ "download" : {"default_directory":' + json.dumps(str(folder)) +
+                    '}, "savefile":{"type":1,"default_directory":' + json.dumps(str(folder / 'reports')) +
+                    '}, "sentinel":"private-test-value", "untouched":' +
+                    json.dumps(str(L.DOWNLOADS.with_name('ce-browser'))) + ' }\n').encode()
+        actual = self._restore_preferences(content(L.DOWNLOADS.with_name('ce-browser')))
+        self.assertTrue(actual == content(L.DOWNLOADS))
+
+    def test_live_restore_preserves_current_preferences_byte_for_byte(self):
+        raw = ('{ "download": { "default_directory": ' + json.dumps(str(L.DOWNLOADS)) +
+               '}, "savefile":{"default_directory":"/another/place"} }\r\n').encode()
+        self.assertTrue(self._restore_preferences(raw) == raw)
+
+    def test_live_restore_tolerates_missing_preferences(self):
+        self.assertIsNone(self._restore_preferences(None))
+
+    def test_live_restore_keeps_unreadable_preferences(self):
+        raw = b'{"private-test-value": "\xff"}'
+        self.assertTrue(self._restore_preferences(raw) == raw)
+
+    def test_scratch_restore_preserves_previous_download_folder(self):
+        raw = json.dumps({'download': {'default_directory': str(L.DOWNLOADS.with_name('ce-browser'))}}).encode()
+        self.assertTrue(self._restore_preferences(raw, scratch=True) == raw)
 
     def test_import_prepare_keeps_the_key_root_only_and_prints_only_its_recipient(self):
         recipient, out = self.prepare()
@@ -748,7 +796,7 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn(P.START + ', then sudo omctl host browser viewer enable apply', out)
         self.assertFalse([event for event in self.m.events if event[0] == 'systemctl'])
-        self.m.units = {'ce-browser-tls.socket': True}
+        self.m.units = {'om-browser-tls.socket': True}
         self.assertIn('sudo omctl host browser viewer enable apply', ' '.join(P.live_problems()))
 
     def test_a_running_browser_or_key_store_is_refused_before_anything_is_decrypted(self):
@@ -756,12 +804,12 @@ class RestoreTests(unittest.TestCase):
         for unit in HELD:
             with self.subTest(unit):
                 self.m.units = {B.BROWSER_UNIT: False, B.SESSION_UNIT: False, unit: True}
-                with self.assertRaisesRegex(P.Refused, unit + ' is running.*sudo systemctl stop ce-browser.slice '
-                                            'ce-browser-controller.socket ce-browser-ui.socket'):
+                with self.assertRaisesRegex(P.Refused, unit + ' is running.*sudo systemctl stop om-browser.slice '
+                                            'om-browser-controller.socket om-browser-ui.socket'):
                     self.run_live_import(path)
                 self.assertTrue((P.transport_dir() / 'transport.key').exists())
                 self.assertFalse([p for p in L.DATA.iterdir() if p.name.startswith('.restore-')])
-        self.assertIn('sudo systemctl stop ce-browser.slice ce-browser-controller.socket ce-browser-ui.socket',
+        self.assertIn('sudo systemctl stop om-browser.slice om-browser-controller.socket om-browser-ui.socket',
                       P.export_steps(), 'the steps stop the sockets too')
         self.m.units = {B.SESSION_UNIT: True}
         code, out = self.run_live_import(path, do_apply=False)
@@ -773,7 +821,7 @@ class RestoreTests(unittest.TestCase):
         """HOST-1: OM Browser can start while the import is decrypted, verified or waiting for RESTORE-BROWSER
         (socket activation, a person, a timer). The restore looks again right before it swaps anything."""
         (L.PROFILE / 'SingletonLock').unlink()
-        for unit in (B.BROWSER_UNIT, B.SESSION_UNIT, 'ce-browser-controller.socket'):
+        for unit in (B.BROWSER_UNIT, B.SESSION_UNIT, 'om-browser-controller.socket'):
             with self.subTest(unit):
                 self.m.units = {}
                 path = self.imported()
@@ -782,7 +830,7 @@ class RestoreTests(unittest.TestCase):
                 def confirm(message, phrase):
                     self.m.units[unit] = True        # what starts while the owner reads the question
                     asked.append(phrase)
-                with patch.object(ce_manage, 'confirm', side_effect=confirm), \
+                with patch.object(om_manage, 'confirm', side_effect=confirm), \
                         self.assertRaisesRegex(P.Refused, unit + ' is running'):
                     self.run_live_import(path)
                 self.assertEqual(asked, [P.CONFIRM])
@@ -796,7 +844,7 @@ class RestoreTests(unittest.TestCase):
     def test_declining_the_confirmation_changes_nothing(self):
         (L.PROFILE / 'SingletonLock').unlink()
         path = self.imported()
-        with patch.object(ce_manage, 'confirm', side_effect=ValueError('Cancelled; confirmation did not match.')), \
+        with patch.object(om_manage, 'confirm', side_effect=ValueError('Cancelled; confirmation did not match.')), \
                 self.assertRaisesRegex(ValueError, 'Cancelled'):
             self.run_live_import(path)
         self.assertEqual((L.PROFILE / 'Default/Cookies').read_text(), COOKIE)
@@ -1048,7 +1096,7 @@ class HeadroomTests(unittest.TestCase):
         self.git = e(patch.object(pr, 'git', return_value=subprocess.CompletedProcess([], 0, 'a' * 40)))
         self.objects = e(patch.object(pr, 'commit_objects', return_value={'hermes': 2 * self.size}))
         self.usage = e(patch.object(pr, 'lfs_usage'))
-        self.relay = e(patch('ce_telegram_relay.control', return_value={'ok': True}))
+        self.relay = e(patch('om_telegram_relay.control', return_value={'ok': True}))
         self.settings = dict(state_repo='j3w1/example', branch='main', lfs_cap_bytes=10 * self.size)
 
     def publish(self, used, *, apply=False):
@@ -1065,7 +1113,7 @@ class HeadroomTests(unittest.TestCase):
         return out.getvalue()
 
     def apply_backup(self):
-        import ce_hermes_update as upd
+        import om_hermes_update as upd
         made = dict(size=self.size, sha256='a' * 64, manifest=dict(files=1, bytes=10, created_at='now'))
         room = P.lfs_room(self.settings['state_repo'], self.settings, P.repo_dir())
         with contextlib.ExitStack() as stack:
@@ -1081,7 +1129,7 @@ class HeadroomTests(unittest.TestCase):
 
     def assert_warning(self, text, fits):
         for words in ('only 1 more browser backup' if fits else 'no more browser backups',
-                      'raise lfs_cap_bytes', '/etc/ce-dev/hermes.json', 'switch state_repo',
+                      'raise lfs_cap_bytes', '/etc/om/hermes.json', 'switch state_repo',
                       'new, empty private repository'):
             self.assertIn(words, text.lower())
 
@@ -1208,7 +1256,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
 
     def setUp(self):
         super().setUp()
-        import ce_hermes_update as upd
+        import om_hermes_update as upd
         self.m = Machine().__enter__()
         self.addCleanup(self.m.__exit__, None, None, None)
         self.key = self.m.owner_key()
@@ -1218,7 +1266,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         deploy.write_text('a key file\n')
         e = self.stack.enter_context
         e(patch.object(hp, 'DEPLOY_KEY', deploy))
-        e(patch('ce_telegram_relay.control', return_value={'ok': True}))
+        e(patch('om_telegram_relay.control', return_value={'ok': True}))
         e(patch.object(pr, 'private', return_value=True))
         e(patch.object(upd, 'management', return_value=contextlib.nullcontext()))
 
@@ -1500,7 +1548,7 @@ class CommandTests(unittest.TestCase):
             P.main(['backup', '/x/y'])
 
     def test_refusals_are_the_cli_s_refusals(self):
-        """REL-8: `omctl host browser` promises exit 3 for a refusal; the CLI gives 3 for ce_dev.model.Refused."""
+        """REL-8: `omctl host browser` promises exit 3 for a refusal; the CLI gives 3 for omctl.model.Refused."""
         self.assertTrue(issubclass(P.Refused, model.Refused))
         with patch.object(P.os, 'geteuid', return_value=1000), self.assertRaises(model.Refused) as e:
             P.main(['restore', '--import-prepare'])

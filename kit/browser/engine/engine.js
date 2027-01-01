@@ -3,7 +3,7 @@
 // OM Browser engine. Spawned by the OM Browser controller; speaks newline-delimited JSON-RPC 2.0
 // on stdin/stdout, writes diagnostics (never secrets) to stderr. See README.md.
 //
-//   node engine.js [--modules DIR]       DIR (or CE_BROWSER_ENGINE_MODULES): where npm ci installed
+//   node engine.js [--modules DIR]       DIR (or OM_BROWSER_ENGINE_MODULES): where npm ci installed
 //                                        @playwright/mcp; the node_modules folder or its parent.
 // Exit codes: 0 after engine.shutdown or when stdin closes (both only disconnect), 1 internal
 // error, 2 bad usage, 3 the CDP connection was lost (the controller restarts the engine).
@@ -18,7 +18,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--modules' && argv[i + 1]) out.modules = argv[++i];
     else if (argv[i].startsWith('--modules=')) out.modules = argv[i].slice('--modules='.length);
-    else { process.stderr.write(`ce-browser-engine: unknown argument ${JSON.stringify(argv[i])}\n`); process.exit(EXIT.USAGE); }
+    else { process.stderr.write(`om-browser-engine: unknown argument ${JSON.stringify(argv[i])}\n`); process.exit(EXIT.USAGE); }
   }
   return out;
 }
@@ -28,7 +28,7 @@ function main() {
   env.sanitize();
   redact.guardStream(process.stdout);
   redact.guardStream(process.stderr);
-  const diag = msg => process.stderr.write(`[ce-browser-engine] ${msg}\n`);
+  const diag = msg => process.stderr.write(`[om-browser-engine] ${msg}\n`);
 
   let exiting = false;
   const exit = code => {

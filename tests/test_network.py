@@ -14,11 +14,11 @@ from unittest.mock import MagicMock, patch
 
 import support
 from support import ROOT
-import ce_access as access
-import ce_core as c
-import ce_firewall as fw
-import ce_network as n
-import ce_tailnet as tailnet
+import om_access as access
+import om_core as c
+import om_firewall as fw
+import om_network as n
+import om_tailnet as tailnet
 
 
 class NetworkTests(unittest.TestCase):
@@ -123,7 +123,7 @@ class FirewallTests(unittest.TestCase):
         return d
     def test_dev_expected_pass(self):self.assertEqual(fw.violations(self.make('dev'),'dev'),[])
     def test_unconditional_accept_refused(self):
-        d=self.make('dev');d['nftables'].append({'rule':{'table':'ce_dev','chain':'input','expr':[{'accept':None}]}});self.assertTrue(fw.violations(d,'dev'))
+        d=self.make('dev');d['nftables'].append({'rule':{'table':'om_dev','chain':'input','expr':[{'accept':None}]}});self.assertTrue(fw.violations(d,'dev'))
     def test_bad_forward_policy(self):
         d=self.make('dev');d['nftables'][1]['chain']['policy']='accept';self.assertTrue(fw.violations(d,'dev'))
     def test_missing_orca_tailscale_rule(self):
@@ -133,8 +133,8 @@ class FirewallTests(unittest.TestCase):
         expected_nft = (
             '#!/usr/bin/nft -f\n'
             '# OS owns only its inet table. Never flush another component\'s rules.\n'
-            'destroy table inet ce_dev\n'
-            'table inet ce_dev {\n'
+            'destroy table inet om_dev\n'
+            'table inet om_dev {\n'
             '  chain input {\n'
             '    type filter hook input priority 10; policy drop;\n'
             '    iifname "lo" accept\n'
@@ -168,8 +168,8 @@ class FirewallTests(unittest.TestCase):
         expected_nft = (
             '#!/usr/bin/nft -f\n'
             '# OS owns only its inet table. Never flush another component\'s rules.\n'
-            'destroy table inet ce_dev\n'
-            'table inet ce_dev {\n'
+            'destroy table inet om_dev\n'
+            'table inet om_dev {\n'
             '  chain input {\n'
             '    type filter hook input priority 10; policy drop;\n'
             '    iifname "lo" accept\n'
@@ -209,7 +209,7 @@ class FirewallTests(unittest.TestCase):
 
                 for extra in (gateway_preview, open_preview):
                     table_data = self.make('dev')
-                    table_data['nftables'].append({'rule': {'table': 'ce_dev', 'chain': 'input', 'expr': extra}})
+                    table_data['nftables'].append({'rule': {'table': 'om_dev', 'chain': 'input', 'expr': extra}})
                     self.assertTrue(fw.violations(table_data, 'dev'))
 
 
@@ -341,7 +341,7 @@ class TailnetTests(unittest.TestCase):
                 self.assertNotIn(bad, ingress)
 
     def test_browser_ui_server_guards_edge_classification_behind_gateway_enabled(self):
-        from ce_browser_ui import server as ui_server
+        from om_browser_ui import server as ui_server
 
         enabled_deploy = dict(c._DEPLOY, gateway=dict(c._DEPLOY['gateway'], enabled=True, host='ce-edge'))
         with patch.object(c, '_DEPLOY', enabled_deploy), patch.object(c, 'EDGE_HOST', 'ce-edge'):
@@ -359,12 +359,12 @@ class TailnetTests(unittest.TestCase):
 
 
 class AccessAndPolicyOwnerTests(unittest.TestCase):
-    """os#2: ce_access and ce_policy derive owner and home from settings while preserving defaults."""
+    """os#2: om_access and om_policy derive owner and home from settings while preserving defaults."""
 
     def test_access_ssh_text_and_policy_follow_configured_owner_and_home(self):
         import contextlib
-        import ce_policy as policy
-        import ce_settings
+        import om_policy as policy
+        import om_settings
 
         expected_default_ssh = (
             'PermitRootLogin no\n'
@@ -391,12 +391,12 @@ class AccessAndPolicyOwnerTests(unittest.TestCase):
         self.assertEqual(policy.sshd_violations(default_ssh), [])
 
         # Empty, missing, space, star, newline, or root owner refuses via settings rule BEFORE any file is touched.
-        spec = ce_settings._BY_SECTION['']['linux_user']
+        spec = om_settings._BY_SECTION['']['linux_user']
         with tempfile.TemporaryDirectory() as tmp:
             untouched_state = pathlib.Path(tmp) / 'never-created-state'
             for bad_owner in ('', None, 'j3w1 root', '*', 'j3w1\nPermitRootLogin yes', 'root'):
                 with self.subTest(bad_owner=bad_owner):
-                    expected_err = ce_settings._check_value(spec, bad_owner)
+                    expected_err = om_settings._check_value(spec, bad_owner)
                     self.assertIsNotNone(expected_err)
                     self.assertTrue(expected_err.startswith('linux_user: '))
                     with patch.object(c, 'OWNER', bad_owner), \
@@ -444,7 +444,7 @@ class AccessAndPolicyOwnerTests(unittest.TestCase):
                     with self.assertRaises(_PastKeyCheck):
                         access.main(['dev', 'apply'])
 
-                # ce_policy isolation and orca runtime checks follow configured HOME/OWNER.
+                # om_policy isolation and orca runtime checks follow configured HOME/OWNER.
                 inv = policy.invariant_props()
                 self.assertIn(f'InaccessiblePaths=-{alex_home}/.ssh -/run/user -/run/dbus -/root', inv)
                 iso_props = {
@@ -458,7 +458,7 @@ class AccessAndPolicyOwnerTests(unittest.TestCase):
                 self.assertIn(f'not hidden: {alex_home}/.ssh', policy.isolation_violations(wrong_iso))
 
                 orca_props = {
-                    'User': 'alex', 'Group': 'alex', 'Slice': 'ce-workloads.slice',
+                    'User': 'alex', 'Group': 'alex', 'Slice': 'om-workloads.slice',
                     'NoNewPrivileges': 'no', 'RestrictSUIDSGID': 'no',
                     'ProtectProc': 'default', 'ProcSubset': 'all',
                     'Restart': 'on-failure', 'KillMode': 'process', 'TimeoutStopUSec': '1min',
@@ -469,7 +469,7 @@ class AccessAndPolicyOwnerTests(unittest.TestCase):
                     'PrivateUsers': 'no', 'PrivateNetwork': 'no', 'PrivateIPC': 'no',
                     'PrivateMounts': 'no', 'RestrictNamespaces': 'no',
                     'CapabilityBoundingSet': ' '.join('cap_' + cap for cap in sorted(policy.OWNER_CAPABILITIES)),
-                    'ExecStartPre': '/usr/local/lib/ce-dev/bin/ce-firewall-check dev',
+                    'ExecStartPre': '/usr/local/lib/om/bin/om-firewall-check dev',
                 }
                 self.assertEqual(policy.orca_runtime_violations(orca_props), [])
                 wrong_orca = dict(orca_props, User='j3w1', Group='j3w1')

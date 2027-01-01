@@ -11,9 +11,9 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
-import ce_ws
-import ce_browser_instances as instances
-from ce_browser_ui import server, settings as ui_settings, web
+import om_ws
+import om_browser_instances as instances
+from om_browser_ui import server, settings as ui_settings, web
 from test_browser_ui import Harness, HOST, ORIGIN, OWNER_NODE, PEER, SETTINGS, read_response, request_bytes
 
 NAME = ui_settings.PRIVATE_NAMES[0]
@@ -140,11 +140,11 @@ class ProxyHarness(Harness):
     async def session(self, *, host=NAME, authority=NAME):
         status, headers, body = await self.call('GET', '/', host=host, authority=authority)
         self.assertEqual(status, 200)
-        return headers['set-cookie'][0].split(';')[0], re.search(rb'name="ce-csrf" content="([^"]+)"', body).group(1).decode()
+        return headers['set-cookie'][0].split(';')[0], re.search(rb'name="om-csrf" content="([^"]+)"', body).group(1).decode()
 
     async def websocket(self, path, *, cookie, origin=PRIVATE_ORIGIN, host=NAME, authority=NAME):
         reader, writer = await asyncio.open_unix_connection(str(self.sock_path))
-        request, key = ce_ws.client_request(path, host)
+        request, key = om_ws.client_request(path, host)
         extra = ('Origin: ' + origin + '\r\nCookie: ' + cookie + '\r\n').encode()
         writer.write(proxy_frame(authority=authority) + request[:-2] + extra + b'\r\n')
         await writer.drain()
@@ -154,8 +154,8 @@ class ProxyHarness(Harness):
             writer.close()
             await writer.wait_closed()
             return status, None, head
-        ce_ws.check_response(head, key)
-        ws = ce_ws.AsyncConnection(reader, writer, client=True)
+        om_ws.check_response(head, key)
+        ws = om_ws.AsyncConnection(reader, writer, client=True)
         self.sockets.append(ws)
         return 101, ws, head
 
@@ -179,7 +179,7 @@ class ProxyConnectionTests(ProxyHarness):
                 raw.close()
 
     async def test_first_head_expiry_still_logs_a_refusal_at_warning_level(self):
-        with patch.object(server, 'FIRST_HEAD_TIMEOUT', .02), self.assertLogs('ce_browser_ui', level='WARNING') as logged:
+        with patch.object(server, 'FIRST_HEAD_TIMEOUT', .02), self.assertLogs('om_browser_ui', level='WARNING') as logged:
             reader, writer = await asyncio.open_unix_connection(str(self.sock_path))
             try:
                 writer.write(proxy_frame())
@@ -204,7 +204,7 @@ class ProxyConnectionTests(ProxyHarness):
                 writer.close()
                 await writer.wait_closed()
 
-        with patch.object(server, 'KEEPALIVE_HEAD_TIMEOUT', .02), self.assertLogs('ce_browser_ui', level='WARNING') as logged:
+        with patch.object(server, 'KEEPALIVE_HEAD_TIMEOUT', .02), self.assertLogs('om_browser_ui', level='WARNING') as logged:
             # More distinct owner addresses than the lifetime refusal-log budget. None of these
             # normal keep-alive closes may consume the slots PoD#2's self/ce-edge warnings need.
             await asyncio.gather(*(expire('100.101.102.' + str(n)) for n in range(10, 80)))
@@ -296,7 +296,7 @@ class ProxyConnectionTests(ProxyHarness):
             await writer.drain()
             first, second = [await asyncio.wait_for(read_response(reader), 5) for _ in range(2)]
             self.assertEqual([first[0], second[0]], [200, 200])
-            self.assertIn(b'ce-csrf', first[2])
+            self.assertIn(b'om-csrf', first[2])
             self.assertEqual(self.whois_clients, [PEER], 'whois is reused on the next HTTP request')
         finally:
             writer.close()

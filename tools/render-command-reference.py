@@ -28,13 +28,13 @@ ROLE_MARKS = {'dev': 'dev', 'edge': 'edge'}
 
 
 def public_example_domain() -> str:
-    from ce_settings import SETTINGS
+    from om_settings import SETTINGS
 
     return next(setting.default for setting in SETTINGS if not setting.section and setting.key == 'domain')
 
 
 def render() -> str:
-    from ce_dev import registry, cli
+    from omctl import registry, cli
     domain = public_example_domain()
     cell = lambda value: str(value).replace('|', r'\|').replace('\n', ' ')
     lines = [BEGIN, '',
@@ -111,20 +111,20 @@ def render() -> str:
         if data['examples']:
             lines += ['**Examples**', '', '```bash', *data['examples'], '```', '']
         lines += ['**Exit codes:** ' + data['exit_behavior'], '']
-    import ce_coordinator_launch
-    designer_usage = '/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/' + ce_coordinator_launch.DESIGNER_CLI_USAGE
-    resume_usage = '/usr/bin/python3 -I /usr/local/lib/ce-dev/bin/' + ce_coordinator_launch.RESUME_CLI_USAGE
+    import om_coordinator_launch
+    designer_usage = '/usr/bin/python3 -I /usr/local/lib/om/bin/' + om_coordinator_launch.DESIGNER_CLI_USAGE
+    resume_usage = '/usr/bin/python3 -I /usr/local/lib/om/bin/' + om_coordinator_launch.RESUME_CLI_USAGE
     lines += [
         '### Internal launcher helpers', '',
-        '_Derived from `kit/lib/ce_coordinator_launch.py` for internal callers._', '',
+        '_Derived from `kit/lib/om_coordinator_launch.py` for internal callers._', '',
         '| Helper | Purpose | Usage | Runs as |', '|---|---|---|---|',
-        '| `ce-coordinator-launch designer` | Start a retained Designer seat in a verified Analyst folder workspace '
-        f'using a configured Pod `{ce_coordinator_launch.DESIGNER_PROFILE_ROLE}` profile '
-        f'(default `{ce_coordinator_launch.DESIGNER_PROFILE}`). Pod must resolve an allowed default Designer route '
+        '| `om-coordinator-launch designer` | Start a retained Designer seat in a verified Analyst folder workspace '
+        f'using a configured Pod `{om_coordinator_launch.DESIGNER_PROFILE_ROLE}` profile '
+        f'(default `{om_coordinator_launch.DESIGNER_PROFILE}`). Pod must resolve an allowed default Designer route '
         '(`codex/gpt-6.3-astra/high`, direct Claude, or `antigravity/claude-*`) '
         'unless the caller supplies `--route` with `--reason`. '
         '| `' + cell(designer_usage) + '` | j3w1 |',
-        '| `ce-coordinator-launch resume` | Resume an idle, restored, or refused coordinator on the same Pod '
+        '| `om-coordinator-launch resume` | Resume an idle, restored, or refused coordinator on the same Pod '
         'objective and Run, or (for the verified live repository lead) switch an idle coordinator to a '
         'Pod-enabled `--route` with `--owner-card oq-...` or `--words` evidence for out-of-chain routes; '
         '`--whole-seat` moves a job-seat holder with every objective on its Run. '
@@ -147,7 +147,7 @@ def _command_marks(spec, roles) -> str:
 
 
 def _command_row(spec, roles) -> str:
-    from ce_dev import cli
+    from omctl import cli
 
     data = cli.help_data(spec.path, spec, spec.roles[0], example_domain=public_example_domain())
     choices = [f'{arg["name"].lower()}: ' + ' · '.join(arg['choices'])
@@ -168,7 +168,7 @@ def _command_fold(title, specs, roles) -> list[str]:
 
 
 def _command_groups():
-    from ce_dev import registry
+    from omctl import registry
 
     groups = {}
     internal = []
@@ -182,7 +182,7 @@ def _command_groups():
 
 def render_tree() -> str:
     """One fold per public command group and a final fold for internal commands."""
-    from ce_dev import registry, cli
+    from omctl import registry, cli
 
     groups, internal = _command_groups()
 
@@ -209,7 +209,7 @@ def render_tree() -> str:
 
 
 def render_svg() -> str:
-    from ce_dev import cli
+    from omctl import cli
 
     groups, _ = _command_groups()
     columns = 3

@@ -11,15 +11,15 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
-import ce_admin_store as st
-import ce_admin
-import ce_afk as afk
-import ce_owner_request_cli as cli
-import ce_owner_requests as oq
+import om_admin_store as st
+import om_admin
+import om_afk as afk
+import om_owner_request_cli as cli
+import om_owner_requests as oq
 import test_owner_requests as owner_fixtures
 import test_telegram_relay as relay_fixtures
-from ce_dev import registry
-from ce_shared_fmt import CHINA
+from omctl import registry
+from om_shared_fmt import CHINA
 
 
 def china(hour, minute=0, *, day=18):
@@ -143,10 +143,10 @@ class AfkUnitTests(unittest.TestCase):
         with (mock.patch.object(oq, 'verify_sender', return_value=actor),
               mock.patch.object(oq, 'answer_run', return_value='run_job'),
               mock.patch.object(self.store, 'foreign', return_value=False),
-              mock.patch('ce_hermes_broker.canonical_origin_repository', return_value=req['repository']),
-              mock.patch('ce_admin_callers._coordinator_process') as check_coord,
-              mock.patch('ce_admin_callers._verified_standing_caller') as check_standing,
-              mock.patch('ce_roles_thin.settled_standing_role', return_value=True)):
+              mock.patch('om_hermes_broker.canonical_origin_repository', return_value=req['repository']),
+              mock.patch('om_admin_callers._coordinator_process') as check_coord,
+              mock.patch('om_admin_callers._verified_standing_caller') as check_standing,
+              mock.patch('om_roles_thin.settled_standing_role', return_value=True)):
             with self.assertRaises(oq.Refused):
                 self.service.internal(req, who, self.peer)
             afk.transition(self.store, now=self.now, source='switch', words='AFK')
@@ -178,10 +178,10 @@ class AfkUnitTests(unittest.TestCase):
                   mock.patch.object(oq, 'answer_run', return_value='run_lead'),
                   mock.patch.object(oq, '_verified_role_record_locked',
                                     return_value=(lead_record, lead['worktreePath'], [lead_record]))):
-                with mock.patch('ce_roles_thin.settled_standing_role', return_value=False), \
+                with mock.patch('om_roles_thin.settled_standing_role', return_value=False), \
                         self.assertRaises(oq.Refused):
                     self.service.internal(select, who, self.peer)
-                with mock.patch('ce_admin_callers._verified_standing_caller',
+                with mock.patch('om_admin_callers._verified_standing_caller',
                                 side_effect=oq.Refused('not standing provider')), \
                         self.assertRaises(oq.Refused):
                     self.service.internal(select, who, self.peer)
@@ -214,7 +214,7 @@ class AfkUnitTests(unittest.TestCase):
                   mock.patch.object(oq, '_verified_role_record_locked',
                                     return_value=(lead_record, lead['worktreePath'], [lead_record]))):
                 self.assertTrue(self.service.internal({**select, 'window': self.window()['id']}, who, self.peer)['ok'])
-            with mock.patch('ce_admin_callers._coordinator_process',
+            with mock.patch('om_admin_callers._coordinator_process',
                             side_effect=oq.Refused('not coordinator launch')), \
                     self.assertRaises(oq.Refused):
                 self.service.internal(req, who, self.peer)
@@ -374,8 +374,8 @@ class AfkUnitTests(unittest.TestCase):
               mock.patch.object(self.store, 'foreign', return_value=False),
               mock.patch.object(oq, '_verified_role_record_locked',
                                 return_value=(lead_record, lead['worktreePath'], [lead_record])),
-              mock.patch('ce_admin_callers._verified_standing_caller'),
-              mock.patch('ce_roles_thin.settled_standing_role', return_value=True)):
+              mock.patch('om_admin_callers._verified_standing_caller'),
+              mock.patch('om_roles_thin.settled_standing_role', return_value=True)):
             self.assertTrue(self.service.internal(select, who, self.peer)['ok'])
         claim = {'v': 1, 'op': 'owner.afk.delegate', 'id': bound['id'], 'sender': self.sender,
                  'repository': 'j3w1/os', 'objective': 'issue-1227', 'kind': 'one-more-round',
@@ -383,8 +383,8 @@ class AfkUnitTests(unittest.TestCase):
         with (mock.patch.object(oq, 'verify_sender', return_value=actor),
               mock.patch.object(oq, 'answer_run', return_value='run_job'),
               mock.patch.object(self.store, 'foreign', return_value=False),
-              mock.patch('ce_hermes_broker.canonical_origin_repository', return_value=claim['repository']),
-              mock.patch('ce_admin_callers._coordinator_process')):
+              mock.patch('om_hermes_broker.canonical_origin_repository', return_value=claim['repository']),
+              mock.patch('om_admin_callers._coordinator_process')):
             for bad in ({'failed_reviews': ['j3w1--os/issue-1227#3']},
                         {'failed_reviews': []}):
                 with self.subTest(bad=bad), self.assertRaises(oq.Refused):
@@ -469,16 +469,16 @@ class AfkUnitTests(unittest.TestCase):
               mock.patch.object(self.store, 'foreign', return_value=False),
               mock.patch.object(oq, '_verified_role_record_locked',
                                 return_value=(lead_record, lead['worktreePath'], [lead_record])),
-              mock.patch('ce_admin_callers._verified_standing_caller'),
-              mock.patch('ce_roles_thin.settled_standing_role', return_value=True)):
+              mock.patch('om_admin_callers._verified_standing_caller'),
+              mock.patch('om_roles_thin.settled_standing_role', return_value=True)):
             self.assertTrue(self.service.internal(select, who, self.peer)['ok'])
         claim = {'v': 1, 'op': 'owner.afk.delegate', 'id': row['id'], 'sender': self.sender,
                  'repository': 'j3w1/os', 'objective': 'issue-1227', 'kind': 'one-more-round',
                  'failed_reviews': ['j3w1--os/issue-1227#1']}
         with (mock.patch.object(oq, 'answer_run', return_value='run_job'),
               mock.patch.object(self.store, 'foreign', return_value=False),
-              mock.patch('ce_hermes_broker.canonical_origin_repository', return_value=claim['repository']),
-              mock.patch('ce_admin_callers._coordinator_process')):
+              mock.patch('om_hermes_broker.canonical_origin_repository', return_value=claim['repository']),
+              mock.patch('om_admin_callers._coordinator_process')):
             with mock.patch.object(oq, 'verify_sender', return_value=actor_1):
                 first = self.service.internal(claim, who, self.peer)
             saved_after_first = cards.get(row['id'])
@@ -492,8 +492,8 @@ class AfkUnitTests(unittest.TestCase):
             with (mock.patch.object(oq, 'verify_sender', return_value=lead),
                   mock.patch.object(oq, '_verified_role_record_locked',
                                     return_value=(lead_record, lead['worktreePath'], [lead_record])),
-                  mock.patch('ce_admin_callers._verified_standing_caller'),
-                  mock.patch('ce_roles_thin.settled_standing_role', return_value=True),
+                  mock.patch('om_admin_callers._verified_standing_caller'),
+                  mock.patch('om_roles_thin.settled_standing_role', return_value=True),
                   self.assertRaises(oq.Refused)):
                 self.service.internal(claim, who, self.peer)
 
@@ -638,11 +638,11 @@ class AfkUnitTests(unittest.TestCase):
         self.assertIn('--words <text>', start['options'])
 
     def test_browser_read_peer_cannot_toggle(self):
-        from ce_work.board import OWNER_ANSWER_CGROUPS
+        from om_work.board import OWNER_ANSWER_CGROUPS
 
         for cgroup in sorted(OWNER_ANSWER_CGROUPS):
             facts = {'uids': [1000] * 4, 'no_new_privileges': 1, 'cgroup': cgroup}
-            with mock.patch('ce_peer.proc_facts', return_value=facts):
+            with mock.patch('om_peer.proc_facts', return_value=facts):
                 self.peer.initial = oq.caller_facts(22, 1000, owner_uid=1000)
             self.peer.uid = 1000
             who = self.peer.initial['who']
@@ -655,8 +655,8 @@ class AfkUnitTests(unittest.TestCase):
         self.peer.uid = 1000
         self.peer.initial = {'cgroup': '/user.slice/user-1000.slice/session-7.scope'}
         completed = mock.Mock(returncode=0, stdout='Service=sshd\nRemote=yes\nState=active\nUser=1000\n')
-        original = ce_admin.owner_ssh_session
-        with mock.patch('ce_admin.owner_ssh_session', side_effect=lambda group, uid, **kwargs: original(
+        original = om_admin.owner_ssh_session
+        with mock.patch('om_admin.owner_ssh_session', side_effect=lambda group, uid, **kwargs: original(
                 group, uid, run=lambda *args, **kw: completed, **kwargs)):
             result = self.service.internal(request('start', words='AFK'), who, self.peer)
             self.assertEqual(result['afk']['source'], 'switch')
@@ -668,7 +668,7 @@ class AfkUnitTests(unittest.TestCase):
         self.peer.uid = 1000
         self.peer.initial = {'cgroup': '/user.slice/user-1000.slice/session-7.scope'}
         completed = mock.Mock(returncode=0, stdout='Service=sshd\nRemote=yes\nState=active\nUser=1000\n')
-        original = ce_admin.owner_ssh_session
+        original = om_admin.owner_ssh_session
         lock = self.store.lock
 
         @contextmanager
@@ -678,7 +678,7 @@ class AfkUnitTests(unittest.TestCase):
                 yield
 
         with mock.patch.object(self.store, 'lock', side_effect=delayed), \
-                mock.patch('ce_admin.owner_ssh_session', side_effect=lambda group, uid, **kwargs: original(
+                mock.patch('om_admin.owner_ssh_session', side_effect=lambda group, uid, **kwargs: original(
                     group, uid, run=lambda *args, **kw: completed, **kwargs)):
             with self.assertRaises(oq.Refused):
                 self.service.internal(request('start', words='AFK'), {'kind': 'owner-question-view'}, self.peer)
@@ -689,7 +689,7 @@ class AfkUnitTests(unittest.TestCase):
         self.peer.uid = 1000
         self.peer.initial = {'cgroup': '/user.slice/user-1000.slice/session-7.scope'}
         with mock.patch.dict(os.environ, {}, clear=True), \
-                mock.patch('ce_admin.owner_ssh_session') as verify, \
+                mock.patch('om_admin.owner_ssh_session') as verify, \
                 mock.patch.object(cli, 'exchange', side_effect=lambda _sock, req, **_: self.service.internal(
                     req, owner, self.peer)), mock.patch('sys.stdout', new_callable=io.StringIO) as stdout:
             self.assertEqual(cli.main(['afk', 'on', '--words', 'AFK mode']), 0)
@@ -708,7 +708,7 @@ class AfkUnitTests(unittest.TestCase):
         def verify(*args, **kwargs):
             self.now = verified_at
 
-        with mock.patch('ce_admin.owner_ssh_session', side_effect=verify):
+        with mock.patch('om_admin.owner_ssh_session', side_effect=verify):
             result = self.service.internal(request('start', words='AFK'),
                                            {'kind': 'owner-question-view'}, self.peer)
         self.assertEqual(result['afk']['started_at'], self.now)
@@ -808,7 +808,7 @@ class AfkCardTests(unittest.TestCase):
 
     def test_a_tap_equal_to_the_delivered_afk_answer_settles_the_card_silently(self):
         """The asking agent already works with that answer, or has moved on, so nothing is sent again (#1334)."""
-        from ce_work.status import _owner_answer_delivery
+        from om_work.status import _owner_answer_delivery
 
         ordinary, child = self.applied('same-ordinary')
         self.assertEqual(self.service.deliver(child['id'])['state'], 'delivered')
@@ -852,7 +852,7 @@ class AfkCardTests(unittest.TestCase):
 
     def listed(self, row):
         """Whether the needs-you list and the board each show this card."""
-        from ce_work.status import _live_owner_card
+        from om_work.status import _live_owner_card
 
         rows = self.requests.rows()
         return (row['id'] in [item['id'] for item in oq.needs_you(rows, now=self.now)],
@@ -1149,7 +1149,7 @@ class AfkCardTests(unittest.TestCase):
         self.assertEqual(self.listed(row), (True, True))
 
     def test_a_pod_card_shows_the_answer_its_asker_recorded(self):
-        from ce_telegram_relay import Relay
+        from om_telegram_relay import Relay
 
         row = self.card(self.ask('claimed-text', ['One more round', 'Park'], ('progress', 'park'), pod=self.pod()))
         self.assertIn('Needs you', Relay._owner_text(row))
@@ -1162,7 +1162,7 @@ class AfkCardTests(unittest.TestCase):
         self.assertNotEqual(oq.card_view(row), plain)                                 # so the relay edits the card
 
     def test_the_card_shows_the_delegated_answer_and_each_later_view_is_distinct(self):
-        from ce_telegram_relay import Relay
+        from om_telegram_relay import Relay
 
         row = self.card(self.ask('card-text', ['Go & ship', 'Wait'], ('progress', 'hold')))
         plain = oq.card_view(row)
@@ -1300,7 +1300,7 @@ class AfkCardTests(unittest.TestCase):
                              source={'kind': 'telegram', 'update_id': 300, 'message_id': 11, 'date': int(self.now)})
         afk.transition(self.store, now=self.now, source='switch')
         text = self.summary()
-        from ce_telegram_relay import Relay
+        from om_telegram_relay import Relay
         Relay._check_notice_wording(text)
         self.assertIn('Undone: you answered Wait, do issue 1304 first and ask the OS lead x', self.line(text, 'Which way'))
         self.assertLess(len(self.line(text, 'Which way')), 260)
@@ -1339,7 +1339,7 @@ class AfkCardTests(unittest.TestCase):
             with self.subTest(how=how):
                 row, child = self.applied('mail-' + how)
                 with (mock.patch.object(oq, 'verify_sender', side_effect=oq.SenderChanged('replaced')) if how == 'refused'
-                      else mock.patch('ce_admin_fam_pod.send_to_run', return_value=failed) if how == 'failed'
+                      else mock.patch('om_admin_fam_pod.send_to_run', return_value=failed) if how == 'failed'
                       else mock.patch.object(self.native, 'stage', 'queued')):
                     self.assertEqual(self.service.deliver(child['id'])['state'], 'unknown')
                 afk.transition(self.store, now=self.now, source='switch')
@@ -1573,7 +1573,7 @@ class AfkCardTests(unittest.TestCase):
         self.assertEqual(self.requests.get(row['id'])['options'], row['options'])
 
     def test_new_options_after_afk_answered_need_j3w1_again(self):
-        from ce_telegram_relay import Relay
+        from om_telegram_relay import Relay
 
         row, child = self.applied('new-options')
         self.assertEqual(self.service.deliver(child['id'])['state'], 'delivered')
@@ -1599,7 +1599,7 @@ class AfkCardTests(unittest.TestCase):
         afk.transition(self.store, now=self.now + 1, source='switch')
         self.now += 1
         text = self.summary()
-        from ce_telegram_relay import Relay
+        from om_telegram_relay import Relay
         Relay._check_notice_wording(text)
         self.assertIn('&lt;b&gt; &amp; more', text)
 
@@ -2019,7 +2019,7 @@ class TelegramAfkTests(relay_fixtures.RelayCase):
     def test_inflight_recovery_keeps_long_polling_and_advances_the_offset(self):
         with (mock.patch.object(self.relay, '_long_poll', 5),
               mock.patch.object(self.relay, '_spawn') as spawn):
-            self.fake.command(relay_fixtures.OWNER, '/ce_recover')
+            self.fake.command(relay_fixtures.OWNER, '/os_recover')
             self.relay.poll_once()
             self.assertTrue(spawn.called)
             observed = self.relay._max_seen

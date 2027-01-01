@@ -18,7 +18,7 @@ class ToolchainPinTests(unittest.TestCase):
         self.assertRegex(pin['commit'],r'^[0-9a-f]{40}$')
         self.assertTrue(pin['repo'].startswith('https://'))
     def test_compare_flags_drift_and_absence(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         from support import tool_metadata
         with patch.object(tc,'_metadata',side_effect=tool_metadata({'oh-my-zsh':'0'*40,'orca':'v0.0.1'})):
             rows=tc.compare(ROOT/'kit')
@@ -41,7 +41,7 @@ class ToolchainPinTests(unittest.TestCase):
         self.assertNotIn('kit',[r['tool'] for r in tc.drifted(supplied)])
         self.assertTrue(tc.drifted(rows))
     def test_compare_is_clean_when_everything_matches(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         pins=tc.pins(ROOT/'kit')
         from support import tool_metadata
         with patch.object(tc,'_metadata',side_effect=tool_metadata({
@@ -54,7 +54,7 @@ class ToolchainPinTests(unittest.TestCase):
         self.assertEqual(tc.drifted(rows),[],tc.render(rows))
 
     def test_report_compares_ordered_pod_profiles_with_installed_seed(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
 
         normal = 'review codex/gpt-6.2-sol/high antigravity/gemini-4-neon/high'
         opus, neon = 'antigravity/claude-opus-5-5/high', 'antigravity/gemini-4-neon/high'
@@ -95,8 +95,8 @@ class ToolchainPinTests(unittest.TestCase):
                 capture.assert_not_called()
 
     def test_agy_metadata_and_derived_pins(self):
-        import ce_toolchain as tc
-        import ce_machine_update as mu
+        import om_toolchain as tc
+        import om_machine_update as mu
         with tempfile.TemporaryDirectory() as d:
             layout = Layout(d)
             with contextlib.ExitStack() as stack:
@@ -135,7 +135,7 @@ class Layout:
     """A home with the declared launchers laid out as the installers leave them."""
 
     def __init__(self, d):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         self.home = pathlib.Path(d)
         self.npm = self.home / '.npm-global'
         self.launchers = dict(tc.LAUNCHERS, claude=self.home / '.local/bin/claude', junie=self.home / '.local/bin/junie',
@@ -157,7 +157,7 @@ class Layout:
         self.launchers['agy'].symlink_to(target)
 
     def npm_tool(self, tool, version, tree=None):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         base = self.npm / 'ce-tools' / tree / 'node_modules' if tree else self.npm / 'lib/node_modules'
         pkg = base / tc.NPM_PACKAGES[tool]
         (pkg / 'bin').mkdir(parents=True, exist_ok=True)
@@ -166,7 +166,7 @@ class Layout:
         self.launchers[tool].symlink_to(pkg / 'bin/cli.js')
 
     def patches(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         return [patch.object(tc, 'LAUNCHERS', self.launchers), patch.object(tc, 'NPM_PREFIX', self.npm),
                 patch.object(tc, 'HOME', self.home)]
 
@@ -176,7 +176,7 @@ class InspectionTests(unittest.TestCase):
     machine lock drifted; the owner's own check found every one of them working."""
 
     def observe(self, layout, tool, execute=False, restricted=False, capture=None):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         with contextlib.ExitStack() as stack:
             for p in layout.patches():
                 stack.enter_context(p)
@@ -185,7 +185,7 @@ class InspectionTests(unittest.TestCase):
             return tc.observe(tool, execute), calls
 
     def test_identity_comes_from_files_and_runs_nothing(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         with tempfile.TemporaryDirectory() as d:
             layout = Layout(d)
             layout.claude('2.1.283')
@@ -211,7 +211,7 @@ class InspectionTests(unittest.TestCase):
             self.assertIn('incomplete Junie installation', found['reason'])
 
     def test_a_working_junie_and_a_link_loop(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         with tempfile.TemporaryDirectory() as d:
             layout = Layout(d)
             build = layout.home / '.local/share/junie/versions/3419.7'
@@ -233,7 +233,7 @@ class InspectionTests(unittest.TestCase):
             self.assertEqual(self.observe(layout, 'codex', restricted=True)[0]['state'], 'unknown')
 
     def test_a_directory_that_cannot_be_read_proves_nothing(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         with tempfile.TemporaryDirectory() as d:
             layout = Layout(d)
             with patch.object(tc.os, 'access', return_value=False):
@@ -245,7 +245,7 @@ class InspectionTests(unittest.TestCase):
             self.assertIn('PermissionError', found['reason'])
 
     def test_a_restricted_context_never_runs_owner_code(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         with tempfile.TemporaryDirectory() as d:
             layout = Layout(d)
             layout.npm_tool('pnpm', '12.6.0')
@@ -257,7 +257,7 @@ class InspectionTests(unittest.TestCase):
             self.assertEqual(self.observe(layout, 'pnpm', restricted=True)[0]['value'], '12.6.0', 'reading still works')
 
     def test_execution_must_agree_and_a_failure_is_not_absence(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         with tempfile.TemporaryDirectory() as d:
             layout = Layout(d)
             layout.npm_tool('vercel', '60.1.3')
@@ -272,7 +272,7 @@ class InspectionTests(unittest.TestCase):
                     self.assertEqual(found['state'], 'unknown')
 
     def test_agy_pins_refuse_in_place_update_and_probe_disables_updater(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         kit = pathlib.Path(__file__).resolve().parents[1] / 'kit'
         doc = tc.pins(kit)
         with tempfile.TemporaryDirectory() as directory:
@@ -291,8 +291,8 @@ class InspectionTests(unittest.TestCase):
         self.assertEqual(errors, ['agy: ' + found['reason']])
 
     def test_unknown_is_neither_missing_nor_drift_and_absence_still_is(self):
-        import ce_toolchain as tc
-        import ce_machine_update as mu
+        import om_toolchain as tc
+        import om_machine_update as mu
         pins = tc.pins(ROOT / 'kit')
         blind = lambda tool: tc.unknown('not inspectable here: PermissionError')
         with patch.object(tc, '_metadata', side_effect=blind):
@@ -311,7 +311,7 @@ class InspectionTests(unittest.TestCase):
                 self.assertEqual(mu.lock_status(moved)['drift'], ['codex'])
 
     def test_status_never_executes_what_workers_could_have_written(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         commands = []
         with patch.object(tc, 'capture', side_effect=lambda argv, **kw: commands.append(argv) or (0, 'v24.1.0')):
             tc.compare(ROOT / 'kit', installed_kit='x', reviewed_kit='x')
@@ -322,15 +322,15 @@ class DerivedPinTests(unittest.TestCase):
     """A version is never published without the exact bytes a replay will demand."""
 
     def test_digests_move_with_their_versions_and_are_checked_first(self):
-        import ce_toolchain as tc
-        import ce_machine_update as mu
-        import ce_orca_update
+        import om_toolchain as tc
+        import om_machine_update as mu
+        import om_orca_update
         doc = {'claude_sha256': 'a' * 64, 'junie_sha256': 'b' * 64, 'orca_sha256': 'c' * 64}
         newer = [{'path': ['claude'], 'candidate': '2.1.290'}, {'path': ['junie_build'], 'candidate': '3500.1'},
                  {'path': ['orca'], 'candidate': 'v1.5.0'}]
         with patch.object(mu, 'claude_digest', return_value='d' * 64), patch.object(mu, '_owner_file_sha256', return_value='d' * 64), \
              patch.object(mu, 'junie_published', return_value={'version': '3500.1', 'sha256': 'e' * 64}) as junie, \
-             patch.object(ce_orca_update, 'release_by_tag', return_value={'sha256': 'f' * 64, 'size': 3}):
+             patch.object(om_orca_update, 'release_by_tag', return_value={'sha256': 'f' * 64, 'size': 3}):
             extra, errors = tc.derived_pins(doc, newer)
         self.assertEqual(errors, [])
         self.assertEqual({p['path'][0]: p['candidate'] for p in extra},
@@ -348,9 +348,9 @@ class DerivedPinTests(unittest.TestCase):
         self.assertEqual(tc.derived_pins(doc, [{'path': ['npm_packages', 'vercel'], 'candidate': '1'}]), ([], []))
 
     def test_derived_pins_failure_is_isolated_per_tool(self):
-        import ce_toolchain as tc
-        import ce_machine_update as mu
-        import ce_orca_update
+        import om_toolchain as tc
+        import om_machine_update as mu
+        import om_orca_update
         doc = tc.pins(ROOT / 'kit')
         seen = {name: value for _, name, value in tc.pin_entries(doc)}
         seen['claude'] = '9.9.9'
@@ -365,7 +365,7 @@ class DerivedPinTests(unittest.TestCase):
                 patch.object(mu, 'claude_digest', return_value='d' * 64), \
                 patch.object(mu, '_owner_file_sha256', return_value='d' * 64), \
                 patch.object(mu, 'agy_published', return_value=pub_agy), \
-                patch.object(ce_orca_update, 'published_release', return_value={'sha256': 'f' * 64, 'size': 3}):
+                patch.object(om_orca_update, 'published_release', return_value={'sha256': 'f' * 64, 'size': 3}):
             observed, newer, older, errors = tc.inspect_pins(doc)
         self.assertEqual(older, [])
         self.assertEqual(len(errors), 1)
@@ -386,7 +386,7 @@ class DerivedPinTests(unittest.TestCase):
         self.assertEqual(rows['pod']['state'], 'unchanged')
 
     def test_published_metadata_is_parsed_strictly(self):
-        import ce_machine_update as mu
+        import om_machine_update as mu
         info = '\n'.join(json.dumps(r) for r in (
             {'version': '3419.7', 'platform': 'linux-amd64', 'sha256': '7' * 64},
             {'version': '3420.1', 'platform': 'linux-amd64', 'sha256': '8' * 64},
@@ -468,7 +468,7 @@ POD_022_TREE = POD_023_TREE
 class PodPinTests(unittest.TestCase):
     def setUp(self):
         import hashlib
-        import ce_toolchain as tc
+        import om_toolchain as tc
         self.tc = tc
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -539,7 +539,7 @@ class PodPinTests(unittest.TestCase):
     def github(self, head, trees, histories=None, other=None):
         """A fake GitHub API answering by request: published main's head, each commit's tree (`other` for any
         commit not named), the path histories as {(path, page): [commits]}, and ancestry against main. Any other
-        request fails the test. Returns the replacement for ce_machine_update._command and the requests seen."""
+        request fails the test. Returns the replacement for om_machine_update._command and the requests seen."""
         import urllib.parse
         requests = []
 
@@ -641,7 +641,7 @@ class PodPinTests(unittest.TestCase):
                 link.unlink()
 
     def test_source_pin_moves_atomically_after_exact_published_byte_verification(self):
-        import ce_machine_update as mu
+        import om_machine_update as mu
         commit = 'c' * 40
         command, requests = self.github(commit, {commit: self.tree()})
         with patch.object(mu, '_command', side_effect=command), \
@@ -665,7 +665,7 @@ class PodPinTests(unittest.TestCase):
         self.assertEqual(mu.with_pins(doc, newer)['pod'], result)
 
     def test_proxy_blob_ids_do_not_replace_full_bundle_sha256_verification(self):
-        import ce_machine_update as mu
+        import om_machine_update as mu
         commit = 'c' * 40
         for contents, reason in ((dict(self.files, **{'scripts/pod.py': b'not the installed material'}), 'SHA256 differs'),
                                  ({}, 'published bundle is incomplete')):
@@ -678,7 +678,7 @@ class PodPinTests(unittest.TestCase):
             self.assertEqual(requests, ['repos/j3w1/pod/commits/main', 'repos/j3w1/pod/git/trees/' + commit + '?recursive=1'])
 
     def test_published_root_version_link_verifies_the_installed_regular_bundle(self):
-        import ce_machine_update as mu
+        import om_machine_update as mu
         commit = 'c' * 40
         linked = self.tree(version_link=True)
         command, _ = self.github(commit, {commit: linked})
@@ -699,7 +699,7 @@ class PodPinTests(unittest.TestCase):
     def test_a_root_version_only_release_at_published_main_is_pinned(self):
         """Pod 0.21.2: the release changed only the root VERSION that skills/pod/VERSION links to, so the bundle's
         own path history lists only older material, and published main is the commit that holds the release."""
-        import ce_machine_update as mu
+        import om_machine_update as mu
         head, older, bump = 'e' * 40, 'f' * 40, 'b' * 40
         previous = dict(self.files, VERSION=b'0.7.9\n')
         trees = {head: self.tree(version_link=True),
@@ -717,7 +717,7 @@ class PodPinTests(unittest.TestCase):
     def test_a_retained_older_release_is_still_found_after_main_moves(self):
         """The installed release is a root-VERSION-only bump that main has since moved past: neither main nor the
         bundle's own history holds it, the root VERSION history does, and each commit is read once."""
-        import ce_machine_update as mu
+        import om_machine_update as mu
         head, newer, older, next_bump, release = 'a1' * 20, 'a2' * 20, 'a3' * 20, 'a4' * 20, 'a5' * 20
         changed = dict(self.files, **{'SKILL.md': b'Next skill\n'}, VERSION=b'0.8.1\n')
         trees = {head: self.tree(changed, version_link=True),
@@ -739,7 +739,7 @@ class PodPinTests(unittest.TestCase):
         self.assertEqual(requests[-1], 'repos/j3w1/pod/compare/' + release + '...main')
 
     def test_published_history_stays_inside_its_bounds_and_publishes_nothing_past_them(self):
-        import ce_machine_update as mu
+        import om_machine_update as mu
         head = 'c' * 40
         unrelated = self.tree(dict(self.files, VERSION=b'0.7.9\n'), version_link=True)
 
@@ -775,7 +775,7 @@ class PodPinTests(unittest.TestCase):
         self.assertEqual(sum('/git/trees/' in url for url in requests), 101)
 
     def test_unavailable_or_malformed_published_history_refuses(self):
-        import ce_machine_update as mu
+        import om_machine_update as mu
         head = 'c' * 40
         unrelated = self.tree(dict(self.files, VERSION=b'0.7.9\n'), version_link=True)
         for reply, reason in (({'message': 'Not Found'}, 'coverage is unavailable'),
@@ -837,7 +837,7 @@ class PodPinTests(unittest.TestCase):
                     self.tc.verify_pod_archive(output.getvalue(), material)
 
     def test_truncated_source_coverage_and_same_version_changes_block_publication(self):
-        import ce_machine_update as mu
+        import om_machine_update as mu
         head, listed = 'c' * 40, 'd' * 40
         unrelated = self.tree(dict(self.files, VERSION=b'0.7.9\n'), version_link=True)
         # A truncated tree refuses at published main and at a commit from either history alike.
@@ -862,7 +862,7 @@ class PodPinTests(unittest.TestCase):
         self.assertIn('same-version Pod bytes differ', errors[0])
 
     def test_duplicate_and_nonregular_published_members_are_refused(self):
-        import ce_machine_update as mu
+        import om_machine_update as mu
         head, listed = 'c' * 40, 'd' * 40
         tree = self.tree()
         unrelated = self.tree(dict(self.files, VERSION=b'0.7.9\n'), version_link=True)
@@ -880,7 +880,7 @@ class PodPinTests(unittest.TestCase):
                     fetch.assert_not_called()
 
     def test_a_published_commit_with_one_more_bundle_file_holds_another_bundle(self):
-        import ce_machine_update as mu
+        import om_machine_update as mu
         head = 'c' * 40
         more = dict(self.files, **{'references/extra.md': b'one more reference\n'})
         command, _ = self.github(head, {head: self.tree(more)})
@@ -906,7 +906,7 @@ class PodPinTests(unittest.TestCase):
 
     def test_pin_lookup_matches_a_real_published_tree(self):
         """The recorded tree exercises file-list, regular-file, blob-ID and ancestry checks offline."""
-        import ce_machine_update as mu
+        import om_machine_update as mu
         pin = {'repo': 'https://github.com/j3w1/pod.git', 'commit': POD_023_COMMIT,
                'version': '0.23.0', 'bundle_digest': POD_023_DIGEST}
         entries = [{'path': name[1:] if name.startswith('/') else 'skills/pod/' + name, 'mode': mode, 'type': kind,
@@ -933,7 +933,7 @@ class PodPinTests(unittest.TestCase):
     def test_the_reviewed_pod_pin_is_found_in_its_real_published_tree(self):
         """Read the configured pin and verify its exact published tree and bundle."""
         import base64
-        import ce_machine_update as mu
+        import om_machine_update as mu
 
         pin = self.tc.pins(ROOT / 'kit')['pod']
         self.tc.verify_pod_published(pin)
@@ -952,7 +952,7 @@ class PodPinTests(unittest.TestCase):
         self.tc.verify_pod_archive(archive, {'blobs': blobs, 'bundle_digest': pin['bundle_digest']})
 
     def test_a_source_removed_from_published_main_cannot_be_published(self):
-        import ce_machine_update as mu
+        import om_machine_update as mu
         pin = dict(self.pin, commit='c' * 40)
         for response in ({'status': 'diverged', 'merge_base_commit': {'sha': 'c' * 40}},
                          {'status': 'ahead', 'merge_base_commit': {'sha': 'd' * 40}}, []):
@@ -978,7 +978,7 @@ class PodPinTests(unittest.TestCase):
 
 class InstalledVersionTests(unittest.TestCase):
     def test_numeric_and_prerelease_ordering(self):
-        from ce_toolchain import version_order
+        from om_toolchain import version_order
         for old, new in [('1.9.0', '1.10.0'), ('v1.4.9', 'v1.4.10'), ('3419.7', '3419.10'),
                          ('24', '25'), ('1.0.0-rc.2', '1.0.0-rc.10'), ('1.0.0-rc.10', '1.0.0')]:
             with self.subTest(old=old, new=new):
@@ -990,14 +990,14 @@ class InstalledVersionTests(unittest.TestCase):
                 version_order(value, '1.0.0', 'tool')
 
     def test_probe_retains_prerelease(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         with patch.object(tc, '_metadata', return_value=tc.seen('1.2.3-rc.2+build', 'metadata')), \
              patch.object(tc, '_restricted', return_value=False), \
              patch.object(tc, 'capture', return_value=(0, 'codex-cli 1.2.3-rc.2+build')):
             self.assertEqual(tc.observe('codex', execute=True), tc.seen('1.2.3-rc.2+build', 'executable'))
 
     def test_commit_order_requires_ancestry(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         for codes, result in [([0, 1], 1), ([1, 0], -1)]:
             with patch.object(tc, 'capture', side_effect=[(rc, '') for rc in codes]):
                 self.assertEqual(tc.version_order('a' * 40, 'b' * 40, 'oh-my-zsh'), result)

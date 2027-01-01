@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import support
-import ce_evidence as evidence
+import om_evidence as evidence
 
 
 class EvidenceBoundaryTests(unittest.TestCase):
@@ -63,7 +63,7 @@ class EvidenceBoundaryTests(unittest.TestCase):
         self.assertEqual(big_err.exception.code, 'too_large')
 
     def test_listing_includes_reports_with_a_bounded_count(self):
-        reports = self.home / '.local/state/ce-dev/reports'; reports.mkdir(parents=True)
+        reports = self.home / '.local/state/om/reports'; reports.mkdir(parents=True)
         (self.root / 'one.md').write_text('one')
         (reports / 'two.json').write_text('{}')
         found = evidence.list_files()
@@ -81,7 +81,7 @@ class EvidenceListingTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
         self.root = self.home / 'evidence'; self.root.mkdir()
-        self.reports = self.home / '.local/state/ce-dev/reports'
+        self.reports = self.home / '.local/state/om/reports'
         stub = patch.object(evidence, 'HOME', self.home); stub.start(); self.addCleanup(stub.stop)
 
     def write(self, relative, mtime):
@@ -99,7 +99,7 @@ class EvidenceListingTests(unittest.TestCase):
             self.write(f'evidence/zz-small/task/r{i}.md', 500 + i)
         self.write('evidence/loose.md', 400)
         for i in range(2):
-            self.write(f'.local/state/ce-dev/reports/heal-{i}.jsonl', 300 + i)
+            self.write(f'.local/state/om/reports/heal-{i}.jsonl', 300 + i)
 
     def test_more_files_than_the_limit_across_projects_and_reports(self):
         self.fill()
@@ -170,7 +170,7 @@ class EvidenceListingTests(unittest.TestCase):
 
     @unittest.skipIf(os.geteuid() == 0, 'root reads every folder')
     def test_a_reports_parent_that_cannot_be_traversed_is_not_absence(self):
-        reports = self.home / '.local/state/ce-dev/reports'
+        reports = self.home / '.local/state/om/reports'
         reports.mkdir(parents=True, exist_ok=True)
         (reports / 'saved.json').write_text('{}')
         reports.parent.chmod(0)
@@ -254,7 +254,7 @@ class EvidenceListingTests(unittest.TestCase):
         self.write('evidence/repo-a/task-1/a3.md', 3000)
         self.write('evidence/repo-a/task-2/b1.md', 4500)
         self.write('evidence/repo-a/task-2/b2.md', 2000)
-        self.write('.local/state/ce-dev/reports/r1.md', 1000)
+        self.write('.local/state/om/reports/r1.md', 1000)
 
         default = evidence.list_files(limit=3)
         self.assertEqual(set(default), {'files', 'total', 'truncated', 'groups', 'errors'})
@@ -272,7 +272,7 @@ class EvidenceListingTests(unittest.TestCase):
 
     def test_pre_1970_mtimes_preserve_folder_and_group_ordering(self):
         # Review (#787 a5): negative mtimes must not clamp to -1 and outrank newer negative dates.
-        self.write('.local/state/ce-dev/reports/pre1970.md', -1000)
+        self.write('.local/state/om/reports/pre1970.md', -1000)
         self.write('evidence/repo-pos/task/new.md', 500)
         self.write('evidence/repo-epoch/task/zero.md', 0)
         self.write('evidence/repo-old/direct-newer.md', -100)
@@ -389,7 +389,7 @@ class EvidenceDisplayTests(unittest.TestCase):
         self.assertNotIn(token, '/'.join(parts))
         self.assertIn('[REDACTED', parts[2])
         self.assertIn('[REDACTED', parts[3])
-        report_path = self.home / '.local/state/ce-dev/reports' / 'note-<tag>&"q".md'
+        report_path = self.home / '.local/state/om/reports' / 'note-<tag>&"q".md'
         self.assertEqual(evidence.label_parts(report_path), ['reports', 'note-<tag>&"q".md'])
         with self.assertRaises(ValueError):
             evidence.label_parts(self.home / 'private' / 'outside.txt')

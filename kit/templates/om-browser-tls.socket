@@ -1,0 +1,15 @@
+[Unit]
+Description=@I_TEMPLATE_TITLE@ loopback TLS socket for Tailscale Serve (managed by omctl)
+
+[Socket]
+# The privileged loopback port is om_core.VIEWER_TLS_ADDRESS. Only systemd binds it: an agent cannot
+# impersonate the terminator when it is down. The service checks the connecting socket's kernel uid
+# before reading tailscaled's PROXY v2 header (docs/browser/BROWSER-UI.md).
+ListenStream=127.0.0.1:443
+Accept=no
+NoDelay=yes
+FileDescriptorName=tls
+
+[Install]
+# Installed by browser setup, enabled only by viewer enable in name mode.
+WantedBy=sockets.target

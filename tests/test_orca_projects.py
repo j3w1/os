@@ -12,10 +12,10 @@ from unittest.mock import patch
 
 import support
 from support import ROOT
-import ce_core
-import ce_orca as orca
-import ce_orca_status_prune as saved
-import ce_policy as p
+import om_core
+import om_orca as orca
+import om_orca_status_prune as saved
+import om_policy as p
 
 
 def save_profile(folder,settings,repos=()):
@@ -80,7 +80,7 @@ class OrcaWorkspaceWritabilityTests(unittest.TestCase):
             for rel in make:(home/rel.format(home='')).mkdir(parents=True,exist_ok=True)
             for rel in make:(home/rel.format(home='')/'stranded').write_text('x')
             with patch.object(orca,'HOME',home),patch.object(orca,'config',return_value=self.cfg), \
-                 patch.object(ce_core,'uidgid',return_value=(os.getuid(),os.getgid())), \
+                 patch.object(om_core,'uidgid',return_value=(os.getuid(),os.getgid())), \
                  patch.object(saved,'_as_owner',support.SAVED_PROFILE_SEAM):
                 return [dict(r,path=r['path'].replace(str(home),'{home}')) for r in orca.workspace_roots()]
 
@@ -204,7 +204,7 @@ class OrcaWorkspaceVerdictTests(unittest.TestCase):
         self.assertEqual(orca.workspace_verdict([])[0],'NOT_TESTED')
 
     def test_the_doctor_does_not_re_derive_the_grade(self):
-        text=(ROOT/'kit/lib/ce_doctor.py').read_text()
+        text=(ROOT/'kit/lib/om_doctor.py').read_text()
         self.assertIn('orca_workspace_verdict(roots,HOME)',text)
         self.assertNotIn("r['usable'] and r['in_use']",text)
 
@@ -230,7 +230,7 @@ class OrcaSettingsWriteSurfaceTests(unittest.TestCase):
 
     def test_status_renders_every_workspace_root_without_a_key_error(self):
         """Regression: the renderer still read `writable` after the field became `usable`,
-        so `ce-orca status` died with KeyError before printing any policy state."""
+        so `om-orca status` died with KeyError before printing any policy state."""
         roots=[{'profile':'p','path':'/home/j3w1/orca/workspaces','source':'client default',
                 'usable':False,'in_use':False,'reachable':False},
                {'profile':'p','path':'/nope','source':'client default','usable':False,
@@ -263,7 +263,7 @@ class OrcaWorkspaceDefaultTests(unittest.TestCase):
             self.enterContext(patch.object(orca,name,value))
         self.enterContext(patch.object(orca,'config',return_value=self.cfg))
         self.enterContext(patch.object(orca,'require_host'))
-        self.enterContext(patch.object(ce_core,'uidgid',return_value=(os.getuid(),os.getgid())))
+        self.enterContext(patch.object(om_core,'uidgid',return_value=(os.getuid(),os.getgid())))
         self.enterContext(patch.object(saved,'_as_owner',support.SAVED_PROFILE_SEAM))
 
     def fill(self,v):return v.format(home=self.home)

@@ -6,7 +6,7 @@
   "revision": "cd721dafa43f6de05abd8b81803216022eb70bea",
   "profile": "default",
   "integration": {
-    "id": "ce-dev",
+    "id": "om",
     "version": "3",
     "kind": "other"
   },
@@ -79,7 +79,7 @@
       "kind": "unsupported",
       "specValue": "the 16 terminal ANSI roles",
       "applied": null,
-      "reason": "The console draws 24-bit colour through Textual, bypassing the ANSI slots; the shell palette (kit/templates/ce-theme.sh) consumes them instead."
+      "reason": "The console draws 24-bit colour through Textual, bypassing the ANSI slots; the shell palette (kit/templates/om-theme.sh) consumes them instead."
     },
     {
       "component": "console",
@@ -119,7 +119,7 @@
       "kind": "substituted",
       "specValue": "Textual's computed lighten/darken ladders",
       "applied": "a role of the same group, repeated where the theme defines fewer steps",
-      "reason": "Every Textual 8 design variable is set explicitly from a role (TEXTUAL_VARIABLES in kit/lib/ce_tui/theme.py); no shade is computed."
+      "reason": "Every Textual 8 design variable is set explicitly from a role (TEXTUAL_VARIABLES in kit/lib/om_tui/theme.py); no shade is computed."
     },
     {
       "component": "toolbar",
@@ -199,7 +199,7 @@
       "kind": "substituted",
       "specValue": "24-bit semantic role values",
       "applied": "nearest of the 16 ANSI colours (success green, warning yellow, danger red, info cyan, muted dim)",
-      "reason": "kit/lib/ce_dev/style.py: without COLORTERM=truecolor|24bit the command line cannot print 24-bit colour."
+      "reason": "kit/lib/omctl/style.py: without COLORTERM=truecolor|24bit the command line cannot print 24-bit colour."
     },
     {
       "component": "cli",
@@ -215,7 +215,7 @@
       "kind": "host-rule",
       "specValue": "the theme monospace family",
       "applied": "the client terminal's font (Windows Terminal, Orca)",
-      "reason": "kit/templates/ce-theme.sh sets OSC 4/10/11/12/17/19 from color.terminal.*; agnoster's Powerline glyphs need a Powerline-capable font, and the Linux console keeps robbyrussell. The palette is not reset on logout, so a nested ssh does not strip it from the shell still open."
+      "reason": "kit/templates/om-theme.sh sets OSC 4/10/11/12/17/19 from color.terminal.*; agnoster's Powerline glyphs need a Powerline-capable font, and the Linux console keeps robbyrussell. The palette is not reset on logout, so a nested ssh does not strip it from the shell still open."
     },
     {
       "component": "hermes-skin",

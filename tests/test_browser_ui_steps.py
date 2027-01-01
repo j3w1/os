@@ -25,7 +25,7 @@ from support import (
     run_node_driver,
 )
 import test_browser_ui as tbu
-from ce_browser_ui import server
+from om_browser_ui import server
 from test_browser_ui_layout import chromium_reason
 
 STATIC = ROOT / 'kit/browser/ui/static'
@@ -39,12 +39,12 @@ class StepsSourceTests(unittest.TestCase):
         self.assertNotIn('/api/om?view=steps', server.OM_TAB_TARGETS)
 
     def test_steps_shared_reader_and_no_banned_sinks(self):
-        steps_js = (STATIC / 'ce-steps.js').read_text(encoding='utf-8')
-        work_read_js = (STATIC / 'ce-work-read.js').read_text(encoding='utf-8')
+        steps_js = (STATIC / 'om-page-steps.js').read_text(encoding='utf-8')
+        work_read_js = (STATIC / 'om-work-read.js').read_text(encoding='utf-8')
         steps_html = (RENOVATION / 'steps.html').read_text(encoding='utf-8')
         detail_html = (RENOVATION / 'step-detail.html').read_text(encoding='utf-8')
         for name, text in (
-            ('ce-steps.js', steps_js),
+            ('om-page-steps.js', steps_js),
             ('steps.html', steps_html),
             ('step-detail.html', detail_html),
         ):
@@ -52,7 +52,7 @@ class StepsSourceTests(unittest.TestCase):
                 self.assertEqual(text.count(api), 0, f'{name} uses banned sink {api}')
         self.assertNotRegex(steps_html, r'<style\b|\sstyle=')
         self.assertNotRegex(detail_html, r'<style\b|\sstyle=')
-        self.assertIn("from './ce-work-read.js'", steps_js)
+        self.assertIn("from './om-work-read.js'", steps_js)
         self.assertIn("window.CESite.mount('steps-page',", steps_js)
         self.assertIn("window.CESite.mount('step-detail',", steps_js)
         self.assertIn('/api/om?view=board', work_read_js)
@@ -64,7 +64,7 @@ class StepsSourceTests(unittest.TestCase):
         import pathlib
         import tempfile
         import time
-        from ce_work import projection
+        from om_work import projection
 
         now = time.time()
         fresh = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now + 3600))
@@ -130,21 +130,21 @@ class StepsSourceTests(unittest.TestCase):
 
 class StepsRouteTests(tbu.Harness):
     async def test_steps_and_detail_routes_serve_renovation_templates_and_assets(self):
-        for path, mount in (('/steps', b'data-ce-mount="steps-page"'),
-                            ('/steps/750-orca-update', b'data-ce-mount="step-detail"'),
-                            ('/steps/741', b'data-ce-mount="step-detail"'),
-                            ('/steps/pod.741', b'data-ce-mount="step-detail"')):
+        for path, mount in (('/steps', b'data-om-mount="steps-page"'),
+                            ('/steps/750-orca-update', b'data-om-mount="step-detail"'),
+                            ('/steps/741', b'data-om-mount="step-detail"'),
+                            ('/steps/pod.741', b'data-om-mount="step-detail"')):
             with self.subTest(path=path):
                 status, headers, body = await self.call('GET', path)
                 self.assertEqual(status, 200)
                 self.assertEqual(headers['content-type'], ['text/html; charset=utf-8'])
                 self.assertIn(mount, body)
-                self.assertIn(b'app/ce-font.css', body)
-                self.assertIn(b'app/ce-ui.css', body)
-                self.assertIn(b'app/ce-steps.css', body)
-                self.assertIn(b'app/ce-ui.js', body)
-                self.assertIn(b'app/ce-site.js', body)
-                self.assertIn(b'app/ce-steps.js', body)
+                self.assertIn(b'app/om-font.css', body)
+                self.assertIn(b'app/om-ui.css', body)
+                self.assertIn(b'app/om-steps.css', body)
+                self.assertIn(b'app/om-ui.js', body)
+                self.assertIn(b'app/om-site.js', body)
+                self.assertIn(b'app/om-page-steps.js', body)
                 self.assertNotIn(b'app/om.css', body)
                 self.assertNotIn(b'app/om-steps.js', body)
                 self.assertNotIn(b'<style', body)
@@ -851,7 +851,7 @@ async function runSlowPaint() {
       bg: getComputedStyle(document.body).backgroundColor,
     }));
     assert.equal(early.inlineStyles, 0);
-    assert.ok(early.links.some(h => h.includes('ce-steps.css')));
+    assert.ok(early.links.some(h => h.includes('om-steps.css')));
     assert.notEqual(early.bg, 'rgb(255, 255, 255)');
     await page.locator('[data-steps-view]').waitFor();
     assert.deepEqual(diag.pageErrors, []);
@@ -866,8 +866,8 @@ async function runWriterBackedFlows() {
   const writerData = runPythonWriter(`
 import pathlib, tempfile, types
 from unittest.mock import patch
-import ce_admin, ce_admin_store as st, ce_owner_requests as reqs
-from ce_work import board as ob
+import om_admin, om_admin_store as st, om_owner_requests as reqs
+from om_work import board as ob
 
 now = ${FIXED_NOW_MS / 1000}
 with tempfile.TemporaryDirectory() as tmp:
@@ -927,7 +927,7 @@ with tempfile.TemporaryDirectory() as tmp:
   r2.claim_card(c2['id'])
   r2.bind_card(c2['id'], nonce=c2['card']['nonce'], owner=123456, message_id=1002, destination_verified=True)
 
-  with patch.object(ce_admin, 'owner_telegram_id', return_value='123456'), \
+  with patch.object(om_admin, 'owner_telegram_id', return_value='123456'), \
        patch.object(ob, '_recovery_row', return_value=(None, '')), \
        patch.object(ob, '_pending_pod_runs', return_value=None), \
        patch.object(ob, '_owner_card_question_row', return_value='os#183'):
@@ -951,7 +951,7 @@ with tempfile.TemporaryDirectory() as tmp:
   first, second = sent('first-revision', 20391871), sent('second-revision', 20391872)
   old, survivor = sorted((first, second), key=lambda row: row['id'])
   assert old['id'] != survivor['id']
-  with patch.object(ce_admin, 'owner_telegram_id', return_value='123456'), \
+  with patch.object(om_admin, 'owner_telegram_id', return_value='123456'), \
        patch.object(ob, '_recovery_row', return_value=(None, '')), \
        patch.object(ob, '_pending_pod_runs', return_value=None):
     same_display_page = ob.view(admin, now=now, part='page', initial=True)
@@ -1252,8 +1252,8 @@ const TASK_DAY = '2026-12-03';
 function taskTimeline(spec) {
   return runPythonWriter(`
 import dataclasses, datetime as dt, types
-import ce_pod_reads as pr
-from ce_work import board as ob
+import om_pod_reads as pr
+from om_work import board as ob
 
 spec = json.loads(${JSON.stringify(JSON.stringify(spec))})
 day = ${JSON.stringify(TASK_DAY)}

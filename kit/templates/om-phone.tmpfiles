@@ -1,0 +1,6 @@
+d /home/om-phone 0700 root root -
+d /home/om-phone/data 0771 1000 1000 -
+d /home/om-phone/store 0700 root root -
+d /home/om-phone/tmp 0700 root root -
+d /run/om-phone-podman 0700 root root -
+d /run/om-phone-api 0750 root om-phone-client -

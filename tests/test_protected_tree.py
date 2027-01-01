@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-import ce_protected_tree as pt
+import om_protected_tree as pt
 
 
 class CommitAncestryTests(unittest.TestCase):

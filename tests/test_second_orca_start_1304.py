@@ -12,7 +12,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
-import ce_roles_thin as roles  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
 import test_analysts_return_1304 as analysts  # noqa: E402
 import test_seats_return_1304 as seats  # noqa: E402
 from test_seat_report import ANALYST_ROOT  # noqa: E402

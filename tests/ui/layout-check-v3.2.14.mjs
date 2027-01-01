@@ -1249,7 +1249,7 @@ try {
   });
   v31Faults.push(...r31.faults); Object.assign(v31, r31.n);
   // A4 · every sample command exists in the OS registry; DRAINED belongs to the Orca apply
-  { const regPath = join(homedir(), 'dev', 'os', 'kit', 'lib', 'ce_dev', 'registry.py');
+  { const regPath = join(homedir(), 'dev', 'os', 'kit', 'lib', 'omctl', 'registry.py');
     const cmds = await page.evaluate(() => [...new Set([...document.querySelectorAll('.vp code, .vp kbd, .vp pre, .vp [data-copy]')].map(e => e.textContent.trim()).filter(t => /(^|\s)omctl\s/.test(t)))]);
     v31.a4Commands = cmds;
     if (!existsSync(regPath)) { v31.a4Registry = 'not readable: commands NOT verified'; v31Faults.push('A4 the OS registry could not be read, so the sample commands are unverified'); }
@@ -1887,7 +1887,7 @@ try {
         const K = F('K.1440'); if (K) { if (!K.querySelector('.doc-ta[readonly]')) faults.push('K.1440: G4 the kit does not show the read-only editor'); if (!K.querySelector('.doc-ta[aria-invalid="true"]')) faults.push('K.1440: G4 the kit does not show the error state'); if (!K.querySelector('.doc-ta.is-hover') || !K.querySelector('.doc-ta.is-focus')) faults.push('K.1440: G4 the kit does not show the hover and focus states'); }
         out.g4 = { editors: n }; }
 
-      // ---- H1 · the nine role and job marks are shapes (v3.2.14 adds ◈ Concierge) -------------------------------------------------------------------
+      // ---- H1 · the nine role and job marks are shapes (v3.2.14 adds ◈ OM Hermes) -------------------------------------------------------------------
       { const CH = '★◎⚒⌕◇✎▤▦◈', ids = ['rm-star', 'rm-target', 'rm-tools', 'rm-lens', 'rm-diamond', 'rm-pencil', 'rm-lines', 'rm-grid', 'rm-concierge'];
         for (const id of ids) if (!document.querySelector(`symbol#${id}`)) faults.push(`H1 the sprite has no shape #${id}`);
         const w = document.createTreeWalker(document.querySelector('#app'), NodeFilter.SHOW_TEXT); let leaks = 0;
@@ -2276,7 +2276,7 @@ try {
           // S3 · every Needs a look card is a stored finding with its judged time; an owner command only for an OWNER_HINTS key
           for (const c of r.querySelectorAll('[data-finding]')) { out.counts.findings++;
             if (/^judged \d\d:\d\d$/.test(c.querySelector('[data-judged]')?.textContent.trim() || '')) out.counts.judged++; else F.push(`${id}: S3 ${c.dataset.finding} carries no judged time`);
-            const cmd = c.querySelector('.part-cmd-box'); if (cmd) { out.counts.ownerCmds++; if (!HINT_KEYS.includes(c.dataset.finding)) F.push(`${id}: S3 ${c.dataset.finding} shows a command ce-monitor has no owner hint for`); }
+            const cmd = c.querySelector('.part-cmd-box'); if (cmd) { out.counts.ownerCmds++; if (!HINT_KEYS.includes(c.dataset.finding)) F.push(`${id}: S3 ${c.dataset.finding} shows a command om-monitor has no owner hint for`); }
             else if (HINT_KEYS.includes(c.dataset.finding)) F.push(`${id}: S3 ${c.dataset.finding} has an owner hint but no command`); }
           const nl = r.querySelector('[data-needs-look]'); if (nl && nl.dataset.needsLook === 'not-collected' && (r.querySelector('[data-finding]') || /Nothing needs a look/.test(t))) F.push(`${id}: S3 findings not collected but the page guesses`);
         }
@@ -2533,7 +2533,7 @@ try {
         const out = [], F = id => document.querySelector(`#app [data-frame="${id}"] .vp`), txt = el => (el ? el.textContent : '').replace(/\s+/g, ' ').trim();
         // v3.2.6.1 · P11 (items 1 and 2, #842, Option A): Sign-ins is the waits panel with production's note and no gate; Vault is the
         // accounts panel with the fixture's summary, the 19 rows and the open account's detail; the gate (13.G) names the account by its
-        // label and asks for its path, as ce-passwords.js removeAccountForm does; closed (13.V), the account offers "Remove account…"
+        // label and asks for its path, as om-passwords.js removeAccountForm does; closed (13.V), the account offers "Remove account…"
         const FXA = window.devRenovation.fixtures(), V = FXA.vault, OPEN = V.accounts.find(a => a.id === V.open);
         const pw = [...document.querySelectorAll('#app .vp')].filter(vp => vp.querySelector('.wait-panel[data-d32-group="pw"]'));
         if (!pw.length) out.push('P11 no Sign-ins frames found');
@@ -2554,7 +2554,7 @@ try {
             if (fr.top < vr.top || fr.bottom > vr.bottom || bar.bottom > vr.top + 0.5) out.push(`P11 ${id}: the field is not in view, or the top bar still is`); }
           else if (![...vp.querySelectorAll('[data-vault-detail] .btn.danger')].some(b => txt(b) === 'Remove account…')) out.push(`P11 ${id}: no “Remove account…”`); }
         // v3.2.6.1 · B12 (items 4 and 5, #842): every Browser page draws the page's own bar under the top bar (zoom, the desktop's size,
-        // the Passwords drawer with the waits' count), as ce-browser.js does by default at every width; it is not a second control bar
+        // the Passwords drawer with the waits' count), as om-browser.js does by default at every width; it is not a second control bar
         // (no Take control, no agent words). The viewer surface holds the live screen only (D49); no placeholder.
         const BR = FXA.browser, sins = n => `${n} sign-in${n === 1 ? '' : 's'}`;
         for (const f of document.querySelectorAll('#app [data-frame]')) { const vp = f.querySelector('.vp'); if (!vp || !vp.querySelector('.br-canvas')) continue;
@@ -2639,7 +2639,7 @@ try {
             props.forEach((q, i) => { const cd = cards[pend.length + i]; if (!cd) return;
               if (txt(cd.querySelector('.wait-card-title')) !== 'Review the Default password proposal' + (q.label && q.label !== '—' ? ' · ' + q.label : '') || txt(cd.querySelector('.wt-when')) !== q.created_at || txt(cd.querySelector('.wait-act')) !== 'Open proposal') out.push(`W17 ${fid}: the proposal card reads “${txt(cd)}”`); });
             if (/until \d\d:\d\d/.test(txt(waits))) out.push(`W17 ${fid}: a wait still says “until”`); } }
-        // v3.2.6.1 · Q15 (item 4): below 900 px the drawer is under the desktop, edge to edge (ce-browser.css .browser-drawers)
+        // v3.2.6.1 · Q15 (item 4): below 900 px the drawer is under the desktop, edge to edge (om-browser.css .browser-drawers)
         for (const id of ['11.Q-411', '11.Q-750']) { const vp = F(id), d = vp && vp.querySelector('.browser-drawers'); if (!d) { out.push(`Q15 ${id}: no drawer`); continue; }
           const v = vp.getBoundingClientRect(), r = d.getBoundingClientRect(), z = v.width / vp.offsetWidth, cvb = vp.querySelector('.br-canvas').getBoundingClientRect();
           if (Math.abs(r.left - v.left) / z > 0.5 || Math.abs(v.right - r.right) / z > 0.5 || r.top < cvb.bottom - 0.5) out.push(`Q15 ${id}: the drawer runs ${((r.left - v.left) / z).toFixed(1)}–${((r.right - v.left) / z).toFixed(1)} of ${vp.offsetWidth} px, top ${((r.top - v.top) / z).toFixed(0)}`); }
@@ -3598,9 +3598,9 @@ try {
               }
             }
           }
-          // CR14-12 native Concierge role check
+          // CR14-12 native OM Hermes role check
           const cRole = window.CEAM.AM_ROLES.concierge;
-          if (!cRole || cRole[0] !== 'Concierge' || !cRole[1] || cRole[2] !== 'std') {
+          if (!cRole || cRole[0] !== 'OM Hermes' || !cRole[1] || cRole[2] !== 'std') {
             out.push(`CR14-12 AM_ROLES.concierge invalid: ${JSON.stringify(cRole)}`);
           }
           // CR14-13 (item 16): CEUI.iss preserves space before non-bracketed titles and keeps bracketed titles identical
@@ -3871,7 +3871,7 @@ try {
         }
         v3214.controlStateChecks = stateChecks;
 
-        // CR14-10 (DOM frames 9.O-1440, 9.O-411), CR14-11 (Director route + zero row clipping on ALL Agent Map nodes), CR14-12 (Concierge drawn + legend)
+        // CR14-10 (DOM frames 9.O-1440, 9.O-411), CR14-11 (Director route + zero row clipping on ALL Agent Map nodes), CR14-12 (OM Hermes drawn + legend)
         const mapAudit = await ip.evaluate(() => {
           const out = [];
           let rowsChecked = 0, hubsChecked = 0, concDrawn = 0;
@@ -3885,7 +3885,7 @@ try {
             const rep = drw?.querySelector('[data-reports-to="not-recorded"]')?.textContent.trim();
             if (rep !== 'not recorded') out.push(`CR14-10 ${fid}: drawer Reports to="${rep}", expected "not recorded"`);
           }
-          // Every Agent Map frame: Director shows route row, Concierge drawn in 17-set, and NO node row clips (scrollWidth <= clientWidth + 1)
+          // Every Agent Map frame: Director shows route row, OM Hermes drawn in 17-set, and NO node row clips (scrollWidth <= clientWidth + 1)
           for (const am of document.querySelectorAll('.vp .am3[data-am3]')) {
             const fid = am.closest('[data-frame]')?.dataset.frame || '?';
             const hub = am.querySelector('.am3-n.hub');
@@ -3904,10 +3904,10 @@ try {
             }
             if (am.querySelector('.am3-n.r-concierge[data-id="concierge"]')) concDrawn++;
           }
-          // Legend has Concierge role
+          // Legend has OM Hermes role
           const legRoles = [...document.querySelectorAll('[data-frame="9.C-1440-new"] .am-legend .kr.r-concierge')];
-          if (!legRoles.length || !/Concierge/.test(legRoles[0].textContent)) out.push('CR14-12 Legend Roles missing Concierge');
-          if (!concDrawn) out.push('CR14-12 Concierge node drawn nowhere');
+          if (!legRoles.length || !/OM Hermes/.test(legRoles[0].textContent)) out.push('CR14-12 Legend Roles missing OM Hermes');
+          if (!concDrawn) out.push('CR14-12 OM Hermes node drawn nowhere');
           // CR14-13 (.brand-btn text-decoration: none) & CR14-14 (Dashboard Pod waits + Machine Care unit names no mid-word break)
           for (const bb of document.querySelectorAll('.vp a.brand-btn')) {
             if (getComputedStyle(bb).textDecorationLine !== 'none') out.push(`CR14-13 ${bb.closest('[data-frame]')?.dataset.frame}: .brand-btn has underline (${getComputedStyle(bb).textDecorationLine})`);
@@ -4095,7 +4095,7 @@ try {
       ['12.1b', 'Files (Evidence read-only · single shell)'],
       ['13.1', 'Passwords (GitHub + Default · single shell)'],
       ['14.A-411-deg', 'System Topology A (D43 + D44)'],
-      ['14.M-stress-411', 'Machine Care (plain readings; ce-monitor’s disk finding)'],
+      ['14.M-stress-411', 'Machine Care (plain readings; om-monitor’s disk finding)'],
       ['15.4-411', 'Previews (registry records and time left)'],
     ], 3, 'complete-deck-411.png');
 
@@ -4138,8 +4138,8 @@ try {
     await makePlate('fit2', 'C13 · D58 · 60 AND 80 AGENTS ON TABLET AND phone COVER · EVERY ZONE AND EVERYONE WHO NEEDS j3w1 ON THE FIRST SCREEN', [['9.G.1024.80', '80 · 1024 × 768'], ['9.G.768.80', '80 · 768 × 1024'], ['9.G.411.60', '60 · phone cover'], ['9.G.411.80', '80 · phone cover']], 2, 'agent-map-fit-tablet-fold.png');
     await makePlate('lat', 'C16 · C17 · D61 · D62 · LATENCY METER · phone ↔ dev · LIVE, STALE, WARNING, OFFLINE', [['10.L-1440', 'desktop'], ['10.L-750', 'phone inner'], ['10.L-411', 'phone cover: the 44 px row and the sheet\'s meter']], 1, 'latency-states.png');
     await makePlate('latp', 'C17 · THE METER ON THE PHONE PAGE · SIDE PANEL (750, 1440) · ROW UNDER THE KEYS AND ITS SHEET (411)', [['10.4', 'phone inner'], ['10.1', 'phone cover'], ['10.1-sheet', 'phone cover, sheet open']], 3, 'latency-phone.png');
-    // v3.2.4: System draws no link time (PES-Y R1); the plates show its reads and ce-monitor's findings instead
-    await makePlate('lats', 'v3.2.4 · SYSTEM FROM WHAT CE DEV ALREADY READS · NEEDS A LOOK FROM CE-MONITOR', [['14.A-1440-deg', '1440 · three findings, each with its sweep'], ['14.L-1440', '1440 · laptop-2 selected: state, seen, read']], 1, 'latency-system-1440.png');
+    // v3.2.4: System draws no link time (PES-Y R1); the plates show its reads and om-monitor's findings instead
+    await makePlate('lats', 'v3.2.4 · SYSTEM FROM WHAT CE DEV ALREADY READS · NEEDS A LOOK FROM OM-MONITOR', [['14.A-1440-deg', '1440 · three findings, each with its sweep'], ['14.L-1440', '1440 · laptop-2 selected: state, seen, read']], 1, 'latency-system-1440.png');
     await makePlate('lats4', 'v3.2.4 · phone COVER · A TAP OPENS THE NODE AS A SHEET', [['14.A-411-deg', 'laptop-2 offline · seen 14:04'], ['14.L-411', 'laptop-2 tapped']], 2, 'latency-system-411.png');
     await makePlate('rev', 'C19 · D69 · "IN REVIEW" IS TRUE WHITE #f9faf9 WITH THE i GLYPH · WORKING STAYS BLUE WITH ◐ · FILLS USE THE WHITE AT REDUCED STRENGTH', [['5.roles', 'the Review role beside Info'], ['2.1', 'Dashboard: the flow and the "today" timeline'], ['9.G.1440.40', 'Agent Map: reviewers and counts']], 1, 'review-white.png');
     await shotEl('[data-frame="K.1440"] .kit-cell:has([data-t-date])', 'date-picker.png');

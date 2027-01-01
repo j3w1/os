@@ -8,10 +8,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 import support
-import ce_core as c
-import ce_orca_maintenance as orca
-import ce_policy as p
-import ce_projects as w
+import om_core as c
+import om_orca_maintenance as orca
+import om_policy as p
+import om_projects as w
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -77,7 +77,7 @@ class WorkspaceTests(unittest.TestCase):
     def test_unregister_of_empty_roots_runs_beside_orca_and_unrelated_workers(self):
         for x in w.directories('demo-intake'):x.mkdir(parents=True)
         theme = (0, str(self.home / 'dev/theme') + '\n')
-        mocks = self.systemd(units=['ce-agent-1.service'], where={'ce-agent-1.service': theme})
+        mocks = self.systemd(units=['om-agent-1.service'], where={'om-agent-1.service': theme})
         with mocks[0], mocks[1], mocks[2], mocks[3]:
             self.assertTrue(w.update(self.cfg, w.plan('unregister', 'demo-intake', self.cfg)))
         self.assertEqual(json.loads(c.CONFIG.read_text())['repos'], [])
@@ -87,9 +87,9 @@ class WorkspaceTests(unittest.TestCase):
     def test_unregister_refuses_a_worker_inside_the_roots_or_one_it_cannot_read(self):
         for x in w.directories('demo-intake'):x.mkdir(parents=True)
         inside = (0, str(self.home / 'worktrees/demo-intake/task') + '\n')
-        for where, words in (({'ce-agent-1.service': inside}, 'works in'), ({}, 'Cannot read where')):
+        for where, words in (({'om-agent-1.service': inside}, 'works in'), ({}, 'Cannot read where')):
             with self.subTest(words):
-                mocks = self.systemd(units=['ce-agent-1.service'], where=where)
+                mocks = self.systemd(units=['om-agent-1.service'], where=where)
                 with mocks[0], mocks[1], mocks[2], mocks[3], self.assertRaises(ValueError) as e:
                     w.update(self.cfg, w.plan('unregister', 'demo-intake', self.cfg))
                 self.assertIn(words, str(e.exception))
@@ -213,7 +213,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_rename_still_needs_orca_stopped_and_no_worker(self):
         for x in w.directories('demo-intake'):x.mkdir(parents=True)
-        for orca, units, words in (('active', (), 'Stop/drain Orca first'), ('inactive', ['ce-agent-1.service'], 'worker units exist')):
+        for orca, units, words in (('active', (), 'Stop/drain Orca first'), ('inactive', ['om-agent-1.service'], 'worker units exist')):
             with self.subTest(words):
                 mocks = self.systemd(orca=orca, units=units)
                 with mocks[0], mocks[1], mocks[2], mocks[3], self.assertRaises(ValueError) as e:
@@ -238,7 +238,7 @@ class WorkspaceTests(unittest.TestCase):
 
 class AdditionalRegistryTests(unittest.TestCase):
     def test_case_collision_refused(self):
-        import ce_projects as w
+        import om_projects as w
         with self.assertRaises(ValueError):w.plan('add-repo','Example.com',{'repos':['example.com']})
 
 

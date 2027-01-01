@@ -16,12 +16,12 @@ import uuid
 from urllib.parse import quote, urlsplit
 from unittest.mock import patch
 
-import ce_browser_instances as instances
-import ce_browser_ui
-import ce_evidence
-import ce_priority
-from ce_browser_ui import previews, server, system_view, web
-from ce_work import projection
+import om_browser_instances as instances
+import om_browser_ui
+import om_evidence
+import om_priority
+from om_browser_ui import previews, server, system_view, web
+from om_work import projection
 import test_browser_ui as ui
 from test_browser_ui_layout import chromium_reason
 from test_om_ui import (
@@ -115,7 +115,7 @@ async def serve_instance(root, instance, routes, snapshot):
             read_tailscale=lambda: {'Self': {'Online': True}, 'Peer': {}},
             read_disks_fn=lambda: {},
         ) if instance == instances.MAIN else None
-        task = asyncio.create_task(ce_browser_ui.serve(
+        task = asyncio.create_task(om_browser_ui.serve(
             listener, ReadOnlyFacade(), settings, instance=instance, downloads=root,
             local_addresses=lambda: [], whois=lambda _: dict(ui.OWNER_NODE), system_view=system,
         ))
@@ -142,7 +142,7 @@ async def serve_instance(root, instance, routes, snapshot):
                     upstream_reader, upstream = await asyncio.open_unix_connection(str(socket_path))
                     try:
                         upstream.write(ui.request_bytes(
-                            'GET', target, host=host, cookie=headers.get('cookie'), csrf=headers.get('x-ce-csrf'),
+                            'GET', target, host=host, cookie=headers.get('cookie'), csrf=headers.get('x-om-csrf'),
                         ))
                         await upstream.drain()
                         status, response, body = await ui.read_response(upstream_reader)
@@ -174,12 +174,12 @@ async def serve_instance(root, instance, routes, snapshot):
 
 @contextlib.asynccontextmanager
 async def local_site(snapshot, *, routes=None):
-    with tempfile.TemporaryDirectory(prefix='ce-ui-route-') as directory:
+    with tempfile.TemporaryDirectory(prefix='om-ui-route-') as directory:
         root = pathlib.Path(directory)
         registry = root / 'previews'
         registry.mkdir()
         (root / 'evidence' / 'fixture').mkdir(parents=True)
-        (root / '.local/state/ce-dev/reports').mkdir(parents=True)
+        (root / '.local/state/om/reports').mkdir(parents=True)
         (root / 'evidence' / EVIDENCE_FILE).write_text('Fixture evidence\n', encoding='utf-8')
         (root / 'meminfo').write_text('MemTotal: 65011712 kB\nMemAvailable: 38797312 kB\n', encoding='utf-8')
         (root / 'loadavg').write_text('1.20 1.10 0.90 1/100 1\n', encoding='utf-8')
@@ -188,7 +188,7 @@ async def local_site(snapshot, *, routes=None):
               patch.object(server, 'PEER_UID', os.getuid()),
               patch.object(server.App, '_trigger_om_refresh', return_value=None),
               patch.object(server.App, 'api_om_comms_stream', fixture_stream),
-              patch.object(ce_evidence, 'HOME', root),
+              patch.object(om_evidence, 'HOME', root),
               patch.object(previews, 'LOCAL_REG', registry),
               patch.object(previews, 'MONITOR_STORAGE_PATH', registry / 'monitor-storage.json')):
             async with contextlib.AsyncExitStack() as stack:
@@ -201,11 +201,11 @@ async def local_site(snapshot, *, routes=None):
 
 
 def fixture_snapshot(path):
-    from ce_work import board
+    from om_work import board
 
     now = time.time()
     doc = {'work': [], 'steps': [], 'releases': [], 'agents': [], 'build': [{'stale': False}]}
-    queue = ce_priority.waiting_rows(
+    queue = om_priority.waiting_rows(
         {'eligible': [{'number': 968, 'title': TITLE, 'priority': 'now', 'position': 1,
                        'reason': 'waiting for slot'}], 'excluded': []},
         {'restartable': [], 'excluded': []},

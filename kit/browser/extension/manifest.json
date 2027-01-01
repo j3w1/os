@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "OS Password Manager",
+  "name": "Password Manager",
   "short_name": "OS PM",
   "version": "1.0.0",
   "description": "Offers logins you type in OM Browser to the Example Co Password Manager, to save in the private viewer.",
@@ -19,6 +19,6 @@
     }
   ],
   "action": {
-    "default_title": "OS Password Manager"
+    "default_title": "Password Manager"
   }
 }

@@ -12,16 +12,16 @@ import unittest
 from unittest.mock import Mock, patch
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
-import ce_admin
-import ce_admin_capabilities as caps
-import ce_admin_exec as ex
-import ce_orca_maintenance as om
-import ce_orca_window
-import ce_orca_update as u
+import om_admin
+import om_admin_capabilities as caps
+import om_admin_exec as ex
+import om_orca_maintenance as om
+import om_orca_window
+import om_orca_update as u
 
 class OrcaRestartReportTests(unittest.TestCase):
     def test_claude_session_uses_configured_directory_without_following_legacy_symlink(self):
-        import ce_orca_restart as restart
+        import om_orca_restart as restart
 
         home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         config = home / '.local/state/claude'
@@ -39,7 +39,7 @@ class OrcaRestartReportTests(unittest.TestCase):
             self.assertIsNone(restart._current_claude_session({'pid': 80, 'start_ticks': '161'}, str(home)))
 
     def test_claude_observation_requires_native_pty_and_stable_kernel_session(self):
-        import ce_orca_restart as restart
+        import om_orca_restart as restart
 
         home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         executable = home / 'claude'
@@ -71,7 +71,7 @@ class OrcaRestartReportTests(unittest.TestCase):
         recorded = {'pid': 80, 'procStart': '160', 'cwd': str(home), 'kind': 'interactive', 'sessionId': session}
         receipt.write_text(json.dumps(recorded))
         receipt.chmod(0o600)
-        with (patch('ce_roles_thin.agent_executable', return_value=str(executable)),
+        with (patch('om_roles_thin.agent_executable', return_value=str(executable)),
               patch.object(restart.c, 'HOME', home),
               patch.object(restart.c, 'uidgid', return_value=(os.getuid(), os.getgid())),
               patch.object(restart, 'process_stat', side_effect=lambda pid, **_: identity if pid == 80 else root)):
@@ -91,7 +91,7 @@ class OrcaRestartReportTests(unittest.TestCase):
             self.assertIsNone(restart._providers(*args, proc=proc, pty_roots=roots)[0]['session'])
 
     def test_diagnostic_pty_roots_matches_null_or_missing_pane_key_and_refuses_conflicts(self):
-        import ce_orca_restart as restart
+        import om_orca_restart as restart
 
         runtime = '6a1277ca-79e0-4e81-b6ad-5105144fae60'
         term = {'handle': 'term_a', 'tabId': 'tab-1', 'leafId': 'leaf-1',
@@ -135,7 +135,7 @@ class OrcaRestartReportTests(unittest.TestCase):
         self.assertEqual(restart._diagnostic_pty_roots({'term_a': term, 'term_b': term_b}, dup_pid, runtime), {})
 
     def test_antigravity_restart_matches_the_binary_execed_by_the_managed_launcher(self):
-        import ce_orca_restart as restart
+        import om_orca_restart as restart
         with tempfile.TemporaryDirectory() as directory:
             home = pathlib.Path(directory)
             version = home / '.local/share/agy/versions/1.5.22'
@@ -154,7 +154,7 @@ class OrcaRestartReportTests(unittest.TestCase):
             terminal = {'handle': 'term_agy', 'agentIdentity': 'antigravity', 'tabId': 'tab', 'leafId': 'leaf',
                         'worktreePath': str(home)}
             owner = os.getuid()
-            with patch('ce_toolchain.HOME', home), patch('ce_roles_thin.agent_executable', return_value=str(wrapper)), \
+            with patch('om_toolchain.HOME', home), patch('om_roles_thin.agent_executable', return_value=str(wrapper)), \
                     patch.object(restart.c, 'uidgid', return_value=(owner, os.getgid())), \
                     patch.object(restart, 'process_stat',
                                  return_value={'uid': owner, 'tty': 1, 'group': 1, 'foreground': 1, 'start_ticks': '160'}):
@@ -163,8 +163,8 @@ class OrcaRestartReportTests(unittest.TestCase):
 
     def test_ready_invocation_reports_proved_seats_once_and_shares_status_text(self):
         from unittest.mock import Mock
-        import ce_orca_restart as restart
-        from ce_telegram_results import work_internal
+        import om_orca_restart as restart
+        from om_telegram_results import work_internal
 
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
@@ -176,13 +176,13 @@ class OrcaRestartReportTests(unittest.TestCase):
             ready.assert_called_once_with('a' * 32)
             self.assertEqual(triggered, [True])
 
-            from ce_owner_requests import Refused
+            from om_owner_requests import Refused
 
             admin, peer = Mock(), Mock()
             admin.store.root = root / 'admin'
             request = {'v': 1, 'op': 'work.status'}
             allowed = {'kind': 'owner-question-view'}
-            with patch('ce_work.status.read_text', return_value='Cached facts') as read:
+            with patch('om_work.status.read_text', return_value='Cached facts') as read:
                 with self.assertRaisesRegex(Refused, 'verified owner or Orca peer'):
                     work_internal(admin, request, allowed)
                 with self.assertRaisesRegex(Refused, 'verified owner or Orca peer'):
@@ -217,7 +217,7 @@ class OrcaRestartReportTests(unittest.TestCase):
 
     def test_pending_restart_report_replays_the_same_recipient_body_and_id(self):
         from unittest.mock import Mock
-        import ce_orca_restart as restart
+        import om_orca_restart as restart
 
         ready = Mock()
         calls = []
@@ -229,7 +229,7 @@ class OrcaRestartReportTests(unittest.TestCase):
         self.assertFalse(hasattr(restart, 'read_report'))
 
     def test_readiness_follows_only_the_selected_invocation(self):
-        import ce_orca_restart as restart
+        import om_orca_restart as restart
 
         with patch.object(restart.subprocess, 'Popen') as open_journal:
             journal = open_journal.return_value.__enter__.return_value
@@ -421,7 +421,7 @@ class Harness(unittest.TestCase):
         self.stack.enter_context(patch.object(om, 'root_binding'))
         # Before a stop the gate asks Pod which coordinators to seal. None is open here; test_coordinator_recovery_1166
         # seals real ones.
-        self.stack.enter_context(patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[]))
+        self.stack.enter_context(patch('om_admin_fam_pod.Native.pod_objectives', return_value=[]))
         self.dispatched = []
         token = ex.DISPATCH.set({'dispatched': False})
         self.addCleanup(ex.DISPATCH.reset, token)
@@ -511,7 +511,7 @@ class InventoryTests(Harness):
         self.assertEqual(om._pages(read, ('orchestration', 'worker-list'), 'workers'),
                          (None, "Orca's worker inventory does not say whether it is complete"))
 
-    def test_ce_uncertainty_is_not_reported_as_unreadable_or_busy_orca(self):
+    def test_om_uncertainty_is_not_reported_as_unreadable_or_busy_orca(self):
         for down in (True, False):
             for capability, pod in [('start', {'links': {'terminal': {'attempted_at': 'then', 'state': 'uncertain'}}}),
                                     ('message', {'send': {'attempted_at': 'then', 'state': 'uncertain'}})]:
@@ -597,7 +597,7 @@ class InventoryTests(Harness):
         self.assertFalse(om.safe(inv))
         self.assertIn('execution observation unavailable', ' '.join(inv['unknown']))
 
-    def test_incomplete_native_wait_and_ce_records_are_unknown(self):
+    def test_incomplete_native_wait_and_om_records_are_unknown(self):
         self.orca.terminal('coord')
         original = self.orca.__call__
         def read(*words):
@@ -750,10 +750,10 @@ class InventoryTests(Harness):
                 with patch.object(om, '_started', side_effect=[9] * 40):            # not the census's process
                     self.assertEqual(FOREGROUND_JOBS(cgroup, proc)['agents'], 0)
 
-    def test_the_installed_claude_binary_and_ce_coordinator_launcher_are_agents_only_when_proved(self):
+    def test_the_installed_claude_binary_and_om_coordinator_launcher_are_agents_only_when_proved(self):
         # #351 review F1/F2: CE's coordinator launcher leads its provider's foreground group, and Claude
         # launched by its versioned path has the version as its name. Both were permanent jobs.
-        self.assertEqual(om._launcher_command(), __import__('ce_coordinator_launch').COMMAND)
+        self.assertEqual(om._launcher_command(), __import__('om_coordinator_launch').COMMAND)
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             cgroup = root / 'cg'
@@ -763,7 +763,7 @@ class InventoryTests(Harness):
             node, bash, true = root / 'node', root / 'bash', root / 'true'
             for f in (claude, old_claude, python, node, bash, true):
                 f.write_text('')
-            command = (str(python), '-I', '/usr/local/lib/ce-dev/bin/ce-coordinator-launch', 'run', '--')
+            command = (str(python), '-I', '/usr/local/lib/om/bin/om-coordinator-launch', 'run', '--')
             pids = []
 
             def row(pid, comm, exe, argv, parent=1, group=None):
@@ -813,7 +813,7 @@ class InventoryTests(Harness):
                 python, node, sleep, claude = root / 'python3.14', root / 'node', root / 'sleep', root / 'claude'
                 for f in (python, node, sleep, claude):
                     f.write_text('')
-                command = (str(python), '-I', '/usr/local/lib/ce-dev/bin/ce-coordinator-launch', 'run', '--')
+                command = (str(python), '-I', '/usr/local/lib/om/bin/om-coordinator-launch', 'run', '--')
                 for pid, comm, parent, exe, argv in ((40, 'python3', 1, python, [*command, 'codex']),
                                                     (41, child_comm, 40, node, ['node', '/x/bin/codex'])):
                     (proc / str(pid)).mkdir(parents=True)
@@ -1111,7 +1111,7 @@ class InventoryTests(Harness):
             pdir.mkdir(parents=True)
             stat_line = f'102 (sudo) S 101 102 102 34825 103 {zeros} 21 0 0\n'
             (pdir / 'stat').write_text(stat_line)
-            (pdir / 'cmdline').write_bytes(b'sudo\0ce-dev\0')
+            (pdir / 'cmdline').write_bytes(b'sudo\0omctl\0')
             row = om._parse(stat_line)
             real_stat = pathlib.Path.stat
 
@@ -1212,7 +1212,7 @@ class DrainTests(Harness):
     def test_native_probe_timeout_is_capped_to_the_remaining_budget(self):
         budget = om.WaitBudget(60, self.clock, lambda **_fields: None)
         self.clock.sleep(58.5)
-        with (budget.scope(), patch('ce_core.as_owner', side_effect=lambda argv: argv),
+        with (budget.scope(), patch('om_core.as_owner', side_effect=lambda argv: argv),
               patch.object(om.subprocess, 'run') as run):
             run.return_value.returncode = 0
             run.return_value.stdout = b'{"ok": true, "result": {}}'
@@ -1280,7 +1280,7 @@ class DrainTests(Harness):
         self.orca.automation('a', True)
         real = self.store.update
         def refuse(op_id, mutate):
-            raise ce_admin.st.StoreError('disk full')
+            raise om_admin.st.StoreError('disk full')
         with patch.object(self.store, 'update', side_effect=refuse), self.assertRaises(ex.StepError) as e:
             self.run_step('drain')
         self.assertEqual((e.exception.code, e.exception.definite), ('hold', True))
@@ -1308,13 +1308,13 @@ class RestartAndUpdateTests(Harness):
     def setUp(self):
         super().setUp()
         # The gate's Orca window capture has its own tests (test_orca_window); here it records nothing.
-        self.stack.enter_context(patch.object(ce_orca_window, 'step', return_value=None))
+        self.stack.enter_context(patch.object(om_orca_window, 'step', return_value=None))
         self.stack.enter_context(patch.object(om, 'verify', return_value={'server': 'PASS', 'policy': 'CURRENT',
                                                                           'terminals_after': 2, 'invocation_changed': True}))
 
     def governed_transaction(self, root, *, already_down=False, after_stopping=None, drain_card=None,
                              service_probe=None, read=None):
-        import ce_orca_resume
+        import om_orca_resume
 
         instruction = step('update', wait_minutes=1)
         if drain_card is not None:
@@ -1322,8 +1322,8 @@ class RestartAndUpdateTests(Harness):
             instruction['facts'].update(drain=True, drain_digest=drain_card['binding']['digest'])
         op_id = instruction['op']
         plan = {'facts': instruction['facts']}
-        instruction['plan_digest'] = ce_admin.st.digest(plan)
-        store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+        instruction['plan_digest'] = om_admin.st.digest(plan)
+        store = om_admin.st.Store(root / 'admin', root / 'anchor')
         store.init()
         store.create(dict(id=op_id, capability='dev.orca.maintain', state='running', epoch=1,
                           args=instruction['args'], plan=plan, plan_digest=instruction['plan_digest'],
@@ -1365,9 +1365,9 @@ class RestartAndUpdateTests(Harness):
             patch.multiple(u, STATE=root / 'journal', PUBLIC_STATE=root / 'update-status.json',
                            LOCK=root / 'update.lock', read_journal=READ_JOURNAL),
             patch.object(u, 'process_stamp', return_value=1),
-            patch.object(ce_orca_window, 'ROOT', root / 'windows'),
-            patch.object(ce_orca_resume, 'root_folder', return_value=root / 'resume'),
-            patch.object(ce_orca_window, 'executor_identity', return_value={'uid': 0, 'op': op_id}),
+            patch.object(om_orca_window, 'ROOT', root / 'windows'),
+            patch.object(om_orca_resume, 'root_folder', return_value=root / 'resume'),
+            patch.object(om_orca_window, 'executor_identity', return_value={'uid': 0, 'op': op_id}),
             patch.object(om, 'interrupted', new=INTERRUPTED),
             patch.object(om, '_service', return_value=service, side_effect=service_probe),
             patch.object(om, '_version', return_value=current['version']),
@@ -1429,7 +1429,7 @@ class RestartAndUpdateTests(Harness):
 
     def test_expiry_after_the_stopping_journal_keeps_restart_progress_and_restores_the_receipt(self):
         with (tempfile.TemporaryDirectory() as temp,
-              patch.object(ce_orca_window, 'step', side_effect=lambda *_args: self.clock.sleep(60))):
+              patch.object(om_orca_window, 'step', side_effect=lambda *_args: self.clock.sleep(60))):
             failure, at_stop, final, journal, _, calls = self.governed_transaction(pathlib.Path(temp))
         self.assertEqual((failure.code, failure.definite), ('blocked', True))
         self.assertIn('Nothing was restarted', str(failure))
@@ -1440,14 +1440,14 @@ class RestartAndUpdateTests(Harness):
         self.assertEqual(calls, [])
 
     def test_drained_census_timeout_after_stopping_settles_the_real_journal(self):
-        import ce_core as core
+        import om_core as core
 
         invocation = 'a' * 32
         service = f'ActiveState=active\nInvocationID={invocation}\nMainPID=42\nControlGroup=/orca-serve.service'
-        digest = ce_admin.st.digest({'down': False, 'runtime': 'fixture', 'invocation': invocation, 'sessions': []})
+        digest = om_admin.st.digest({'down': False, 'runtime': 'fixture', 'invocation': invocation, 'sessions': []})
         card = {'id': 'fixture', 'binding': {'digest': digest}}
         tap = {'answered_at': 1000, 'created_at': 1000, 'answer_source': {'date': 1000}}
-        holds = {agent: {'agent': agent, 'owner': om.POD_DRAIN_OWNER, 'until': ce_orca_window.utc(1900)}
+        holds = {agent: {'agent': agent, 'owner': om.POD_DRAIN_OWNER, 'until': om_orca_window.utc(1900)}
                  for agent in om.POD_DRAIN_AGENTS}
         status = {'schema': 'pod-models/v1', 'status': {'preferences': {
             'status': 'ok', 'paused_meta': {}, 'paused_agents': [],
@@ -1524,14 +1524,14 @@ class RestartAndUpdateTests(Harness):
                 policy.write_text('{}')
                 with (
                     patch.object(core, 'CONFIG', config),
-                    patch.object(ce_admin, 'POLICY', policy),
+                    patch.object(om_admin, 'POLICY', policy),
                     patch.object(core, 'as_owner', side_effect=lambda argv: argv),
                     patch.object(core, 'capture', side_effect=capture),
                     patch.object(om, '_pod_hold_record', return_value={'card': card['id'], 'holds': holds}),
-                    patch.object(ce_admin.Admin, '_effect_drain_card', return_value=tap),
+                    patch.object(om_admin.Admin, '_effect_drain_card', return_value=tap),
                     patch.object(om, '_cgroup_session_census', side_effect=cgroup),
-                    patch.object(ce_orca_window, 'begin', side_effect=begin),
-                    patch.object(ce_orca_window.LifecycleGrant, 'seal', side_effect=seal),
+                    patch.object(om_orca_window, 'begin', side_effect=begin),
+                    patch.object(om_orca_window.LifecycleGrant, 'seal', side_effect=seal),
                     patch.object(u, 'stop', side_effect=observe_stop) as stop_port,
                     patch.object(u, 'rollback', side_effect=ValueError('unexpected rollback')) as rollback,
                 ):
@@ -1557,15 +1557,15 @@ class RestartAndUpdateTests(Harness):
         """Item 2 regression: every pre-stop census refusal (initial, gate.check, gate window, stop_check)
         must exit cleanly with definite=True and 'ask for a new drain card', never reaching rollback,
         final-stop, lifecycle_window_unknown, or hold_owed('rollback_failed')."""
-        import ce_core as core
-        import ce_orca_resume
+        import om_core as core
+        import om_orca_resume
 
         invocation = 'a' * 32
         service = f'ActiveState=active\nInvocationID={invocation}\nMainPID=42\nControlGroup=/orca-serve.service'
-        digest = ce_admin.st.digest({'down': False, 'runtime': 'fixture', 'invocation': invocation, 'sessions': []})
+        digest = om_admin.st.digest({'down': False, 'runtime': 'fixture', 'invocation': invocation, 'sessions': []})
         card = {'id': 'fixture', 'binding': {'digest': digest}}
         tap = {'answered_at': 1000, 'created_at': 1000, 'answer_source': {'date': 1000}}
-        holds = {agent: {'agent': agent, 'owner': om.POD_DRAIN_OWNER, 'until': ce_orca_window.utc(1900)}
+        holds = {agent: {'agent': agent, 'owner': om.POD_DRAIN_OWNER, 'until': om_orca_window.utc(1900)}
                  for agent in om.POD_DRAIN_AGENTS}
         status = {'schema': 'pod-models/v1', 'status': {'preferences': {
             'status': 'ok', 'paused_meta': {}, 'paused_agents': [],
@@ -1628,27 +1628,27 @@ class RestartAndUpdateTests(Harness):
                 with contextlib.ExitStack() as outer:
                     for ctx in (
                         patch.object(core, 'CONFIG', config),
-                        patch.object(ce_admin, 'POLICY', policy),
+                        patch.object(om_admin, 'POLICY', policy),
                         patch.object(core, 'as_owner', side_effect=lambda argv: argv),
                         patch.object(core, 'capture', side_effect=capture),
                         patch.object(om, '_pod_hold_record', return_value={'card': card['id'], 'holds': holds}),
-                        patch.object(ce_admin.Admin, '_effect_drain_card', return_value=tap),
+                        patch.object(om_admin.Admin, '_effect_drain_card', return_value=tap),
                         patch.object(om, '_cgroup_session_census', side_effect=cgroup),
                         patch.object(om, 'drain_census', side_effect=counting_census),
-                        patch.object(ce_orca_window, 'begin', side_effect=fake_begin),
-                        patch.object(ce_orca_window, 'sealed', return_value=True),
-                        patch.object(ce_orca_window, '_read', return_value={
+                        patch.object(om_orca_window, 'begin', side_effect=fake_begin),
+                        patch.object(om_orca_window, 'sealed', return_value=True),
+                        patch.object(om_orca_window, '_read', return_value={
                             'old_runtime': 'fixture', 'invocation': invocation, 'live_handles': []}),
-                        patch.object(ce_orca_window, '_service', return_value={
+                        patch.object(om_orca_window, '_service', return_value={
                             'ActiveState': 'active', 'MainPID': '42',
                             'InvocationID': invocation, 'ControlGroup': '/orca-serve.service'}),
-                        patch.object(ce_orca_window, 'ROOT', win_dir),
-                        patch.object(ce_orca_resume, 'root_folder', return_value=root / 'resume'),
-                        patch.object(ce_orca_resume, 'load', return_value={'entries': []}),
+                        patch.object(om_orca_window, 'ROOT', win_dir),
+                        patch.object(om_orca_resume, 'root_folder', return_value=root / 'resume'),
+                        patch.object(om_orca_resume, 'load', return_value={'entries': []}),
                         patch.object(u, 'stop', side_effect=stop),
                     ):
                         outer.enter_context(ctx)
-                    hold_owed = outer.enter_context(patch.object(ce_orca_resume, 'hold_owed'))
+                    hold_owed = outer.enter_context(patch.object(om_orca_resume, 'hold_owed'))
                     rollback = outer.enter_context(patch.object(u, 'rollback', side_effect=ValueError('unexpected rollback')))
                     if fail_on_call <= 2:
                         # Points 1 and 2 fail before record_drain_restart writes progress; run maintain_step directly.
@@ -1660,8 +1660,8 @@ class RestartAndUpdateTests(Harness):
                             'facts': {'action': 'update', 'target': 'latest', 'drain': True, 'drain_digest': digest},
                         }
                         plan_doc = {'facts': instruction['facts']}
-                        instruction['plan_digest'] = ce_admin.st.digest(plan_doc)
-                        store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+                        instruction['plan_digest'] = om_admin.st.digest(plan_doc)
+                        store = om_admin.st.Store(root / 'admin', root / 'anchor')
                         store.init()
                         store.create(dict(id=instruction['op'], capability='dev.orca.maintain', state='running', epoch=1,
                                           args=instruction['args'], plan=plan_doc, plan_digest=instruction['plan_digest'],
@@ -1715,40 +1715,40 @@ class RestartAndUpdateTests(Harness):
                     self.assertFalse((root / 'staged').exists())
 
     def test_activate_now_skips_hold_owed_on_pre_stop_drain_refusal(self):
-        import ce_orca
-        import ce_orca_resume
+        import om_orca
+        import om_orca_resume
 
         grant = Mock(crossed=False)
         capture_obj = Mock(drain=True, lifecycle=grant)
         refusal = ex.StepError('drain_census_unreliable', 'census failed; ask for a new drain card.', definite=True)
-        with (ce_orca_window.control(capture_obj),
-              patch.object(ce_orca, '_activate_now', side_effect=refusal),
-              patch.object(ce_orca_resume, 'hold_owed') as hold_owed,
+        with (om_orca_window.control(capture_obj),
+              patch.object(om_orca, '_activate_now', side_effect=refusal),
+              patch.object(om_orca_resume, 'hold_owed') as hold_owed,
               self.assertRaises(ex.StepError) as raised):
-            ce_orca.activate_now('restart', window=capture_obj)
+            om_orca.activate_now('restart', window=capture_obj)
         self.assertEqual(raised.exception.code, 'drain_census_unreliable')
         hold_owed.assert_not_called()
 
         # Once crossed, any failure still calls hold_owed('activation_unverified').
         grant.crossed = True
-        with (ce_orca_window.control(capture_obj),
-              patch.object(ce_orca, '_activate_now', side_effect=refusal),
-              patch.object(ce_orca_resume, 'hold_owed') as hold_owed,
+        with (om_orca_window.control(capture_obj),
+              patch.object(om_orca, '_activate_now', side_effect=refusal),
+              patch.object(om_orca_resume, 'hold_owed') as hold_owed,
               self.assertRaises(ex.StepError)):
-            ce_orca.activate_now('restart', window=capture_obj)
+            om_orca.activate_now('restart', window=capture_obj)
         hold_owed.assert_called_once_with('activation_unverified')
 
     def test_drain_stop_rechecks_durable_authority_after_census_settle(self):
-        import ce_stage_d as stage_d
-        import ce_core as core
-        import ce_orca_resume
+        import om_hold as stage_d
+        import om_core as core
+        import om_orca_resume
 
         invocation = 'a' * 32
         service = f'ActiveState=active\nInvocationID={invocation}\nMainPID=42\nControlGroup=/orca-serve.service'
-        digest = ce_admin.st.digest({'down': False, 'runtime': 'fixture', 'invocation': invocation, 'sessions': []})
+        digest = om_admin.st.digest({'down': False, 'runtime': 'fixture', 'invocation': invocation, 'sessions': []})
         card = {'id': 'fixture', 'binding': {'digest': digest}}
         tap = {'answered_at': 1000, 'created_at': 1000, 'answer_source': {'date': 1000}}
-        holds = {agent: {'agent': agent, 'owner': om.POD_DRAIN_OWNER, 'until': ce_orca_window.utc(1900)}
+        holds = {agent: {'agent': agent, 'owner': om.POD_DRAIN_OWNER, 'until': om_orca_window.utc(1900)}
                  for agent in om.POD_DRAIN_AGENTS}
         status = {'schema': 'pod-models/v1', 'status': {'preferences': {
             'status': 'ok', 'paused_meta': {}, 'paused_agents': [],
@@ -1771,7 +1771,7 @@ class RestartAndUpdateTests(Harness):
                 self.clock.now = 1000
                 root = pathlib.Path(temp)
                 hold_root = root / 'stage_d'
-                hold_file = hold_root / 'var/lib/ce-dev-stage-d/hold'
+                hold_file = hold_root / 'var/lib/om-hold/hold'
                 hold_file.parent.mkdir(parents=True, exist_ok=True)
                 config, policy = root / 'config.json', root / 'admin.json'
                 config.write_text(json.dumps({'repos': [], 'writable_profiles': []}))
@@ -1822,7 +1822,7 @@ class RestartAndUpdateTests(Harness):
 
                 def check_card(_self, _op, _cap):
                     if card_revoked[0]:
-                        raise ce_admin.Refusal('drain_card', 'Drain card was revoked during settle wait.')
+                        raise om_admin.Refusal('drain_card', 'Drain card was revoked during settle wait.')
                     return tap
 
                 def fake_begin(**_kw):
@@ -1836,27 +1836,27 @@ class RestartAndUpdateTests(Harness):
                     for ctx in (
                         patch.object(stage_d, 'HOLD_ROOT', hold_root),
                         patch.object(core, 'CONFIG', config),
-                        patch.object(ce_admin, 'POLICY', policy),
+                        patch.object(om_admin, 'POLICY', policy),
                         patch.object(core, 'as_owner', side_effect=lambda argv: argv),
                         patch.object(core, 'capture', side_effect=capture),
                         patch.object(om, '_pod_hold_record', return_value={'card': card['id'], 'holds': holds}),
-                        patch.object(ce_admin.Admin, '_effect_drain_card', check_card),
+                        patch.object(om_admin.Admin, '_effect_drain_card', check_card),
                         patch.object(om, '_cgroup_session_census', side_effect=cgroup),
                         patch.object(om, 'drain_census', side_effect=counting_census),
-                        patch.object(ce_orca_window, 'begin', side_effect=fake_begin),
-                        patch.object(ce_orca_window, 'sealed', return_value=True),
-                        patch.object(ce_orca_window, '_read', return_value={
+                        patch.object(om_orca_window, 'begin', side_effect=fake_begin),
+                        patch.object(om_orca_window, 'sealed', return_value=True),
+                        patch.object(om_orca_window, '_read', return_value={
                             'old_runtime': 'fixture', 'invocation': invocation, 'live_handles': []}),
-                        patch.object(ce_orca_window, '_service', return_value={
+                        patch.object(om_orca_window, '_service', return_value={
                             'ActiveState': 'active', 'MainPID': '42',
                             'InvocationID': invocation, 'ControlGroup': '/orca-serve.service'}),
-                        patch.object(ce_orca_window, 'ROOT', win_dir),
-                        patch.object(ce_orca_resume, 'root_folder', return_value=root / 'resume'),
-                        patch.object(ce_orca_resume, 'load', return_value={'entries': []}),
+                        patch.object(om_orca_window, 'ROOT', win_dir),
+                        patch.object(om_orca_resume, 'root_folder', return_value=root / 'resume'),
+                        patch.object(om_orca_resume, 'load', return_value={'entries': []}),
                         patch.object(u, 'stop', side_effect=stop),
                     ):
                         outer.enter_context(ctx)
-                    hold_owed = outer.enter_context(patch.object(ce_orca_resume, 'hold_owed'))
+                    hold_owed = outer.enter_context(patch.object(om_orca_resume, 'hold_owed'))
                     rollback = outer.enter_context(patch.object(u, 'rollback', side_effect=ValueError('unexpected rollback')))
                     failure, _, _, journal, _, calls = self.governed_transaction(
                         root, drain_card=card, service_probe=SERVICE, read=read, after_stopping=capture_store)
@@ -1870,16 +1870,16 @@ class RestartAndUpdateTests(Harness):
                 self.assertFalse((root / 'staged').exists())
 
     def test_drain_stop_blocks_arrivals_during_post_settle_pod_hold_read(self):
-        import ce_stage_d as stage_d
-        import ce_core as core
-        import ce_orca_resume
+        import om_hold as stage_d
+        import om_core as core
+        import om_orca_resume
 
         invocation = 'a' * 32
         service = f'ActiveState=active\nInvocationID={invocation}\nMainPID=42\nControlGroup=/orca-serve.service'
-        digest = ce_admin.st.digest({'down': False, 'runtime': 'fixture', 'invocation': invocation, 'sessions': []})
+        digest = om_admin.st.digest({'down': False, 'runtime': 'fixture', 'invocation': invocation, 'sessions': []})
         card = {'id': 'fixture', 'binding': {'digest': digest}}
         tap = {'answered_at': 1000, 'created_at': 1000, 'answer_source': {'date': 1000}}
-        holds = {agent: {'agent': agent, 'owner': om.POD_DRAIN_OWNER, 'until': ce_orca_window.utc(1900)}
+        holds = {agent: {'agent': agent, 'owner': om.POD_DRAIN_OWNER, 'until': om_orca_window.utc(1900)}
                  for agent in om.POD_DRAIN_AGENTS}
         status = {'schema': 'pod-models/v1', 'status': {'preferences': {
             'status': 'ok', 'paused_meta': {}, 'paused_agents': [],
@@ -1900,7 +1900,7 @@ class RestartAndUpdateTests(Harness):
                 self.clock.now = 1000
                 root = pathlib.Path(temp)
                 hold_root = root / 'stage_d'
-                hold_file = hold_root / 'var/lib/ce-dev-stage-d/hold'
+                hold_file = hold_root / 'var/lib/om-hold/hold'
                 hold_file.parent.mkdir(parents=True, exist_ok=True)
                 config, policy = root / 'config.json', root / 'admin.json'
                 config.write_text(json.dumps({'repos': [], 'writable_profiles': []}))
@@ -1979,27 +1979,27 @@ class RestartAndUpdateTests(Harness):
                     for ctx in (
                         patch.object(stage_d, 'HOLD_ROOT', hold_root),
                         patch.object(core, 'CONFIG', config),
-                        patch.object(ce_admin, 'POLICY', policy),
+                        patch.object(om_admin, 'POLICY', policy),
                         patch.object(core, 'as_owner', side_effect=lambda argv: argv),
                         patch.object(core, 'capture', side_effect=capture),
                         patch.object(om, '_pod_hold_record', return_value={'card': card['id'], 'holds': holds}),
-                        patch.object(ce_admin.Admin, '_effect_drain_card', return_value=tap),
+                        patch.object(om_admin.Admin, '_effect_drain_card', return_value=tap),
                         patch.object(om, '_cgroup_session_census', side_effect=cgroup),
                         patch.object(om, 'drain_census', side_effect=counting_census),
-                        patch.object(ce_orca_window, 'begin', side_effect=fake_begin),
-                        patch.object(ce_orca_window, 'sealed', return_value=True),
-                        patch.object(ce_orca_window, '_read', return_value={
+                        patch.object(om_orca_window, 'begin', side_effect=fake_begin),
+                        patch.object(om_orca_window, 'sealed', return_value=True),
+                        patch.object(om_orca_window, '_read', return_value={
                             'old_runtime': 'fixture', 'invocation': invocation, 'live_handles': []}),
-                        patch.object(ce_orca_window, '_service', return_value={
+                        patch.object(om_orca_window, '_service', return_value={
                             'ActiveState': 'active', 'MainPID': '42',
                             'InvocationID': invocation, 'ControlGroup': '/orca-serve.service'}),
-                        patch.object(ce_orca_window, 'ROOT', win_dir),
-                        patch.object(ce_orca_resume, 'root_folder', return_value=root / 'resume'),
-                        patch.object(ce_orca_resume, 'load', return_value={'entries': []}),
+                        patch.object(om_orca_window, 'ROOT', win_dir),
+                        patch.object(om_orca_resume, 'root_folder', return_value=root / 'resume'),
+                        patch.object(om_orca_resume, 'load', return_value={'entries': []}),
                         patch.object(u, 'stop', side_effect=stop),
                     ):
                         outer.enter_context(ctx)
-                    hold_owed = outer.enter_context(patch.object(ce_orca_resume, 'hold_owed'))
+                    hold_owed = outer.enter_context(patch.object(om_orca_resume, 'hold_owed'))
                     rollback = outer.enter_context(patch.object(u, 'rollback', side_effect=ValueError('unexpected rollback')))
                     failure, _, _, journal, _, calls = self.governed_transaction(
                         root, drain_card=card, service_probe=SERVICE, read=read,
@@ -2018,16 +2018,16 @@ class RestartAndUpdateTests(Harness):
                 self.assertFalse((root / 'staged').exists())
 
     def test_clean_final_drain_census_blocks_cancel_and_stage_d_hold_without_store_lock(self):
-        import ce_stage_d as stage_d
-        import ce_core as core
-        import ce_orca_resume
+        import om_hold as stage_d
+        import om_core as core
+        import om_orca_resume
 
         invocation = 'a' * 32
         service = f'ActiveState=active\nInvocationID={invocation}\nMainPID=42\nControlGroup=/orca-serve.service'
-        digest = ce_admin.st.digest({'down': False, 'runtime': 'fixture', 'invocation': invocation, 'sessions': []})
+        digest = om_admin.st.digest({'down': False, 'runtime': 'fixture', 'invocation': invocation, 'sessions': []})
         card = {'id': 'fixture', 'binding': {'digest': digest}}
         tap = {'answered_at': 1000, 'created_at': 1000, 'answer_source': {'date': 1000}}
-        holds = {agent: {'agent': agent, 'owner': om.POD_DRAIN_OWNER, 'until': ce_orca_window.utc(1900)}
+        holds = {agent: {'agent': agent, 'owner': om.POD_DRAIN_OWNER, 'until': om_orca_window.utc(1900)}
                  for agent in om.POD_DRAIN_AGENTS}
         status = {'schema': 'pod-models/v1', 'status': {'preferences': {
             'status': 'ok', 'paused_meta': {}, 'paused_agents': [],
@@ -2041,7 +2041,7 @@ class RestartAndUpdateTests(Harness):
                 self.clock.now = 1000
                 root = pathlib.Path(temp)
                 hold_root = root / 'stage_d'
-                hold_file = hold_root / 'var/lib/ce-dev-stage-d/hold'
+                hold_file = hold_root / 'var/lib/om-hold/hold'
                 hold_file.parent.mkdir(parents=True, exist_ok=True)
                 config, policy = root / 'config.json', root / 'admin.json'
                 config.write_text(json.dumps({'repos': [], 'writable_profiles': []}))
@@ -2087,7 +2087,7 @@ class RestartAndUpdateTests(Harness):
                     kwargs = dict(kwargs, settle_s=0)
                     return real_drain_census(*args, **kwargs)
 
-                real_store_lock = ce_admin.st.Store.lock
+                real_store_lock = om_admin.st.Store.lock
                 cleanup_started = [False]
                 real_give_back = om._give_back
 
@@ -2109,30 +2109,30 @@ class RestartAndUpdateTests(Harness):
                 with contextlib.ExitStack() as outer:
                     for ctx in (
                         patch.object(stage_d, 'HOLD_ROOT', hold_root),
-                        patch.object(ce_admin.st.Store, 'lock', spy_lock),
+                        patch.object(om_admin.st.Store, 'lock', spy_lock),
                         patch.object(om, '_give_back', side_effect=spy_give_back),
                         patch.object(core, 'CONFIG', config),
-                        patch.object(ce_admin, 'POLICY', policy),
+                        patch.object(om_admin, 'POLICY', policy),
                         patch.object(core, 'as_owner', side_effect=lambda argv: argv),
                         patch.object(core, 'capture', side_effect=capture),
                         patch.object(om, '_pod_hold_record', return_value={'card': card['id'], 'holds': holds}),
-                        patch.object(ce_admin.Admin, '_effect_drain_card', return_value=tap),
+                        patch.object(om_admin.Admin, '_effect_drain_card', return_value=tap),
                         patch.object(om, '_cgroup_session_census', return_value=clean_cg),
                         patch.object(om, 'drain_census', side_effect=counting_census),
-                        patch.object(ce_orca_window, 'begin', side_effect=fake_begin),
-                        patch.object(ce_orca_window, 'sealed', return_value=True),
-                        patch.object(ce_orca_window, '_read', return_value={
+                        patch.object(om_orca_window, 'begin', side_effect=fake_begin),
+                        patch.object(om_orca_window, 'sealed', return_value=True),
+                        patch.object(om_orca_window, '_read', return_value={
                             'old_runtime': 'fixture', 'invocation': invocation, 'live_handles': []}),
-                        patch.object(ce_orca_window, '_service', return_value={
+                        patch.object(om_orca_window, '_service', return_value={
                             'ActiveState': 'active', 'MainPID': '42',
                             'InvocationID': invocation, 'ControlGroup': '/orca-serve.service'}),
-                        patch.object(ce_orca_window, 'ROOT', win_dir),
-                        patch.object(ce_orca_resume, 'root_folder', return_value=root / 'resume'),
-                        patch.object(ce_orca_resume, 'load', return_value={'entries': []}),
+                        patch.object(om_orca_window, 'ROOT', win_dir),
+                        patch.object(om_orca_resume, 'root_folder', return_value=root / 'resume'),
+                        patch.object(om_orca_resume, 'load', return_value={'entries': []}),
                         patch.object(u, 'stop', side_effect=stop),
                     ):
                         outer.enter_context(ctx)
-                    hold_owed = outer.enter_context(patch.object(ce_orca_resume, 'hold_owed'))
+                    hold_owed = outer.enter_context(patch.object(om_orca_resume, 'hold_owed'))
                     rollback = outer.enter_context(patch.object(u, 'rollback', side_effect=ValueError('unexpected rollback')))
                     failure, _, _, journal, _, calls = self.governed_transaction(
                         root, drain_card=card, service_probe=SERVICE, read=read,
@@ -2146,15 +2146,15 @@ class RestartAndUpdateTests(Harness):
                 self.assertEqual((journal['phase'], journal['id']), ('accepted', 'b' * 32))
 
     def test_settled_final_drain_census_never_acquires_store_lock_after_closing_snapshot(self):
-        import ce_core as core
-        import ce_orca_resume
+        import om_core as core
+        import om_orca_resume
 
         invocation = 'a' * 32
         service = f'ActiveState=active\nInvocationID={invocation}\nMainPID=42\nControlGroup=/orca-serve.service'
-        digest = ce_admin.st.digest({'down': False, 'runtime': 'fixture', 'invocation': invocation, 'sessions': []})
+        digest = om_admin.st.digest({'down': False, 'runtime': 'fixture', 'invocation': invocation, 'sessions': []})
         card = {'id': 'fixture', 'binding': {'digest': digest}}
         tap = {'answered_at': 1000, 'created_at': 1000, 'answer_source': {'date': 1000}}
-        holds = {agent: {'agent': agent, 'owner': om.POD_DRAIN_OWNER, 'until': ce_orca_window.utc(1900)}
+        holds = {agent: {'agent': agent, 'owner': om.POD_DRAIN_OWNER, 'until': om_orca_window.utc(1900)}
                  for agent in om.POD_DRAIN_AGENTS}
         status = {'schema': 'pod-models/v1', 'status': {'preferences': {
             'status': 'ok', 'paused_meta': {}, 'paused_agents': [],
@@ -2217,7 +2217,7 @@ class RestartAndUpdateTests(Harness):
                     kwargs = dict(kwargs, settle_s=0)
                 return real_drain_census(*args, **kwargs)
 
-            real_store_lock = ce_admin.st.Store.lock
+            real_store_lock = om_admin.st.Store.lock
             real_root_binding = om.root_binding
             pre_snapshot_rechecks = []
 
@@ -2250,26 +2250,26 @@ class RestartAndUpdateTests(Harness):
 
             with contextlib.ExitStack() as outer:
                 for ctx in (
-                    patch.object(ce_admin.st.Store, 'lock', spy_lock),
+                    patch.object(om_admin.st.Store, 'lock', spy_lock),
                     patch.object(om, 'root_binding', side_effect=spy_root_binding),
                     patch.object(core, 'CONFIG', config),
-                    patch.object(ce_admin, 'POLICY', policy),
+                    patch.object(om_admin, 'POLICY', policy),
                     patch.object(core, 'as_owner', side_effect=lambda argv: argv),
                     patch.object(core, 'capture', side_effect=capture),
                     patch.object(om, '_pod_hold_record', return_value={'card': card['id'], 'holds': holds}),
-                    patch.object(ce_admin.Admin, '_effect_drain_card', lock_taking_drain_card),
+                    patch.object(om_admin.Admin, '_effect_drain_card', lock_taking_drain_card),
                     patch.object(om, '_cgroup_session_census', side_effect=cgroup),
                     patch.object(om, 'drain_census', side_effect=counting_census),
-                    patch.object(ce_orca_window, 'begin', side_effect=fake_begin),
-                    patch.object(ce_orca_window, 'sealed', return_value=True),
-                    patch.object(ce_orca_window, '_read', return_value={
+                    patch.object(om_orca_window, 'begin', side_effect=fake_begin),
+                    patch.object(om_orca_window, 'sealed', return_value=True),
+                    patch.object(om_orca_window, '_read', return_value={
                         'old_runtime': 'fixture', 'invocation': invocation, 'live_handles': []}),
-                    patch.object(ce_orca_window, '_service', return_value={
+                    patch.object(om_orca_window, '_service', return_value={
                         'ActiveState': 'active', 'MainPID': '42',
                         'InvocationID': invocation, 'ControlGroup': '/orca-serve.service'}),
-                    patch.object(ce_orca_window, 'ROOT', win_dir),
-                    patch.object(ce_orca_resume, 'root_folder', return_value=root / 'resume'),
-                    patch.object(ce_orca_resume, 'load', return_value={'entries': []}),
+                    patch.object(om_orca_window, 'ROOT', win_dir),
+                    patch.object(om_orca_resume, 'root_folder', return_value=root / 'resume'),
+                    patch.object(om_orca_resume, 'load', return_value={'entries': []}),
                     patch.object(u, 'stop', side_effect=stop),
                 ):
                     outer.enter_context(ctx)
@@ -2314,7 +2314,7 @@ class RestartAndUpdateTests(Harness):
             return atomic(path, data, mode)
 
         with (tempfile.TemporaryDirectory() as temp, patch.object(u, '_native_atomic', side_effect=fail_receipt_restore),
-              patch.object(ce_orca_window, 'step', side_effect=lambda *_args: self.clock.sleep(60))):
+              patch.object(om_orca_window, 'step', side_effect=lambda *_args: self.clock.sleep(60))):
             failure, _, final, journal, readback, calls = self.governed_transaction(pathlib.Path(temp))
         self.assertEqual((failure.code, failure.definite), ('journal_unsettled', False))
         self.assertNotIn('Nothing was restarted', str(failure))
@@ -2427,7 +2427,7 @@ class RestartAndUpdateTests(Harness):
             patch.object(u, 'profile_paths'),
             patch.object(u, 'retire_rolled_back'),
             patch.object(u, 'prepare', side_effect=prepare),
-            patch.object(ce_orca_window.LifecycleGrant, 'before_stop', autospec=True, side_effect=check),
+            patch.object(om_orca_window.LifecycleGrant, 'before_stop', autospec=True, side_effect=check),
             patch.object(om, '_version', return_value=current['version']),
             patch.object(u, 'stop') as stop,
             patch.object(u, 'rollback') as rollback,
@@ -2443,8 +2443,8 @@ class RestartAndUpdateTests(Harness):
         rollback.assert_not_called()
 
     def test_verified_requester_is_excluded_from_the_idle_census(self):
-        import ce_admin_callers as callers
-        import ce_admin_store as st
+        import om_admin_callers as callers
+        import om_admin_store as st
 
         director = 'term_requester'
         target = {'terminal': director, 'worktree': '/home/j3w1/dev/theme', 'run': 'run_director'}
@@ -2475,7 +2475,7 @@ class RestartAndUpdateTests(Harness):
             results.append(self.store.read('op-aaaaaaaaaaaa')['progress']['detail'])
             return {'action': 'update', 'previous': 'v1.4.220', 'version': 'v1.4.221'}
 
-        with (patch.object(om, 'root_binding', side_effect=ROOT_BINDING), patch.object(ce_admin, 'Admin') as admin,
+        with (patch.object(om, 'root_binding', side_effect=ROOT_BINDING), patch.object(om_admin, 'Admin') as admin,
               patch.object(om, 'update', side_effect=update)):
             om.maintain_step(instruction, read=read, store=self.store,
                              sleep=self.clock.sleep, clock=self.clock)
@@ -2648,7 +2648,7 @@ class RestartAndUpdateTests(Harness):
         real = self.store.update
         def refuse(op_id, mutate):
             if op_id == 'op-dddddddddddd':
-                raise ce_admin.st.StoreError('disk full')
+                raise om_admin.st.StoreError('disk full')
             return real(op_id, mutate)
         with patch.object(self.store, 'update', side_effect=refuse), self.assertRaises(ex.StepError):
             om.maintain_step(dict(step('restart'), op='op-dddddddddddd'), read=self.orca, store=self.store,
@@ -2763,7 +2763,7 @@ class RestartAndUpdateTests(Harness):
         current = {'version': 'v1.4.261', 'runtime': {'invocation_id': 'old'}}
         for name in ('governed_admin', 'policy_snapshot', 'health', 'profile_paths', 'retire_rolled_back'):
             self.stack.enter_context(patch.object(u, name))
-        self.stack.enter_context(patch.object(ce_orca_window, 'lifecycle_check'))
+        self.stack.enter_context(patch.object(om_orca_window, 'lifecycle_check'))
 
         def response(url, *, image_timing=None):
             if url == u.API:
@@ -2771,7 +2771,7 @@ class RestartAndUpdateTests(Harness):
             self.assertEqual(url, u.VENDOR)
             return io.BytesIO(payload)
 
-        with tempfile.TemporaryDirectory(prefix='ce-orca-input-', dir='/var/tmp') as directory:
+        with tempfile.TemporaryDirectory(prefix='om-orca-input-', dir='/var/tmp') as directory:
             root = pathlib.Path(directory)
             templates = root / 'templates'
             templates.mkdir()
@@ -2788,7 +2788,7 @@ class RestartAndUpdateTests(Harness):
             with (
                 patch.object(om, 'already', side_effect=ALREADY),
                 patch.object(om, '_version', return_value=current['version']),
-                patch.object(u, '__file__', str(root / 'lib' / 'ce_orca_update.py')),
+                patch.object(u, '__file__', str(root / 'lib' / 'om_orca_update.py')),
                 patch.object(u, 'lock', return_value=contextlib.nullcontext()),
                 patch.object(u, 'installed', return_value=current),
                 patch.object(u, 'public_state', return_value=None),
@@ -2869,7 +2869,7 @@ class RestartAndUpdateTests(Harness):
                 patch.object(u.os, 'chown'),
                 patch.object(om, 'root_binding') as bind,
                 patch.object(om, 'inventory', wraps=om.inventory) as census,
-                patch.object(ce_orca_window.LifecycleGrant, 'before_stop') as full,
+                patch.object(om_orca_window.LifecycleGrant, 'before_stop') as full,
                 patch.object(u, 'stop') as stop,
                 self.assertRaisesRegex(ex.StepError, 'Installed/runtime state changed during staging'),
             ):
@@ -2920,10 +2920,10 @@ class RestartAndUpdateTests(Harness):
         update.assert_not_called()
 
     def test_governed_vendor_observation_checks_durable_fences_before_inspection(self):
-        import ce_stage_d as stage_d
+        import om_hold as stage_d
 
         op = self.store.ops['op-aaaaaaaaaaaa']
-        hold = stage_d.HOLD_ROOT / 'var/lib/ce-dev-stage-d/hold'
+        hold = stage_d.HOLD_ROOT / 'var/lib/om-hold/hold'
         payload = b'a' * 1024**2 + b'b'
         selected = {'url': u.VENDOR, 'version': 'v1.4.263', 'size': len(payload),
                     'sha256': hashlib.sha256(payload).hexdigest()}
@@ -2990,7 +2990,7 @@ class RestartAndUpdateTests(Harness):
         with patch.object(om, 'interrupted', side_effect=lambda: next(prior, False)), \
              patch.object(om, '_version', return_value=target), patch.object(u, 'recover_governed', side_effect=recover), \
              patch.object(u, 'governed_admin'), patch.object(u, 'lock', return_value=contextlib.nullcontext()), \
-             patch.object(ce_orca_window, 'lifecycle_check', side_effect=lifecycle_check), \
+             patch.object(om_orca_window, 'lifecycle_check', side_effect=lifecycle_check), \
              patch.object(u, 'response', side_effect=response) as request, patch.object(u, 'require_unsquashfs'), \
              patch.object(u, 'appimage_version', return_value=target), patch.object(u, 'verify_pin') as verify_pin, \
              patch.object(u, 'plan', side_effect=plan), patch.object(u, 'health'), patch.object(u, 'prepare') as prepare:
@@ -3010,12 +3010,12 @@ class ReadbackAndSweepTests(Harness):
               'progress': {'phase': phase, 'before': before, 'journal_before': journal_before}}
         if own:
             op['orca_lifecycle'] = dict(ReadbackOwnershipTests.own(own[1], own[0]),
-                                        admission=ce_orca_window._lifecycle_admission(op))
+                                        admission=om_orca_window._lifecycle_admission(op))
         return op
 
     def test_readback_never_guesses_success(self):
-        import ce_orca
-        ready = patch.object(ce_orca, 'latest_ready', return_value={'runtimeId': 'r'})
+        import om_orca
+        ready = patch.object(om_orca, 'latest_ready', return_value={'runtimeId': 'r'})
         with ready, patch.object(u, 'read_journal', return_value={'id': 'new', 'phase': 'accepted'}):
             self.assertEqual(om.readback(self.op('restart', 'waiting')), 'failed')
             self.assertEqual(om.readback(self.op('update', 'accepted', before='b' * 32, journal_before='old',
@@ -3033,15 +3033,15 @@ class ReadbackAndSweepTests(Harness):
 
     def test_readback_uses_only_this_operations_facts(self):
         # Review (lifecycle M3): an old rolled-back journal, and a restart that is not ready, prove nothing.
-        import ce_orca
+        import om_orca
         stale = patch.object(u, 'read_journal', return_value={'id': 'last-week', 'phase': 'rolled-back'})
-        with stale, patch.object(ce_orca, 'latest_ready', return_value={'runtimeId': 'r'}):
+        with stale, patch.object(om_orca, 'latest_ready', return_value={'runtimeId': 'r'}):
             self.assertEqual(om.readback(self.op('restart', 'accepted', before='b' * 32, journal_before='last-week',
                                                  own=('b' * 32, None))),
                              'succeeded')
             self.assertEqual(om.readback(self.op('restart', 'restarting', before='a' * 32, journal_before='last-week')),
                              'failed', 'the same invocation runs: nothing restarted')
-        with stale, patch.object(ce_orca, 'latest_ready', side_effect=ValueError('No readiness record')):
+        with stale, patch.object(om_orca, 'latest_ready', side_effect=ValueError('No readiness record')):
             self.assertIsNone(om.readback(self.op('restart', 'accepted', before='b' * 32, journal_before='last-week',
                                                   own=('b' * 32, None))))
 
@@ -3182,22 +3182,22 @@ class RowTests(unittest.TestCase):
         maintain, status = caps.get('dev.orca.maintain'), caps.get('dev.orca.status')
         self.assertEqual((maintain.cls, maintain.profile, maintain.locks), ('D', 'root', ('orca',)))
         self.assertEqual((status.cls, status.profile), ('O', 'root'))
-        self.assertIn('dev.orca.maintain', ce_admin.TRANSACTION_ROWS)
-        self.assertEqual(ce_admin.cap_timeout(maintain, {'action': 'drain', 'wait_minutes': 60}), 3600 + 1800)
-        self.assertEqual(ce_admin.cap_timeout(status), 300)
+        self.assertIn('dev.orca.maintain', om_admin.TRANSACTION_ROWS)
+        self.assertEqual(om_admin.cap_timeout(maintain, {'action': 'drain', 'wait_minutes': 60}), 3600 + 1800)
+        self.assertEqual(om_admin.cap_timeout(status), 300)
         with self.assertRaises(caps.Invalid):
             caps.get('dev.orca.restart')
 
 
 class GovernedUpdaterTests(unittest.TestCase):
-    def test_only_a_ce_root_operation_unit_qualifies(self):
-        good = '0::/ce.slice/ce-gov.slice/ce-govr-aaaaaaaaaaaa-1.service\n'
+    def test_only_a_om_root_operation_unit_qualifies(self):
+        good = '0::/om.slice/om-gov.slice/om-govr-aaaaaaaaaaaa-1.service\n'
         with tempfile.TemporaryDirectory() as d:
             path = pathlib.Path(d) / 'cgroup'
             for text, euid, ok in ((good, 0, True), (good, 1000, False),
-                                   ('0::/ce-workloads.slice/orca-serve.service\n', 0, False),
+                                   ('0::/om-workloads.slice/orca-serve.service\n', 0, False),
                                    ('0::/user.slice/user-1000.slice/session-3.scope\n', 0, False),
-                                   ('0::/ce.slice/ce-gov.slice/ce-govx-aaaaaaaaaaaa-1.service\n', 0, False)):
+                                   ('0::/om.slice/om-gov.slice/om-govx-aaaaaaaaaaaa-1.service\n', 0, False)):
                 with self.subTest(text=text, euid=euid):
                     path.write_text(text)
                     with patch.object(u, 'require_host'), patch.object(u.os, 'geteuid', return_value=euid):
@@ -3275,7 +3275,7 @@ class GovernedUpdaterTests(unittest.TestCase):
 
 class StatusLineTests(unittest.TestCase):
     def test_codex_host_worktree_footer_accepts_only_structured_continuations(self):
-        import ce_roles_thin as roles
+        import om_roles_thin as roles
 
         pane = dict(handle='term_codex', agentIdentity='codex')
         prompt, hints = '› Ask Codex to do anything', '← for agents · ? for shortcuts'
@@ -3285,9 +3285,9 @@ class StatusLineTests(unittest.TestCase):
             return roles.composer_gap(dict(handle=pane['handle'], source='screen', limited=False,
                                            truncated=False, tail=[prompt, *rows, hints]), pane)
 
-        for suffix in ('Analyst notes · orca/ce-analyst · Context 34% used · weekly 83% left · 1.5M window · Tasks 1/3',
+        for suffix in ('Analyst notes · orca/om-analyst · Context 34% used · weekly 83% left · 1.5M window · Tasks 1/3',
                        'main · 12% used · 5h 90% left · weekly 70% left · 258K window',
-                       'Context 45% left · 200000 window', 'Seat recovery · 9% used', 'main', 'orca/ce-analyst'):
+                       'Context 45% left · 200000 window', 'Seat recovery · 9% used', 'main', 'orca/om-analyst'):
             status = prefix + suffix
             with self.subTest(suffix=suffix):
                 self.assertIsNone(gap(status))
@@ -3300,18 +3300,18 @@ class StatusLineTests(unittest.TestCase):
                 self.assertEqual(gap(prefix, extra), 'unsent_composer_text')
 
     def test_orca_status_names_ces_hold_or_says_it_needs_sudo(self):
-        import ce_orca
-        import ce_admin_store
+        import om_orca
+        import om_admin_store
         with patch('os.geteuid', return_value=1000):
-            self.assertIn('needs sudo', ce_orca.maintenance_hold()['line'])
+            self.assertIn('needs sudo', om_orca.maintenance_hold()['line'])
         hold = [{'op': 'op-0123456789ab', 'paused': ['a', 'b'], 'until': None, 'state': 'succeeded'}]
-        with patch('os.geteuid', return_value=0), patch.object(ce_admin_store, 'Store'), \
+        with patch('os.geteuid', return_value=0), patch.object(om_admin_store, 'Store'), \
                 patch.object(om, 'holds', return_value=hold):
-            line = ce_orca.maintenance_hold()['line']
+            line = om_orca.maintenance_hold()['line']
         self.assertIn("Orca's scheduled automations are paused: op-0123456789ab paused 2 automation(s)", line)
-        with patch('os.geteuid', return_value=0), patch.object(ce_admin_store, 'Store'), \
+        with patch('os.geteuid', return_value=0), patch.object(om_admin_store, 'Store'), \
                 patch.object(om, 'holds', return_value=[]):
-            self.assertIn('OS maintenance: none', ce_orca.maintenance_hold()['line'])
+            self.assertIn('OS maintenance: none', om_orca.maintenance_hold()['line'])
 
 
 # ---------- #322/#323 completion-12: unknown, unreadable or malformed state is never absence ----------
@@ -3390,7 +3390,7 @@ class BusyGateUnknownTests(Harness):
 
     def setUp(self):
         super().setUp()
-        self.stack.enter_context(patch.object(ce_orca_window, 'step', return_value=None))
+        self.stack.enter_context(patch.object(om_orca_window, 'step', return_value=None))
         self.stack.enter_context(patch.object(om, 'verify', return_value={'server': 'PASS', 'policy': 'CURRENT',
                                                                           'terminals_after': 1, 'invocation_changed': True}))
         self.census = ForegroundCensusTests('test_a_readable_census_counts_jobs_and_a_vanished_process_is_gone')
@@ -3441,7 +3441,7 @@ class DownProofTests(Harness):
 
     def inv(self, facts, processes=None):
         with patch.object(om, '_service', return_value=facts), \
-                patch.object(ce_orca_window, '_processes', return_value=processes):
+                patch.object(om_orca_window, '_processes', return_value=processes):
             return om.inventory(self.orca, store=self.store)
 
     def test_only_a_proved_empty_group_is_down(self):
@@ -3597,12 +3597,12 @@ class HoldRecordTests(Harness):
     def test_any_inventory_failure_is_unknown(self):
         self.held()
         for error in (RecursionError('deep'), OverflowError('huge'), TypeError('shape'), KeyError('id'),
-                      ce_admin.st.StoreError('unreadable')):
+                      om_admin.st.StoreError('unreadable')):
             with self.subTest(error=type(error).__name__), patch.object(self.store, 'list', side_effect=error):
                 with self.assertRaises(om.HoldsUnknown) as e:
                     om.holds(self.store)
                 self.assertGreaterEqual(e.exception.count, 1)
-                self.assertIsInstance(e.exception, ce_orca_window.Unknown)
+                self.assertIsInstance(e.exception, om_orca_window.Unknown)
 
     def test_retention_keeps_every_hold_that_may_still_own_a_pause(self):
         self.held()
@@ -3640,12 +3640,12 @@ class SweepTruthTests(Harness):
 
 class MaintenanceNoticeProjectionTests(unittest.TestCase):
     def test_maintenance_writers_keep_unsent_and_attempted_notices_visible_until_closed(self):
-        from ce_owner_requests import Requests, needs_you
+        from om_owner_requests import Requests, needs_you
 
         for telegram_reply, state in (({'ok': True, 'message_id': 42}, 'open'), (None, 'unknown')):
             with self.subTest(state=state), tempfile.TemporaryDirectory() as temp:
                 root = pathlib.Path(temp)
-                store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+                store = om_admin.st.Store(root / 'admin', root / 'anchor')
                 store.init()
                 requests = Requests(store)
                 op = store.create({'capability': 'dev.orca.maintain', 'state': 'failed',
@@ -3661,9 +3661,9 @@ class MaintenanceNoticeProjectionTests(unittest.TestCase):
                     self.assertEqual([row['id'] for row in needs_you([pending])], [pending['id']])
                     return telegram_reply
 
-                with (patch.object(ce_admin.c, 'config', return_value={'repos': []}),
-                      patch.object(ce_admin, 'POLICY', root / 'policy.json'),
-                      patch.object(ce_admin, '_relay_control', side_effect=relay) as relay_mock):
+                with (patch.object(om_admin.c, 'config', return_value={'repos': []}),
+                      patch.object(om_admin, 'POLICY', root / 'policy.json'),
+                      patch.object(om_admin, '_relay_control', side_effect=relay) as relay_mock):
                     hold = om._hold_notice(store, held)
                     inventory = om._unknown_hold_notice(store, om.HoldsUnknown(1, exact=True))
                     recovery = om._recovery_unknown_notice(store, op['id'], {'id': 'win-aaaaaaaaaaaa'})
@@ -3708,7 +3708,7 @@ class CleanupTruthTests(Harness):
         def read(op_id):
             if broken['on']:             # exactly the cleanup's read of its own hold fails
                 broken['on'] = False
-                raise ce_admin.st.StoreError('unreadable')
+                raise om_admin.st.StoreError('unreadable')
             return real(op_id)
         def restart(gate):
             broken['on'] = True
@@ -3728,7 +3728,7 @@ class CleanupTruthTests(Harness):
         real = self.store.update
         def update(op_id, mutate):
             if op_id == 'op-bbbbbbbbbbbb':
-                raise ce_admin.st.StoreError('disk full')
+                raise om_admin.st.StoreError('disk full')
             return real(op_id, mutate)
         self.orca.fail['automations show'] = 'orca_unavailable'
         with patch.object(self.store, 'update', side_effect=update):
@@ -3844,7 +3844,7 @@ class CleanupTruthTests(Harness):
                          [{'id': 'a', 'name': 'auto a', 'updatedAt': 't1'}])
 
     def test_a_restart_whose_holds_cannot_be_read_says_so_instead_of_open(self):
-        self.stack.enter_context(patch.object(ce_orca_window, 'step', return_value=None))
+        self.stack.enter_context(patch.object(om_orca_window, 'step', return_value=None))
         self.stack.enter_context(patch.object(om, 'verify', return_value={'server': 'PASS', 'policy': 'CURRENT',
                                                                           'terminals_after': 0, 'invocation_changed': True}))
         with patch.object(om, 'restart', side_effect=lambda gate: (gate(), {'action': 'restart', 'version': 'v1',
@@ -3861,7 +3861,7 @@ class FinalAcceptanceTests(Harness):
 
     def setUp(self):
         super().setUp()
-        self.stack.enter_context(patch.object(ce_orca_window, 'step', return_value=None))
+        self.stack.enter_context(patch.object(om_orca_window, 'step', return_value=None))
         self.orca.automation('a', True)
 
     def test_failed_final_checks_fail_definitely_and_keep_automations_paused(self):
@@ -3903,13 +3903,13 @@ class RecoveryVerdictTests(Harness):
     """T20 (A12-06/B12-6, lead ASK 4): an expected window without its recovery record is said and noticed once."""
 
     def run_with(self, load):
-        import ce_orca_resume
+        import om_orca_resume
         window = {'id': 'win-aaaaaaaaaaaa', 'path': '/nonexistent/win-aaaaaaaaaaaa.intent.json'}
         grant = unittest.mock.Mock(crossed=False)
         notice = unittest.mock.Mock(return_value={'state': 'sent'})
-        with patch.object(ce_orca_window, 'LifecycleGrant', return_value=grant), \
-                patch.object(ce_orca_window, 'step', return_value=window), patch.object(om, '_window_end'), \
-                patch.object(ce_orca_resume, 'load', side_effect=load), \
+        with patch.object(om_orca_window, 'LifecycleGrant', return_value=grant), \
+                patch.object(om_orca_window, 'step', return_value=window), patch.object(om, '_window_end'), \
+                patch.object(om_orca_resume, 'load', side_effect=load), \
                 patch.object(om, '_recovery_unknown_notice', notice), \
                 patch.object(om, 'verify', return_value={'server': 'PASS', 'policy': 'CURRENT', 'terminals_after': 1,
                                                          'invocation_changed': True}), \
@@ -3950,7 +3950,7 @@ class StopGateCensusModelTests(Harness):
         for script in itertools.product(('idle', 'busy', 'unknown'), repeat=4):
             self.doCleanups()
             self.setUp()
-            self.stack.enter_context(patch.object(ce_orca_window, 'step', return_value=None))
+            self.stack.enter_context(patch.object(om_orca_window, 'step', return_value=None))
             self.stack.enter_context(patch.object(om, 'verify', return_value={
                 'server': 'PASS', 'policy': 'CURRENT', 'terminals_after': 1, 'invocation_changed': True}))
             self.orca.terminal('t1', agent=None)
@@ -3981,7 +3981,7 @@ class StopGateCensusModelTests(Harness):
             summary['stops'] += bool(stops)
             if stops and 'unknown' in stops[-1][-2:]:
                 summary['violations'].append({'script': script, 'stopped_on_unknown': stops[-1]})
-        evidence = pathlib.Path(os.environ.get('CE_A6_MODEL_EVIDENCE', tempfile.gettempdir())) / 'census'
+        evidence = pathlib.Path(os.environ.get('OM_A6_MODEL_EVIDENCE', tempfile.gettempdir())) / 'census'
         evidence.mkdir(parents=True, exist_ok=True)
         (evidence / 'model.json').write_text(json.dumps(summary, indent=1, default=list))
         self.assertEqual(summary['traces'], 81)
@@ -4011,12 +4011,12 @@ class ReadbackOwnershipTests(Harness):
         return grant
 
     def readback(self, op, journal=None, ready=True):
-        import ce_orca
+        import om_orca
         lifecycle = op.get('orca_lifecycle')
         if isinstance(lifecycle, dict) and lifecycle.get('admission') == 'SELF':
-            lifecycle['admission'] = ce_orca_window._lifecycle_admission(op)
+            lifecycle['admission'] = om_orca_window._lifecycle_admission(op)
         with patch.object(u, 'read_journal', return_value=journal), \
-                patch.object(ce_orca, 'latest_ready', return_value={'runtimeId': 'r'} if ready else None,
+                patch.object(om_orca, 'latest_ready', return_value={'runtimeId': 'r'} if ready else None,
                              side_effect=None if ready else ValueError('not ready')):
             return om.readback(op)
 
@@ -4100,7 +4100,7 @@ class ReadbackOwnershipTests(Harness):
 
     def test_a_lost_acceptance_record_after_passing_checks_never_becomes_success(self):
         # R8, lead: the 'accepted' record is required before any reopen; losing it leaves the outcome unknown.
-        self.stack.enter_context(patch.object(ce_orca_window, 'step', return_value=None))
+        self.stack.enter_context(patch.object(om_orca_window, 'step', return_value=None))
         self.stack.enter_context(patch.object(om, 'verify', return_value={'server': 'PASS', 'policy': 'CURRENT',
                                                                           'terminals_after': 1, 'invocation_changed': True}))
         self.orca.automation('a', True)
@@ -4109,7 +4109,7 @@ class ReadbackOwnershipTests(Harness):
             trial = copy.deepcopy(self.store.ops[op_id])
             mutate(trial)
             if (trial.get('progress') or {}).get('phase') == 'accepted':
-                raise ce_admin.st.StoreError('disk full')
+                raise om_admin.st.StoreError('disk full')
             return real(op_id, mutate)
         def restart(gate):
             gate()
@@ -4160,7 +4160,7 @@ class ReadbackOwnershipTests(Harness):
             with self.subTest(name):
                 self.doCleanups()
                 self.setUp()
-                self.stack.enter_context(patch.object(ce_orca_window, 'step', return_value=None))
+                self.stack.enter_context(patch.object(om_orca_window, 'step', return_value=None))
                 self.orca.automation('a', True)
                 for attr, value in dict({'verify': passing}, **patches).items():
                     if isinstance(value, BaseException):
@@ -4195,7 +4195,7 @@ class ReadbackOwnershipTests(Harness):
                 self.assertNotEqual(om.readback(op), 'succeeded')
 
     def test_the_acceptance_is_recorded_before_any_reopen(self):
-        self.stack.enter_context(patch.object(ce_orca_window, 'step', return_value=None))
+        self.stack.enter_context(patch.object(om_orca_window, 'step', return_value=None))
         self.stack.enter_context(patch.object(om, 'verify', return_value={'server': 'PASS', 'policy': 'CURRENT',
                                                                           'terminals_after': 1, 'invocation_changed': True}))
         self.orca.automation('a', True)
@@ -4212,13 +4212,13 @@ class ReadbackOwnershipTests(Harness):
         self.assertTrue(self.orca.automations['a']['enabled'], 'control: a recorded acceptance still reopens')
 
     def test_the_pre_stop_record_is_required_before_the_stop(self):
-        self.stack.enter_context(patch.object(ce_orca_window, 'step', return_value=None))
+        self.stack.enter_context(patch.object(om_orca_window, 'step', return_value=None))
         real = self.store.update
         def update(op_id, mutate):
             trial = copy.deepcopy(self.store.ops[op_id])
             mutate(trial)
             if (trial.get('progress') or {}).get('phase') == 'restarting':
-                raise ce_admin.st.StoreError('disk full')
+                raise om_admin.st.StoreError('disk full')
             return real(op_id, mutate)
         stopped = []
         def restart(gate):
@@ -4235,7 +4235,7 @@ class ReadbackOwnershipTests(Harness):
 class SurfaceTruthTests(Harness):
     """X3-X5: every reader surface maps unknown to a refusal or an unknown report, never a crash or 'none'."""
 
-    def test_an_odd_or_deep_ce_record_is_unknown_startup_risk(self):
+    def test_an_odd_or_deep_om_record_is_unknown_startup_risk(self):
         for error in (RecursionError('deep'), TypeError('shape'), OverflowError('huge')):
             with self.subTest(error=type(error).__name__), patch.object(self.store, 'open_ops', side_effect=error):
                 inv = om.inventory(self.orca, store=self.store)
@@ -4243,19 +4243,19 @@ class SurfaceTruthTests(Harness):
                 self.assertIn('records unreadable', ' '.join(inv['unknown']))
 
     def test_a_resume_plan_refuses_an_unknown_inventory(self):
-        from ce_admin_families import PlanError
+        from om_admin_families import PlanError
         with patch.object(om, 'holds', side_effect=om.HoldsUnknown(3, exact=True)), self.assertRaises(PlanError) as e:
             om.plan({'action': 'resume'}, {'store': self.store})
         self.assertEqual(e.exception.code, 'holds_unknown')
         self.assertIn('OS cannot read 3 maintenance hold records', str(e.exception))
 
     def test_status_reports_an_unknown_hold_inventory(self):
-        import ce_orca
+        import om_orca
         with patch.object(om, 'holds', side_effect=om.HoldsUnknown(2, exact=True)), \
                 patch.object(om, 'inventory', return_value={'complete': True, 'unknown': [], 'busy': [], 'waiting': [],
                                                             'idle': [], 'terminals': 0, 'automations': []}), \
                 patch.object(om, '_store', return_value=self.store), patch.object(om, 'owner_reader'), \
-                patch.object(ce_orca, 'policy_state', return_value={'state': 'CURRENT'}), \
+                patch.object(om_orca, 'policy_state', return_value={'state': 'CURRENT'}), \
                 patch.object(u, 'discover', return_value={'version': 'v1'}), patch.object(u, 'public_state', return_value={}), \
                 patch.object(om, '_version', return_value='v1'):
             out = om.status_step({})
@@ -4264,14 +4264,14 @@ class SurfaceTruthTests(Harness):
         self.assertIn('OS cannot read 2 maintenance hold records', out['verdict'])
 
     def test_status_keeps_its_version_read_metadata_only(self):
-        import ce_orca
+        import om_orca
         from urllib.error import HTTPError
         failure = HTTPError(u.API, 404, 'gone', None, io.BytesIO())
         with patch.object(om, 'holds', return_value=[]), \
                 patch.object(om, 'inventory', return_value={'complete': True, 'unknown': [], 'busy': [], 'waiting': [],
                                                             'idle': [], 'terminals': 0, 'automations': []}), \
                 patch.object(om, '_store', return_value=self.store), patch.object(om, 'owner_reader'), \
-                patch.object(ce_orca, 'policy_state', return_value={'state': 'CURRENT'}), \
+                patch.object(om_orca, 'policy_state', return_value={'state': 'CURRENT'}), \
                 patch.object(om, '_version', return_value='v1'), patch.object(u, 'public_state', return_value={}), \
                 patch.object(u, 'response', side_effect=failure) as request, patch.object(u, 'vendor_latest') as vendor:
             out = om.status_step({})
@@ -4283,10 +4283,10 @@ class SurfaceTruthTests(Harness):
 class StageDOrcaMaintenanceFenceTests(unittest.TestCase):
     def test_plan_stays_readable_while_maintain_step_and_effects_refuse_when_held(self):
         from unittest.mock import Mock
-        import ce_stage_d as stage_d
-        from ce_admin_exec import StepError
+        import om_hold as stage_d
+        from om_admin_exec import StepError
 
-        hold = stage_d.HOLD_ROOT / 'var/lib/ce-dev-stage-d/hold'
+        hold = stage_d.HOLD_ROOT / 'var/lib/om-hold/hold'
         hold.write_text('hold')
 
         # Plan stays readable while held.
@@ -4314,18 +4314,18 @@ class StageDOrcaMaintenanceFenceTests(unittest.TestCase):
 class PodDrainHoldAdmissionTests(unittest.TestCase):
     def setUp(self):
         root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(ce_admin, 'POLICY', root / 'admin.json'))
+        self.enterContext(patch.object(om_admin, 'POLICY', root / 'admin.json'))
 
     def test_pod_models_as_root_runs_in_confined_transient_unit_not_as_owner(self):
         import types
-        import ce_core as c
-        import ce_hermes_broker as hb
+        import om_core as c
+        import om_hermes_broker as hb
 
-        unit_text = (support.ROOT / 'kit/templates/ce-gov-admission@.service').read_text()
+        unit_text = (support.ROOT / 'kit/templates/om-gov-admission@.service').read_text()
         self.assertIn('ProtectHome=read-only\n', unit_text)
         self.assertIn('CapabilityBoundingSet=CAP_DAC_READ_SEARCH\n', unit_text)
         self.assertIn('RestrictNamespaces=yes\n', unit_text)
-        self.assertIn('ReadWritePaths=/var/lib/ce-dev/admin /run/ce-admin /etc/ce-dev/admin\n', unit_text)
+        self.assertIn('ReadWritePaths=/var/lib/om/admin /run/om-admin /etc/om/admin\n', unit_text)
         self.assertNotIn('.config/pod', unit_text)
 
         home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'owner-home'
@@ -4344,7 +4344,7 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
                         'soft_drained_agents': [], 'soft_drained_meta': {},
                     }},
                 }).encode()
-                stderr = (f'\nce-read-complete:{unit}:0\n'.encode()
+                stderr = (f'\nom-read-complete:{unit}:0\n'.encode()
                           if '--property=TimeoutStopFailureMode=kill' in argv else b'')
                 return types.SimpleNamespace(returncode=0, stdout=payload, stderr=stderr)
             return types.SimpleNamespace(returncode=0, stdout=b'Saved\n', stderr=b'')
@@ -4356,7 +4356,7 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
         with (patch.dict(os.environ, secret_env, clear=False),
               patch.object(c, 'HOME', home),
               patch.object(om.os, 'geteuid', return_value=0),
-              patch.object(c, 'as_owner', side_effect=AssertionError('as_owner fails under ce-gov-admission sandbox')),
+              patch.object(c, 'as_owner', side_effect=AssertionError('as_owner fails under om-gov-admission sandbox')),
               patch.object(hb.subprocess, 'run', side_effect=fake_run)):
             rc_status, raw_status = om.pod_models('status', '--json')
             rc_drain, _ = om.pod_models('--drain', 'codex', '--drain', 'claude', '--drain', 'antigravity',
@@ -4408,7 +4408,7 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
             self.assertNotIn('sk-test-never-leak-1132', ' '.join(cmd))
             sep = cmd.index('--')
             inner = cmd[sep + 1:]
-            self.assertEqual(inner[0:4], ['/bin/sh', '-c', inner[2], 'ce-pod'])
+            self.assertEqual(inner[0:4], ['/bin/sh', '-c', inner[2], 'om-pod'])
             self.assertEqual(inner[4], str(home / '.local/bin/pod'))
             self.assertEqual(inner[5], 'models')
 
@@ -4418,8 +4418,8 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
         self.assertEqual([a for a in budgeted_cmd if a.startswith('--property=ReadWritePaths=')], [])
 
     def test_pod_models_write_fails_closed_when_pod_config_dir_missing_or_symlink(self):
-        import ce_core as c
-        import ce_hermes_broker as hb
+        import om_core as c
+        import om_hermes_broker as hb
 
         home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'owner-home'
         (home / '.config').mkdir(parents=True, mode=0o700)
@@ -4438,9 +4438,9 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
             run_unit.assert_not_called()
 
     def test_claim_and_reconcile_pod_drain_hold_journal_fixed_reason_codes(self):
-        import ce_admin_store as st
-        import ce_decisions as decisions
-        import ce_owner_requests as oq
+        import om_admin_store as st
+        import om_decisions as decisions
+        import om_owner_requests as oq
 
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         store = st.Store(tmp / 'admin', anchor=tmp / 'anchor')
@@ -4448,7 +4448,7 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
         store.update_state(lambda s: s.update(
             mode='normal', epoch=1, setup={'at': '2026-12-15T00:00:00+00:00', 'by': 'owner', 'journal': 'j1', 'release': '5.0.459'}))
         now = 1_797_300_000.0
-        admin = ce_admin.Admin(store, registered=('os',), wall=lambda: now)
+        admin = om_admin.Admin(store, registered=('os',), wall=lambda: now)
         requests = oq.Requests(store, clock=lambda: now)
         effect = decisions.confirm_row('dev.orca.maintain', {'action': 'restart', 'drain': True})[1]
 
@@ -4492,13 +4492,13 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
             return 1, 'OSError: [Errno 30] Read-only file system SECRET-TOKEN-XYZ'
 
         with (patch.object(om, 'pod_models', side_effect=fail_write),
-              self.assertLogs('ce_orca_maintenance', level='WARNING') as logs):
+              self.assertLogs('om_orca_maintenance', level='WARNING') as logs):
             with self.assertRaises(oq.Refused) as err:
                 om.claim_pod_drain_card(admin, requests, card1)
         self.assertEqual(err.exception.journal_field, 'drain_pod_hold.pod_hold_write')
         self.assertEqual(err.exception.journal_message, 'pod_hold_write_failed')
         self.assertEqual(logs.output, [
-            'WARNING:ce_orca_maintenance:ce-standing-admission: role=relay checkpoint=drain_pod_hold '
+            'WARNING:om_orca_maintenance:om-standing-admission: role=relay checkpoint=drain_pod_hold '
             'proof=pod_hold_write reason=pod_hold_write_failed rc=1',
         ])
         self.assertNotIn('SECRET-TOKEN-XYZ', '\n'.join(logs.output))
@@ -4516,12 +4516,12 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
             return 127, 'pod_config_dir_missing'
 
         with (patch.object(om, 'pod_models', side_effect=missing_dir),
-              self.assertLogs('ce_orca_maintenance', level='WARNING') as logs):
+              self.assertLogs('om_orca_maintenance', level='WARNING') as logs):
             with self.assertRaises(oq.Refused) as err:
                 om.claim_pod_drain_card(admin, requests, card2)
         self.assertEqual(err.exception.journal_message, 'pod_config_dir_missing')
         self.assertEqual(logs.output, [
-            'WARNING:ce_orca_maintenance:ce-standing-admission: role=relay checkpoint=drain_pod_hold '
+            'WARNING:om_orca_maintenance:om-standing-admission: role=relay checkpoint=drain_pod_hold '
             'proof=pod_hold_write reason=pod_config_dir_missing rc=127',
         ])
         om._pod_hold_path(store).unlink(missing_ok=True)
@@ -4529,25 +4529,25 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
         # 3. Initial status read fails with non-zero rc -> logs pod_hold_status_failed rc=1.
         card3 = make_drain_card('ref-status-fail')
         with (patch.object(om, 'pod_models', return_value=(1, 'unshare: Operation not permitted')),
-              self.assertLogs('ce_orca_maintenance', level='WARNING') as logs):
+              self.assertLogs('om_orca_maintenance', level='WARNING') as logs):
             with self.assertRaises(oq.Refused) as err:
                 om.claim_pod_drain_card(admin, requests, card3)
         self.assertEqual(err.exception.journal_field, 'drain_pod_hold.pod_hold_readback_before')
         self.assertEqual(err.exception.journal_message, 'pod_hold_status_failed')
         self.assertEqual(logs.output, [
-            'WARNING:ce_orca_maintenance:ce-standing-admission: role=relay checkpoint=drain_pod_hold '
+            'WARNING:om_orca_maintenance:om-standing-admission: role=relay checkpoint=drain_pod_hold '
             'proof=pod_hold_readback_before reason=pod_hold_status_failed rc=1',
         ])
 
         # 4. Status returns incomplete JSON -> logs pod_hold_readback_invalid.
         card4 = make_drain_card('ref-status-bad')
         with (patch.object(om, 'pod_models', return_value=(0, '{}')),
-              self.assertLogs('ce_orca_maintenance', level='WARNING') as logs):
+              self.assertLogs('om_orca_maintenance', level='WARNING') as logs):
             with self.assertRaises(oq.Refused) as err:
                 om.claim_pod_drain_card(admin, requests, card4)
         self.assertEqual(err.exception.journal_message, 'pod_hold_readback_invalid')
         self.assertEqual(logs.output, [
-            'WARNING:ce_orca_maintenance:ce-standing-admission: role=relay checkpoint=drain_pod_hold '
+            'WARNING:om_orca_maintenance:om-standing-admission: role=relay checkpoint=drain_pod_hold '
             'proof=pod_hold_readback_before reason=pod_hold_readback_invalid',
         ])
 
@@ -4562,25 +4562,25 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
             }},
         })
         with (patch.object(om, 'pod_models', return_value=(0, existing_status)),
-              self.assertLogs('ce_orca_maintenance', level='WARNING') as logs):
+              self.assertLogs('om_orca_maintenance', level='WARNING') as logs):
             with self.assertRaises(oq.Refused) as err:
                 om.claim_pod_drain_card(admin, requests, card5)
         self.assertEqual(err.exception.journal_message, 'pod_hold_existing_provider_hold')
         self.assertEqual(logs.output, [
-            'WARNING:ce_orca_maintenance:ce-standing-admission: role=relay checkpoint=drain_pod_hold '
+            'WARNING:om_orca_maintenance:om-standing-admission: role=relay checkpoint=drain_pod_hold '
             'proof=pod_hold_readback_before reason=pod_hold_existing_provider_hold',
         ])
 
         # 6. Post-write readback does not verify holds -> logs pod_hold_verify_failed.
         card6 = make_drain_card('ref-verify-fail')
         with (patch.object(om, 'pod_models', side_effect=lambda *w: (0, empty_status) if w == ('status', '--json') else (0, '')),
-              self.assertLogs('ce_orca_maintenance', level='WARNING') as logs):
+              self.assertLogs('om_orca_maintenance', level='WARNING') as logs):
             with self.assertRaises(oq.Refused) as err:
                 om.claim_pod_drain_card(admin, requests, card6)
         self.assertEqual(err.exception.journal_field, 'drain_pod_hold.pod_hold_verify')
         self.assertEqual(err.exception.journal_message, 'pod_hold_verify_failed')
         self.assertEqual(logs.output, [
-            'WARNING:ce_orca_maintenance:ce-standing-admission: role=relay checkpoint=drain_pod_hold '
+            'WARNING:om_orca_maintenance:om-standing-admission: role=relay checkpoint=drain_pod_hold '
             'proof=pod_hold_verify reason=pod_hold_verify_failed',
         ])
         om._pod_hold_path(store).unlink(missing_ok=True)
@@ -4604,7 +4604,7 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
             'card': held_card['id'], 'epoch': 1, 'ttl': 3600, 'holds': held_meta,
         }))
         with (patch.object(admin, '_active_drain_hold', return_value=held_card),
-              self.assertNoLogs('ce_orca_maintenance', level='WARNING')):
+              self.assertNoLogs('om_orca_maintenance', level='WARNING')):
             om.reconcile_pod_drain_hold(admin)
 
         def fail_unpause(*words):
@@ -4614,17 +4614,17 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
 
         with (patch.object(admin, '_active_drain_hold', return_value=None),
               patch.object(om, 'pod_models', side_effect=fail_unpause),
-              self.assertLogs('ce_orca_maintenance', level='WARNING') as logs):
+              self.assertLogs('om_orca_maintenance', level='WARNING') as logs):
             om.reconcile_pod_drain_hold(admin)
         self.assertEqual(logs.output, [
-            'WARNING:ce_orca_maintenance:ce-standing-admission: role=relay checkpoint=drain_pod_hold_release '
+            'WARNING:om_orca_maintenance:om-standing-admission: role=relay checkpoint=drain_pod_hold_release '
             'proof=pod_hold_unpause reason=pod_hold_release_failed rc=2',
         ])
 
     def test_pod_models_writes_pass_task_deadline_ns_bounding_runtime_max_sec(self):
         import types
-        import ce_core as c
-        import ce_hermes_broker as hb
+        import om_core as c
+        import om_hermes_broker as hb
 
         home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'owner-home'
         pod_dir = home / '.config/pod'
@@ -4667,12 +4667,12 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
 
     def test_pod_models_read_cleanup_unknown_and_timeout_expired(self):
         import subprocess
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_decisions as decisions
-        import ce_hermes_broker as hb
-        import ce_owner_requests as oq
-        from ce_admin_exec import StepError
+        import om_admin_store as st
+        import om_core as c
+        import om_decisions as decisions
+        import om_hermes_broker as hb
+        import om_owner_requests as oq
+        from om_admin_exec import StepError
 
         home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'owner-home'
         pod_dir = home / '.config/pod'
@@ -4684,7 +4684,7 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
 
         def raise_cleanup_and_expire(*_a, **_kw):
             clock_now[0] = 200.0
-            raise hb.ReadCleanupUnknown('ce-hermes-observe-aabbccddeeff')
+            raise hb.ReadCleanupUnknown('om-hermes-observe-aabbccddeeff')
 
         with (patch.object(c, 'HOME', home),
               patch.object(om.os, 'geteuid', return_value=0),
@@ -4704,7 +4704,7 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
         # 2. TimeoutExpired: unbudgeted and write return (127, 'TimeoutExpired'); budgeted respects remaining/expire.
         with (patch.object(c, 'HOME', home),
               patch.object(om.os, 'geteuid', return_value=0),
-              patch.object(hb, 'owner_unit', side_effect=subprocess.TimeoutExpired('ce-hermes-observe-111122223333', 15))):
+              patch.object(hb, 'owner_unit', side_effect=subprocess.TimeoutExpired('om-hermes-observe-111122223333', 15))):
             self.assertEqual(om.pod_models('status', '--json'), (127, 'TimeoutExpired'))
             self.assertEqual(om.pod_models('--drain', 'codex', '--owner', om.POD_DRAIN_OWNER), (127, 'TimeoutExpired'))
             live_budget = om.WaitBudget(60, lambda: 100.0, lambda **_: None)
@@ -4716,7 +4716,7 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
 
         def timeout_and_expire(*_a, **_kw):
             clock_to[0] = 200.0
-            raise subprocess.TimeoutExpired('ce-hermes-observe-111122223333', 10)
+            raise subprocess.TimeoutExpired('om-hermes-observe-111122223333', 10)
 
         with (patch.object(c, 'HOME', home),
               patch.object(om.os, 'geteuid', return_value=0),
@@ -4732,7 +4732,7 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
         store.update_state(lambda s: s.update(
             mode='normal', epoch=1, setup={'at': '2026-12-15T00:00:00+00:00', 'by': 'owner', 'journal': 'j1', 'release': '5.0.475'}))
         now = 1_797_300_000.0
-        admin = ce_admin.Admin(store, registered=('os',), wall=lambda: now)
+        admin = om_admin.Admin(store, registered=('os',), wall=lambda: now)
         requests = oq.Requests(store, clock=lambda: now)
         effect = decisions.confirm_row('dev.orca.maintain', {'action': 'restart', 'drain': True})[1]
         card = requests.create(
@@ -4765,15 +4765,15 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
 
         with (patch.object(c, 'HOME', home),
               patch.object(om, 'pod_models', side_effect=pod_models_as_root),
-              patch.object(hb, 'owner_unit', side_effect=hb.ReadCleanupUnknown('ce-hermes-observe-aabbccddeeff')),
-              self.assertLogs('ce_orca_maintenance', level='WARNING') as logs):
+              patch.object(hb, 'owner_unit', side_effect=hb.ReadCleanupUnknown('om-hermes-observe-aabbccddeeff')),
+              self.assertLogs('om_orca_maintenance', level='WARNING') as logs):
             with self.assertRaises(oq.Refused) as err:
                 om.claim_pod_drain_card(admin, requests, card)
         self.assertEqual(err.exception.journal_field, 'drain_pod_hold.pod_hold_readback_before')
         self.assertEqual(err.exception.journal_message, 'read_cleanup_unknown')
         self.assertIn('read_cleanup_unknown', str(err.exception))
         self.assertEqual(logs.output, [
-            'WARNING:ce_orca_maintenance:ce-standing-admission: role=relay checkpoint=drain_pod_hold '
+            'WARNING:om_orca_maintenance:om-standing-admission: role=relay checkpoint=drain_pod_hold '
             'proof=pod_hold_readback_before reason=read_cleanup_unknown rc=127',
         ])
 
@@ -4804,7 +4804,7 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
 
         def cleanup_unknown_and_expire_step(*_a, **_kw):
             step_clock[0] = now + 7200.0
-            raise hb.ReadCleanupUnknown('ce-hermes-observe-aabbccddeeff')
+            raise hb.ReadCleanupUnknown('om-hermes-observe-aabbccddeeff')
 
         with (patch.object(c, 'HOME', home),
               patch.object(om, 'pod_models', side_effect=pod_models_as_root),
@@ -4822,9 +4822,9 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
         self.assertIn('read_cleanup_unknown', str(step_err.exception))
 
     def test_pod_hold_release_failures_with_raise_on_failure_and_unpause_verify(self):
-        import ce_admin_store as st
-        import ce_decisions as decisions
-        import ce_owner_requests as oq
+        import om_admin_store as st
+        import om_decisions as decisions
+        import om_owner_requests as oq
 
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         store = st.Store(tmp / 'admin', anchor=tmp / 'anchor')
@@ -4832,7 +4832,7 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
         store.update_state(lambda s: s.update(
             mode='normal', epoch=1, setup={'at': '2026-12-15T00:00:00+00:00', 'by': 'owner', 'journal': 'j1', 'release': '5.0.475'}))
         now = 1_797_300_000.0
-        admin = ce_admin.Admin(store, registered=('os',), wall=lambda: now)
+        admin = om_admin.Admin(store, registered=('os',), wall=lambda: now)
         requests = oq.Requests(store, clock=lambda: now)
         effect = decisions.confirm_row('dev.orca.maintain', {'action': 'restart', 'drain': True})[1]
 
@@ -4882,13 +4882,13 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
         new_card1 = make_drain_card('ref-new-1')
         with (patch.object(admin, '_active_drain_hold', return_value=None),
               patch.object(om, 'pod_models', side_effect=lambda *w: (0, prior_status) if w == ('status', '--json') else (2, 'pool_hold_owned')),
-              self.assertLogs('ce_orca_maintenance', level='WARNING') as logs):
+              self.assertLogs('om_orca_maintenance', level='WARNING') as logs):
             with self.assertRaises(oq.Refused) as err:
                 om.claim_pod_drain_card(admin, requests, new_card1)
         self.assertEqual(err.exception.journal_field, 'drain_pod_hold.pod_hold_release_prior')
         self.assertEqual(err.exception.journal_message, 'pod_hold_release_failed')
         self.assertEqual(logs.output, [
-            'WARNING:ce_orca_maintenance:ce-standing-admission: role=relay checkpoint=drain_pod_hold '
+            'WARNING:om_orca_maintenance:om-standing-admission: role=relay checkpoint=drain_pod_hold '
             'proof=pod_hold_release_prior reason=pod_hold_release_failed rc=2',
         ])
         self.assertTrue(om._pod_hold_path(store).exists())
@@ -4897,13 +4897,13 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
         new_card2 = make_drain_card('ref-new-2')
         with (patch.object(admin, '_active_drain_hold', return_value=None),
               patch.object(om, 'pod_models', side_effect=lambda *w: (0, prior_status) if w == ('status', '--json') else (127, 'pod_config_dir_missing')),
-              self.assertLogs('ce_orca_maintenance', level='WARNING') as logs):
+              self.assertLogs('om_orca_maintenance', level='WARNING') as logs):
             with self.assertRaises(oq.Refused) as err:
                 om.claim_pod_drain_card(admin, requests, new_card2)
         self.assertEqual(err.exception.journal_field, 'drain_pod_hold.pod_hold_release_prior')
         self.assertEqual(err.exception.journal_message, 'pod_config_dir_missing')
         self.assertEqual(logs.output, [
-            'WARNING:ce_orca_maintenance:ce-standing-admission: role=relay checkpoint=drain_pod_hold '
+            'WARNING:om_orca_maintenance:om-standing-admission: role=relay checkpoint=drain_pod_hold '
             'proof=pod_hold_release_prior reason=pod_config_dir_missing rc=127',
         ])
 
@@ -4911,13 +4911,13 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
         new_card3 = make_drain_card('ref-new-3')
         with (patch.object(admin, '_active_drain_hold', return_value=None),
               patch.object(om, 'pod_models', side_effect=lambda *w: (0, prior_status) if w == ('status', '--json') else (0, '')),
-              self.assertLogs('ce_orca_maintenance', level='WARNING') as logs):
+              self.assertLogs('om_orca_maintenance', level='WARNING') as logs):
             with self.assertRaises(oq.Refused) as err:
                 om.claim_pod_drain_card(admin, requests, new_card3)
         self.assertEqual(err.exception.journal_field, 'drain_pod_hold.pod_hold_release_prior')
         self.assertEqual(err.exception.journal_message, 'pod_hold_release_failed')
         self.assertEqual(logs.output, [
-            'WARNING:ce_orca_maintenance:ce-standing-admission: role=relay checkpoint=drain_pod_hold '
+            'WARNING:om_orca_maintenance:om-standing-admission: role=relay checkpoint=drain_pod_hold '
             'proof=pod_hold_release_prior reason=pod_hold_release_failed',
         ])
         self.assertTrue(om._pod_hold_path(store).exists())
@@ -4925,10 +4925,10 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
         # 4. reconcile_pod_drain_hold (raise_on_failure=False) logs pod_hold_unpause_verify when --unpause exits 0 but holds remain.
         with (patch.object(admin, '_active_drain_hold', return_value=None),
               patch.object(om, 'pod_models', side_effect=lambda *w: (0, prior_status) if w == ('status', '--json') else (0, '')),
-              self.assertLogs('ce_orca_maintenance', level='WARNING') as logs):
+              self.assertLogs('om_orca_maintenance', level='WARNING') as logs):
             om.reconcile_pod_drain_hold(admin)
         self.assertEqual(logs.output, [
-            'WARNING:ce_orca_maintenance:ce-standing-admission: role=relay checkpoint=drain_pod_hold_release '
+            'WARNING:om_orca_maintenance:om-standing-admission: role=relay checkpoint=drain_pod_hold_release '
             'proof=pod_hold_unpause_verify reason=pod_hold_release_failed',
         ])
         self.assertTrue(om._pod_hold_path(store).exists())
@@ -4939,7 +4939,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
 
     def setUp(self):
         root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(ce_admin, 'POLICY', root / 'admin.json'))
+        self.enterContext(patch.object(om_admin, 'POLICY', root / 'admin.json'))
 
     @staticmethod
     def _pod_status_json(paused=None, drained=None):
@@ -4970,7 +4970,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             until = entry.get('until')
             if until is None:
                 return True
-            inst = ce_orca_window._instant(until)
+            inst = om_orca_window._instant(until)
             return inst is not None and inst > clock()
 
         def pod_models(*words):
@@ -5002,7 +5002,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 paused_map.pop(agent, None)
                 drained_map[agent] = {
                     'agent': agent, 'owner': owner, 'reason': reason, 'ttl': ttl,
-                    'until': ce_orca_window.utc(int(clock()) + ttl) if ttl is not None else None,
+                    'until': om_orca_window.utc(int(clock()) + ttl) if ttl is not None else None,
                 }
             for agent in unpause_agents:
                 for table in (paused_map, drained_map):
@@ -5018,7 +5018,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
 
     @staticmethod
     def _make_drain_card(admin, requests, ref='drain-handoff-1'):
-        import ce_decisions as decisions
+        import om_decisions as decisions
         effect = decisions.confirm_row('dev.orca.maintain', {'action': 'restart', 'drain': True})[1]
         return requests.create(
             kind='decision',
@@ -5044,21 +5044,21 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
         )
 
     def test_slice_a_refuses_partial_adoption_and_card_handoff_stays_fail_closed(self):
-        import ce_owner_requests as oq
+        import om_owner_requests as oq
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             store.update_state(lambda s: s.update(
                 mode='normal', epoch=1,
                 setup={'at': '2026-12-15T00:00:00+00:00', 'by': 'owner', 'journal': 'j1', 'release': '5.0.487'}))
             clock = Clock()
-            admin = ce_admin.Admin(store, registered=('os',), wall=clock)
+            admin = om_admin.Admin(store, registered=('os',), wall=clock)
             requests = oq.Requests(store, clock=clock)
             pod_models, _, drained_map, calls, _ = self._pod_editor(clock)
 
             with patch.object(om, 'pod_models', side_effect=pod_models):
-                # 1. Active ce-dev-drain hold causes claim_pod_drain_card to refuse fail-closed (no handoff in Slice A).
+                # 1. Active om-drain hold causes claim_pod_drain_card to refuse fail-closed (no handoff in Slice A).
                 res = om._acquire_maint_pod_hold(store, 'op-drain-a', 1800, clock=clock)
                 self.assertEqual(res['state'], 'held')
                 card = self._make_drain_card(admin, requests, ref='drain-refuse-slice-a')
@@ -5078,7 +5078,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                     om._acquire_maint_pod_hold(store, 'op-drain-c', 3600, clock=clock, required_until=clock() + 3600)
                 self.assertEqual(short_err.exception.code, 'hold')
 
-                # 4. Partial prior ce-dev-drain hold (missing claude) is refused on a new drain.
+                # 4. Partial prior om-drain hold (missing claude) is refused on a new drain.
                 drained_map.pop('claude', None)
                 with self.assertRaises(ex.StepError) as part_err:
                     om._acquire_maint_pod_hold(store, 'op-drain-d', 600, clock=clock, required_until=clock() + 600)
@@ -5088,18 +5088,18 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_criterion_1_continuous_covered_until_across_all_inspect_states_and_preserved_final_check(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             clock.now = 2000
             # All 3 providers held by foreign owners (no maint-pod-hold.json -> state='none').
             foreign_all = {
                 'codex': {'agent': 'codex', 'owner': 'ce-quota', 'reason': 'q1', 'ttl': 5000,
-                          'until': ce_orca_window.utc(7000)},
+                          'until': om_orca_window.utc(7000)},
                 'claude': {'agent': 'claude', 'owner': 'ce-quota', 'reason': 'q2', 'ttl': 2500,
-                           'until': ce_orca_window.utc(4500)},
+                           'until': om_orca_window.utc(4500)},
                 'antigravity': {'agent': 'antigravity', 'owner': 'ce-quota', 'reason': 'q3', 'ttl': 4000,
-                                'until': ce_orca_window.utc(6000)},
+                                'until': om_orca_window.utc(6000)},
             }
             pod_models, _, drained_map, _, _ = self._pod_editor(clock, drained=foreign_all)
             with patch.object(om, 'pod_models', side_effect=pod_models):
@@ -5108,8 +5108,8 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 self.assertEqual(set(insp_none['covered_agents']), set(om.POD_DRAIN_AGENTS))
                 self.assertEqual(insp_none['covered_until'], 4500.0)
                 # Write an expired receipt while foreign holds still cover all 3 -> state='expired' still carries covered_until.
-                ce_admin.st.write_atomic(om._maint_pod_hold_path(store),
-                                         ce_admin.st.canonical({'op': 'op-old111111111', 'agents': ['codex'], 'state': 'held'}))
+                om_admin.st.write_atomic(om._maint_pod_hold_path(store),
+                                         om_admin.st.canonical({'op': 'op-old111111111', 'agents': ['codex'], 'state': 'held'}))
                 insp_exp = om._inspect_maint_pod_hold(store, now=clock())
                 self.assertEqual(insp_exp['state'], 'expired')
                 self.assertEqual(insp_exp['covered_until'], 4500.0)
@@ -5128,7 +5128,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                     status_calls[0] += 1
                     if status_calls[0] >= 3:
                         # Before final_check, foreign hold on claude was replaced with a shorter expiry (< until=3800).
-                        drained_map['claude']['until'] = ce_orca_window.utc(3000)
+                        drained_map['claude']['until'] = om_orca_window.utc(3000)
                 return pod_models(*words)
 
             with (patch.object(om, 'pod_models', side_effect=pod_shortens_before_final),
@@ -5147,7 +5147,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_criterion_2_authority_and_deadline_rechecked_after_intent_and_after_final_pod_read(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, drained_map, calls, _ = self._pod_editor(clock)
@@ -5202,7 +5202,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_criterion_3_abort_cleanup_recovers_from_durable_intent_and_keeps_definite_false_if_unverified(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             orca = FakeOrca()
@@ -5269,13 +5269,13 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_native_only_resume_releases_holds_without_receipt(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, drained_map, _, _ = self._pod_editor(clock)
             with patch.object(om, 'pod_models', side_effect=pod_models):
                 om._acquire_maint_pod_hold(store, 'op-drain4444444', 1800, clock=clock)
-            # Remove maint-pod-hold.json while native ce-dev-drain holds stay active -> resume still releases them.
+            # Remove maint-pod-hold.json while native om-drain holds stay active -> resume still releases them.
             om._maint_pod_hold_path(store).unlink()
             op_res = store.create({
                 'capability': 'dev.orca.maintain', 'state': 'running', 'epoch': store.state()['epoch'],
@@ -5289,13 +5289,13 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                     read=FakeOrca(), store=store, sleep=clock.sleep, clock=clock,
                 )
             self.assertIn('Pod coordinator dispatch', res_out['verdict'])
-            self.assertEqual(drained_map, {}, 'resume must unpause native ce-dev-drain holds even without receipt file')
+            self.assertEqual(drained_map, {}, 'resume must unpause native om-drain holds even without receipt file')
 
     def test_criterion_6_hold_notice_refreshes_persisted_question_and_dedupes_per_content(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, _, _, _ = self._pod_editor(clock)
@@ -5312,9 +5312,9 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 'hold': {'paused': [{'id': 'a1', 'name': 'auto 1', 'updatedAt': 'v1'}], 'until': 900, 'adopted': []},
             })
             with (patch.object(om, 'pod_models', side_effect=pod_models),
-                  patch.object(ce_admin.c, 'config', return_value={'repos': []}),
-                  patch.object(ce_admin, 'POLICY', root / 'policy.json'),
-                  patch.object(ce_admin, '_relay_control', side_effect=fake_relay)):
+                  patch.object(om_admin.c, 'config', return_value={'repos': []}),
+                  patch.object(om_admin, 'POLICY', root / 'policy.json'),
+                  patch.object(om_admin, '_relay_control', side_effect=fake_relay)):
                 om._acquire_maint_pod_hold(store, op['id'], 120, clock=clock)
                 # Sweep 1: combined automation + Pod hold -> sent once.
                 rep1 = om.sweep(store, now=clock())
@@ -5345,14 +5345,14 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
 
     def test_expired_foreign_entries_ignored_and_short_preserved_hold_refused(self):
         with tempfile.TemporaryDirectory() as d:
-            store = ce_admin.st.Store(pathlib.Path(d))
+            store = om_admin.st.Store(pathlib.Path(d))
             clock = Clock()
             clock.now = 2000
             foreign = {
                 'codex': {'agent': 'codex', 'owner': 'ce-quota', 'reason': 'old quota', 'ttl': 60,
-                          'until': ce_orca_window.utc(1500)},
+                          'until': om_orca_window.utc(1500)},
                 'claude': {'agent': 'claude', 'owner': 'ce-quota', 'reason': 'short quota', 'ttl': 100,
-                           'until': ce_orca_window.utc(2100)},
+                           'until': om_orca_window.utc(2100)},
             }
             pod_models, _, drained_map, _, _ = self._pod_editor(clock, drained=foreign)
             with patch.object(om, 'pod_models', side_effect=pod_models):
@@ -5368,7 +5368,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
 
     def test_authority_rechecked_under_lock_after_readback_immediately_before_unpause(self):
         with tempfile.TemporaryDirectory() as d:
-            store = ce_admin.st.Store(pathlib.Path(d))
+            store = om_admin.st.Store(pathlib.Path(d))
             clock = Clock()
             pod_models, _, drained_map, _, _ = self._pod_editor(clock)
             order = []
@@ -5398,7 +5398,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_drain_reruns_idle_census_after_pod_hold_refresh_and_waits_if_work_arrives(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             op = store.create({
@@ -5434,12 +5434,12 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             self.assertEqual(drain_writes[0], 3)
 
     def test_status_step_plan_resume_and_sweep_pod_hold_states(self):
-        import ce_orca
-        from ce_admin_families import PlanError
-        from ce_owner_requests import Requests, needs_you
+        import om_orca
+        from om_admin_families import PlanError
+        from om_owner_requests import Requests, needs_you
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, _, _, _ = self._pod_editor(clock)
@@ -5449,7 +5449,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                   patch.object(om, 'inventory', return_value=base_inv),
                   patch.object(om, '_store', return_value=store),
                   patch.object(om, 'owner_reader'),
-                  patch.object(ce_orca, 'policy_state', return_value={'state': 'CURRENT'}),
+                  patch.object(om_orca, 'policy_state', return_value={'state': 'CURRENT'}),
                   patch.object(u, 'discover', return_value={'version': 'v1'}),
                   patch.object(u, 'public_state', return_value={}),
                   patch.object(om, '_version', return_value='v1')):
@@ -5477,9 +5477,9 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             # Pod-only sweep notice emitted and closed on expiry.
             pod_models2, _, _, _, _ = self._pod_editor(clock)
             with (patch.object(om, 'pod_models', side_effect=pod_models2),
-                  patch.object(ce_admin.c, 'config', return_value={'repos': []}),
-                  patch.object(ce_admin, 'POLICY', root / 'policy.json'),
-                  patch.object(ce_admin, '_relay_control', return_value={'ok': True, 'message_id': 77})):
+                  patch.object(om_admin.c, 'config', return_value={'repos': []}),
+                  patch.object(om_admin, 'POLICY', root / 'policy.json'),
+                  patch.object(om_admin, '_relay_control', return_value={'ok': True, 'message_id': 77})):
                 om._acquire_maint_pod_hold(store, 'op-bbbbbbbb1111', 120, clock=clock)
                 rep1 = om.sweep(store, now=clock())
                 self.assertEqual(len(rep1), 1)
@@ -5490,16 +5490,16 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 self.assertEqual(needs_you(Requests(store).rows()), [])
 
     def test_a1_1_standalone_drain_refuses_while_drained_card_hold_governs(self):
-        import ce_owner_requests as oq
+        import om_owner_requests as oq
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             store.update_state(lambda s: s.update(
                 mode='normal', epoch=1,
                 setup={'at': '2026-12-15T00:00:00+00:00', 'by': 'owner', 'journal': 'j1', 'release': '5.0.487'}))
             clock = Clock()
-            admin = ce_admin.Admin(store, registered=('os',), wall=clock)
+            admin = om_admin.Admin(store, registered=('os',), wall=clock)
             requests = oq.Requests(store, clock=clock)
             pod_models, _, _, _, _ = self._pod_editor(clock)
             with patch.object(om, 'pod_models', side_effect=pod_models):
@@ -5513,7 +5513,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_a1_3_expired_prior_receipt_not_adopted_so_cancelled_drain_releases_own_holds(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, drained_map, _, _ = self._pod_editor(clock)
@@ -5551,7 +5551,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_a1_4_final_held_transition_verifies_cancel_under_store_lock_and_lost_write_is_unsettled(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             orca = FakeOrca()
@@ -5610,17 +5610,17 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             self.assertFalse(err2.exception.definite, 'lost held phase write must remain unsettled (definite=False)')
 
     def test_a1_7_status_plan_and_combined_resume_report_card_expired_receipt_and_pod_release_explicitly(self):
-        import ce_orca
-        import ce_owner_requests as oq
+        import om_orca
+        import om_owner_requests as oq
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             store.update_state(lambda s: s.update(
                 mode='normal', epoch=1,
                 setup={'at': '2026-12-15T00:00:00+00:00', 'by': 'owner', 'journal': 'j1', 'release': '5.0.487'}))
             clock = Clock()
-            admin = ce_admin.Admin(store, registered=('os',), wall=clock)
+            admin = om_admin.Admin(store, registered=('os',), wall=clock)
             requests = oq.Requests(store, clock=clock)
             pod_models, _, drained_map, _, _ = self._pod_editor(clock)
             base_inv = {'complete': True, 'unknown': [], 'busy': [], 'waiting': [],
@@ -5632,7 +5632,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                   patch.object(om, 'inventory', return_value=base_inv),
                   patch.object(om, '_store', return_value=store),
                   patch.object(om, 'owner_reader'),
-                  patch.object(ce_orca, 'policy_state', return_value={'state': 'CURRENT'}),
+                  patch.object(om_orca, 'policy_state', return_value={'state': 'CURRENT'}),
                   patch.object(u, 'discover', return_value={'version': 'v1'}),
                   patch.object(u, 'public_state', return_value={}),
                   patch.object(om, '_version', return_value='v1'),
@@ -5650,8 +5650,8 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             # 2. Expired standalone receipt says cleanup, not active hold release.
             drained_map.clear()
             om._pod_hold_path(store).unlink(missing_ok=True)
-            ce_admin.st.write_atomic(om._maint_pod_hold_path(store),
-                                     ce_admin.st.canonical({'op': 'op-exp111111111', 'agents': ['codex'], 'state': 'held'}))
+            om_admin.st.write_atomic(om._maint_pod_hold_path(store),
+                                     om_admin.st.canonical({'op': 'op-exp111111111', 'agents': ['codex'], 'state': 'held'}))
             with patch.object(om, 'pod_models', side_effect=pod_models):
                 p_exp = om.plan({'action': 'resume'}, {'store': store})
             self.assertIn('expired Pod coordinator drain receipt', p_exp['notice'])
@@ -5685,10 +5685,10 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             self.assertEqual(set(res_out['data']['pod_hold']['released']), set(om.POD_DRAIN_AGENTS))
 
     def test_a1_8_notice_persists_content_key_before_relay_io_so_lost_receipt_never_reuses_old_key(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, _, _, _ = self._pod_editor(clock)
@@ -5716,9 +5716,9 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
 
             with (patch.object(om, 'pod_models', side_effect=pod_models),
                   patch.object(Requests, 'update', flaky_update),
-                  patch.object(ce_admin.c, 'config', return_value={'repos': []}),
-                  patch.object(ce_admin, 'POLICY', root / 'policy.json'),
-                  patch.object(ce_admin, '_relay_control', side_effect=crash_after_relay)):
+                  patch.object(om_admin.c, 'config', return_value={'repos': []}),
+                  patch.object(om_admin, 'POLICY', root / 'policy.json'),
+                  patch.object(om_admin, '_relay_control', side_effect=crash_after_relay)):
                 om._acquire_maint_pod_hold(store, op['id'], 120, clock=clock)
                 om.sweep(store, now=clock())
             self.assertEqual(len(relays), 1)
@@ -5726,9 +5726,9 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             # Pod TTL expires before Sweep 2 -> automation-only text MUST use a distinct dedupe_key!
             clock.sleep(200)
             with (patch.object(om, 'pod_models', side_effect=pod_models),
-                  patch.object(ce_admin.c, 'config', return_value={'repos': []}),
-                  patch.object(ce_admin, 'POLICY', root / 'policy.json'),
-                  patch.object(ce_admin, '_relay_control', side_effect=crash_after_relay)):
+                  patch.object(om_admin.c, 'config', return_value={'repos': []}),
+                  patch.object(om_admin, 'POLICY', root / 'policy.json'),
+                  patch.object(om_admin, '_relay_control', side_effect=crash_after_relay)):
                 om.sweep(store, now=clock())
             self.assertEqual(len(relays), 2)
             self.assertNotEqual(relays[0]['dedupe_key'], relays[1]['dedupe_key'],
@@ -5737,7 +5737,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_a1_9_readback_preserves_uncertainty_when_drain_leaves_acquiring_or_pod_status_unreadable(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, _, _, _ = self._pod_editor(clock)
@@ -5747,9 +5747,9 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 'progress': {'phase': 'holding'},
             })
             # 1. Durable acquiring receipt + unreadable Pod status -> readback returns None (uncertain), NOT 'failed'.
-            ce_admin.st.write_atomic(
+            om_admin.st.write_atomic(
                 om._maint_pod_hold_path(store),
-                ce_admin.st.canonical({'op': op['id'], 'writer_op': op['id'], 'agents': list(om.POD_DRAIN_AGENTS),
+                om_admin.st.canonical({'op': op['id'], 'writer_op': op['id'], 'agents': list(om.POD_DRAIN_AGENTS),
                                        'state': 'acquiring', 'reason': 'Orca drain ' + op['id']}),
             )
             with (patch.object(om, '_store', return_value=store),
@@ -5768,7 +5768,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_a2_1_final_custody_check_and_held_commit_serialized_with_card_handoff_lock(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             orca = FakeOrca()
@@ -5821,7 +5821,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_a2_6_and_a3_6_post_replace_fsync_failure_reconciled_and_continuing_failure_skips_compensation(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             orca = FakeOrca()
@@ -5894,16 +5894,16 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                              'when phase=held cannot be cleared, compensation must be skipped so holds stay active')
 
     def test_a2_9_a2_10_a3_9_and_a3_10_resume_post_release_card_custody_and_fresh_release_clock(self):
-        import ce_owner_requests as oq
+        import om_owner_requests as oq
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             store.update_state(lambda s: s.update(
                 mode='normal', epoch=1,
                 setup={'at': '2026-12-15T00:00:00+00:00', 'by': 'owner', 'journal': 'j1', 'release': '5.0.487'}))
             clock = Clock()
-            admin = ce_admin.Admin(store, registered=('os',), wall=clock)
+            admin = om_admin.Admin(store, registered=('os',), wall=clock)
             requests = oq.Requests(store, clock=clock)
             pod_models, _, drained_map, _, _ = self._pod_editor(clock)
 
@@ -5979,10 +5979,10 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             self.assertEqual(drained_map, {})
 
     def test_a2_11_in_flight_notice_delivery_preserves_closed_state(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, _, _, _ = self._pod_editor(clock)
@@ -5995,9 +5995,9 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 om._close_hold_notice(store, op['id'])
                 return {'ok': True, 'message_id': 999}
             with (patch.object(om, 'pod_models', side_effect=pod_models),
-                  patch.object(ce_admin.c, 'config', return_value={'repos': []}),
-                  patch.object(ce_admin, 'POLICY', root / 'policy.json'),
-                  patch.object(ce_admin, '_relay_control', side_effect=close_during_relay)):
+                  patch.object(om_admin.c, 'config', return_value={'repos': []}),
+                  patch.object(om_admin, 'POLICY', root / 'policy.json'),
+                  patch.object(om_admin, '_relay_control', side_effect=close_during_relay)):
                 rep = om.sweep(store, now=clock())
             req_id = rep[0]['notice']['request']
             self.assertEqual(Requests(store).get(req_id)['state'], 'closed',
@@ -6006,7 +6006,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_a4_1_resume_reports_unknown_pod_custody_when_final_read_fails(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, _, _, _ = self._pod_editor(clock)
@@ -6066,7 +6066,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_a4_2_drain_maintains_native_coverage_through_wait_deadline_during_retry(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             clock.now = 1000
@@ -6113,10 +6113,10 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                              'all 3 native Pod holds must stay continuously active through a 7-minute retry wait')
 
     def test_a4_4_pod_only_notice_revalidates_active_hold_before_relay_delivery(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, drained_map, _, _ = self._pod_editor(clock)
@@ -6127,9 +6127,9 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             om._maint_pod_hold_path(store).unlink(missing_ok=True)
             relays = []
             with (patch.object(om, 'pod_models', side_effect=pod_models),
-                  patch.object(ce_admin.c, 'config', return_value={'repos': []}),
-                  patch.object(ce_admin, 'POLICY', root / 'policy.json'),
-                  patch.object(ce_admin, '_relay_control', side_effect=lambda p: (relays.append(p), {'ok': True, 'message_id': 1})[1])):
+                  patch.object(om_admin.c, 'config', return_value={'repos': []}),
+                  patch.object(om_admin, 'POLICY', root / 'policy.json'),
+                  patch.object(om_admin, '_relay_control', side_effect=lambda p: (relays.append(p), {'ok': True, 'message_id': 1})[1])):
                 res = om._pod_hold_notice(store, 'op-a44444444444', 'Pod hold notice', now=clock())
             self.assertEqual(res['state'], 'released')
             self.assertEqual(relays, [], 'must not send stale Pod-only notice after hold was cleared')
@@ -6138,14 +6138,14 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_a5_1_pod_only_resume_does_not_overstate_final_custody_when_final_read_fails(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, _, _, _ = self._pod_editor(clock)
 
             # 1. Expired Pod-only receipt + final read fails -> must NOT claim "no active Pod hold remained".
-            ce_admin.st.write_atomic(om._maint_pod_hold_path(store),
-                                     ce_admin.st.canonical({'op': 'op-exp51', 'agents': ['codex'], 'state': 'held'}))
+            om_admin.st.write_atomic(om._maint_pod_hold_path(store),
+                                     om_admin.st.canonical({'op': 'op-exp51', 'agents': ['codex'], 'state': 'held'}))
             op_res1 = store.create({
                 'capability': 'dev.orca.maintain', 'state': 'running', 'epoch': store.state()['epoch'],
                 'args': {'action': 'resume'}, 'plan': {'facts': {'action': 'resume'}},
@@ -6200,7 +6200,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_a5_2_and_a5_3_retry_checks_covered_until_and_short_idle_drain_reconciles_ttl_to_requested_window(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             clock.now = 1000
@@ -6230,7 +6230,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             # a5.2: Retry guard refuses if a preserved foreign hold was shortened below remaining wait deadline!
             om._maint_pod_hold_path(store).unlink(missing_ok=True)
             foreign = {'claude': {'agent': 'claude', 'owner': 'ce-quota', 'reason': 'q', 'ttl': 5000,
-                                  'until': ce_orca_window.utc(6000)}}
+                                  'until': om_orca_window.utc(6000)}}
             pod_models2, _, drained_map2, _, _ = self._pod_editor(clock, drained=foreign)
             op2 = store.create({
                 'capability': 'dev.orca.maintain', 'state': 'running', 'epoch': store.state()['epoch'],
@@ -6254,7 +6254,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 if shorten_on_census[0] and words[:2] == ('terminal', 'list'):
                     shorten_on_census[0] = False
                     # Owner of preserved foreign claude hold shortens it to 60s (< deadline=2800) during final census!
-                    drained_map2['claude']['until'] = ce_orca_window.utc(1060)
+                    drained_map2['claude']['until'] = om_orca_window.utc(1060)
                 return orca2(*words)
 
             with (patch.object(om, 'pod_models', side_effect=add_work_on_refresh),
@@ -6272,10 +6272,10 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             self.assertIn('remaining wait deadline', str(err2.exception))
 
     def test_a5_4_sweep_pod_only_notice_uses_live_time_after_second_pod_read(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             clock.now = 1000
@@ -6296,9 +6296,9 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             relays = []
             with (patch.object(om, 'pod_models', side_effect=advance_on_second_read),
                   patch.object(om.time, 'time', side_effect=clock),
-                  patch.object(ce_admin.c, 'config', return_value={'repos': []}),
-                  patch.object(ce_admin, 'POLICY', root / 'policy.json'),
-                  patch.object(ce_admin, '_relay_control', side_effect=lambda p: (relays.append(p), {'ok': True, 'message_id': 1})[1])):
+                  patch.object(om_admin.c, 'config', return_value={'repos': []}),
+                  patch.object(om_admin, 'POLICY', root / 'policy.json'),
+                  patch.object(om_admin, '_relay_control', side_effect=lambda p: (relays.append(p), {'ok': True, 'message_id': 1})[1])):
                 rep = om.sweep(store)
             self.assertEqual(len(rep), 1)
             self.assertEqual(rep[0]['notice']['state'], 'released')
@@ -6308,7 +6308,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_a6_1_short_ttl_expiry_during_final_pod_read_or_post_reconcile_census_fails_closed(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             clock.now = 1000
@@ -6398,13 +6398,13 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_a6_2_pod_only_expired_cleanup_reports_independent_active_hold(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             clock.now = 1000
             # Independent foreign hold on claude stays active while OS's holds on codex & antigravity expire.
             foreign = {'claude': {'agent': 'claude', 'owner': 'ce-quota', 'reason': 'quota',
-                                  'ttl': 5000, 'until': ce_orca_window.utc(6000)}}
+                                  'ttl': 5000, 'until': om_orca_window.utc(6000)}}
             pod_models, _, _, _, _ = self._pod_editor(clock, drained=foreign)
             with patch.object(om, 'pod_models', side_effect=pod_models):
                 om._acquire_maint_pod_hold(store, 'op-a62', 60, clock=clock)
@@ -6427,7 +6427,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_a7_1_and_a7_2_renewal_aborts_if_expired_during_pod_read_and_resume_uses_live_clock_on_final_read(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             clock.now = 1000
@@ -6480,7 +6480,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             clock.now = 2000
             om._maint_pod_hold_path(store).unlink(missing_ok=True)
             foreign = {'claude': {'agent': 'claude', 'owner': 'ce-quota', 'reason': 'quota',
-                                  'ttl': 123, 'until': ce_orca_window.utc(2123)}}
+                                  'ttl': 123, 'until': om_orca_window.utc(2123)}}
             pod_models2, _, _, _, _ = self._pod_editor(clock, drained=foreign)
             with patch.object(om, 'pod_models', side_effect=pod_models2):
                 om._acquire_maint_pod_hold(store, 'op-a72', 60, clock=clock)
@@ -6513,7 +6513,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
     def test_sweep_without_maint_pod_hold_makes_no_pod_or_relay_calls(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
 
             pod_calls = []
@@ -6528,14 +6528,14 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 raise AssertionError(f'relay must not be called without durable maint-pod-hold: {payload}')
 
             with (patch.object(om, 'pod_models', side_effect=fail_pod),
-                  patch.object(ce_admin, '_relay_control', side_effect=fail_relay)):
+                  patch.object(om_admin, '_relay_control', side_effect=fail_relay)):
                 self.assertEqual(om.sweep(store, now=1500), [])
             self.assertEqual(pod_calls, [])
             self.assertEqual(relay_calls, [])
 
             # A corrupt/unrecognized maint-pod-hold.json state (or JSON null) fails closed as unknown without calling pod_models,
             # delivers the unknown notice once (reused across malformed payloads), and keeps an existing Pod notice open.
-            from ce_owner_requests import Requests
+            from om_owner_requests import Requests
             seeded = Requests(store).create(
                 thread={'project': 'CE', 'task': 'Orca maintenance holds', 'route': 'admin'},
                 source={'kind': 'ce'},
@@ -6545,12 +6545,12 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 revision='1',
             )
             relays = []
-            for bad_payload in (ce_admin.st.canonical({'op': 'op-corrupt', 'state': 'bogus'}), b'null\n'):
-                ce_admin.st.write_atomic(om._maint_pod_hold_path(store), bad_payload)
+            for bad_payload in (om_admin.st.canonical({'op': 'op-corrupt', 'state': 'bogus'}), b'null\n'):
+                om_admin.st.write_atomic(om._maint_pod_hold_path(store), bad_payload)
                 with (patch.object(om, 'pod_models', side_effect=fail_pod),
-                      patch.object(ce_admin.c, 'config', return_value={'repos': []}),
-                      patch.object(ce_admin, 'POLICY', root / 'policy.json'),
-                      patch.object(ce_admin, '_relay_control', side_effect=lambda p: (relays.append(p), {'ok': True, 'message_id': 701})[1])):
+                      patch.object(om_admin.c, 'config', return_value={'repos': []}),
+                      patch.object(om_admin, 'POLICY', root / 'policy.json'),
+                      patch.object(om_admin, '_relay_control', side_effect=lambda p: (relays.append(p), {'ok': True, 'message_id': 701})[1])):
                     rep = om.sweep(store, now=1500)
                 self.assertEqual(pod_calls, [])
                 self.assertEqual(len(rep), 1)
@@ -6559,10 +6559,10 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 self.assertEqual(Requests(store).get(seeded['id'])['state'], 'open')
 
     def test_a11_2_deleted_receipt_with_open_pod_notice_preserves_notice_until_native_release(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, drained_map, _, _ = self._pod_editor(clock)
@@ -6578,9 +6578,9 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 'args': {'action': 'drain'},
             })
             with (patch.object(om, 'pod_models', side_effect=pod_models),
-                  patch.object(ce_admin.c, 'config', return_value={'repos': []}),
-                  patch.object(ce_admin, 'POLICY', root / 'policy.json'),
-                  patch.object(ce_admin, '_relay_control', side_effect=fake_relay)):
+                  patch.object(om_admin.c, 'config', return_value={'repos': []}),
+                  patch.object(om_admin, 'POLICY', root / 'policy.json'),
+                  patch.object(om_admin, '_relay_control', side_effect=fake_relay)):
                 om._acquire_maint_pod_hold(store, op['id'], 1800, clock=clock)
                 rep1 = om.sweep(store, now=clock())
                 self.assertEqual(len(rep1), 1)
@@ -6588,7 +6588,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 self.assertEqual(Requests(store).get(orig_req)['state'], 'open')
                 self.assertEqual(len(relays), 1)
 
-                # Delete maint-pod-hold.json while native ce-dev-drain holds remain active:
+                # Delete maint-pod-hold.json while native om-drain holds remain active:
                 # reuses the single open Pod notice without creating a duplicate row or resending.
                 om._maint_pod_hold_path(store).unlink()
                 rep2 = om.sweep(store, now=clock())
@@ -6606,7 +6606,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 self.assertEqual(Requests(store).get(orig_req)['state'], 'closed')
 
     def test_a12_1_and_a12_2_memory_store_sweep_and_combined_running_op_preserves_pod_notice(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         # a12.1: in-memory store with no disk root works in sweep without AttributeError or pod_models calls.
         mem_store = FakeStore()
         with (patch.object(om, '_listed_ops', return_value=set(mem_store.ops)),
@@ -6616,7 +6616,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
         # a12.2: running automation op + deleted receipt + open Pod notice keeps Pod notice open until op ends.
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, drained_map, _, _ = self._pod_editor(clock)
@@ -6632,9 +6632,9 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 'args': {'action': 'drain'},
             })
             with (patch.object(om, 'pod_models', side_effect=pod_models),
-                  patch.object(ce_admin.c, 'config', return_value={'repos': []}),
-                  patch.object(ce_admin, 'POLICY', root / 'policy.json'),
-                  patch.object(ce_admin, '_relay_control', side_effect=fake_relay)):
+                  patch.object(om_admin.c, 'config', return_value={'repos': []}),
+                  patch.object(om_admin, 'POLICY', root / 'policy.json'),
+                  patch.object(om_admin, '_relay_control', side_effect=fake_relay)):
                 om._acquire_maint_pod_hold(store, op_pod['id'], 1800, clock=clock)
                 rep1 = om.sweep(store, now=clock())
                 self.assertEqual(len(rep1), 1)
@@ -6684,10 +6684,10 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 self.assertNotIn('pod_hold', rep_auto_only[0])
 
     def test_a14_1_partial_resume_failed_pod_unpause_preserves_sweep_pod_readback(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, drained_map, _, _ = self._pod_editor(clock)
@@ -6707,15 +6707,15 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 'hold': {'paused': [{'id': 'a1', 'name': 'auto 1', 'updatedAt': a1_updated}], 'until': clock() + 1800, 'adopted': []},
             })
             with (patch.object(om, 'pod_models', side_effect=pod_models),
-                  patch.object(ce_admin.c, 'config', return_value={'repos': []}),
-                  patch.object(ce_admin, 'POLICY', root / 'policy.json'),
-                  patch.object(ce_admin, '_relay_control', side_effect=fake_relay)):
+                  patch.object(om_admin.c, 'config', return_value={'repos': []}),
+                  patch.object(om_admin, 'POLICY', root / 'policy.json'),
+                  patch.object(om_admin, '_relay_control', side_effect=fake_relay)):
                 om._acquire_maint_pod_hold(store, op['id'], 1800, clock=clock)
                 rep1 = om.sweep(store, now=clock())
                 self.assertEqual(len(rep1), 1)
                 self.assertEqual(rep1[0]['pod_hold']['state'], 'active')
                 combined_req = rep1[0]['notice']['request']
-                # Delete maint-pod-hold.json while native ce-dev-drain holds remain active.
+                # Delete maint-pod-hold.json while native om-drain holds remain active.
                 om._maint_pod_hold_path(store).unlink()
 
                 # Partial resume: automations reopen cleanly, but Pod --unpause fails.
@@ -6745,10 +6745,10 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                     self.assertEqual(om.sweep(store, now=clock()), [])
 
     def test_a15_1_2_3_combined_notice_trigger_preserved_across_revalidation_failed_receipt_and_adoption(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, drained_map, _, _ = self._pod_editor(clock)
@@ -6768,9 +6768,9 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 'hold': {'paused': [{'id': 'a1', 'name': 'auto 1', 'updatedAt': a1_updated}], 'until': clock() + 1800, 'adopted': []},
             })
             with (patch.object(om, 'pod_models', side_effect=pod_models),
-                  patch.object(ce_admin.c, 'config', return_value={'repos': []}),
-                  patch.object(ce_admin, 'POLICY', root / 'policy.json'),
-                  patch.object(ce_admin, '_relay_control', side_effect=fake_relay)):
+                  patch.object(om_admin.c, 'config', return_value={'repos': []}),
+                  patch.object(om_admin, 'POLICY', root / 'policy.json'),
+                  patch.object(om_admin, '_relay_control', side_effect=fake_relay)):
                 om._acquire_maint_pod_hold(store, op['id'], 1800, clock=clock)
                 rep1 = om.sweep(store, now=clock())
                 combined_req = rep1[0]['notice']['request']
@@ -6815,10 +6815,10 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                     self.assertEqual(om.sweep(store, now=clock()), [])
 
     def test_a16_1_2_3_combined_handoff_pruned_op_and_failed_resume_pod_notice_cleanup(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            store = ce_admin.st.Store(root / 'admin', root / 'anchor')
+            store = om_admin.st.Store(root / 'admin', root / 'anchor')
             store.init()
             clock = Clock()
             pod_models, _, drained_map, _, _ = self._pod_editor(clock)
@@ -6838,9 +6838,9 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 'hold': {'paused': [{'id': 'a1', 'name': 'auto 1', 'updatedAt': a1_updated}], 'until': clock() + 1800, 'adopted': []},
             })
             with (patch.object(om, 'pod_models', side_effect=pod_models),
-                  patch.object(ce_admin.c, 'config', return_value={'repos': []}),
-                  patch.object(ce_admin, 'POLICY', root / 'policy.json'),
-                  patch.object(ce_admin, '_relay_control', side_effect=fake_relay)):
+                  patch.object(om_admin.c, 'config', return_value={'repos': []}),
+                  patch.object(om_admin, 'POLICY', root / 'policy.json'),
+                  patch.object(om_admin, '_relay_control', side_effect=fake_relay)):
                 om._acquire_maint_pod_hold(store, op1['id'], 1800, clock=clock)
                 rep1 = om.sweep(store, now=clock())
                 old_combined = rep1[0]['notice']['request']
@@ -7185,9 +7185,9 @@ class Issue1161ForegroundCensusTests(unittest.TestCase):
 class TaskCleanupUnknownCompensationTests(Harness):
     def test_outer_drain_compensation_preserves_receipt_until_timed_out_task_stops(self):
         import subprocess
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_hermes_broker as hb
+        import om_admin_store as st
+        import om_core as c
+        import om_hermes_broker as hb
 
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         home = tmp / 'owner-home'
@@ -7224,7 +7224,7 @@ class TaskCleanupUnknownCompensationTests(Harness):
                 },
             }).encode()
             return subprocess.CompletedProcess(
-                argv, 0, payload, ('\nce-read-complete:' + unit + ':0\n').encode())
+                argv, 0, payload, ('\nom-read-complete:' + unit + ':0\n').encode())
 
         with (patch.object(c, 'HOME', home),
               patch.object(hb, 'HOME', home),
@@ -7237,7 +7237,7 @@ class TaskCleanupUnknownCompensationTests(Harness):
         self.assertTrue(receipt.exists(), 'outer compensation must preserve receipt on task_cleanup_unknown')
         saved = json.loads(receipt.read_text())
         self.assertEqual(saved['state'], 'task_cleanup_unknown')
-        self.assertTrue(saved['unit'].startswith('ce-hermes-task-'))
+        self.assertTrue(saved['unit'].startswith('om-hermes-task-'))
         self.assertFalse(raised.exception.definite)
         self.assertIn('Pod coordinator drain hold', str(raised.exception))
 
@@ -7283,9 +7283,9 @@ class TaskCleanupUnknownCompensationTests(Harness):
 
     def test_failed_task_cleanup_unknown_receipt_write_still_preserves_acquiring_receipt(self):
         import subprocess
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_hermes_broker as hb
+        import om_admin_store as st
+        import om_core as c
+        import om_hermes_broker as hb
 
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         home = tmp / 'owner-home'
@@ -7321,7 +7321,7 @@ class TaskCleanupUnknownCompensationTests(Harness):
                 }},
             }).encode()
             return subprocess.CompletedProcess(
-                argv, 0, payload, ('\nce-read-complete:' + unit + ':0\n').encode())
+                argv, 0, payload, ('\nom-read-complete:' + unit + ':0\n').encode())
 
         with (patch.object(c, 'HOME', home),
               patch.object(hb, 'HOME', home),
@@ -7335,7 +7335,7 @@ class TaskCleanupUnknownCompensationTests(Harness):
         self.assertTrue(receipt.exists(), 'outer compensation must preserve acquiring receipt on write failure')
         saved = json.loads(receipt.read_text())
         self.assertEqual(saved['state'], 'acquiring')
-        self.assertTrue(saved['unit'].startswith('ce-hermes-task-'))
+        self.assertTrue(saved['unit'].startswith('om-hermes-task-'))
         self.assertFalse(raised.exception.definite)
         self.assertIn('Pod coordinator drain hold', str(raised.exception))
 
@@ -7362,7 +7362,7 @@ class TaskCleanupUnknownCompensationTests(Harness):
                     'soft_drained_agents': [], 'soft_drained_meta': {},
                 }},
             }).encode()
-            return subprocess.CompletedProcess(argv, 0, payload, ('\nce-read-complete:' + unit + ':0\n').encode())
+            return subprocess.CompletedProcess(argv, 0, payload, ('\nom-read-complete:' + unit + ':0\n').encode())
 
         with (patch.object(c, 'HOME', home),
               patch.object(hb, 'HOME', home),
@@ -7377,9 +7377,9 @@ class TaskCleanupUnknownCompensationTests(Harness):
 
     def test_unpause_task_cleanup_unknown_persists_unit_and_blocks_later_drain_until_stopped(self):
         import subprocess
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_hermes_broker as hb
+        import om_admin_store as st
+        import om_core as c
+        import om_hermes_broker as hb
 
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         home = tmp / 'owner-home'
@@ -7422,7 +7422,7 @@ class TaskCleanupUnknownCompensationTests(Harness):
                     'soft_drained_agents': list(drained), 'soft_drained_meta': drained,
                 }},
             }).encode()
-            return subprocess.CompletedProcess(argv, 0, payload, ('\nce-read-complete:' + unit + ':0\n').encode())
+            return subprocess.CompletedProcess(argv, 0, payload, ('\nom-read-complete:' + unit + ':0\n').encode())
 
         with (patch.object(c, 'HOME', home),
               patch.object(hb, 'HOME', home),
@@ -7433,7 +7433,7 @@ class TaskCleanupUnknownCompensationTests(Harness):
             self.assertTrue(receipt.exists())
             saved = json.loads(receipt.read_text())
             self.assertEqual(saved['state'], 'task_cleanup_unknown')
-            self.assertTrue(saved['unit'].startswith('ce-hermes-task-'))
+            self.assertTrue(saved['unit'].startswith('om-hermes-task-'))
             self.assertEqual(om._inspect_maint_pod_hold(self.store)['state'], 'unknown')
 
             with self.assertRaises(ex.StepError):
@@ -7448,9 +7448,9 @@ class TaskCleanupUnknownCompensationTests(Harness):
 
     def test_crash_window_receipt_recovers_once_missing_unit_past_deadline_or_after_reboot(self):
         import subprocess
-        import ce_admin_store as st
-        import ce_core as c
-        import ce_hermes_broker as hb
+        import om_admin_store as st
+        import om_core as c
+        import om_hermes_broker as hb
 
         for state in ('acquiring', 'releasing'):
             for mode in ('past_deadline', 'new_boot'):
@@ -7468,7 +7468,7 @@ class TaskCleanupUnknownCompensationTests(Harness):
                     receipt = om._maint_pod_hold_path(self.store)
                     st.write_atomic(receipt, st.canonical({
                         'op': 'op-aaaaaaaaaaaa', 'agents': list(om.POD_DRAIN_AGENTS), 'state': state,
-                        'unit': 'ce-hermes-task-aabbccddeeff', 'deadline_ns': deadline, 'boot_id': 'boot-old',
+                        'unit': 'om-hermes-task-aabbccddeeff', 'deadline_ns': deadline, 'boot_id': 'boot-old',
                     }))
                     mono = [deadline - 1_000_000]
                     cur_boot = ['boot-old']
@@ -7487,7 +7487,7 @@ class TaskCleanupUnknownCompensationTests(Harness):
                             }},
                         }).encode()
                         return subprocess.CompletedProcess(
-                            argv, 0, payload, ('\nce-read-complete:' + unit + ':0\n').encode())
+                            argv, 0, payload, ('\nom-read-complete:' + unit + ':0\n').encode())
 
                     with (patch.object(c, 'HOME', home),
                           patch.object(hb, 'HOME', home),

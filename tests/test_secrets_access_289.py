@@ -7,11 +7,11 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_admin_fam_owner as fam
-import ce_pm_api as api
-import ce_secrets as secrets
-import ce_secrets_broker as broker
-import ce_vault_api as vault_api
+import om_admin_fam_owner as fam
+import om_pm_api as api
+import om_secrets as secrets
+import om_secrets_broker as broker
+import om_vault_api as vault_api
 import test_pm_store as pm_tests
 import test_vault as vault_tests
 import test_telegram_relay as telegram_tests
@@ -99,12 +99,12 @@ class NestedOrdinaryAccess(vault_tests.VaultCase):
 
     def test_github_pat_names_refuse_before_auth_on_exact_reference_and_alias_reads(self):
         from dataclasses import replace
-        from ce_auth_registry import PROVIDERS
+        from om_auth_registry import PROVIDERS
         providers = tuple(replace(p, credential_env=(*p.credential_env, 'SYNTHETIC_GITHUB_CREDENTIAL'))
                           if p.id == 'github' else p for p in PROVIDERS)
         names = ('PAT', 'pat', 'GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_PAT', 'github.pat',
                  'GITHUB_DEPLOY_PAT', 'SYNTHETIC_GITHUB_CREDENTIAL')
-        with patch('ce_auth_registry.PROVIDERS', providers):
+        with patch('om_auth_registry.PROVIDERS', providers):
             for who in sorted(api.AGENTS):
                 self.context['principal'] = who
                 for key in names:
@@ -372,7 +372,7 @@ class AliasAccess(pm_tests.StoreCase):
                   ('OM Hermes SERVICE', 'OM Hermes CHAT', api.MODE_CONTROLLER, 'UNCLASSIFIED SESSION')]
         cases += [(api.MODE_CODING, 1, uid, euid, observed, name, error) for uid, euid, observed, name, error in
                   ((1000, 1001, 1001, 'j3w1', False), (1000, 1000, 0, 'j3w1', False),
-                   (1000, 1000, 1000, 'ce-hermes', False), (1000, 1000, 1000, 'j3w1', True))]
+                   (1000, 1000, 1000, 'om-hermes', False), (1000, 1000, 1000, 'j3w1', True))]
         for mode, nnp, uid, euid, observed, name, error in cases:
             facts = dict(mode=mode, euid=observed, no_new_privileges=nnp)
             if error:

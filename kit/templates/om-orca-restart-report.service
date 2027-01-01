@@ -1,0 +1,19 @@
+[Unit]
+Description=OS seats and report after an Orca start
+After=orca-serve.service
+PartOf=orca-serve.service
+
+[Service]
+Type=oneshot
+User=root
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
+ExecStart=/usr/bin/python3 -I -c "import sys; sys.path.insert(0, '/usr/local/lib/om/lib'); from om_orca_restart import main; raise SystemExit(main())"
+TimeoutStartSec=15min
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+LimitCORE=0
+Nice=10
+
+[Install]
+WantedBy=orca-serve.service

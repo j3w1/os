@@ -23,7 +23,7 @@ The same registry feeds these commands, the console's Accounts section and `host
 
 **Where they run.** Logins, repairs and the Neon wrappers refuse root. `heal apply` refuses (exit 3)
 inside Orca, a worker, an admin agent, OM Hermes, a pipe or a second concurrent run (lock:
-`~/.local/state/ce-dev/auth-heal.lock`). Apply sets `BROWSER=/usr/bin/true` and umask 077;
+`~/.local/state/om/auth-heal.lock`). Apply sets `BROWSER=/usr/bin/true` and umask 077;
 probes close stdin and time out after 20 seconds. No raw provider output is saved, and nothing
 fetches OS secrets automatically.
 
@@ -141,7 +141,7 @@ authorization is separate from the SSH keys registered with DigitalOcean.
 Junie has no login command and no side-effect-free status, so it is always `NOT_TESTED`, and repair
 is an owner procedure (`BLOCKED`). Never start a model session just to test a credential.
 
-The mode is the owner's choice, in `~/.config/ce-dev/auth.json` (owner-owned, mode 600):
+The mode is the owner's choice, in `~/.config/om/auth.json` (owner-owned, mode 600):
 `{"junie_mode":"account"}` (the default) or `{"junie_mode":"token"}`. For token mode, have an OS
 secrets catalog alias for `JUNIE_API_KEY` approved, then start Junie with
 `omctl secrets run ALIAS -- junie` ([SECRETS.md](../secure/SECRETS.md)). Token mode changes billing.
@@ -159,7 +159,7 @@ account. `GEMINI_API_KEY` is usage-billed and is never substituted silently.
 OM Hermes signs in to Codex inside its own account with
 `omctl host hermes chat -- auth add openai-codex` ([HERMES.md](HERMES.md#set-it-up)). It never
 reads `j3w1`'s login and allows no other provider or API key. As `j3w1` the check cannot see
-`/home/ce-hermes`, so the row is `NOT_TESTED`; `sudo omctl host hermes status` shows whether
+`/home/om-hermes`, so the row is `NOT_TESTED`; `sudo omctl host hermes status` shows whether
 the credential is present.
 
 ## Agent accounts in Orca

@@ -1,0 +1,128 @@
+/* The Browser page (renovation slice S, #785): the site-only layout of the live desktop, its bar, dialog, drawers and keys.
+   The carried om-ui.css draws every control; this sheet only places them (BUILD-FIDELITY 1.1: site rules in a second file).
+   Colours, sizes and layers are the kit's own tokens (2.2, 2.4, 2.10); breakpoints are the page root's container widths (2.5).
+
+   One screen tall at every size: the bar, then the desktop, then a drawer sheet and the key row when they are open. Nothing
+   floats over the desktop but the take-over dialog, the request cards, the notices and the bar's handle. */
+.vp:has(.browser-view) { height: 100vh; height: 100dvh; }
+.vp:has(.browser-view) > .page { min-height: 0; }
+.browser-mount { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.browser-view { position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto auto; }
+.page:has(.browser-view) [hidden] { display: none; }
+#browser-topbar { z-index: 43; }
+#browser-topbar .utb-status[aria-hidden="true"] { visibility: hidden; }
+
+/* ---- the bar ---- */
+.browser-view > .browser-bar { grid-area: 1 / 1 / 2 / -1; position: relative; z-index: 42; flex-wrap: wrap; row-gap: 4px; }
+#control-state-count:not(:empty) { margin-left: 1ch; }
+.browser-activity { display: flex; flex: 1 1 0; align-items: baseline; gap: 4px 12px; min-width: 0; overflow: hidden; white-space: nowrap;
+  font-size: 12px; color: var(--muted); }
+.browser-activity > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.browser-waiting { display: flex; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.browser-waiting li { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* the activity is read at the top of the control menu (the bar shows the state once, D49) */
+/* viewer.js reads the activity from the top of a menu on narrow screens and while the control menu is open */
+.menu > .browser-activity { display: grid; gap: 2px; padding: 8px 8px 8px 26px; white-space: normal; overflow: visible; }
+.menu > .browser-activity > *, .menu > .browser-activity li { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.browser-ctl, .browser-tools { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.browser-ctl { flex: 0 1 auto; min-width: 0; }
+.browser-startup-status { min-width: 0; white-space: normal; }
+.browser-ctl .split { max-width: 100%; }
+/* Take control and Resume agents share the toggle's first place: one shows, by the bar's data-primary */
+#browser-topbar:not([data-primary="resume"]) #resume, #browser-topbar[data-primary="resume"] #takeover { display: none; }
+.browser-state-button { flex: 1 1 auto; min-width: 0; padding-inline: var(--ctl-pad); }
+.browser-state-button #control-state { border: 0; padding: 0; min-width: 0; max-width: 100%; gap: 7px; }
+.browser-state-button #control-state > span { min-width: 0; text-align: start; }
+.browser-state-button #control-state { color: var(--text); }
+.browser-ctl #control-more { flex: none; }
+@container vp (max-width: 899px) {
+  .browser-state-button #control-state { white-space: normal; line-height: 14px; }
+}
+@container vp (max-width: 599px) {
+  .browser-state-button #control-state { gap: 6px; }
+}
+#browser-topbar:not([hidden]) ~ .browser-mount #takeover-stop { display: none; }
+.control-toggle > #resume { margin-left: 0; width: auto; padding: 0 var(--ctl-pad); }
+.browser-pop { min-width: 14rem; }
+.browser-menu { width: 20rem; max-width: calc(100vw - 16px); max-height: calc(100dvh - 96px); overflow-y: auto; overscroll-behavior: contain; }
+.browser-menu > .eyebrow { padding: 8px 8px 4px 26px; }
+.browser-menu > .menu-item:disabled { display: none; }
+.browser-menu .browser-site-links { display: flex; flex-direction: column; }
+.browser-menu .browser-site-links .menu-item { padding-left: 10px; }
+/* Keys show in the bar on touch while you control (the menu's Keyboard is on every touch screen) */
+#kbd-button { display: none; }
+#main:has(#kbd-toggle:not([hidden])) .browser-bar[data-control="owner"] #kbd-button:not([hidden]) { display: inline-flex; }
+.browser-skip { position: absolute; left: 8px; top: -100px; z-index: 950; }
+.browser-skip:focus { top: 8px; }
+
+/* ---- the desktop ---- */
+.browser-view > .browser-canvas { grid-area: 2 / 1 / 3 / 2; min-height: 0; padding: 0; }
+.browser-screen { position: absolute; inset: 0; touch-action: none; }
+#screen { position: absolute; inset: 1px; }
+/* the mode frame (#526): the panel border while you watch, the "you control" tone while taps and keys reach the desktop */
+.browser-frame { position: absolute; inset: 0; border: 1px solid transparent; pointer-events: none; }
+.browser-frame[data-tone="you"] { border-color: var(--ok); }
+.browser-msg { position: absolute; inset: 0; pointer-events: none; }
+.browser-msg .btn { pointer-events: auto; }
+
+/* ---- over the desktop: the handle, the request cards, the dialog and the notices ---- */
+.browser-handle { grid-area: 2 / 1 / 3 / 2; align-self: start; justify-self: center; z-index: 42; }
+.browser-requests { grid-area: 2 / 1 / 3 / 2; align-self: start; justify-self: end; z-index: 42; display: flex; flex-direction: column;
+  gap: 4px; width: min(28rem, calc(100% - 16px)); max-height: calc(100% - 16px); margin: 8px; overflow-y: auto; }
+.browser-requests > .wait-card { border: 1px solid var(--control-border); box-shadow: var(--shadow-float); }
+.browser-modal { grid-area: 2 / 1 / 3 / 2; position: relative; z-index: 41; display: flex; align-items: center; justify-content: center;
+  padding: 16px; min-height: 0; overflow-y: auto; }
+.browser-modal > .dlg { position: relative; z-index: 41; }
+@container vp (min-width: 900px) {
+  .browser-view:has(#passwords-drawer:not([hidden])) .browser-modal { justify-content: flex-start; }
+}
+.browser-toasts { grid-area: 2 / 1 / 3 / 2; align-self: end; justify-self: end; z-index: 42; display: flex; flex-direction: column;
+  align-items: flex-end; gap: 4px; max-width: calc(100% - 16px); margin: 8px; pointer-events: none; }
+.browser-toasts > * { pointer-events: auto; }
+.browser-banner { border-color: var(--danger-border); }
+
+/* ---- the drawers take their own room: beside the desktop from 900 px, a sheet under it below ---- */
+.browser-drawers { grid-area: 2 / 2 / 3 / 3; z-index: 41; display: flex; width: 340px; min-height: 0; }
+.browser-drawer { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+#files-drawer:has(#panel-evidence:not([hidden])) { display: flex; flex-direction: column; overflow: hidden; }
+#files-drawer:has(#panel-evidence:not([hidden])) > .drw-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+#files-drawer:has(#panel-evidence:not([hidden])) .browser-files,
+#files-drawer:has(#panel-evidence:not([hidden])) .files-view { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; padding: 6px 8px; gap: 6px; overflow: hidden; }
+#files-drawer:has(#panel-evidence:not([hidden])) #panel-evidence { flex: 1 1 0; min-height: 0; gap: 4px; overflow: hidden; }
+#files-drawer:has(#panel-evidence:not([hidden])) .panel-evidence-layout { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; overflow: hidden; }
+#files-drawer:has(#panel-evidence:not([hidden])) .panel-evidence-tree-panel { flex: 1 1 0; min-height: 0; overflow: hidden; }
+#files-drawer:has(#panel-evidence:not([hidden])) .panel-evidence-tree { flex: 1 1 0; min-height: 0; max-height: none; }
+#files-drawer:has(#panel-evidence:not([hidden])) .panel-evidence-preview { flex: 1.35 1 0; min-height: 0; overflow: hidden; }
+#files-drawer:has(#panel-evidence:not([hidden])) .panel-evidence-preview-head { flex: none; max-height: 3.5rem; overflow-y: auto; }
+#files-drawer:has(#panel-evidence:not([hidden])) .panel-evidence-text { flex: 1 1 0; min-height: 0; max-height: none; }
+.browser-drawer-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.vp[data-touch] .browser-drawer-foot #pw-hint { display: none; }
+.browser-find > .inp { flex: 1 1 12rem; min-width: 0; }
+.browser-find input[type="search"],
+#pw-q { -webkit-appearance: none; appearance: none; }
+.browser-find input[type="search"]::-webkit-search-cancel-button,
+.browser-find input[type="search"]::-webkit-search-decoration,
+#pw-q::-webkit-search-cancel-button,
+#pw-q::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }
+.browser-quick:empty { display: none; }
+.browser-quick .panel-logins { list-style: none; padding: 0; margin: 0; }
+.browser-quick .panel-who { display: flex; flex-direction: column; min-width: 0; }
+.browser-quick .panel-acts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.browser-quick .panel-acts .btn { min-height: 24px; }
+@container vp (max-width: 899px) {
+  .browser-view:has(#passwords-drawer:not([hidden])) .browser-modal { align-items: flex-start; }
+  .browser-drawers { grid-area: 3 / 1 / 4 / -1; width: auto; height: 50dvh; }
+  .browser-view:has(#takeover-overlay:not([hidden])) .browser-drawers { height: auto; max-height: 48dvh; }
+  .browser-drawer { border-left: 0; border-top: 1px solid var(--control-border); box-shadow: var(--shadow-float); }
+}
+@container vp (max-width: 599px) {
+  .browser-drawers { height: 58dvh; }
+}
+
+/* ---- the key row for touch screens, and the field that takes the phone keyboard ---- */
+.browser-view > .browser-keys { grid-area: 4 / 1 / 5 / -1; flex-wrap: nowrap; gap: 4px; padding: 4px 6px; background: var(--surface);
+  border-top: 1px solid var(--divider); }
+.browser-keys > .btn { flex: 1 1 0; min-width: 0; padding: 0; }
+.browser-kbd-input { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none;
+  overflow: hidden; }

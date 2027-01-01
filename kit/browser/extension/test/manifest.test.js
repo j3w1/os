@@ -71,7 +71,7 @@ test('the extension has no page: OM Browser\'s policy blocks its chrome-extensio
   const worker = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
   assert.doesNotMatch(worker, /getURL\(|EXTENSION_ORIGIN|sender\.origin === /, 'no message is taken as from a page of its own');
   // Without a popup, the icon's title says what its badge counts, and nothing when the badge is empty.
-  assert.equal(manifest.action.default_title, 'OS Password Manager');
+  assert.equal(manifest.action.default_title, 'Password Manager');
   assert.match(worker, /chrome\.action\.setTitle\(/);
 });
 
@@ -96,9 +96,9 @@ test('the prompt lives in a closed shadow root', () => {
 test('the native-messaging manifest template allows this extension only', () => {
   const tpl = JSON.parse(fs.readFileSync(path.join(ROOT, '../../templates/chromium-native-messaging-host.json'), 'utf8'));
   assert.deepEqual(tpl, {
-    name: 'com.example.ce_browser',
+    name: 'com.example.om_browser',
     description: tpl.description,
-    path: '/usr/local/lib/ce-dev/bin/ce-browser-native',
+    path: '/usr/local/lib/om/bin/om-browser-native',
     type: 'stdio',
     allowed_origins: ['chrome-extension://' + EXTENSION_ID + '/'],
   });

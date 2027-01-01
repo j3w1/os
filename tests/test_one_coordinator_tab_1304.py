@@ -17,10 +17,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'kit/lib'))
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
-import ce_coordinator_launch as cl  # noqa: E402
-import ce_core as c  # noqa: E402
-import ce_orca_status_prune as saved  # noqa: E402
-import ce_roles_thin as roles  # noqa: E402
+import om_coordinator_launch as cl  # noqa: E402
+import om_core as c  # noqa: E402
+import om_orca_status_prune as saved  # noqa: E402
+import om_roles_thin as roles  # noqa: E402
 import test_coordinator_launch as launches  # noqa: E402
 from test_coordinator_recovery_1166 import (  # noqa: E402
     CLAUDE, OTHER_SESSION, PANE, RUN, SESSION, CoordinatorDesk, _binding as desk_binding, write_receipt,
@@ -91,7 +91,7 @@ class OneCoordinatorTabTests(unittest.TestCase):
                         patch.object(cl, '_LocalOrcaAdapter', lambda: self.orca),
                         patch.object(roles, '_reopened_provider', return_value=({'pid': 20, 'start_ticks': '2'}, ['codex'])),
                         patch.object(saved, '_as_owner', side_effect=lambda what: self.orca.saved_profile(what)),
-                        patch('ce_roles_thin.agent_executable', side_effect=lambda agent: bins[agent])):
+                        patch('om_roles_thin.agent_executable', side_effect=lambda agent: bins[agent])):
             context.start()
             self.addCleanup(context.stop)
         for tab in (old, dict(old, handle=SLEEPER, incarnationId='inc-before', ptyId='pty-before', tabId='tab-9',
@@ -102,7 +102,7 @@ class OneCoordinatorTabTests(unittest.TestCase):
                 receipt['route'], receipt['placement'], receipt['pty'], receipt['executable'], exception_card=None))
 
     def readers(self):
-        import ce_quota_handoff as handoff
+        import om_quota_handoff as handoff
 
         config = dict(self.switch._pod_config(), path=str(handoff.POD_CONFIG_DEFAULT))
         quota = launches.BatchA5CoordinatorLaunchRegressionTests._healthy_quota(NOW)
@@ -201,7 +201,7 @@ class OneCoordinatorTabTests(unittest.TestCase):
 
     def watch(self):
         """Watch itself, with this bench's Orca and its own processes; its owner unit is `unit`."""
-        import ce_monitor as mon
+        import om_monitor as mon
 
         store = mon.st.Store(self.wt.parents[2] / 'admin')
         store.root.mkdir(mode=0o700)
@@ -210,7 +210,7 @@ class OneCoordinatorTabTests(unittest.TestCase):
         monitor.clock = lambda: self.now
         for context in (patch.object(monitor, '_watch_control_active', return_value=(True, {})),
                         patch.object(monitor, '_dev_os_lead_run', return_value='run_lead'),
-                        patch('ce_admin_fam_pod.Native', lambda _project, store=None: self.orca)):
+                        patch('om_admin_fam_pod.Native', lambda _project, store=None: self.orca)):
             context.start()
             self.addCleanup(context.stop)
         return monitor, lambda: mon.watch_change(store, lambda watch: [dict(row) for row in watch['rows'].values()])
@@ -282,7 +282,7 @@ class OneCoordinatorTabTests(unittest.TestCase):
                     clock[0] += 3
                     return {'tabs': ['term_' + pathlib.Path(worktree).name], 'code': 'coordinator_active', 'detail': 'x'}
 
-                with patch('ce_monitor.time.monotonic', side_effect=lambda: clock[0]), \
+                with patch('om_monitor.time.monotonic', side_effect=lambda: clock[0]), \
                         patch.object(monitor, '_watch_ready_unit', side_effect=unit), \
                         patch.object(monitor, '_look_for_old_tabs', side_effect=look):
                     for _ in range(7):
@@ -318,7 +318,7 @@ class OneCoordinatorTabTests(unittest.TestCase):
             return {'ok': True, 'state': 'none'} if args else {'ok': False, 'code': 'coordinator_tabs_unseen', 'unseen': {
                 'job': 'issue-1095', 'worktree': str(self.wt), 'made': True}}
 
-        with patch('ce_monitor.time.monotonic', side_effect=lambda: clock[0]), \
+        with patch('om_monitor.time.monotonic', side_effect=lambda: clock[0]), \
                 patch.object(monitor, '_watch_ready_unit', side_effect=unit):
             monitor._watch_start_ready(8)
         mail, = mails()
@@ -599,7 +599,7 @@ class OneCoordinatorTabTests(unittest.TestCase):
             """The first step after the rule."""
 
         for form in ([], ['--resume'], ['--relaunch']):
-            with self.subTest(form), patch('ce_lead_tasks.excluded', side_effect=Reached), self.assertRaises(Reached):
+            with self.subTest(form), patch('om_lead_tasks.excluded', side_effect=Reached), self.assertRaises(Reached):
                 cl.start(['--role', 'analyst', '--repo', 'pod', '--task', 'topic-a', *form, 'claude', 'claude-opus-5-6', 'high'])
 
 

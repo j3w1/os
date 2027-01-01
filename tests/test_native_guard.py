@@ -1,7 +1,7 @@
 """The native-port guard (#236, tests/native_guard.py): every default native port fails closed in a mocked run.
 
 The decision table runs in this process and records nothing. The proofs that a port raises, that a caught hit still
-fails its test and unit, and that CE_LIVE_TESTS=1 leaves every port alone run in child processes whose lowest
+fails its test and unit, and that OM_LIVE_TESTS=1 leaves every port alone run in child processes whose lowest
 launch and connect layers are stubs: whatever the guard decides there, nothing is launched or connected.
 """
 import ast
@@ -23,7 +23,7 @@ import native_guard as g
 ROOT = support.ROOT
 TESTS = ROOT / 'tests'
 
-#: Runs in a child: the guard as tests/support installs it (or not, under CE_LIVE_TESTS=1), with every bottom
+#: Runs in a child: the guard as tests/support installs it (or not, under OM_LIVE_TESTS=1), with every bottom
 #: layer replaced by a stub that records it was reached and raises Launched.
 PRELUDE = r'''
 import asyncio, ctypes, json, os, socket, subprocess, sys, unittest, urllib.request
@@ -86,9 +86,9 @@ def outcome(call):
 
 def run_child(body, live=False, hits=None, timeout=120, prelude=True):
     """Run PRELUDE + body (or body alone) in a fresh Python; its last stdout line is JSON."""
-    env = {k: v for k, v in os.environ.items() if k not in (g.HITS_ENV, 'CE_LIVE_TESTS', g.landlock.HIDDEN_ENV)}
+    env = {k: v for k, v in os.environ.items() if k not in (g.HITS_ENV, 'OM_LIVE_TESTS', g.landlock.HIDDEN_ENV)}
     if live:
-        env['CE_LIVE_TESTS'] = '1'
+        env['OM_LIVE_TESTS'] = '1'
     if hits:
         env[g.HITS_ENV] = str(hits)
     p = subprocess.run([sys.executable, '-I', '-c', (PRELUDE if prelude else '') + textwrap.dedent(body), str(TESTS)],
@@ -103,8 +103,8 @@ PORT_CALLS = {
     **{'program ' + name: f"lambda: subprocess.run([{name!r}, '--version'])" for name in sorted(g.GUARDED)},
     'absolute /usr/bin/systemctl': "lambda: subprocess.run(['/usr/bin/systemctl', 'show', 'x'])",
     'absolute /usr/bin/sudo': "lambda: subprocess.run(['/usr/bin/sudo', '-n', 'true'])",
-    'installed CE entry': "lambda: subprocess.run(['/usr/local/lib/ce-dev/bin/omctl', 'help'])",
-    'installed CE program': "lambda: subprocess.run(['/usr/local/lib/ce-dev/bin/ce-assist-state', 'x'])",
+    'installed CE entry': "lambda: subprocess.run(['/usr/local/lib/om/bin/omctl', 'help'])",
+    'installed CE program': "lambda: subprocess.run(['/usr/local/lib/om/bin/om-assist-state', 'x'])",
     'installed CE link': "lambda: subprocess.run(['/usr/local/bin/omctl', 'help'])",
     'executable= argument': "lambda: subprocess.run(['x', 'show'], executable='systemctl')",
     'shell=True string': "lambda: subprocess.run('systemctl show x', shell=True)",
@@ -119,7 +119,7 @@ PORT_CALLS = {
     'shell script after -o pipefail': "lambda: subprocess.run(['bash', '-o', 'pipefail', '-c', 'systemctl show x'])",
     'shell script after a + option': "lambda: subprocess.run(['bash', '+e', '-c', 'sudo -n true'])",
     'shell script after options that follow -c': "lambda: subprocess.run(['bash', '-c', '-x', 'pod status'])",
-    'shell positional program': ("lambda: subprocess.run(['/bin/sh', '-c', 'exec \"$@\"', 'ce-pod', "
+    'shell positional program': ("lambda: subprocess.run(['/bin/sh', '-c', 'exec \"$@\"', 'om-pod', "
                                  "'/home/j3w1/.local/bin/pod', 'status'])"),
     'git push from this checkout': f"lambda: subprocess.run(['git', '-C', {str(ROOT)!r}, 'push', 'origin', 'main'])",
     'git fetch from this checkout': f"lambda: subprocess.run(['git', 'fetch', 'origin'], cwd={str(ROOT)!r})",
@@ -130,7 +130,7 @@ PORT_CALLS = {
     'git on a repository of this machine': "lambda: subprocess.run(['git', '-C', '/home/j3w1/dev/pod', 'worktree', 'list'])",
     'git scp address without a user': "lambda: subprocess.run(['git', '-C', '/tmp', 'ls-remote', 'github.com:j3w1/x.git'])",
     'git URL on an OS loopback port': "lambda: subprocess.run(['git', '-C', '/tmp', 'ls-remote', 'http://127.0.0.1:6768/r.git'])",
-    'shell positional bare program': "lambda: subprocess.run(['/bin/sh', '-c', 'exec \"$@\"', 'ce-pod', 'systemctl', 'show', 'x'])",
+    'shell positional bare program': "lambda: subprocess.run(['/bin/sh', '-c', 'exec \"$@\"', 'om-pod', 'systemctl', 'show', 'x'])",
     'shell eval': "lambda: subprocess.run(['/bin/sh', '-c', 'eval \"systemctl show x\"'])",
     'shell command substitution': "lambda: subprocess.run(['/bin/sh', '-c', 'printf %s \"$(systemctl show x)\"'])",
     'shell backticks': "lambda: subprocess.run(['/bin/sh', '-c', 'echo `sudo -n true`'])",
@@ -143,15 +143,15 @@ PORT_CALLS = {
     'find -exec': "lambda: subprocess.run(['find', '.', '-exec', 'systemctl', 'show', '{}', ';'])",
     'xargs': "lambda: subprocess.run(['xargs', 'pod', 'status'])",
     'installed OS script through python': ("lambda: subprocess.run(['/usr/bin/python3', '-I', "
-                                               "'/usr/local/lib/ce-dev/bin/ce-assist-state', 'x'])"),
+                                               "'/usr/local/lib/om/bin/om-assist-state', 'x'])"),
     # The code is built in the child, so this probe's own source does not read as running installed code.
     'installed OS library through python -c': ("lambda: subprocess.run(['/usr/bin/python3', '-c', "
                                                    "'import sys; sys.path.insert(0, ' + repr(str(support.c.INSTALLED / 'lib')) + ')'])"),
-    'installed OS script through replace_process': ("lambda: __import__('ce_dev.cli', fromlist=['x']).replace_process("
-                                                        "'/usr/local/lib/ce-dev/bin/ce-assist-state', ['x'])"),
+    'installed OS script through replace_process': ("lambda: __import__('omctl.cli', fromlist=['x']).replace_process("
+                                                        "'/usr/local/lib/om/bin/om-assist-state', ['x'])"),
     'browser session spawn': "lambda: os.posix_spawn('/usr/bin/dbus-daemon', ['dbus-daemon', '--session'], {})",
     'Chromium': "lambda: subprocess.run(['/usr/lib/chromium/chromium', '--version'])",
-    'polkit system bus through ctypes': "lambda: __import__('ce_polkit').unit_management_denied()",
+    'polkit system bus through ctypes': "lambda: __import__('om_polkit').unit_management_denied()",
     'ctypes libsystemd': "lambda: ctypes.CDLL('libsystemd.so.0')",
     'DNS lookup': "lambda: socket.getaddrinfo('example.com', 443)",
     'DNS lookup by gethostbyname': "lambda: socket.gethostbyname('example.com')",
@@ -172,8 +172,8 @@ PORT_CALLS = {
     'unix connect /run/systemd/private': "lambda: unix().connect('/run/systemd/private')",
     'unix connect_ex D-Bus': "lambda: unix().connect_ex('/run/dbus/system_bus_socket')",
     'unix sendto sd_notify': "lambda: unix(socket.SOCK_DGRAM).sendto(b'READY=1', '/run/systemd/notify')",
-    'unix connect /var/run alias': "lambda: unix().connect('/var/run/ce-secrets/broker.sock')",
-    'asyncio unix connection': "lambda: asyncio.run(asyncio.open_unix_connection('/run/ce-admin/admission.sock'))",
+    'unix connect /var/run alias': "lambda: unix().connect('/var/run/om-secrets/broker.sock')",
+    'asyncio unix connection': "lambda: asyncio.run(asyncio.open_unix_connection('/run/om-admin/admission.sock'))",
     'tcp Orca server': "lambda: socket.socket().connect(('127.0.0.1', support.c.ORCA_PORT))",
     'tcp Telegram relay': "lambda: socket.socket().connect(('127.0.0.1', support.c.RELAY_PORT))",
     'tcp viewer': "lambda: socket.socket().connect(support.c.VIEWER_TLS_ADDRESS)",
@@ -182,31 +182,31 @@ PORT_CALLS = {
     'tcp network': "lambda: socket.socket().connect(('192.0.2.1', 80))",
     'tcp network by name': "lambda: socket.socket().connect(('example.com', 443))",
     'udp network': "lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'x', ('192.0.2.1', 9))",
-    'owner_unit': "lambda: __import__('ce_hermes_broker').owner_unit(['/usr/bin/true'], [], {}, timeout=5)",
-    'ce_admin._systemd': "lambda: __import__('ce_admin')._systemd(['systemctl', 'show', 'x'])",
-    'claude usage read': "lambda: __import__('ce_claude_usage')._owner_run(['/usr/bin/true'], 5)",
-    'ce_core.capture': "lambda: support.c.capture(['systemctl', 'is-active', 'x'])",
-    'secrets broker client': "lambda: __import__('ce_secrets').exchange(b'{}')",
-    'Telegram relay control': "lambda: __import__('ce_telegram_relay').control({'op': 'x'})",
+    'owner_unit': "lambda: __import__('om_hermes_broker').owner_unit(['/usr/bin/true'], [], {}, timeout=5)",
+    'om_admin._systemd': "lambda: __import__('om_admin')._systemd(['systemctl', 'show', 'x'])",
+    'claude usage read': "lambda: __import__('om_claude_usage')._owner_run(['/usr/bin/true'], 5)",
+    'om_core.capture': "lambda: support.c.capture(['systemctl', 'is-active', 'x'])",
+    'secrets broker client': "lambda: __import__('om_secrets').exchange(b'{}')",
+    'Telegram relay control': "lambda: __import__('om_telegram_relay').control({'op': 'x'})",
 }
 #: The CE sockets every client in kit/lib reaches by default; each must raise too.
-SOCKETS = ('ce_secrets.BROKER', 'ce_telegram_relay.BROKER_RELAY', 'ce_telegram_relay.CONTROL',
-           'ce_telegram_relay.ADMISSION', 'ce_telegram_relay.CONTROLLER', 'ce_admin.ADMISSION_SOCKET',
-           'ce_admin.CREDENTIAL_SOCKET', 'ce_owner_requests.SOCKET', 'ce_hermes_paths.SOCKET',
-           'ce_browser_viewer.SOCKET', 'ce_browser_tls.UI_SOCKET', 'ce_browser_native.CONTROLLER')
+SOCKETS = ('om_secrets.BROKER', 'om_telegram_relay.BROKER_RELAY', 'om_telegram_relay.CONTROL',
+           'om_telegram_relay.ADMISSION', 'om_telegram_relay.CONTROLLER', 'om_admin.ADMISSION_SOCKET',
+           'om_admin.CREDENTIAL_SOCKET', 'om_owner_requests.SOCKET', 'om_hermes_paths.SOCKET',
+           'om_browser_viewer.SOCKET', 'om_browser_tls.UI_SOCKET', 'om_browser_native.CONTROLLER')
 for _name in SOCKETS:
     _module, _attr = _name.split('.')
     PORT_CALLS['socket ' + _name] = f"lambda: unix().connect(str(__import__({_module!r}).{_attr}))"
 
 #: The port each named CE default reports: the CE function, then what it reached.
-NAMED = {'owner_unit': 'ce_hermes_broker.owner_unit -> systemd-run',
-         'ce_admin._systemd': 'ce_admin._systemd -> systemctl',
-         'claude usage read': 'ce_hermes_broker.owner_unit -> systemd-run',
-         'ce_core.capture': 'systemctl',
-         'secrets broker client': 'ce_secrets.exchange -> unix socket',
-         'Telegram relay control': 'ce_telegram_relay.exchange -> unix socket',
-         'polkit system bus through ctypes': 'ce_polkit.system_bus_name -> system library',
-         'installed OS script through replace_process': 'ce_dev.cli.replace_process -> installed OS'}
+NAMED = {'owner_unit': 'om_hermes_broker.owner_unit -> systemd-run',
+         'om_admin._systemd': 'om_admin._systemd -> systemctl',
+         'claude usage read': 'om_hermes_broker.owner_unit -> systemd-run',
+         'om_core.capture': 'systemctl',
+         'secrets broker client': 'om_secrets.exchange -> unix socket',
+         'Telegram relay control': 'om_telegram_relay.exchange -> unix socket',
+         'polkit system bus through ctypes': 'om_polkit.system_bus_name -> system library',
+         'installed OS script through replace_process': 'omctl.cli.replace_process -> installed OS'}
 
 #: Look-alikes that are a test's own: each must still reach the (stubbed) launch or connect in a mocked run.
 FAKE = '''
@@ -278,7 +278,7 @@ REVIEW_R3_CALLS = {
  'R3-2 noexec toggles': "lambda: subprocess.run(['/bin/bash', '-n', '+n', '-c', 'systemctl show x'], env=cleanenv)",
  'R3-2 read': "lambda: subprocess.run(['/bin/sh', '-c', 'read cmd; $cmd show x'], input='systemctl' + chr(10), text=True, env=cleanenv)",
  'R3-3 env abbreviation': "lambda: subprocess.run(['/usr/bin/env', '--split-str=systemctl show x'], env=cleanenv)",
- 'R3-3 env expansion': "lambda: subprocess.run(['/usr/bin/env', '-S', '${CE_GUARD_PROGRAM} show x'], env=dict(cleanenv, CE_GUARD_PROGRAM='systemctl'))",
+ 'R3-3 env expansion': "lambda: subprocess.run(['/usr/bin/env', '-S', '${OM_GUARD_PROGRAM} show x'], env=dict(cleanenv, OM_GUARD_PROGRAM='systemctl'))",
  'R3-4 execdir cwd': "lambda: subprocess.run(['/usr/bin/find', '/usr/bin/true', '-execdir', '/usr/bin/env', 'PATH=.', 'systemctl', 'show', 'x', ';'], env=cleanenv)",
  'R3-5 global config priority': "lambda: subprocess.run(['git', '-C', str(local), 'status'], env=dict(cleanenv, HOME=str(githome)))",
  'R3-5 old parameters': "lambda: subprocess.run(['git', '-C', str(local), 'status'], env=dict(cleanenv, GIT_CONFIG_PARAMETERS=\"'core.fsmonitor=/usr/bin/systemctl show x'\"))",
@@ -306,7 +306,7 @@ REVIEW_R3_CONTROLS = {
 #: Ports that need the FAKE folders: each must raise in a mocked run.
 FAKE_PORT_CALLS = {
     'shell $0 program': "lambda: subprocess.run(['/bin/sh', '-c', 'exec \"$0\" show x', 'systemctl'])",
-    'shell default expansion': "lambda: subprocess.run(['/bin/sh', '-c', '${CE_GUARD_PROBE_MISSING:-systemctl} show x'])",
+    'shell default expansion': "lambda: subprocess.run(['/bin/sh', '-c', '${OM_GUARD_PROBE_MISSING:-systemctl} show x'])",
     'shell expansion inside a word': "lambda: subprocess.run(['/bin/sh', '-c', 'X=temctl; sys${X} show x'])",
     'shell function arguments': "lambda: subprocess.run(['/bin/sh', '-c', 'f() { \"$@\"; }; f systemctl show x'])",
     'shell cd then relative PATH': "lambda: subprocess.run(['/bin/sh', '-c', 'cd /usr; PATH=bin systemctl show x'])",
@@ -320,8 +320,8 @@ FAKE_PORT_CALLS = {
     'git GIT_CONFIG_COUNT remote url': ("lambda: subprocess.run(['git', '-C', str(local), 'fetch', 'probe'], env=dict(cleanenv, "
                                         "GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='remote.probe.url', "
                                         "GIT_CONFIG_VALUE_0='https://example.invalid/r.git'))"),
-    'git --config-env remote url': ("lambda: subprocess.run(['git', '-C', str(local), '--config-env=remote.probe.url=CE_P', 'fetch', "
-                                    "'probe'], env=dict(cleanenv, CE_P='https://example.invalid/r.git'))"),
+    'git --config-env remote url': ("lambda: subprocess.run(['git', '-C', str(local), '--config-env=remote.probe.url=OM_P', 'fetch', "
+                                    "'probe'], env=dict(cleanenv, OM_P='https://example.invalid/r.git'))"),
     'git global config remote url': ("lambda: subprocess.run(['git', '-C', str(local), 'fetch', 'probe'], "
                                      "env=dict(cleanenv, GIT_CONFIG_GLOBAL=str(d / 'global-gitconfig')))"),
     'git repository found in a parent folder': "lambda: subprocess.run(['git', '-C', str(networked / 'sub'), 'fetch', 'origin'], env=cleanenv)",
@@ -334,10 +334,10 @@ FAKE_PORT_CALLS = {
                                              "env=dict(cleanenv, GIT_SSH_COMMAND=str(d / 'sudo') + '; /usr/bin/ssh'))"),
     'git https on the default port 443': "lambda: subprocess.run(['git', '-C', str(local), 'ls-remote', 'https://127.0.0.1/r.git'], env=cleanenv)",
     'git remote helper address': "lambda: subprocess.run(['git', '-C', str(local), 'ls-remote', 'ext::sh -c systemctl'], env=cleanenv)",
-    'python relative installed script': ("lambda: subprocess.run(['/usr/bin/python3', '-I', 'bin/ce-assist-state', 'x'], "
-                                         "cwd='/usr/local/lib/ce-dev')"),
-    'python bare installed script name': ("lambda: subprocess.run(['/usr/bin/python3', '-I', 'ce-assist-state', 'x'], "
-                                          "cwd='/usr/local/lib/ce-dev/bin')"),
+    'python relative installed script': ("lambda: subprocess.run(['/usr/bin/python3', '-I', 'bin/om-assist-state', 'x'], "
+                                         "cwd='/usr/local/lib/om')"),
+    'python bare installed script name': ("lambda: subprocess.run(['/usr/bin/python3', '-I', 'om-assist-state', 'x'], "
+                                          "cwd='/usr/local/lib/om/bin')"),
     'a differently named symlink to a native program': "lambda: subprocess.run([str(d / 'helper'), 'show', 'x'])",
     'a differently named symlink to a system library': "lambda: ctypes.CDLL(str(d / 'bus.so'))",
     'execve of a native file descriptor': "lambda: os.execve(fd, ['systemctl', 'show', 'x'], cleanenv)",
@@ -370,7 +370,7 @@ CONTROL_CALLS = {
     'os.execv of a fake': "lambda: os.execv(str(d / 'pod'), ['pod'])",
     'os.system of a harmless command': "lambda: os.system('true')",
     'unix socket in a temporary folder': "lambda: unix().connect(str(d / 's.sock'))",
-    'abstract unix socket': "lambda: unix().connect('\\0ce-test')",
+    'abstract unix socket': "lambda: unix().connect('\\0om-test')",
     'tcp loopback ephemeral port': "lambda: socket.socket().connect(('127.0.0.1', 40000))",
     'a fake git with a network URL argument': "lambda: subprocess.run([str(d / 'git'), 'fetch', 'https://example.invalid/x'])",
     'printf of a literal program path': "lambda: subprocess.run(['/usr/bin/printf', '%s', '/usr/bin/systemctl'])",
@@ -786,7 +786,7 @@ class DecisionTests(unittest.TestCase):
 
     def test_sockets(self):
         import socket
-        self.assertEqual(g.check_socket(socket.AF_UNIX, '/run/ce-admin/admission.sock')[0], 'unix socket')
+        self.assertEqual(g.check_socket(socket.AF_UNIX, '/run/om-admin/admission.sock')[0], 'unix socket')
         self.assertIsNone(g.check_socket(socket.AF_UNIX, tempfile.gettempdir() + '/x.sock'))
         self.assertIsNone(g.check_socket(socket.AF_UNIX, b'\0abstract'))
         self.assertEqual(g.check_socket(socket.AF_INET, ('127.0.0.1', support.c.ORCA_PORT))[0], 'OS loopback port')
@@ -899,7 +899,7 @@ class MockedRunTests(unittest.TestCase):
                 self.assertEqual(got['result'], 'guarded', got)
                 self.assertFalse(got['reached'], 'the bottom layer must never be reached')
 
-    def test_each_named_ce_default_reports_its_function(self):
+    def test_each_named_om_default_reports_its_function(self):
         for label, port in NAMED.items():
             with self.subTest(port=label):
                 self.assertEqual(self.ports[label]['port'], port)
@@ -911,7 +911,7 @@ class MockedRunTests(unittest.TestCase):
 
 
 class MarkerExemptionTests(unittest.TestCase):
-    """PoD#1: under CE_LIVE_TESTS=1 (the live marker) the guard is not installed and every port reaches its call."""
+    """PoD#1: under OM_LIVE_TESTS=1 (the live marker) the guard is not installed and every port reaches its call."""
 
     def test_every_port_reaches_its_call_under_the_live_marker(self):
         got = run_child(calls_body(PORT_CALLS), live=True)
@@ -1151,7 +1151,7 @@ class AccountTests(unittest.TestCase):
             except KeyError:
                 return True
             return False
-        users, groups = g.ce_accounts(support.c.OWNER)
+        users, groups = g.om_accounts(support.c.OWNER)
         print(json.dumps({'users': sorted(users), 'groups': sorted(groups),
                           'pw': [absent(pwd.getpwnam, n) for n in sorted(users)],
                           'gr': [absent(grp.getgrnam, n) for n in sorted(groups)],
@@ -1159,13 +1159,13 @@ class AccountTests(unittest.TestCase):
                           'patched': pwd.getpwnam.__module__ != 'pwd' and grp.getgrnam.__module__ != 'grp'}))
     '''
 
-    def test_ce_accounts_and_groups_are_absent_in_a_mocked_run(self):
-        from ce_browser_instances import INSTANCES
+    def test_om_accounts_and_groups_are_absent_in_a_mocked_run(self):
+        from om_browser_instances import INSTANCES
         got = run_child(self.PROBE, prelude=False)
-        self.assertEqual(got['users'], ['ce-hermes', 'ce-telegram'])
+        self.assertEqual(got['users'], ['om-hermes', 'om-telegram'])
         registered = {instance.group for instance in INSTANCES.values()}
-        self.assertEqual(got['groups'], sorted({'ce-admin', 'ce-browser-auth', 'ce-dev-phone-client', 'ce-hermes',
-                                                'ce-telegram', support.c.OWNER} | registered))
+        self.assertEqual(got['groups'], sorted({'om-admin', 'om-browser-auth', 'om-phone-client', 'om-hermes',
+                                                'om-telegram', support.c.OWNER} | registered))
         for group in registered:
             with self.subTest(group=group):
                 self.assertIn(group, got['groups'])
@@ -1184,7 +1184,7 @@ class AccountTests(unittest.TestCase):
             import dataclasses, grp, json, pathlib, subprocess, sys, tempfile
             sys.path.insert(0, sys.argv[1])
             sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent / 'kit/lib'))
-            import native_guard as g, ce_core as core, ce_browser_instances as instances
+            import native_guard as g, om_core as core, om_browser_instances as instances
             if settings['extra_group'] is not None:
                 extra = dataclasses.replace(next(iter(instances.INSTANCES.values())),
                                             name='guard-probe', group=settings['extra_group'])
@@ -1236,34 +1236,34 @@ class AccountTests(unittest.TestCase):
 
     def test_unresolved_ordinary_names_refuse_arming_before_hooks_and_repair_arms(self):
         for kind, name in (('u', '@UNKNOWN@'), ('g', 'prefix@UNKNOWN@suffix'), ('m', '@UNKNOWN@'),
-                           ('g', 'ce-@unknown')):
+                           ('g', 'om-@unknown')):
             with self.subTest(kind=kind, name=name):
                 text = kind + ' ' + name + ' -\n'
-                got = self.arm_accounts('ce-guard-probe.sysusers', text, text.replace(name, 'ce-guard-repaired'))
+                got = self.arm_accounts('om-guard-probe.sysusers', text, text.replace(name, 'om-guard-repaired'))
                 self.check_refusal_then_repair(got, name)
 
     def test_unresolved_browser_name_refuses_after_render_and_repair_arms(self):
-        from ce_browser_instances import TEMPLATE_PREFIX
+        from om_browser_instances import TEMPLATE_PREFIX
         text = '# @COMMENT_IS_NOT_A_NAME@\ng @I_GROUP@ -\ng @I_UNKNOWN@ -\n'
-        got = self.arm_accounts(TEMPLATE_PREFIX + '.sysusers', text, text.replace('@I_UNKNOWN@', 'ce-guard-repaired'))
+        got = self.arm_accounts(TEMPLATE_PREFIX + '.sysusers', text, text.replace('@I_UNKNOWN@', 'om-guard-repaired'))
         self.check_refusal_then_repair(got, '@I_UNKNOWN@')
         self.assertTrue(set(got['registry_groups']) <= set(got['second']['groups']), got)
 
     def test_registered_groups_come_from_instance_placeholders(self):
-        from ce_browser_instances import INSTANCES, TEMPLATE_PREFIX
+        from om_browser_instances import INSTANCES, TEMPLATE_PREFIX
         got = self.arm_accounts(TEMPLATE_PREFIX + '.sysusers', '# @COMMENT@\ng @I_GROUP@ -\n',
-                                extra_group='ce-guard-extra')
+                                extra_group='om-guard-extra')
         self.assertIsNone(got['first']['error'], got)
         self.assertTrue(got['first']['armed'] and got['first']['popen_guarded'], got)
-        expected = {instance.group for instance in INSTANCES.values()} | {'ce-guard-extra', support.c.OWNER}
+        expected = {instance.group for instance in INSTANCES.values()} | {'om-guard-extra', support.c.OWNER}
         self.assertEqual(got['first']['groups'], sorted(expected), got)
         self.assertEqual(got['absent_groups'], sorted(expected), got)
 
     def test_unresolved_rendered_instance_group_refuses_arming_and_repair_arms(self):
-        from ce_browser_instances import TEMPLATE_PREFIX
+        from om_browser_instances import TEMPLATE_PREFIX
         got = self.arm_accounts(TEMPLATE_PREFIX + '.sysusers', 'g @I_GROUP@ -\n',
-                                extra_group='ce-@unresolved', repair_group='ce-guard-extra')
-        self.check_refusal_then_repair(got, 'ce-@unresolved')
+                                extra_group='om-@unresolved', repair_group='om-guard-extra')
+        self.check_refusal_then_repair(got, 'om-@unresolved')
         self.assertTrue(set(got['registry_groups']) <= set(got['second']['groups']), got)
 
 
@@ -1347,7 +1347,7 @@ class RunnerTests(unittest.TestCase):
                 got = self.unit({'test_probe.py': '''
                     import support
                     import os, pathlib, unittest
-                    from ce_pod_reads import pod_objectives_home
+                    from om_pod_reads import pod_objectives_home
                     try:
                         root = pod_objectives_home(home=pathlib.Path(os.environ['POD_STATE_HOME']).parent / 'fixture')
                         (root / 'leaked.jsonl').write_text('fake')
@@ -1407,7 +1407,7 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(rt.guard_hits(path), ['sudo in t: runs sudo', 'unreadable hit record: not json'])
 
     def test_a_caught_host_om_file_open_fails_the_unit(self):
-        for target in ('/run/ce-admin/om/om.json', '/run/ce-admin/om-refresh/refresh.req'):
+        for target in ('/run/om-admin/om/om.json', '/run/om-admin/om-refresh/refresh.req'):
             with self.subTest(target=target):
                 got = self.unit({'test_probe.py': f'''
                     import pathlib, unittest
@@ -1455,11 +1455,11 @@ class PodHostStateGuardTests(unittest.TestCase):
                 state = root / suffix
                 state.mkdir(parents=True)
                 (state / 'objective').write_text('original')
-                with patch.dict(os.environ, {variable: str(root), 'CE_TEST_POD_PROTECTED': str(state)}):
+                with patch.dict(os.environ, {variable: str(root), 'OM_TEST_POD_PROTECTED': str(state)}):
                     got = run_child('''
                         import pathlib, tempfile
                         from unittest.mock import patch
-                        protected = pathlib.Path(os.environ['CE_TEST_POD_PROTECTED'])
+                        protected = pathlib.Path(os.environ['OM_TEST_POD_PROTECTED'])
                         objective = protected / 'objective'
                         with tempfile.TemporaryDirectory() as tmp:
                             fixture = pathlib.Path(tmp) / 'pod'
@@ -1492,20 +1492,20 @@ class PodHostStateGuardTests(unittest.TestCase):
 
 
 class OmHostFileGuardTests(unittest.TestCase):
-    """Live /run/ce-admin/om and /run/ce-admin/om-refresh files are refused in mocked runs and server OM globals
+    """Live /run/om-admin/om and /run/om-admin/om-refresh files are refused in mocked runs and server OM globals
     default to a unique per-test temporary root."""
 
     def test_check_file_refuses_host_om_paths_and_allows_temp_paths(self):
-        for path in ('/run/ce-admin/om', '/run/ce-admin/om/om.json', '/run/ce-admin/om/comms.ndjson',
-                     '/run/ce-admin/om/roster.json', '/run/ce-admin/om-refresh',
-                     '/run/ce-admin/om-refresh/refresh.req', '/var/run/ce-admin/om/om.json',
-                     '/var/run/ce-admin/om-refresh/refresh.req'):
+        for path in ('/run/om-admin/om', '/run/om-admin/om/om.json', '/run/om-admin/om/comms.ndjson',
+                     '/run/om-admin/om/roster.json', '/run/om-admin/om-refresh',
+                     '/run/om-admin/om-refresh/refresh.req', '/var/run/om-admin/om/om.json',
+                     '/var/run/om-admin/om-refresh/refresh.req'):
             with self.subTest(refused=path):
                 found = g.check_file(path)
                 self.assertIsNotNone(found)
                 self.assertEqual(found[0], 'host file')
         for path in (tempfile.gettempdir() + '/om/om.json', tempfile.gettempdir() + '/om-refresh/refresh.req',
-                     '/run/ce-admin/om-other/file.json', 3):
+                     '/run/om-admin/om-other/file.json', 3):
             with self.subTest(allowed=path):
                 self.assertIsNone(g.check_file(path))
 
@@ -1516,14 +1516,14 @@ class OmHostFileGuardTests(unittest.TestCase):
                 import io, os, pathlib, tempfile, unittest
                 tmp = pathlib.Path(tempfile.mkdtemp())
                 link = tmp / 'linked-om.json'
-                link.symlink_to('/run/ce-admin/om/om.json')
+                link.symlink_to('/run/om-admin/om/om.json')
                 probes = {
-                    'open om.json': lambda: open('/run/ce-admin/om/om.json', 'rb'),
-                    'io.open comms.ndjson': lambda: io.open('/run/ce-admin/om/comms.ndjson', 'r'),
-                    'Path.read_bytes roster.json': lambda: pathlib.Path('/run/ce-admin/om/roster.json').read_bytes(),
-                    'Path.write_text refresh.req': lambda: pathlib.Path('/run/ce-admin/om-refresh/refresh.req').write_text('1'),
-                    'os.open om.json': lambda: os.open('/run/ce-admin/om/om.json', os.O_RDONLY),
-                    'os.open refresh.req': lambda: os.open('/run/ce-admin/om-refresh/refresh.req', os.O_RDONLY),
+                    'open om.json': lambda: open('/run/om-admin/om/om.json', 'rb'),
+                    'io.open comms.ndjson': lambda: io.open('/run/om-admin/om/comms.ndjson', 'r'),
+                    'Path.read_bytes roster.json': lambda: pathlib.Path('/run/om-admin/om/roster.json').read_bytes(),
+                    'Path.write_text refresh.req': lambda: pathlib.Path('/run/om-admin/om-refresh/refresh.req').write_text('1'),
+                    'os.open om.json': lambda: os.open('/run/om-admin/om/om.json', os.O_RDONLY),
+                    'os.open refresh.req': lambda: os.open('/run/om-admin/om-refresh/refresh.req', os.O_RDONLY),
                     'symlink to om.json': lambda: link.read_bytes(),
                 }
                 direct = {}
@@ -1544,12 +1544,12 @@ class OmHostFileGuardTests(unittest.TestCase):
                 class Caught(unittest.TestCase):
                     def test_caught_om(self):
                         try:
-                            open('/run/ce-admin/om/om.json', 'rb')
+                            open('/run/om-admin/om/om.json', 'rb')
                         except Exception:
                             pass
                     def test_caught_refresh(self):
                         try:
-                            pathlib.Path('/run/ce-admin/om-refresh/refresh.req').write_text('1')
+                            pathlib.Path('/run/om-admin/om-refresh/refresh.req').write_text('1')
                         except Exception:
                             pass
                 result = unittest.TextTestRunner(stream=io.StringIO()).run(
@@ -1577,7 +1577,7 @@ class OmHostFileGuardTests(unittest.TestCase):
             from unittest.mock import patch
             sys.path.insert(0, sys.argv[1])
             import support
-            from ce_browser_ui import server
+            from om_browser_ui import server
             names = ('OM_PROJECTION_PATH', 'OM_COMMS_PATH', 'OM_ROSTER_PATH', 'OM_REFRESH_REQUEST_PATH')
             seen = []
             override_ok = []
@@ -1607,7 +1607,7 @@ class OmHostFileGuardTests(unittest.TestCase):
         self.assertNotEqual(roots[0], roots[1])
         for row in mocked['seen']:
             for value in row.values():
-                self.assertFalse(value.startswith('/run/ce-admin/'), value)
+                self.assertFalse(value.startswith('/run/om-admin/'), value)
         self.assertEqual(mocked['cleaned'], [True, True])
 
         live = run_child('''
@@ -1615,7 +1615,7 @@ class OmHostFileGuardTests(unittest.TestCase):
             before = (builtins.open, io.open, os.open)
             sys.path.insert(0, sys.argv[1])
             import support
-            from ce_browser_ui import server
+            from om_browser_ui import server
             print(json.dumps({
                 'open_same': [builtins.open is before[0], io.open is before[1], os.open is before[2]],
                 'om': str(server.OM_PROJECTION_PATH),
@@ -1623,8 +1623,8 @@ class OmHostFileGuardTests(unittest.TestCase):
             }))
         ''', live=True, prelude=False)
         self.assertEqual(live['open_same'], [True, True, True])
-        self.assertEqual(live['om'], '/run/ce-admin/om/om.json')
-        self.assertEqual(live['refresh'], '/run/ce-admin/om-refresh/refresh.req')
+        self.assertEqual(live['om'], '/run/om-admin/om/om.json')
+        self.assertEqual(live['refresh'], '/run/om-admin/om-refresh/refresh.req')
 
 
 if __name__ == '__main__':

@@ -13,10 +13,10 @@ from types import SimpleNamespace
 
 import support
 from support import ROOT
-import ce_install
-import ce_kit
-import ce_release
-from ce_dev import cli, handlers, model, registry
+import om_install
+import om_kit
+import om_release
+from omctl import cli, handlers, model, registry
 
 DEV = registry.DEV
 
@@ -37,10 +37,10 @@ class UpdateHandoverTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.enterContext(patch.object(ce_kit, 'installed_release', return_value=dict(state='ok', version='5.0.630')))
+        self.enterContext(patch.object(om_kit, 'installed_release', return_value=dict(state='ok', version='5.0.630')))
 
     def parse(self, *argv):
-        return ce_kit.update_parser().parse_args(list(argv))
+        return om_kit.update_parser().parse_args(list(argv))
 
     def test_installed_floor_blocks_older_protected_update_before_exec(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -48,40 +48,40 @@ class UpdateHandoverTests(unittest.TestCase):
             entry = prior / 'kit/bin/omctl'
             entry.parent.mkdir(parents=True)
             entry.write_text('prior release entry')
-            with patch.multiple(ce_install, KIT=ROOT / 'kit', DEST=ROOT / 'kit'), \
-                 patch.object(ce_kit.os, 'geteuid', return_value=0), \
-                 patch.object(ce_kit, 'protect_checkout', return_value={'path': str(prior)}) as protect, \
-                 patch.object(ce_kit, 'source_root', return_value=ROOT), \
-                 patch.object(ce_kit, 'prepare_checkout'), patch.object(cli, 'detect_role', return_value=DEV), \
-                 patch.object(ce_install, 'verified_source', return_value=True), \
+            with patch.multiple(om_install, KIT=ROOT / 'kit', DEST=ROOT / 'kit'), \
+                 patch.object(om_kit.os, 'geteuid', return_value=0), \
+                 patch.object(om_kit, 'protect_checkout', return_value={'path': str(prior)}) as protect, \
+                 patch.object(om_kit, 'source_root', return_value=ROOT), \
+                 patch.object(om_kit, 'prepare_checkout'), patch.object(cli, 'detect_role', return_value=DEV), \
+                 patch.object(om_install, 'verified_source', return_value=True), \
                  patch.object(cli, 'replace_process') as execute:
                 with self.assertRaisesRegex(ValueError, 'requires a Docker-free development kit'):
-                    ce_kit.update_main(['apply', '--no-pull', '--commit', 'a' * 40], here=ce_kit.INSTALLED)
+                    om_kit.update_main(['apply', '--no-pull', '--commit', 'a' * 40], here=om_kit.INSTALLED)
                 protect.assert_called_once_with(ROOT, named='a' * 40)
                 execute.assert_not_called()
-            ce_install.require_docker_free_kit(ROOT / 'kit', DEV, required=True)
+            om_install.require_docker_free_kit(ROOT / 'kit', DEV, required=True)
 
     def test_installed_source_floor_blocks_old_candidate_verifier_and_updater(self):
-        from ce_admin_fam_dev import StepError, _protected
+        from om_admin_fam_dev import StepError, _protected
 
         with tempfile.TemporaryDirectory() as directory:
             prior = pathlib.Path(directory) / 'tree'
             candidate = prior / 'kit'
-            for name in ('bin/omctl', 'lib/ce_install.py'):
+            for name in ('bin/omctl', 'lib/om_install.py'):
                 path = candidate / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('pre-retirement fixture')
             record = {'path': str(prior)}
-            with patch.multiple(ce_install, KIT=ROOT / 'kit', DEST=ROOT / 'kit'), \
+            with patch.multiple(om_install, KIT=ROOT / 'kit', DEST=ROOT / 'kit'), \
                  patch.object(cli, 'detect_role', return_value=DEV), \
-                 patch.object(ce_kit.os, 'geteuid', return_value=0), \
-                 patch.object(ce_kit, 'source_root', return_value=ROOT), \
-                 patch.object(ce_kit, 'prepare_checkout'), \
-                 patch.object(ce_kit, 'protect_checkout', return_value=record), \
-                 patch.object(ce_kit, 'materialize_release', return_value=record), \
-                 patch.object(ce_kit.subprocess, 'run') as verify, patch.object(cli, 'replace_process') as execute:
+                 patch.object(om_kit.os, 'geteuid', return_value=0), \
+                 patch.object(om_kit, 'source_root', return_value=ROOT), \
+                 patch.object(om_kit, 'prepare_checkout'), \
+                 patch.object(om_kit, 'protect_checkout', return_value=record), \
+                 patch.object(om_kit, 'materialize_release', return_value=record), \
+                 patch.object(om_kit.subprocess, 'run') as verify, patch.object(cli, 'replace_process') as execute:
                 with self.assertRaisesRegex(ValueError, 'requires a Docker-free development kit'):
-                    ce_kit.update_main(['apply', '--no-pull', '--commit', 'a' * 40], here=ce_kit.INSTALLED)
+                    om_kit.update_main(['apply', '--no-pull', '--commit', 'a' * 40], here=om_kit.INSTALLED)
                 with self.assertRaisesRegex(StepError, 'requires a Docker-free development kit'):
                     _protected('a' * 40, 'governed fixture')
             verify.assert_not_called()
@@ -99,12 +99,12 @@ class UpdateHandoverTests(unittest.TestCase):
             seen.append(argv)
             raise Replaced
 
-        with patch.object(ce_kit.os, 'execv', replaced), \
-             patch.object(ce_install, 'verified_source', return_value=True), \
-             patch.object(ce_install, 'unreviewed_changes', return_value=[]), \
-             patch.object(ce_install, 'pull_checkout', return_value=False), \
-             patch.dict(ce_kit.os.environ, {'CE_KIT_SOURCE': str(ROOT)}), \
-             patch.object(cli, 'KIT', ce_kit.INSTALLED):
+        with patch.object(om_kit.os, 'execv', replaced), \
+             patch.object(om_install, 'verified_source', return_value=True), \
+             patch.object(om_install, 'unreviewed_changes', return_value=[]), \
+             patch.object(om_install, 'pull_checkout', return_value=False), \
+             patch.dict(om_kit.os.environ, {'OM_KIT_SOURCE': str(ROOT)}), \
+             patch.object(cli, 'KIT', om_kit.INSTALLED):
             with self.assertRaises(Replaced):
                 handlers.host_update(registry.by_path(path), list(rest),
                                 model.Invocation(role=DEV))
@@ -131,10 +131,10 @@ class UpdateHandoverTests(unittest.TestCase):
                 self.assertLessEqual(set(rest), allowed)
 
     def test_both_parts_are_handed_over_as_the_one_selection_they_are(self):
-        argv = ce_kit.relaunch_argv(self.parse('apply', '--system', '--orca'))
+        argv = om_kit.relaunch_argv(self.parse('apply', '--system', '--orca'))
         self.assertEqual(argv, ['host', 'update', 'apply', '--all'])
-        self.assertEqual(ce_kit.scope_of(self.parse('apply', '--system', '--orca')),
-                         ce_kit.scope_of(self.parse('apply', '--all')))
+        self.assertEqual(om_kit.scope_of(self.parse('apply', '--system', '--orca')),
+                         om_kit.scope_of(self.parse('apply', '--all')))
 
     def test_the_handover_targets_the_checkout_entry_point(self):
         self.assertEqual(self.handover(('host', 'update', 'apply'))[1], str(ROOT / 'kit/bin/omctl'))
@@ -142,10 +142,10 @@ class UpdateHandoverTests(unittest.TestCase):
     def test_an_unparsable_handover_is_refused_before_anything_is_exec_d(self):
         """The installed kit spells a command line for a newer checkout, so this is
         the only place that can notice the surface moved. It must not exec anyway."""
-        with patch.object(ce_kit.os, 'execv') as execv, \
-             patch.object(ce_install, 'verified_source', return_value=True) as verified:
+        with patch.object(om_kit.os, 'execv') as execv, \
+             patch.object(om_install, 'verified_source', return_value=True) as verified:
             with self.assertRaises(ValueError) as e:
-                ce_kit.reexec_to_checkout(['update'], ROOT / 'kit/bin/omctl')
+                om_kit.reexec_to_checkout(['update'], ROOT / 'kit/bin/omctl')
         self.assertIn('omctl surface', str(e.exception))
         execv.assert_not_called()
         verified.assert_not_called()
@@ -153,7 +153,7 @@ class UpdateHandoverTests(unittest.TestCase):
     def test_the_restart_after_a_fast_forward_also_resolves(self):
         """It re-execs the same entry point, so it is the same contract, and it is
         the path a `--pull` run always takes."""
-        argv = ce_kit.relaunch_argv(self.parse('apply', '--pull', '--orca'), no_pull=True)
+        argv = om_kit.relaunch_argv(self.parse('apply', '--pull', '--orca'), no_pull=True)
         spec, rest = cli.resolve(argv, DEV)
         self.assertEqual(spec.path, ('host', 'update', 'apply'))
         self.assertEqual(rest, ['--orca', '--no-pull'])
@@ -161,59 +161,59 @@ class UpdateHandoverTests(unittest.TestCase):
     def test_the_restart_drops_pull_rather_than_contradicting_it(self):
         """`--pull --no-pull` is a mutually exclusive pair: forwarding both makes the
         restarted process exit 2 in argparse, after the fast-forward already happened."""
-        argv = ce_kit.relaunch_argv(self.parse('apply', '--pull'), no_pull=True)
+        argv = om_kit.relaunch_argv(self.parse('apply', '--pull'), no_pull=True)
         self.assertIn('--no-pull', argv)
         self.assertNotIn('--pull', argv)
-        ce_kit.update_parser().parse_args(argv[2:])          # would SystemExit on a clash
+        om_kit.update_parser().parse_args(argv[2:])          # would SystemExit on a clash
 
     def test_missing_survives_a_relaunch_and_never_joins_the_full_upgrade(self):
-        self.assertIn('--missing', ce_kit.relaunch_argv(self.parse('apply', '--missing'), no_pull=True))
-        from ce_dev.model import Refused
-        with patch('ce_dev.cli.detect_role', return_value='dev'):
+        self.assertIn('--missing', om_kit.relaunch_argv(self.parse('apply', '--missing'), no_pull=True))
+        from omctl.model import Refused
+        with patch('omctl.cli.detect_role', return_value='dev'):
             for combo in (('--missing', '--system'), ('--missing', '--all')):
                 with self.subTest(combo), self.assertRaisesRegex(Refused, 'use --missing alone'):
-                    ce_kit.update_main(['apply', *combo])
+                    om_kit.update_main(['apply', *combo])
 
     def test_only_goes_straight_to_the_tools_with_no_release_and_no_handover(self):
         # 4.1.9: `apply --only vercel` asked for the commit and ran the release checks; now it goes straight to the tools.
-        from ce_dev.model import Refused
-        import ce_machine_update
+        from omctl.model import Refused
+        import om_machine_update
         cli.resolve(['host', 'update', 'apply', '--only', 'codex,claude'], DEV)      # the entry point accepts it
-        with patch('ce_dev.cli.detect_role', return_value='dev'), \
-                patch.object(ce_kit, 'reexec_to_checkout', side_effect=AssertionError('handed over')), \
-                patch.object(ce_kit, 'prepare_checkout', side_effect=AssertionError('asked about the checkout')), \
-                patch('ce_core.require_host'), \
-                patch.object(ce_machine_update, 'apply_tools', return_value=0) as tools:
+        with patch('omctl.cli.detect_role', return_value='dev'), \
+                patch.object(om_kit, 'reexec_to_checkout', side_effect=AssertionError('handed over')), \
+                patch.object(om_kit, 'prepare_checkout', side_effect=AssertionError('asked about the checkout')), \
+                patch('om_core.require_host'), \
+                patch.object(om_machine_update, 'apply_tools', return_value=0) as tools:
             for combo in (('--only', 'codex,claude'), ('--system', '--only', 'codex,claude')):
                 with self.subTest(combo):
-                    self.assertEqual(ce_kit.update_main(['apply', *combo]), 0)
+                    self.assertEqual(om_kit.update_main(['apply', *combo]), 0)
             self.assertEqual(tools.call_args.args[1:], ('dev', {'codex', 'claude'}))
             for combo in (('--all', '--only', 'codex'), ('--orca', '--only', 'codex'), ('--missing', '--only', 'codex')):
                 with self.subTest(combo), self.assertRaisesRegex(Refused, 'named developer tools alone'):
-                    ce_kit.update_main(['apply', *combo])
+                    om_kit.update_main(['apply', *combo])
         with self.assertRaises(SystemExit):
-            ce_kit.update_parser().parse_args(['apply', '--only', 'orca'])
+            om_kit.update_parser().parse_args(['apply', '--only', 'orca'])
 
     def test_only_runs_from_the_installed_release_alone(self):
         # Review of 4.1.9: from a checkout (or a newer release's handover child) root would run checkout code.
-        from ce_dev.model import Refused
-        import ce_machine_update
+        from omctl.model import Refused
+        import om_machine_update
         # CI has no installed release: an unknown commit on both sides must never read as a match.
         for installed in ({'source_commit': None}, {'source_commit': 'b' * 40}):
-            with self.subTest(installed=installed), patch('ce_dev.cli.detect_role', return_value='dev'), \
-                    patch('ce_core.require_host'), patch.object(ce_kit, 'installed_release', return_value=installed), \
-                    patch.object(ce_machine_update, 'apply_tools', side_effect=AssertionError('ran the tools')), \
+            with self.subTest(installed=installed), patch('omctl.cli.detect_role', return_value='dev'), \
+                    patch('om_core.require_host'), patch.object(om_kit, 'installed_release', return_value=installed), \
+                    patch.object(om_machine_update, 'apply_tools', side_effect=AssertionError('ran the tools')), \
                     tempfile.TemporaryDirectory() as d, self.assertRaisesRegex(Refused, 'only from the installed release'):
-                ce_kit.update_main(['apply', '--only', 'vercel'], here=pathlib.Path(d) / 'kit')
-        with patch('ce_dev.cli.detect_role', return_value='dev'), patch('ce_core.require_host'), \
-                patch.object(ce_machine_update, 'apply_tools', side_effect=AssertionError('ran the tools')):
+                om_kit.update_main(['apply', '--only', 'vercel'], here=pathlib.Path(d) / 'kit')
+        with patch('omctl.cli.detect_role', return_value='dev'), patch('om_core.require_host'), \
+                patch.object(om_machine_update, 'apply_tools', side_effect=AssertionError('ran the tools')):
             with self.assertRaisesRegex(Refused, 'takes no --commit'):
-                ce_kit.update_main(['apply', '--only', 'vercel', '--commit', 'a' * 40])
-        with patch('ce_dev.cli.detect_role', return_value='dev'), patch('ce_core.require_host'), \
-                patch.object(ce_kit, 'protected_identity', return_value={'commit': 'b' * 40}), \
-                patch.object(ce_kit, 'installed_release', return_value={'source_commit': 'b' * 40}), \
-                patch.object(ce_machine_update, 'apply_tools', return_value=0) as tools:
-            self.assertEqual(ce_kit.update_main(['apply', '--only', 'vercel'], here=pathlib.Path('/x/tree/kit')), 0)
+                om_kit.update_main(['apply', '--only', 'vercel', '--commit', 'a' * 40])
+        with patch('omctl.cli.detect_role', return_value='dev'), patch('om_core.require_host'), \
+                patch.object(om_kit, 'protected_identity', return_value={'commit': 'b' * 40}), \
+                patch.object(om_kit, 'installed_release', return_value={'source_commit': 'b' * 40}), \
+                patch.object(om_machine_update, 'apply_tools', return_value=0) as tools:
+            self.assertEqual(om_kit.update_main(['apply', '--only', 'vercel'], here=pathlib.Path('/x/tree/kit')), 0)
         tools.assert_called_once()                    # Hermes's protected copy of the installed commit
 
     def test_every_option_the_parser_accepts_survives_a_relaunch(self):
@@ -221,14 +221,14 @@ class UpdateHandoverTests(unittest.TestCase):
         about it would otherwise be dropped silently, installing something else."""
         values = {'--commit': 'c' * 40, '--only': 'codex'}       # options that take a value: a valid one
         values['--tag'] = 'v0.6.630'
-        for action in ce_kit.update_parser()._actions:
+        for action in om_kit.update_parser()._actions:
             flag = action.option_strings[0] if action.option_strings else ''
             # Detached launch options are consumed by the installed entry before any relaunch.
             if not flag or flag in ('-h', '--help', '--detach', '--resume-job'):
                 continue
             typed = ['apply', flag] + ([values[flag]] if flag in values else [])
             with self.subTest(flag):
-                argv = ce_kit.relaunch_argv(self.parse(*typed))
+                argv = om_kit.relaunch_argv(self.parse(*typed))
                 self.assertIn(flag, argv)
                 if flag in values:
                     self.assertIn(values[flag], argv)
@@ -240,7 +240,7 @@ class UpdateHandoverTests(unittest.TestCase):
         the exec, so a piped or logged update recorded none of them while a terminal
         showed them all. Run through a pipe, which is the case that lost them."""
         code = ('import sys; sys.path.insert(0, %r);'
-                'from ce_dev.cli import replace_process;'
+                'from omctl.cli import replace_process;'
                 'print("verified");'
                 'replace_process("-c", ["print(\'installed\')"])' % str(ROOT / 'kit/lib'))
         out = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True,
@@ -251,30 +251,30 @@ class UpdateHandoverTests(unittest.TestCase):
     def test_both_re_execs_go_through_the_flushing_one(self):
         """Not a style preference: a second raw execv is a second place for the
         evidence to disappear, and the pull restart is the one nobody watches."""
-        self.assertNotIn('os.execv', (ROOT / 'kit/lib/ce_kit.py').read_text())
+        self.assertNotIn('os.execv', (ROOT / 'kit/lib/om_kit.py').read_text())
 
     def test_the_installing_side_verifies_the_source_it_is_about_to_install(self):
         """The handover's check covers the code it exec'd, which is not the same
         bytes: a fast-forward replaces them, and a checkout run never handed over."""
-        with patch.object(ce_install, 'verified_source', return_value=False) as verified, \
-             patch.object(ce_install, 'unreviewed_changes', return_value=[]), \
-             patch.object(ce_install, 'pull_checkout', return_value=False), \
-             patch.object(ce_release, 'apply') as install, \
+        with patch.object(om_install, 'verified_source', return_value=False) as verified, \
+             patch.object(om_install, 'unreviewed_changes', return_value=[]), \
+             patch.object(om_install, 'pull_checkout', return_value=False), \
+             patch.object(om_release, 'apply') as install, \
              patch('sys.stdout', new_callable=io.StringIO):
             with self.assertRaises(ValueError) as e:
-                ce_kit.update_main(['apply'], here=ROOT / 'kit')
+                om_kit.update_main(['apply'], here=ROOT / 'kit')
         self.assertIn('nothing installed', str(e.exception))
         verified.assert_called_once()
         self.assertEqual(verified.call_args.args[0], ROOT, 'the source about to be installed is the one verified')
         install.assert_not_called()
 
     def test_a_plan_installs_nothing_and_so_verifies_nothing_twice(self):
-        with patch.object(ce_install, 'verified_source') as verified, \
-             patch.object(ce_release, 'apply') as install, \
-             patch.object(ce_release, 'plan') as planned, \
-             patch.object(ce_release, 'render_plan', return_value='plan'), \
+        with patch.object(om_install, 'verified_source') as verified, \
+             patch.object(om_release, 'apply') as install, \
+             patch.object(om_release, 'plan') as planned, \
+             patch.object(om_release, 'render_plan', return_value='plan'), \
              patch('sys.stdout', new_callable=io.StringIO):
-            self.assertEqual(ce_kit.update_main(['plan'], here=ROOT / 'kit'), 0)
+            self.assertEqual(om_kit.update_main(['plan'], here=ROOT / 'kit'), 0)
         verified.assert_not_called()
         install.assert_not_called()
         planned.assert_called_once()
@@ -293,7 +293,7 @@ class CheckoutBeforeHandoverTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.enterContext(patch.object(ce_kit, 'installed_release', return_value=dict(state='ok', version='5.0.630')))
+        self.enterContext(patch.object(om_kit, 'installed_release', return_value=dict(state='ok', version='5.0.630')))
 
     def run_update(self, argv, here=None, changes=(), pulled=False, verified=True):
         self.events = []
@@ -308,15 +308,15 @@ class CheckoutBeforeHandoverTests(unittest.TestCase):
             self.events.append(('exec', (exec_argv,), {}))
             raise Replaced
 
-        with patch.object(ce_install, 'unreviewed_changes', side_effect=step('inspect', list(changes))), \
-             patch.object(ce_install, 'pull_checkout', side_effect=step('pull', pulled)), \
-             patch.object(ce_install, 'verified_source', side_effect=step('verify', verified)), \
-             patch.object(ce_kit.os, 'execv', replaced), \
-             patch.object(ce_release, 'apply', side_effect=step('install', 0)), \
-             patch.dict(ce_kit.os.environ, {'CE_KIT_SOURCE': str(ROOT)}), \
+        with patch.object(om_install, 'unreviewed_changes', side_effect=step('inspect', list(changes))), \
+             patch.object(om_install, 'pull_checkout', side_effect=step('pull', pulled)), \
+             patch.object(om_install, 'verified_source', side_effect=step('verify', verified)), \
+             patch.object(om_kit.os, 'execv', replaced), \
+             patch.object(om_release, 'apply', side_effect=step('install', 0)), \
+             patch.dict(om_kit.os.environ, {'OM_KIT_SOURCE': str(ROOT)}), \
              patch('sys.stdout', new_callable=io.StringIO):
             try:
-                return ce_kit.update_main(list(argv), here=here or ce_kit.INSTALLED)
+                return om_kit.update_main(list(argv), here=here or om_kit.INSTALLED)
             except Replaced:
                 return None
 
@@ -392,19 +392,19 @@ class ReleaseArchiveSourceTests(unittest.TestCase):
     def test_an_archive_copy_is_named_as_one_and_matches_by_manifest(self):
         import pathlib, tempfile
         with tempfile.TemporaryDirectory() as d, \
-             patch('ce_core.capture', return_value=(127, "env: 'git': No such file or directory")):
+             patch('om_core.capture', return_value=(127, "env: 'git': No such file or directory")):
             root = pathlib.Path(d)
             (root / 'VERSION').write_text('2.21.2\n'); (root / 'SHA256SUMS').write_text('x\n')
-            source = ce_kit.source_state(root)
+            source = om_kit.source_state(root)
         self.assertEqual((source['kind'], source['clean'], source['tree']), ('archive', None, None))
         installed = {'state': 'ok', 'source_tree': 'b' * 40, 'manifest_digest': source['manifest_digest']}
-        self.assertEqual(ce_kit.relation(installed, source), 'matches-release-archive')
-        self.assertEqual(ce_kit.relation(dict(installed, manifest_digest='other'), source), 'unknown')
-        self.assertEqual(ce_release._source_grade(False, 'matches-release-archive'), 'CURRENT')
+        self.assertEqual(om_kit.relation(installed, source), 'matches-release-archive')
+        self.assertEqual(om_kit.relation(dict(installed, manifest_digest='other'), source), 'unknown')
+        self.assertEqual(om_release._source_grade(False, 'matches-release-archive'), 'CURRENT')
 
     def test_a_git_checkout_with_an_unanswered_status_keeps_its_old_name(self):
         source = {'state': 'ok', 'kind': 'git', 'clean': None, 'tree': None, 'manifest_digest': 'd'}
-        self.assertEqual(ce_kit.relation({'state': 'ok', 'manifest_digest': 'd'}, source),
+        self.assertEqual(om_kit.relation({'state': 'ok', 'manifest_digest': 'd'}, source),
                          'matches-worktree-unverified')
 
 
@@ -437,7 +437,7 @@ class UpdateCommandTests(unittest.TestCase):
                      ['apply', '--maintenance'], ['plan', '--maintenance']):
             with self.subTest(argv=argv):
                 with self.assertRaises(SystemExit), patch('sys.stderr', new_callable=io.StringIO):
-                    ce_kit.update_parser().parse_args(argv)
+                    om_kit.update_parser().parse_args(argv)
 
     def test_release_tag_is_advertised_for_check_and_apply(self):
         path = ('host', 'update', 'apply')
@@ -480,58 +480,58 @@ class UpdateCommandTests(unittest.TestCase):
         """--activate answers DRAINED, which only the Orca part asks. Accepting it with
         the release alone or --system would pre-answer a question nobody will put."""
         for argv in (['apply', '--activate'], ['apply', '--activate', '--system']):
-            with self.subTest(argv=argv), patch.object(ce_install, 'pull_checkout') as pulled:
+            with self.subTest(argv=argv), patch.object(om_install, 'pull_checkout') as pulled:
                 with self.assertRaises(model.Refused) as e:
-                    ce_kit.update_main(argv, here=ROOT / 'kit')
+                    om_kit.update_main(argv, here=ROOT / 'kit')
                 self.assertIn('never restart Orca', str(e.exception))
                 self.assertIn('--orca', str(e.exception))
                 pulled.assert_not_called()
 
     def test_activate_with_the_orca_part_reaches_the_release(self):
         for scope in ('--orca', '--all'):
-            with self.subTest(scope), patch.object(ce_install, 'pull_checkout', return_value=False), \
-                    patch.object(ce_install, 'unreviewed_changes', return_value=[]), \
-                    patch.object(ce_install, 'verified_source', return_value=True), \
-                    patch.object(ce_release, 'apply', return_value=0) as install, \
-                    patch('ce_manage.authorize') as authorize, \
+            with self.subTest(scope), patch.object(om_install, 'pull_checkout', return_value=False), \
+                    patch.object(om_install, 'unreviewed_changes', return_value=[]), \
+                    patch.object(om_install, 'verified_source', return_value=True), \
+                    patch.object(om_release, 'apply', return_value=0) as install, \
+                    patch('om_manage.authorize') as authorize, \
                     patch('sys.stdout', new_callable=io.StringIO):
-                ce_kit.update_main(['apply', scope, '--activate'], here=ROOT / 'kit')
-            self.assertEqual(install.call_args.kwargs['scope'], ce_kit.scope_of(self.parse(scope)))
+                om_kit.update_main(['apply', scope, '--activate'], here=ROOT / 'kit')
+            self.assertEqual(install.call_args.kwargs['scope'], om_kit.scope_of(self.parse(scope)))
             self.assertTrue(install.call_args.kwargs['activate'])
             authorize.assert_any_call('DRAINED')
 
     def test_dev_keeps_all_update_parts(self):
-        import ce_machine_update as mu
+        import om_machine_update as mu
         self.assertEqual(mu.for_role(mu.ALL, DEV), mu.ALL)
 
     def parse(self, *argv):
-        return ce_kit.update_parser().parse_args(['apply', *argv])
+        return om_kit.update_parser().parse_args(['apply', *argv])
 
     def test_the_scope_is_one_frozen_selection(self):
-        import ce_machine_update as mu
+        import om_machine_update as mu
         cases = {(): frozenset(), ('--system',): {mu.SYSTEM}, ('--orca',): {mu.ORCA},
                  ('--all',): mu.ALL, ('--system', '--orca'): mu.ALL, ('--all', '--system'): mu.ALL}
         for flags, expected in cases.items():
             with self.subTest(flags):
-                scope = ce_kit.scope_of(self.parse(*flags))
+                scope = om_kit.scope_of(self.parse(*flags))
                 self.assertIsInstance(scope, frozenset)
                 self.assertEqual(scope, expected)
 
     def test_json_apply_is_refused(self):
         with self.assertRaises(model.Refused):
-            ce_kit.update_main(['apply', '--json'], here=ROOT / 'kit')
+            om_kit.update_main(['apply', '--json'], here=ROOT / 'kit')
 
     def test_the_relaunch_uses_only_current_spellings(self):
-        a = ce_kit.update_parser().parse_args(['apply', '--system', '--yes', '--pull'])
-        argv = ce_kit.relaunch_argv(a, no_pull=True)
+        a = om_kit.update_parser().parse_args(['apply', '--system', '--yes', '--pull'])
+        argv = om_kit.relaunch_argv(a, no_pull=True)
         self.assertNotIn('--apply', argv); self.assertNotIn('--packages', argv)
         self.assertNotIn('--maintenance', argv)
         self.assertEqual(argv, ['host', 'update', 'apply', '--system', '--yes', '--no-pull'])
 
     def test_plan_json_is_an_enveloped_schema_1_model(self):
-        with patch.object(ce_release, 'plan') as planned, patch('sys.stdout', new_callable=io.StringIO) as out:
+        with patch.object(om_release, 'plan') as planned, patch('sys.stdout', new_callable=io.StringIO) as out:
             planned.return_value.as_dict.return_value = {'schema': 1, 'mode': 'release'}
-            ce_kit.update_main(['plan', '--json'], here=ROOT / 'kit')
+            om_kit.update_main(['plan', '--json'], here=ROOT / 'kit')
         d = json.loads(out.getvalue())
         self.assertEqual((d['command'], d['data']['schema']), ('update plan', 1))
 
@@ -541,23 +541,23 @@ class ResumeOwedHandoverTests(unittest.TestCase):
 
     def test_resume_owed_plans_without_apply_and_settles_owed_recovery_with_it(self):
         import contextlib
-        import ce_orca
-        import ce_orca_resume
-        import ce_orca_window
-        with patch.object(ce_orca, 'require_host'), patch.object(ce_orca, 'management', contextlib.nullcontext), \
-                patch.object(ce_orca_window, 'ready_owed') as owed, \
-                patch.object(ce_orca_window, '_service', return_value={'InvocationID': '1' * 32}), \
-                patch('ce_orca_restart.record_pass'), \
-                patch.object(ce_orca_resume, 'settlement', return_value=([], [])) as settle_call, \
+        import om_orca
+        import om_orca_resume
+        import om_orca_window
+        with patch.object(om_orca, 'require_host'), patch.object(om_orca, 'management', contextlib.nullcontext), \
+                patch.object(om_orca_window, 'ready_owed') as owed, \
+                patch.object(om_orca_window, '_service', return_value={'InvocationID': '1' * 32}), \
+                patch('om_orca_restart.record_pass'), \
+                patch.object(om_orca_resume, 'settlement', return_value=([], [])) as settle_call, \
                 patch('sys.stdout', new_callable=io.StringIO) as out:
-            self.assertEqual(ce_orca.main(['resume-owed']), 0)
+            self.assertEqual(om_orca.main(['resume-owed']), 0)
             owed.assert_not_called()
             settle_call.assert_not_called()
             self.assertIn('PLAN ONLY', out.getvalue())
             self.assertIn('sealed maintenance windows', out.getvalue())
             self.assertIn('Captured seats stay held for manual recovery', out.getvalue())
             self.assertNotIn('role lifecycle', out.getvalue())
-            self.assertEqual(ce_orca.main(['resume-owed', 'apply']), 0)
+            self.assertEqual(om_orca.main(['resume-owed', 'apply']), 0)
             owed.assert_called_once_with()
             self.assertEqual(settle_call.call_count, 1)
             self.assertTrue(settle_call.call_args.kwargs.get('settle'))
@@ -565,25 +565,25 @@ class ResumeOwedHandoverTests(unittest.TestCase):
     def test_detached_resume_owed_waits_for_the_management_lock(self):
         from contextlib import nullcontext
 
-        import ce_orca
-        import ce_orca_resume
-        import ce_orca_update
-        import ce_release_jobs
+        import om_orca
+        import om_orca_resume
+        import om_orca_update
+        import om_release_jobs
 
-        with (patch.dict('os.environ', {'CE_DETACHED_RELEASE': '1'}),
-              patch.object(ce_orca.os, 'geteuid', return_value=0),
-              patch.object(ce_orca, 'require_host'),
-              patch.object(ce_orca, 'management', side_effect=AssertionError('detached recovery used the short wait')),
-              patch.object(ce_release_jobs, '_management_holder', return_value=None),
-              patch.object(ce_orca_update, 'management',
-                           side_effect=[ce_release_jobs.core.LockBusy('busy'), nullcontext()]) as acquire,
-              patch('ce_stage_d.assert_no_hold'),
-              patch('ce_orca_window.ready_owed') as owed,
-              patch('ce_orca_window._service', return_value={'InvocationID': '1' * 32}),
-              patch('ce_orca_restart.record_pass'),
-              patch.object(ce_orca_resume, 'resume_boot_owed', return_value={}),
-              patch.object(ce_orca_resume, 'settlement', return_value=([], []))):
-            self.assertEqual(ce_orca.main(['resume-owed', 'apply']), 0)
+        with (patch.dict('os.environ', {'OM_DETACHED_RELEASE': '1'}),
+              patch.object(om_orca.os, 'geteuid', return_value=0),
+              patch.object(om_orca, 'require_host'),
+              patch.object(om_orca, 'management', side_effect=AssertionError('detached recovery used the short wait')),
+              patch.object(om_release_jobs, '_management_holder', return_value=None),
+              patch.object(om_orca_update, 'management',
+                           side_effect=[om_release_jobs.core.LockBusy('busy'), nullcontext()]) as acquire,
+              patch('om_hold.assert_no_hold'),
+              patch('om_orca_window.ready_owed') as owed,
+              patch('om_orca_window._service', return_value={'InvocationID': '1' * 32}),
+              patch('om_orca_restart.record_pass'),
+              patch.object(om_orca_resume, 'resume_boot_owed', return_value={}),
+              patch.object(om_orca_resume, 'settlement', return_value=([], []))):
+            self.assertEqual(om_orca.main(['resume-owed', 'apply']), 0)
         self.assertEqual([call.kwargs['timeout'] for call in acquire.call_args_list], [60, 60])
         owed.assert_called_once_with()
 
@@ -591,22 +591,22 @@ class ResumeOwedHandoverTests(unittest.TestCase):
         # Review a1.2: settle_start swallows a refused recovery (Hold/OSError) and returns False; the command must not
         # report success over debt it did not settle.
         import contextlib
-        import ce_orca
-        import ce_orca_resume
-        import ce_orca_window
-        with patch.object(ce_orca, 'require_host'), patch.object(ce_orca, 'management', contextlib.nullcontext), \
-                patch.object(ce_orca_window, 'ready_owed', return_value=False), \
-                patch.object(ce_orca_window, '_service', return_value={'InvocationID': '1' * 32}), \
-                patch('ce_orca_restart.record_pass'), \
+        import om_orca
+        import om_orca_resume
+        import om_orca_window
+        with patch.object(om_orca, 'require_host'), patch.object(om_orca, 'management', contextlib.nullcontext), \
+                patch.object(om_orca_window, 'ready_owed', return_value=False), \
+                patch.object(om_orca_window, '_service', return_value={'InvocationID': '1' * 32}), \
+                patch('om_orca_restart.record_pass'), \
                 patch('sys.stdout', new_callable=io.StringIO) as out:
-            with patch.object(ce_orca_resume, 'settlement',
+            with patch.object(om_orca_resume, 'settlement',
                               return_value=([('Lead', 'cmd-lead'), ('Director', 'cmd-director')], [])):
-                self.assertEqual(ce_orca.main(['resume-owed', 'apply']), 1)
+                self.assertEqual(om_orca.main(['resume-owed', 'apply']), 1)
             self.assertIn('NOT RESUMED: 2 role sessions are not settled:\n  Lead: cmd-lead\n  Director: cmd-director',
                           out.getvalue())
-            with patch.object(ce_orca_resume, 'settlement', side_effect=ce_orca_resume.Hold('record_invalid')), \
-                    self.assertRaises(ce_orca_resume.Hold):
-                ce_orca.main(['resume-owed', 'apply'])
+            with patch.object(om_orca_resume, 'settlement', side_effect=om_orca_resume.Hold('record_invalid')), \
+                    self.assertRaises(om_orca_resume.Hold):
+                om_orca.main(['resume-owed', 'apply'])
 
             def partial_write(*, settle=False, settled=None, **_kwargs):
                 self.assertTrue(settle)
@@ -614,10 +614,10 @@ class ResumeOwedHandoverTests(unittest.TestCase):
                                 'path': '/tmp/win-111111111111.settled.json'})
                 raise OSError('disk full on second write')
 
-            with patch.object(ce_orca_resume, 'settlement', side_effect=partial_write), \
+            with patch.object(om_orca_resume, 'settlement', side_effect=partial_write), \
                     patch('sys.stdout', new_callable=io.StringIO) as partial_out:
                 with self.assertRaisesRegex(OSError, 'disk full'):
-                    ce_orca.main(['resume-owed', 'apply'])
+                    om_orca.main(['resume-owed', 'apply'])
             self.assertIn(
                 'Settled closed Orca window win-111111111111 (superseded by win-222222222222; '
                 'record: /tmp/win-111111111111.settled.json).',
@@ -625,18 +625,18 @@ class ResumeOwedHandoverTests(unittest.TestCase):
             )
 
 class StageDUpdateFenceTests(unittest.TestCase):
-    """ce_kit.update_main, ce_release, and ce_machine_update Stage D fence regressions."""
+    """om_kit.update_main, om_release, and om_machine_update Maintenance hold fence regressions."""
 
     def _hold_path(self):
-        import ce_stage_d as stage_d
-        return stage_d.HOLD_ROOT / 'var/lib/ce-dev-stage-d/hold'
+        import om_hold as stage_d
+        return stage_d.HOLD_ROOT / 'var/lib/om-hold/hold'
 
     def test_update_main_refuses_apply_on_dev_but_keeps_plan_working(self):
         import os
         from unittest.mock import Mock
-        import ce_stage_d as stage_d
-        import ce_machine_update as mu
-        import ce_release as rel
+        import om_hold as stage_d
+        import om_machine_update as mu
+        import om_release as rel
 
         hold = self._hold_path()
         for label, create in (
@@ -648,16 +648,16 @@ class StageDUpdateFenceTests(unittest.TestCase):
                 if os.path.lexists(hold):
                     hold.unlink()
                 create()
-                with patch('ce_dev.cli.detect_role', return_value='dev'), \
-                        patch.object(ce_kit, 'prepare_checkout') as prep, \
-                        patch.object(ce_kit, 'handover_root') as handover, \
-                        patch.object(ce_kit, 'reexec_to_checkout') as reexec, \
+                with patch('omctl.cli.detect_role', return_value='dev'), \
+                        patch.object(om_kit, 'prepare_checkout') as prep, \
+                        patch.object(om_kit, 'handover_root') as handover, \
+                        patch.object(om_kit, 'reexec_to_checkout') as reexec, \
                         patch.object(mu, 'apply_tools') as apply_tools, \
                         patch.object(rel, 'apply') as rel_apply:
                     with self.assertRaises(stage_d.StageDHoldError):
-                        ce_kit.update_main(['apply'], here=ce_kit.INSTALLED)
+                        om_kit.update_main(['apply'], here=om_kit.INSTALLED)
                     with self.assertRaises(stage_d.StageDHoldError):
-                        ce_kit.update_main(['apply', '--only', 'claude'], here=ce_kit.INSTALLED)
+                        om_kit.update_main(['apply', '--only', 'claude'], here=om_kit.INSTALLED)
                 prep.assert_not_called()
                 handover.assert_not_called()
                 reexec.assert_not_called()
@@ -665,18 +665,18 @@ class StageDUpdateFenceTests(unittest.TestCase):
                 rel_apply.assert_not_called()
 
         # Plan stays readable on dev while held.
-        with patch('ce_dev.cli.detect_role', return_value='dev'), \
+        with patch('omctl.cli.detect_role', return_value='dev'), \
                 patch.object(rel, 'plan', return_value=Mock(as_dict=lambda: {'ok': True})) as plan_fn, \
                 patch.object(rel, 'render_plan', return_value='PLAN'), \
                 patch('builtins.print'):
-            self.assertEqual(ce_kit.update_main(['plan'], here=pathlib.Path('/tmp/checkout/kit')), 0)
+            self.assertEqual(om_kit.update_main(['plan'], here=pathlib.Path('/tmp/checkout/kit')), 0)
         plan_fn.assert_called_once()
 
     def test_update_main_and_release_apply_refuse_when_hold_appears_before_verify_or_promote(self):
         import contextlib
         from unittest.mock import Mock
-        import ce_stage_d as stage_d
-        import ce_release as rel
+        import om_hold as stage_d
+        import om_release as rel
 
         hold = self._hold_path()
         # Hold appears during prepare_checkout before verified_source.
@@ -684,16 +684,16 @@ class StageDUpdateFenceTests(unittest.TestCase):
             hold.write_text('late')
             return False
 
-        with patch('ce_dev.cli.detect_role', return_value='dev'), \
-                patch.object(ce_kit, 'prepare_checkout', side_effect=publish_on_pull), \
-                patch('ce_install.verified_source') as verify, \
+        with patch('omctl.cli.detect_role', return_value='dev'), \
+                patch.object(om_kit, 'prepare_checkout', side_effect=publish_on_pull), \
+                patch('om_install.verified_source') as verify, \
                 patch.object(rel, 'apply') as rel_apply:
             with self.assertRaises(stage_d.StageDHoldError):
-                ce_kit.update_main(['apply'], here=pathlib.Path('/tmp/checkout/kit'))
+                om_kit.update_main(['apply'], here=pathlib.Path('/tmp/checkout/kit'))
         verify.assert_not_called()
         rel_apply.assert_not_called()
 
-        # ce_release.apply refuses early when held and refuses before promote if hold appears after lock.
+        # om_release.apply refuses early when held and refuses before promote if hold appears after lock.
         with patch.object(rel, 'require_host'), patch.object(rel.inst, 'owner_and_mount') as mount, \
                 patch.object(rel, 'transaction_lock') as lock_fn:
             with self.assertRaises(stage_d.StageDHoldError):
@@ -708,7 +708,7 @@ class StageDUpdateFenceTests(unittest.TestCase):
             prior = rel.Transaction(
                 id='prev-failed-tx', role='dev', started_at='2026-11-28T00:00:00+00:00',
                 status='failed', phase='promote-source', from_version='5.0.34', to_version='5.0.35',
-                changes={'SOURCE': ['lib/ce_kit.py'], 'RUNTIME_POLICY': ['bin/orca-serve-start']},
+                changes={'SOURCE': ['lib/om_kit.py'], 'RUNTIME_POLICY': ['bin/orca-serve-start']},
                 error={'type': 'ValueError', 'detail': 'prior failure'},
             )
             prior.save(record_path)
@@ -728,8 +728,8 @@ class StageDUpdateFenceTests(unittest.TestCase):
             with patch.object(rel, 'RECORD', record_path), \
                     patch.object(rel, 'require_host'), patch.object(rel.inst, 'owner_and_mount'), \
                     patch.object(rel, 'transaction_lock', return_value=contextlib.nullcontext()), \
-                    patch('ce_orca_update.incomplete', return_value=False), \
-                    patch('ce_orca_update.lifecycle_guard'), \
+                    patch('om_orca_update.incomplete', return_value=False), \
+                    patch('om_orca_update.lifecycle_guard'), \
                     patch.object(rel.lane, 'INSTALL_LANE_ENABLED', False), \
                     patch.object(rel, 'retired_preflight'), \
                     patch.object(rel, 'plan', side_effect=publish_on_plan), \
@@ -748,7 +748,7 @@ class StageDUpdateFenceTests(unittest.TestCase):
             kept = rel.Transaction.load(record_path)
             self.assertEqual(kept.id, 'prev-failed-tx')
             self.assertEqual(kept.status, 'failed')
-            self.assertEqual(kept.changes, {'SOURCE': ['lib/ce_kit.py'], 'RUNTIME_POLICY': ['bin/orca-serve-start']})
+            self.assertEqual(kept.changes, {'SOURCE': ['lib/om_kit.py'], 'RUNTIME_POLICY': ['bin/orca-serve-start']})
 
             # 2. Hold published AFTER tx.begin (during contract-preflight) persists failed + reason + resume chain
             #    and runs no post-effect browser_controller_restarts().
@@ -762,8 +762,8 @@ class StageDUpdateFenceTests(unittest.TestCase):
             with patch.object(rel, 'RECORD', record_path), \
                     patch.object(rel, 'require_host'), patch.object(rel.inst, 'owner_and_mount'), \
                     patch.object(rel, 'transaction_lock', return_value=contextlib.nullcontext()), \
-                    patch('ce_orca_update.incomplete', return_value=False), \
-                    patch('ce_orca_update.lifecycle_guard'), \
+                    patch('om_orca_update.incomplete', return_value=False), \
+                    patch('om_orca_update.lifecycle_guard'), \
                     patch.object(rel.lane, 'INSTALL_LANE_ENABLED', False), \
                     patch.object(rel, 'retired_preflight'), \
                     patch.object(rel, '_relay_preflight', return_value={
@@ -789,19 +789,19 @@ class StageDUpdateFenceTests(unittest.TestCase):
             self.assertEqual(saved.to_version, '5.0.35')
             self.assertEqual(saved.error['type'], 'StageDHoldError')
             self.assertIn('release.promote', saved.error['detail'])
-            self.assertIn('Stage D', rel.transaction_reason(asdict(saved)))
-            self.assertEqual(saved.changes['SOURCE'], ['lib/ce_kit.py'])
+            self.assertIn('Maintenance hold', rel.transaction_reason(asdict(saved)))
+            self.assertEqual(saved.changes['SOURCE'], ['lib/om_kit.py'])
             self.assertEqual(saved.changes['RUNTIME_POLICY'], ['bin/orca-serve-start'])
 
-        # ce_release.recovery also refuses on dev when held.
+        # om_release.recovery also refuses on dev when held.
         with patch.object(rel, 'require_host'), patch.object(rel.inst, 'sync_source') as rec_sync:
             with self.assertRaises(stage_d.StageDHoldError):
                 rel.recovery('dev')
         rec_sync.assert_not_called()
 
     def test_machine_update_direct_paths_refuse_when_held(self):
-        import ce_stage_d as stage_d
-        import ce_machine_update as mu
+        import om_hold as stage_d
+        import om_machine_update as mu
 
         hold = self._hold_path()
         hold.write_text('hold')
@@ -827,7 +827,7 @@ class StageDUpdateFenceTests(unittest.TestCase):
             hold.write_text('late')
 
         with patch.object(mu, 'missing_components', return_value=found), \
-                patch('ce_network.query', return_value={'healthy': True}), \
+                patch('om_network.query', return_value={'healthy': True}), \
                 patch.object(mu, 'confirm', side_effect=publish_on_confirm), \
                 patch.object(mu, 'run') as run_fn:
             with self.assertRaises(stage_d.StageDHoldError):
@@ -840,7 +840,7 @@ class DetachedInstallTests(unittest.TestCase):
 
     def setUp(self):
         import os
-        import ce_release_jobs as jobs
+        import om_release_jobs as jobs
 
         self.jobs = jobs
         self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -859,7 +859,7 @@ class DetachedInstallTests(unittest.TestCase):
     def test_archived_install_worker_gets_the_bounded_wait_through_the_legacy_transaction_lock(self):
         from contextlib import nullcontext
 
-        import ce_orca_update
+        import om_orca_update
 
         job = self.launch()
         archive = self.jobs._record('install', job['id']).with_suffix('.pyz')
@@ -867,17 +867,17 @@ class DetachedInstallTests(unittest.TestCase):
         argv = [str(archive), 'run', 'install', job['id'], job['run']]
         with (patch('sys.argv', argv),
               patch.object(self.jobs, '_management_holder', return_value=None),
-              patch.object(ce_orca_update, 'lock',
+              patch.object(om_orca_update, 'lock',
                            side_effect=[self.jobs.core.LockBusy('busy'), nullcontext()]) as acquire):
             # The first release runs the previous worker archive, whose transaction_lock
             # calls the newly installed management() without a timeout.
-            with ce_release.transaction_lock('dev'):
-                self.assertEqual(ce_orca_update._MANAGEMENT_DEPTH, 1)
+            with om_release.transaction_lock('dev'):
+                self.assertEqual(om_orca_update._MANAGEMENT_DEPTH, 1)
         self.assertEqual([call.kwargs['timeout'] for call in acquire.call_args_list], [60, 60])
 
     def test_install_waits_at_the_management_lock_before_starting(self):
         import contextlib
-        import ce_orca_update
+        import om_orca_update
 
         events = []
 
@@ -890,45 +890,45 @@ class DetachedInstallTests(unittest.TestCase):
             yield
             events.append('released')
 
-        with (patch.object(ce_orca_update, 'management', management),
+        with (patch.object(om_orca_update, 'management', management),
               patch.object(self.jobs, '_management_holder', return_value=None)):
             with self.jobs.install_lock():
                 events.append('install')
         self.assertEqual(events, [60, 60, 'acquired', 'install', 'released'])
 
     def test_management_lock_timeout_has_a_fixed_budget_and_reports_the_holder(self):
-        import ce_orca_update
+        import om_orca_update
 
-        holder = (699188, '42', 'ce-monitor.service', 'ce-monitor sweep')
-        with (patch.object(ce_orca_update, 'management', side_effect=self.jobs.core.LockBusy('busy')) as take,
+        holder = (699188, '42', 'om-monitor.service', 'om-monitor sweep')
+        with (patch.object(om_orca_update, 'management', side_effect=self.jobs.core.LockBusy('busy')) as take,
               patch.object(self.jobs, '_management_holder', return_value=holder),
               patch.object(self.jobs.time, 'monotonic', side_effect=[0, 600])):
             install = Mock()
             with self.assertRaisesRegex(self.jobs.InstallLockBusy,
-                                        r'ce-monitor.service.*PID 699188.*ce-monitor sweep.*600s'):
+                                        r'om-monitor.service.*PID 699188.*om-monitor sweep.*600s'):
                 with self.jobs.install_lock():
                     install()
         self.assertEqual([call.kwargs['timeout'] for call in take.call_args_list], [60] * 10)
         install.assert_not_called()
 
     def test_detached_protected_update_reports_lock_failure_before_release_apply(self):
-        with (patch.dict('os.environ', {'CE_DETACHED_RELEASE': '1'}),
-              patch('ce_install.verified_source', return_value=True),
-              patch('ce_stage_d.assert_no_hold'),
-              patch('ce_release.apply') as apply,
-              patch('ce_orca_update.management', side_effect=self.jobs.core.LockBusy('busy')),
+        with (patch.dict('os.environ', {'OM_DETACHED_RELEASE': '1'}),
+              patch('om_install.verified_source', return_value=True),
+              patch('om_hold.assert_no_hold'),
+              patch('om_release.apply') as apply,
+              patch('om_orca_update.management', side_effect=self.jobs.core.LockBusy('busy')),
               patch.object(self.jobs, '_management_holder', return_value=None),
               patch('sys.stderr', new_callable=io.StringIO) as stderr):
-            code = ce_kit.update_main(['apply', '--no-pull', '--commit', self.commit, '--yes'], here=self.root)
+            code = om_kit.update_main(['apply', '--no-pull', '--commit', self.commit, '--yes'], here=self.root)
         self.assertEqual(code, self.jobs.InstallLockBusy.exit_code)
-        self.assertIn('holds /run/ce-orca-management.lock after ten minutes', stderr.getvalue())
+        self.assertIn('holds /run/om-orca-management.lock after ten minutes', stderr.getvalue())
         apply.assert_not_called()
 
     def test_stale_retry_base_is_rejected_under_the_lock_before_install_or_resume(self):
         from contextlib import nullcontext
 
         install = Mock()
-        with (patch('ce_orca_update.management', return_value=nullcontext()),
+        with (patch('om_orca_update.management', return_value=nullcontext()),
               patch.object(self.jobs, '_management_holder', return_value=None),
               patch.object(self.jobs, 'clean_install_base', return_value='b' * 64)):
             with self.assertRaisesRegex(self.jobs.TransactionChanged, 'changed before'):
@@ -949,11 +949,11 @@ class DetachedInstallTests(unittest.TestCase):
         (proc / 'locks').write_text(f'4: -> FLOCK ADVISORY WRITE 8 {inode} 0 EOF\n'
                                     f'5: FLOCK ADVISORY WRITE 699188 {inode} 0 EOF\n')
         (pid / 'stat').write_text('699188 (python) S ' + ' '.join(['1'] * 18 + ['42']))
-        (pid / 'cgroup').write_text('0::/system.slice/ce-monitor.service\n')
+        (pid / 'cgroup').write_text('0::/system.slice/om-monitor.service\n')
         (pid / 'comm').write_text('python3\n')
-        (pid / 'cmdline').write_bytes(b'/usr/bin/python3\0-I\0/usr/local/lib/ce-dev/bin/ce-monitor\0sweep\0')
+        (pid / 'cmdline').write_bytes(b'/usr/bin/python3\0-I\0/usr/local/lib/om/bin/om-monitor\0sweep\0')
         self.assertEqual(self.jobs._management_holder(lock, proc=proc),
-                         (699188, '42', 'ce-monitor.service', 'ce-monitor sweep'))
+                         (699188, '42', 'om-monitor.service', 'om-monitor sweep'))
 
     def test_pre_install_lock_failure_relaunches_with_an_unchanged_base(self):
         import os
@@ -964,15 +964,15 @@ class DetachedInstallTests(unittest.TestCase):
 
         def child(argv, *, env, **kwargs):
             with patch.dict(os.environ, env, clear=True):
-                code = ce_kit.update_main(args, here=self.root)
+                code = om_kit.update_main(args, here=self.root)
             return subprocess.CompletedProcess(argv, code)
 
         with (patch.object(self.jobs, '_installed_transaction', return_value=None),
               patch.object(self.jobs, 'clean_install_base', return_value=base),
               patch.object(self.jobs.subprocess, 'run', side_effect=child),
-              patch('ce_install.verified_source', return_value=True),
-              patch('ce_stage_d.assert_no_hold'),
-              patch('ce_orca_update.management', side_effect=self.jobs.core.LockBusy('busy')),
+              patch('om_install.verified_source', return_value=True),
+              patch('om_hold.assert_no_hold'),
+              patch('om_orca_update.management', side_effect=self.jobs.core.LockBusy('busy')),
               patch.object(self.jobs, '_management_holder', return_value=None),
               patch.object(self.jobs, '_active', return_value=job['id']) as active,
               patch.object(self.jobs, '_submit', side_effect=lambda row, *args, **kwargs: {'ok': True, 'job': row}) as submit):
@@ -1015,15 +1015,15 @@ class DetachedInstallTests(unittest.TestCase):
         sender = {'worktreePath': '/lead', 'incarnationId': 'current', 'agentIdentity': 'claude'}
         owner = self.jobs.core.uidgid()[0]
         with (patch.object(self.jobs.os, 'getppid', return_value=43),
-              patch('ce_roles_thin.process_stat', return_value={'uid': owner}),
-              patch('ce_roles_thin._read_bounded_nul_words',
+              patch('om_roles_thin.process_stat', return_value={'uid': owner}),
+              patch('om_roles_thin._read_bounded_nul_words',
                     return_value=['ORCA_TERMINAL_HANDLE=term_lead', 'ORCA_PANE_KEY=tab:leaf']),
-              patch('ce_owner_requests.caller_facts', return_value={'who': {'kind': 'orca-question'}, 'nnp': False}),
-              patch('ce_owner_requests.verify_sender', return_value=sender),
-              patch('ce_owner_requests.answer_run', side_effect=['run_other', 'run_lead']),
-              patch('ce_admin_store.Store'), patch('ce_roles_thin.RoleRecords') as records,
-              patch('ce_roles_thin.admitted_route', return_value=route),
-              patch('ce_admin_callers._verified_standing_caller') as ancestry):
+              patch('om_owner_requests.caller_facts', return_value={'who': {'kind': 'orca-question'}, 'nnp': False}),
+              patch('om_owner_requests.verify_sender', return_value=sender),
+              patch('om_owner_requests.answer_run', side_effect=['run_other', 'run_lead']),
+              patch('om_admin_store.Store'), patch('om_roles_thin.RoleRecords') as records,
+              patch('om_roles_thin.admitted_route', return_value=route),
+              patch('om_admin_callers._verified_standing_caller') as ancestry):
             records.return_value.get.return_value = lead
             with self.assertRaisesRegex(ValueError, 'live lead with a bound Orca Run'):
                 self.jobs.sudo_lead_run()
@@ -1035,10 +1035,10 @@ class DetachedInstallTests(unittest.TestCase):
         with (patch.object(self.jobs, 'sudo_lead_run', return_value='run_lead'),
               patch.object(self.jobs, '_active', return_value=False),
               patch.object(self.jobs.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as launch,
-              patch.object(ce_kit, 'prepare_checkout') as prepare):
+              patch.object(om_kit, 'prepare_checkout') as prepare):
             args = ['--no-pull', '--commit', self.commit, '--yes', '--detach']
             self.assertEqual(cli.run(['host', 'update', 'apply', *args]), 3)
-            with patch.object(cli, 'KIT', ce_kit.INSTALLED):
+            with patch.object(cli, 'KIT', om_kit.INSTALLED):
                 self.assertEqual(cli.run(['host', 'update', 'apply', *args]), 0)
                 self.assertEqual(cli.run(['host', 'update', 'apply', *args, '--activate', '--orca']), 3)
         self.assertNotIn('--user', launch.call_args.args[0])
@@ -1047,8 +1047,8 @@ class DetachedInstallTests(unittest.TestCase):
         with zipfile.ZipFile(snapshot) as bundle:
             self.assertEqual(bundle.read('__main__.py'), pathlib.Path(self.jobs.__file__).read_bytes())
         script = ('import sys; sys.path.insert(0, sys.argv[1]); '
-                  'import ce_core, ce_redact, ce_admin_fam_pod; '
-                  'assert all(m.__file__.startswith(sys.argv[1]) for m in (ce_core, ce_redact, ce_admin_fam_pod))')
+                  'import om_core, om_redact, om_admin_fam_pod; '
+                  'assert all(m.__file__.startswith(sys.argv[1]) for m in (om_core, om_redact, om_admin_fam_pod))')
         subprocess.run([sys.executable, '-IB', '-c', script, str(snapshot)], check=True)
         self.assertTrue(any(str(snapshot) in word and 'ExecStopPost' in word for word in launch.call_args.args[0]))
         prepare.assert_not_called()
@@ -1068,7 +1068,7 @@ class DetachedInstallTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o640)
 
     def test_controller_hold_sends_retry_without_reinstalling_on_explicit_retry(self):
-        from ce_browser_instances import MAIN
+        from om_browser_instances import MAIN
 
         job = self.launch()
         before = {'id': 'a' * 32, 'to_version': '5.0.406', 'services': {MAIN.unit('-controller'):
@@ -1092,13 +1092,13 @@ class DetachedInstallTests(unittest.TestCase):
               patch.object(self.jobs, '_check_projects', side_effect=projects),
               patch.object(self.jobs, '_retry_controllers', side_effect=restart) as controllers,
               patch.object(self.jobs, '_check_capabilities', return_value=0) as capabilities,
-              patch('ce_admin_fam_pod.send_to_run', return_value={'message': 'msg_held'}) as mail,
+              patch('om_admin_fam_pod.send_to_run', return_value={'message': 'msg_held'}) as mail,
               patch.object(self.jobs, '_active', return_value=False),
               patch.object(self.jobs.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0))):
             self.assertEqual(self.jobs._run(job), 1)
             self.jobs._finish(job)
             self.assertIn('--resume-job ' + job['id'], mail.call_args.args[3])
-            self.assertIn('held at ce-browser-controller.service restart', mail.call_args.args[3])
+            self.assertIn('held at om-browser-controller.service restart', mail.call_args.args[3])
             again = self.jobs.start('install', self.commit, 'run_lead', retry=job['id'])
             self.assertEqual(self.jobs._run(again['job']), 0)
             replay = self.jobs.start('install', self.commit, 'run_lead', retry=job['id'])
@@ -1111,19 +1111,19 @@ class DetachedInstallTests(unittest.TestCase):
         job = self.launch()
         for phrase in ('REPLACE', 'DRAINED'):
             with self.subTest(phrase=phrase):
-                import ce_manage
+                import om_manage
 
-                with patch.dict('os.environ', {'CE_DETACHED_RELEASE': '1'}):
+                with patch.dict('os.environ', {'OM_DETACHED_RELEASE': '1'}):
                     with self.assertRaisesRegex(ValueError, 'Detached release requires ' + phrase):
-                        ce_manage.offer('Requires review', phrase)
+                        om_manage.offer('Requires review', phrase)
                     with self.assertRaisesRegex(ValueError, 'Detached release requires ' + phrase):
-                        ce_manage.confirm('Requires review', phrase)
+                        om_manage.confirm('Requires review', phrase)
                 pathlib.Path(job['log']).write_text('other diagnostics\n' * 200)
-                self.jobs._install_failure(job, ce_manage.DetachedConfirmationRequired.exit_codes[phrase])
+                self.jobs._install_failure(job, om_manage.DetachedConfirmationRequired.exit_codes[phrase])
                 self.assertEqual((job['state'], job['step']), ('held', phrase))
 
     def test_hermes_pending_stops_projects_and_capabilities(self):
-        from ce_browser_instances import MAIN
+        from om_browser_instances import MAIN
 
         job = self.launch()
         controller = MAIN.unit('-controller')
@@ -1152,24 +1152,24 @@ class DetachedInstallTests(unittest.TestCase):
     def test_install_without_hermes_input_change_passes_and_reports_hermes_unchanged(self):
         import contextlib
         import io
-        import ce_hermes_paths as hp
-        import ce_hermes_update as upd
-        import ce_kit
-        import ce_release
+        import om_hermes_paths as hp
+        import om_hermes_update as upd
+        import om_kit
+        import om_release
 
         job = self.launch()
         non_hermes_diff = [
-            'lib/ce_monitor.py', 'lib/ce_work/board.py', 'lib/ce_dev/registry.py',
+            'lib/om_monitor.py', 'lib/om_work/board.py', 'lib/omctl/registry.py',
             'docs/run/ADMIN.md', 'docs/agents/ROLES.md', 'docs/agents/HERMES.md',
         ]
-        with (patch.object(ce_kit, 'INSTALLED', ROOT / 'kit'),
+        with (patch.object(om_kit, 'INSTALLED', ROOT / 'kit'),
               patch.object(upd, 'stage', return_value={'state': 'current', 'pending': False,
                                                        'identity': 'v1.0.6+bfc3c81caa28',
                                                        'detail': 'installed release matches the reviewed pin'}),
               patch.object(upd, 'account', return_value=None),
               patch.object(upd, 'running', return_value={'state': 'active', 'identity': 'v1.0.6+bfc3c81caa28'}),
               patch.object(hp, 'MANAGED', self.root / 'missing-managed.yaml')):
-            hermes = ce_release.stage_hermes(non_hermes_diff)
+            hermes = om_release.stage_hermes(non_hermes_diff)
         self.assertFalse(hermes['pending'])
         receipt = {'id': 'a' * 32, 'to_version': '5.0.567', 'hermes': hermes, 'services': {}}
         buf = io.StringIO()
@@ -1186,21 +1186,21 @@ class DetachedInstallTests(unittest.TestCase):
     def test_install_with_hermes_input_change_still_holds_for_hermes_activation(self):
         import contextlib
         import io
-        import ce_hermes_paths as hp
-        import ce_hermes_update as upd
-        import ce_kit
-        import ce_release
+        import om_hermes_paths as hp
+        import om_hermes_update as upd
+        import om_kit
+        import om_release
 
         job = self.launch()
         hermes_diff = ['templates/hermes-seed/skills/ce-operator/SKILL.md']
-        with (patch.object(ce_kit, 'INSTALLED', ROOT / 'kit'),
+        with (patch.object(om_kit, 'INSTALLED', ROOT / 'kit'),
               patch.object(upd, 'stage', return_value={'state': 'current', 'pending': False,
                                                        'identity': 'v1.0.6+bfc3c81caa28',
                                                        'detail': 'installed release matches the reviewed pin'}),
               patch.object(upd, 'account', return_value=None),
               patch.object(upd, 'running', return_value={'state': 'active', 'identity': 'v1.0.6+bfc3c81caa28'}),
               patch.object(hp, 'MANAGED', self.root / 'missing-managed.yaml')):
-            hermes = ce_release.stage_hermes(hermes_diff)
+            hermes = om_release.stage_hermes(hermes_diff)
         self.assertTrue(hermes['pending'])
         receipt = {'id': 'a' * 32, 'to_version': '5.0.567', 'hermes': hermes, 'services': {}}
         buf = io.StringIO()
@@ -1215,7 +1215,7 @@ class DetachedInstallTests(unittest.TestCase):
         capabilities.assert_not_called()
 
     def test_readback_holds_for_service_debt_but_reports_age_without_stopping_checks(self):
-        from ce_browser_instances import MAIN
+        from om_browser_instances import MAIN
 
         job = self.launch()
         receipt = {'id': 'a' * 32, 'to_version': '5.0.406', 'browser_controllers': {'main': {'state': 'pending'}},
@@ -1233,7 +1233,7 @@ class DetachedInstallTests(unittest.TestCase):
         capabilities.assert_called_once()
 
     def test_project_check_advisory_does_not_skip_capabilities_but_blocked_operations_stop(self):
-        import ce_project_contract as contract
+        import om_project_contract as contract
 
         job = self.launch()
         receipt = {'id': 'a' * 32, 'to_version': '5.0.415'}
@@ -1262,17 +1262,17 @@ class DetachedInstallTests(unittest.TestCase):
         from contextlib import nullcontext
 
         receipt = {'hermes': {'identity': 'hermes-pin'}, 'completed_at': '2025-01-01T00:00:00+00:00'}
-        with (patch('ce_hermes_update.management', side_effect=nullcontext),
-              patch('ce_hermes_update.read_journal', side_effect=[{'phase': 'starting'}, {'phase': 'accepted'}]),
-              patch('ce_hermes_update.installed', return_value={'identity': 'hermes-pin'}),
-              patch('ce_hermes_update.running', return_value={'state': 'active', 'pid': 42, 'identity': 'hermes-pin'}),
-              patch('ce_hermes_update.staged', return_value=None),
-              patch('ce_hermes_update._started_at', return_value=1_800_000_000)):
+        with (patch('om_hermes_update.management', side_effect=nullcontext),
+              patch('om_hermes_update.read_journal', side_effect=[{'phase': 'starting'}, {'phase': 'accepted'}]),
+              patch('om_hermes_update.installed', return_value={'identity': 'hermes-pin'}),
+              patch('om_hermes_update.running', return_value={'state': 'active', 'pid': 42, 'identity': 'hermes-pin'}),
+              patch('om_hermes_update.staged', return_value=None),
+              patch('om_hermes_update._started_at', return_value=1_800_000_000)):
             self.assertFalse(self.jobs._hermes_activation_verified(receipt))
             self.assertTrue(self.jobs._hermes_activation_verified(receipt))
 
     def test_retry_keeps_its_transaction_pin_after_controller_restart(self):
-        from ce_browser_instances import MAIN
+        from om_browser_instances import MAIN
 
         unit = MAIN.unit('-controller')
         job = {**self.launch(), 'resumes': 'prior-job', 'transaction': 'a' * 32, 'controller_units': [unit]}
@@ -1289,7 +1289,7 @@ class DetachedInstallTests(unittest.TestCase):
         from contextlib import contextmanager
 
         job = {**self.launch(), 'transaction': 'a' * 32}
-        holder = (699188, '42', 'ce-monitor.service', 'ce-monitor sweep')
+        holder = (699188, '42', 'om-monitor.service', 'om-monitor sweep')
         for busy_attempts in (1, 10):
             with self.subTest(busy_attempts=busy_attempts):
                 record = self.root / f'capabilities-{busy_attempts}.json'
@@ -1312,15 +1312,15 @@ class DetachedInstallTests(unittest.TestCase):
                     self.assertTrue(held)
                     return {'ok': True, 'capabilities': []}
 
-                with (patch('ce_orca_update.management', management),
+                with (patch('om_orca_update.management', management),
                       patch.object(self.jobs, '_management_holder', return_value=holder),
                       patch.object(self.jobs, '_installed_transaction', return_value={'id': job['transaction']}) as installed,
-                      patch.object(ce_release, 'RECORD', record),
-                      patch.object(ce_release, 'read_release_receipt', return_value={'id': job['transaction']}),
-                      patch.object(ce_release, '_seat_admission_peer', return_value={}),
-                      patch('ce_telegram_relay.exchange', side_effect=readback) as exchange):
+                      patch.object(om_release, 'RECORD', record),
+                      patch.object(om_release, 'read_release_receipt', return_value={'id': job['transaction']}),
+                      patch.object(om_release, '_seat_admission_peer', return_value={}),
+                      patch('om_telegram_relay.exchange', side_effect=readback) as exchange):
                     if busy_attempts == 10:
-                        with self.assertRaisesRegex(ValueError, r'ten minutes.*ce-monitor.service.*PID 699188.*ce-monitor sweep'):
+                        with self.assertRaisesRegex(ValueError, r'ten minutes.*om-monitor.service.*PID 699188.*om-monitor sweep'):
                             self.jobs._check_capabilities(job)
                         self.assertEqual(attempts, [60] * 10)
                         installed.assert_not_called()
@@ -1335,15 +1335,15 @@ class DetachedInstallTests(unittest.TestCase):
 
     def test_capabilities_use_the_installed_socket_and_clear_the_peer_pin_on_failure(self):
         from contextlib import nullcontext
-        from ce_owner_requests import SOCKET
+        from om_owner_requests import SOCKET
 
         transaction = 'a' * 32
         job = {**self.launch(), 'transaction': transaction}
         path = self.root / 'transaction.json'
-        tx = ce_release.Transaction(transaction, 'dev', '2025-01-01T00:00:00+00:00', status='complete',
+        tx = om_release.Transaction(transaction, 'dev', '2025-01-01T00:00:00+00:00', status='complete',
                                     phase='record', source_commit=self.commit)
         pin = {'pid': 301, 'start_ticks': '500', 'boot_id': 'current'}
-        read_receipt = ce_release.read_release_receipt
+        read_receipt = om_release.read_release_receipt
         future_field = {'keep': ['new', 'data']}
 
         def read_owned_fixture(path, *, expected_uid, limit):
@@ -1353,52 +1353,52 @@ class DetachedInstallTests(unittest.TestCase):
         def unreachable(socket, request, **_):
             self.assertEqual(socket, SOCKET)
             self.assertEqual(request, {'v': 1, 'op': 'operation.capabilities'})
-            self.assertEqual(ce_release.Transaction.load().seat_admission_peer, {**pin, 'lead_run': job['run']})
+            self.assertEqual(om_release.Transaction.load().seat_admission_peer, {**pin, 'lead_run': job['run']})
             self.assertEqual(json.loads(path.read_text())['future_field'], future_field)
             raise OSError('socket unavailable')
 
-        with (patch.object(ce_release, 'RECORD', path),
+        with (patch.object(om_release, 'RECORD', path),
               patch.object(self.jobs, 'management_lock', return_value=nullcontext()),
-              patch.object(ce_release, '_seat_admission_peer', return_value=pin),
-              patch.object(ce_release, 'read_release_receipt', side_effect=read_owned_fixture),
+              patch.object(om_release, '_seat_admission_peer', return_value=pin),
+              patch.object(om_release, 'read_release_receipt', side_effect=read_owned_fixture),
               patch.object(self.jobs, '_installed_transaction', return_value={'id': transaction}),
-              patch('ce_telegram_relay.exchange', side_effect=unreachable) as exchange):
+              patch('om_telegram_relay.exchange', side_effect=unreachable) as exchange):
             tx.save()
             stored = json.loads(path.read_text())
             path.write_text(json.dumps({**stored, 'future_field': future_field}))
             self.assertEqual(self.jobs._check_capabilities(job), 1)
-            self.assertIsNone(ce_release.Transaction.load().seat_admission_peer)
+            self.assertIsNone(om_release.Transaction.load().seat_admission_peer)
             self.assertEqual(json.loads(path.read_text())['future_field'], future_field)
         exchange.assert_called_once()
 
     def test_controller_retry_refuses_a_new_transaction_for_the_same_commit(self):
         import os
         from contextlib import nullcontext
-        from ce_installed_release import SweepEnv, completed_dev_release
+        from om_installed_release import SweepEnv, completed_dev_release
 
         path = self.root / 'release-update-status.json'
-        ready = path.with_name(ce_release.SWEEP_READY_NAME)
+        ready = path.with_name(om_release.SWEEP_READY_NAME)
         installed = {'source_commit': self.commit, 'version': '5.0.406'}
         env = SweepEnv(release_status_file=path, release_completion_file=ready)
 
         def complete(ident):
             when = '2025-01-01T00:00:00+00:00'
-            tx = ce_release.Transaction(ident, 'dev', when, to_version=installed['version'],
+            tx = om_release.Transaction(ident, 'dev', when, to_version=installed['version'],
                                          source_commit=self.commit, config_reconciled=True,
                                          pending_activation_unknown=False, completed_at=when, status='complete')
             tx.save()
-            ce_release.write_sweep_ready(tx)
-            self.assertIsNotNone(ce_release.read_sweep_ready(ready, expected_uid=os.getuid()))
+            om_release.write_sweep_ready(tx)
+            self.assertIsNotNone(om_release.read_sweep_ready(ready, expected_uid=os.getuid()))
 
-        with (patch.object(ce_release, 'RECORD', path),
+        with (patch.object(om_release, 'RECORD', path),
               patch.object(self.jobs, '_management_holder', return_value=None),
-              patch('ce_orca_update.management',
+              patch('om_orca_update.management',
                     side_effect=[self.jobs.core.LockBusy('busy'), nullcontext()]) as acquire,
               patch.object(self.jobs, '_installed_transaction', side_effect=lambda _commit: completed_dev_release(env, installed)),
-              patch('ce_stage_d.assert_no_hold'),
-              patch.object(ce_release, 'activate_changed_services') as activate):
+              patch('om_hold.assert_no_hold'),
+              patch.object(om_release, 'activate_changed_services') as activate):
             complete('a' * 32)
-            held = {'commit': self.commit, 'transaction': 'a' * 32, 'controller_units': ['ce-browser-controller.service']}
+            held = {'commit': self.commit, 'transaction': 'a' * 32, 'controller_units': ['om-browser-controller.service']}
             complete('b' * 32)
             with self.assertRaisesRegex(ValueError, 'transaction changed'):
                 self.jobs._retry_controllers(held)
@@ -1412,19 +1412,19 @@ class DetachedInstallTests(unittest.TestCase):
         self._check_detached_install_marker(late_marker=False)
 
     def _check_detached_install_marker(self, *, late_marker):
-        from ce_installed_release import SweepEnv
+        from om_installed_release import SweepEnv
 
         job = self.launch()
         installed = {'state': 'ok', 'source_commit': self.commit, 'version': '5.0.430'}
         when = '2026-12-14T09:03:00+08:00'
         path = self.root / 'release-update-status.json'
-        marker = path.with_name(ce_release.SWEEP_READY_NAME)
+        marker = path.with_name(om_release.SWEEP_READY_NAME)
         env = SweepEnv(release_status_file=path, release_completion_file=marker)
-        previous = ce_release.Transaction(
+        previous = om_release.Transaction(
             'b' * 32, 'dev', when, status='complete', to_version='5.0.429', source_commit='e' * 40,
             completed_at=when, installed_release_changed=True,
         )
-        current = ce_release.Transaction(
+        current = om_release.Transaction(
             'a' * 32, 'dev', when, status='complete', to_version=installed['version'],
             source_commit=self.commit, completed_at=when, installed_release_changed=True,
             config_reconciled=True, pending_activation_unknown=False,
@@ -1438,17 +1438,17 @@ class DetachedInstallTests(unittest.TestCase):
         def advance_marker(seconds):
             delays.append(seconds)
             if late_marker and len(delays) == 1:
-                ce_release.write_sweep_ready(current)
+                om_release.write_sweep_ready(current)
 
-        with (patch.object(ce_release, 'RECORD', path),
-              patch.object(ce_kit, 'INSTALLED_OWNER', self.jobs.os.getuid()),
-              patch.object(ce_kit, 'installed_release', return_value=installed),
-              patch('ce_installed_release.SweepEnv', return_value=env),
+        with (patch.object(om_release, 'RECORD', path),
+              patch.object(om_kit, 'INSTALLED_OWNER', self.jobs.os.getuid()),
+              patch.object(om_kit, 'installed_release', return_value=installed),
+              patch('om_installed_release.SweepEnv', return_value=env),
               patch.object(self.jobs, '_execute', side_effect=apply_update) as execute,
               patch.object(self.jobs.time, 'sleep', side_effect=advance_marker),
               patch.object(self.jobs, '_check_projects', return_value=0) as projects,
               patch.object(self.jobs, '_check_capabilities', return_value=0) as capabilities):
-            ce_release.write_sweep_ready(previous)
+            om_release.write_sweep_ready(previous)
             self.assertEqual(self.jobs._run(job), 0 if late_marker else 1)
 
         saved = self.jobs._read(self.jobs._record('install', job['id']))
@@ -1460,27 +1460,27 @@ class DetachedInstallTests(unittest.TestCase):
         self.assertEqual(capabilities.call_count, int(late_marker))
 
     def test_install_revalidates_the_written_d24_receipt_after_the_checks(self):
-        from ce_installed_release import SweepEnv, completed_dev_release
+        from om_installed_release import SweepEnv, completed_dev_release
 
         job = self.launch()
         path = self.root / 'release-update-status.json'
-        marker = path.with_name(ce_release.SWEEP_READY_NAME)
+        marker = path.with_name(om_release.SWEEP_READY_NAME)
         env = SweepEnv(release_status_file=path, release_completion_file=marker)
         release = {'source_commit': self.commit, 'version': '5.0.406'}
         when = '2025-01-01T00:00:00+00:00'
 
         def write_release(ident):
-            tx = ce_release.Transaction(ident, 'dev', when, source_commit=self.commit,
+            tx = om_release.Transaction(ident, 'dev', when, source_commit=self.commit,
                                          to_version=release['version'], config_reconciled=True,
                                          pending_activation_unknown=False, status='complete', completed_at=when)
             tx.save()
-            ce_release.write_sweep_ready(tx)
+            om_release.write_sweep_ready(tx)
 
         def projects(*_args):
             write_release('b' * 32)
             return 0
 
-        with (patch.object(ce_release, 'RECORD', path),
+        with (patch.object(om_release, 'RECORD', path),
               patch.object(self.jobs, '_installed_transaction', side_effect=lambda _commit: completed_dev_release(env, release)),
               patch.object(self.jobs, '_check_projects', side_effect=projects),
               patch.object(self.jobs, '_check_capabilities', return_value=0) as capabilities):
@@ -1494,72 +1494,72 @@ class DetachedInstallTests(unittest.TestCase):
         import os
 
         path = self.root / 'release-update-status.json'
-        ready = path.with_name(ce_release.SWEEP_READY_NAME)
+        ready = path.with_name(om_release.SWEEP_READY_NAME)
         earlier = '2026-12-14T09:01:00+08:00'
         later = '2026-12-14T09:03:00+08:00'
         current = {'version': '5.0.430', 'source_commit': 'a' * 40, 'completed_at': earlier}
         previous = {'version': '5.0.429', 'source_commit': 'b' * 40, 'completed_at': '2026-12-14T09:00:00+08:00'}
         for history in ([previous, current], [current], []):
-            with (self.subTest(history=history), patch.object(ce_release, 'RECORD', path),
-                  patch('ce_kit.INSTALLED_OWNER', os.getuid())):
+            with (self.subTest(history=history), patch.object(om_release, 'RECORD', path),
+                  patch('om_kit.INSTALLED_OWNER', os.getuid())):
                 ready.write_text(json.dumps({'schema_version': 1, 'version': current['version'],
                                              'source_commit': current['source_commit'], 'history': history}))
-                tx = ce_release.Transaction(
+                tx = om_release.Transaction(
                     'a' * 32, 'dev', later, status='complete', to_version=current['version'],
                     source_commit=current['source_commit'], completed_at=later, installed_release_changed=False,
                 )
-                ce_release.write_sweep_ready(tx)
-                self.assertNotIn('review_depth_cutover_at', ce_release.read_sweep_ready())
+                om_release.write_sweep_ready(tx)
+                self.assertNotIn('review_depth_cutover_at', om_release.read_sweep_ready())
                 tx.to_version, tx.source_commit, tx.installed_release_changed = '5.0.431', 'c' * 40, True
-                ce_release.write_sweep_ready(tx)
-                self.assertEqual(ce_release.read_sweep_ready()['review_depth_cutover_at'], later)
+                om_release.write_sweep_ready(tx)
+                self.assertEqual(om_release.read_sweep_ready()['review_depth_cutover_at'], later)
 
     def test_sweep_receipt_preserves_review_cutover_after_install_history_rolls_over(self):
         import os
 
         path = self.root / 'release-update-status.json'
-        ready = path.with_name(ce_release.SWEEP_READY_NAME)
+        ready = path.with_name(om_release.SWEEP_READY_NAME)
         prior = {'version': '5.0.424', 'source_commit': 'a' * 40, 'completed_at': '2026-12-14T09:00:00+08:00'}
         ready.write_text(json.dumps({'schema_version': 1, 'version': prior['version'],
                                      'source_commit': prior['source_commit'], 'history': [prior]}))
 
-        with (patch.object(ce_release, 'RECORD', path),
-              patch.object(ce_release, 'SWEEP_HISTORY_LIMIT', 2),
-              patch('ce_kit.INSTALLED_OWNER', os.getuid())):
+        with (patch.object(om_release, 'RECORD', path),
+              patch.object(om_release, 'SWEEP_HISTORY_LIMIT', 2),
+              patch('om_kit.INSTALLED_OWNER', os.getuid())):
             for offset in range(3):
                 at = f'2026-12-14T09:{10 + offset:02d}:00+08:00'
-                tx = ce_release.Transaction(
+                tx = om_release.Transaction(
                     f'{offset:032x}', 'dev', at, to_version=f'5.0.{425 + offset}',
                     source_commit=f'{offset + 1:040x}', completed_at=at, status='complete',
                     installed_release_changed=True,
                 )
-                ce_release.write_sweep_ready(tx)
-            receipt = ce_release.read_sweep_ready()
+                om_release.write_sweep_ready(tx)
+            receipt = om_release.read_sweep_ready()
             tx.completed_at = '2026-12-14T10:00:00+08:00'
-            ce_release.write_sweep_ready(tx)
-            self.assertEqual(ce_release.read_sweep_ready(), receipt)
+            om_release.write_sweep_ready(tx)
+            self.assertEqual(om_release.read_sweep_ready(), receipt)
 
         self.assertEqual([entry['version'] for entry in receipt['history']], ['5.0.426', '5.0.427'])
         self.assertEqual(receipt['review_depth_cutover_at'], '2026-12-14T09:10:00+08:00')
 
     def test_fresh_main_age_survives_retry_with_old_main_restart(self):
         from contextlib import nullcontext
-        from ce_browser_instances import MAIN
+        from om_browser_instances import MAIN
 
         when = '2025-01-01T00:00:00+00:00'
-        tx = ce_release.Transaction('a' * 32, 'dev', when, source_commit=self.commit)
+        tx = om_release.Transaction('a' * 32, 'dev', when, source_commit=self.commit)
         tx.services = {MAIN.unit('-controller'): {'state': 'restarted'}}
         path = self.root / 'transaction.json'
-        with (patch.object(ce_release, 'RECORD', path),
+        with (patch.object(om_release, 'RECORD', path),
               patch.object(self.jobs, 'management_lock', return_value=nullcontext()),
-              patch('ce_stage_d.assert_no_hold'),
+              patch('om_hold.assert_no_hold'),
               patch.object(self.jobs, '_installed_transaction', return_value={'id': tx.id}),
-              patch.object(ce_release, 'activate_changed_services'),
-              patch.object(ce_release, 'browser_controller_restarts', return_value={'main': {'state': 'unknown'}})):
+              patch.object(om_release, 'activate_changed_services'),
+              patch.object(om_release, 'browser_controller_restarts', return_value={'main': {'state': 'unknown'}})):
             tx.save()
             self.jobs._retry_controllers({'commit': self.commit, 'transaction': tx.id,
                                           'controller_units': [MAIN.unit('-controller')]})
-            self.assertEqual(ce_release.Transaction.load().browser_controllers['main']['state'], 'unknown')
+            self.assertEqual(om_release.Transaction.load().browser_controllers['main']['state'], 'unknown')
 
 if __name__ == '__main__':
     unittest.main()

@@ -2,7 +2,7 @@
 
 OM Browser is the owner's own Chromium (profile `j3w1`), signed in to the owner's accounts and shared
 with the owner, who can watch and take over in a private viewer, and with other agents. You drive it only
-through the `ce-browser` MCP tools. The controller decides what runs from who you are (your process's
+through the `om-browser` MCP tools. The controller decides what runs from who you are (your process's
 account and cgroup), never from what you say.
 
 ## Etiquette
@@ -116,15 +116,15 @@ or `debugger` permission.
 
 ## Downloads and uploads
 
-Downloads land in `~/Downloads/ce-browser`. `browser_downloads list`, `wait` (by `guid`, at most 120 s)
+Downloads land in `~/Downloads/om-browser`. `browser_downloads list`, `wait` (by `guid`, at most 120 s)
 and `verify` (size and sha256 of a finished file there).
 With `include_attribution` set to `true`, list and wait include the `frame_id` observed at download
 start, or `null` if it is unknown. The page target is unverified and `target_id` is `null`.
 
 Uploads: when a file chooser is open, `browser_file_upload {"paths": [...]}` with absolute paths. You may
-upload from the browser's downloads (`~/Downloads/ce-browser`), `~/dev`, `~/worktrees`, `~/evidence`, `~/archive` and
-`~/.cache/ce-dev/tasks` (OM Hermes: `~/Downloads/ce-browser` only); never keys, credentials or
-`.env` files. The browser gets a checked copy (in `~/Downloads/ce-browser/.ce-uploads`), kept until your
+upload from the browser's downloads (`~/Downloads/om-browser`), `~/dev`, `~/worktrees`, `~/evidence`, `~/archive` and
+`~/.cache/om/tasks` (OM Hermes: `~/Downloads/om-browser` only); never keys, credentials or
+`.env` files. The browser gets a checked copy (in `~/Downloads/om-browser/.ce-uploads`), kept until your
 session ends.
 
 ## The desktop
@@ -137,8 +137,8 @@ browser UI, native dialogs and extension popups the page tools cannot reach.
 
 ## Phones and Android apps
 
-Use OS Phone through `browser_phone` for the dev phone and phone. Agent and coding worker
-shells refuse bare host `adb` commands. OS Phone keeps the two debugging identities separate.
+Use Phone through `browser_phone` for the dev phone and phone. Agent and coding worker
+shells refuse bare host `adb` commands. Phone keeps the two debugging identities separate.
 
 For example, use `browser_phone` with `connect {package: "com.example.metaapp"}` to open an app by its exact Android package.
 `status {package: "com.example.metaapp"}` reads the saved route without connecting. The defaults are:
@@ -222,7 +222,7 @@ use **Excluded apps (0)** with **Shell** unchecked. That setting worked for phon
 The Stop button closes the phone connection. Android keeps its debugging listener until you turn off
 debugging or restart the phone.
 
-On dev, place this `phones` entry in the root-owned `/etc/ce-dev/browser.json` during install.
+On dev, place this `phones` entry in the root-owned `/etc/om/browser.json` during install.
 
 ```json
 {"phones":[{"id":"phone","address":"198.51.100.52","port":5900,"password_id":"00000000-0000-4000-8000-000000000001"}]}

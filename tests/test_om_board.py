@@ -1,4 +1,4 @@
-"""The OS Workboard's data (#362): rows projected from the generated status, and j3w1's steps.
+"""The Workboard's data (#362): rows projected from the generated status, and j3w1's steps.
 
 Mocked: a temporary admin store, fixture readings and a patched socket. No host, network, Orca or provider read.
 """
@@ -23,13 +23,13 @@ import types
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-import ce_admin_callers as family
-import ce_admin_store as st
-from ce_work import board
-from ce_work import status
-from ce_dev import cli, registry
-from ce_owner_requests import Refused, Requests, Service
-from ce_pod_reads import Problem, Row
+import om_admin_callers as family
+import om_admin_store as st
+from om_work import board
+from om_work import status
+from omctl import cli, registry
+from om_owner_requests import Refused, Requests, Service
+from om_pod_reads import Problem, Row
 
 NOW = datetime.datetime(2026, 11, 14, 4, 0, tzinfo=datetime.timezone.utc).timestamp()
 POD_RECHECK_NS = 10 * 10**9
@@ -113,7 +113,7 @@ class CoordinatorObjectiveNameTests(unittest.TestCase):
         source.rename_coordinator_tab.assert_not_called()
 
     def test_title_refresh_can_find_a_run_beyond_500_rows(self):
-        from ce_admin_fam_pod import RUN_PAGES
+        from om_admin_fam_pod import RUN_PAGES
 
         def page(*args, **_):
             start = int(args[-1]) if '--cursor' in args else 0
@@ -132,7 +132,7 @@ class CoordinatorObjectiveNameTests(unittest.TestCase):
         self.assertEqual(native.orca.call_count, 7)
 
     def test_binding_rank_uses_resume_and_ignores_later_notes(self):
-        import ce_pod_reads
+        import om_pod_reads
 
         repo = 'j3w1/os'
         worktree = '/home/j3w1/worktrees/os/example'
@@ -150,7 +150,7 @@ class CoordinatorObjectiveNameTests(unittest.TestCase):
             path = directory / (row.objective + '.jsonl')
             events = [dict(entry, n=n, at=f'2026-12-03T12:00:0{n}Z') for n, entry in enumerate(entries)]
             path.write_text(''.join(json.dumps(entry) + '\n' for entry in events))
-            self.assertEqual(ce_pod_reads.objective_title_context(row, home=state, owner_uid=os.getuid()),
+            self.assertEqual(om_pod_reads.objective_title_context(row, home=state, owner_uid=os.getuid()),
                              (('2026-12-03T12:00:02Z', 2), 757))
 
     def test_tab_and_map_follow_the_most_recent_binding_or_resume(self):
@@ -208,7 +208,7 @@ class CoordinatorObjectiveNameTests(unittest.TestCase):
             {'setup': True, 'mode': 'stopped'}, {'setup': True, 'mode': 'normal'},
         ]
         title = 'Coordinator │ sol/med │ #757'
-        with patch('ce_admin_fam_pod.Native') as native:
+        with patch('om_admin_fam_pod.Native') as native:
             native.return_value.orca.return_value = {'ok': True}
             for _ in range(3):
                 source.rename_coordinator_tab('os', pane, title, 'runtime', reads)
@@ -219,7 +219,7 @@ class CoordinatorObjectiveNameTests(unittest.TestCase):
                 '--environment', 'local', write=True, timeout=3,
             )
 PRINCIPAL = {'kind': 'owner', 'peer': 'owner', 'session': '7', 'tty': '/dev/pts/3'}
-HERMES_TASK = '/ce.slice/ce-workloads.slice/ce-hermes-task-0123456789ab.service'
+HERMES_TASK = '/om.slice/om-workloads.slice/om-hermes-task-0123456789ab.service'
 AGENT = {'kind': 'orca-question', 'peer': 'orca-question'}
 SENDER = {'handle': 'term_director', 'pane': 'tab:leaf'}
 DIRECTOR = {'role': 'director', 'project': 'os', 'run': 'run_director', 'terminal': 'term_director',
@@ -232,7 +232,7 @@ def issue(number, title, repo='os', **extra):
 
 
 def readings(**changes):
-    """One status reading in the shapes ce_work.status.Sources returns, with private fields the board must drop."""
+    """One status reading in the shapes om_work.status.Sources returns, with private fields the board must drop."""
     data = {
         'github': [issue(362, 'The Workboard works with the Director', labels=[{'name': 'type:program'}]),
                    issue(183, 'OS naming', labels=[]), issue(12, 'Cart line anatomy', 'theme', labels=[])],
@@ -319,7 +319,7 @@ def pod_worker_trees(objective, *terms):
 
 class AgentFactsTests(unittest.TestCase):
     def test_helper_routes_require_ownership_current_placement_and_effective_launch(self):
-        from ce_work.wake import roster_dispatch_proof
+        from om_work.wake import roster_dispatch_proof
 
         objective = dataclasses.replace(readings()('pod')[0], unaccepted=(('a1', 'task_help', 'ctx_help'),))
         runtime, pane = 'rt-helper', 'helper:leaf'
@@ -511,7 +511,7 @@ class AgentFactsTests(unittest.TestCase):
         read.agent_worker.assert_called_once()
 
     def _assert_pod_helper_card_tracks_the_selected_dispatch(self, shown, run):
-        from ce_work.live_feed import NodeResolver, live_roster
+        from om_work.live_feed import NodeResolver, live_roster
         from test_browser_ui_agents import run_agents_node
         from test_om_comms import _make_orca_db
 
@@ -839,7 +839,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         read = types.SimpleNamespace(agent_terminals=lambda: ([term], runtime, True),
                                      agent_display_routes=Mock(return_value={node: (route, NOW)}),
                                      agent_analyst_run=Mock(return_value=('run_adopted', 2)))
-        with patch('ce_coordinator_launch.read_analyst_launch', return_value=record) as launch, \
+        with patch('om_coordinator_launch.read_analyst_launch', return_value=record) as launch, \
                 patch.object(board, '_analyst_progress', return_value={'analyst_round': 3, 'analyst_state': 'advising'}):
             facts = board._agent_facts(read, data, [director], [], [], [], {}, NOW)
             launch.assert_called_once_with(term, ['child-generation', 'director-worktree', 'director-generation'], parent)
@@ -881,8 +881,8 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         read = types.SimpleNamespace(agent_analyst_run=Mock(return_value=('run_adopted', 2)))
         terminals = {'analyst': terminal}
         facts = {}
-        with patch('ce_coordinator_launch.analyst_workspace', return_value=({}, ['placement'])), \
-                patch('ce_coordinator_launch.read_analyst_launch', return_value=record), \
+        with patch('om_coordinator_launch.analyst_workspace', return_value=({}, ['placement'])), \
+                patch('om_coordinator_launch.read_analyst_launch', return_value=record), \
                 patch.object(board, '_analyst_progress', return_value={}):
             adopted = board._analyst_agent_facts(read, {'orca': {}}, [director], terminals, {}, facts, 'runtime')
         self.assertEqual(adopted, {'analyst': ('run_adopted', 2)})
@@ -896,8 +896,8 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
 
         record['route'] = dict(route, effort='medium')
         facts = {}
-        with patch('ce_coordinator_launch.analyst_workspace', return_value=({}, ['placement'])), \
-                patch('ce_coordinator_launch.read_analyst_launch', return_value=record), \
+        with patch('om_coordinator_launch.analyst_workspace', return_value=({}, ['placement'])), \
+                patch('om_coordinator_launch.read_analyst_launch', return_value=record), \
                 patch.object(board, '_analyst_progress', return_value={}):
             board._analyst_agent_facts(read, {'orca': {}}, [director], terminals, {}, facts, 'runtime')
         self.assertEqual(facts['analyst']['effort'], 'medium')
@@ -923,7 +923,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         record = {'role': 'analyst', 'parent': parent, 'dispatcher_role': 'lead', 'topic': 'Research',
                   'route': {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}, 'projection': {}}
 
-        with patch('ce_coordinator_launch.read_analyst_launch', return_value=record) as launch, \
+        with patch('om_coordinator_launch.read_analyst_launch', return_value=record) as launch, \
                 patch.object(board, '_analyst_progress', return_value={}):
             facts = board._agent_facts(read, {'orca': inventory}, [lead, other], [], [], [], {}, NOW)
             launch.assert_called_once_with(pane, ['child-gen', 'lead', 'lead-gen'], parent)
@@ -947,7 +947,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                 'run': 'run_lead', 'terminal': 'term_lead', 'incarnation': 'inc-lead', 'orca_runtime': runtime}
         lead_id = board._role_id(lead)
         cs_path = '/home/j3w1/worktrees/os/report-layout-redesign'
-        to_path = '/home/j3w1/worktrees/os/ce-team-dashboard'
+        to_path = '/home/j3w1/worktrees/os/om-team-dashboard'
         ht_path = '/home/j3w1/worktrees/os/hermes-telegram-routing'
         exact_path = '/home/j3w1/worktrees/os/exact-run-analyst'
         scout_path = '/home/j3w1/worktrees/os/exact-scout'
@@ -1109,7 +1109,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
             read.native = types.SimpleNamespace(orca=native_orca)
             read.holder = lambda *_args: None
             read.agent_terminals = lambda order=term_order: (list(order), runtime, True)
-            with patch('ce_coordinator_launch.read_analyst_launch', side_effect=fake_read_launch), \
+            with patch('om_coordinator_launch.read_analyst_launch', side_effect=fake_read_launch), \
                     patch.object(board, '_analyst_progress', return_value={}):
                 projected = board.project(read, {'roles': [director, lead], 'orca': inventory, 'github': [],
                                                  'closed': [], 'pod': [], 'operations': [], 'requests': [],
@@ -1167,7 +1167,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
             self.assertNotIn('display_label', sib)
 
     def test_analyst_fallback_rejects_ambiguous_panes_misleading_titles_bad_parents_and_cleanup_halt(self):
-        import ce_hermes_broker as hb
+        import om_hermes_broker as hb
 
         runtime, project = 'fixture-runtime', 'os'
         lead = {'role': 'lead', 'project': project, 'state': 'running', 'host': 'local',
@@ -1226,7 +1226,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
             ('read-error', lambda _rt, _h, topic=None: (_ for _ in ()).throw(OSError('boom'))),
         ):
             with self.subTest(ambiguous=label), \
-                    patch('ce_coordinator_launch.read_analyst_launch', return_value=None), \
+                    patch('om_coordinator_launch.read_analyst_launch', return_value=None), \
                     patch.object(board, '_analyst_progress', return_value={}):
                 read = types.SimpleNamespace(
                     agent_terminals=lambda: ([t_fake, t_spoof_d, t_bpid, t_bgen, t_am1, t_am2], runtime, True),
@@ -1240,7 +1240,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                 self.assertNotIn(board._analyst_worktree_id(spoof_des_path), facts)
 
         # Spoofed identical Designer title in unrelated worktree gets no Analyst attachment, no display_label, no route
-        with patch('ce_coordinator_launch.read_analyst_launch', return_value=None), \
+        with patch('om_coordinator_launch.read_analyst_launch', return_value=None), \
                 patch.object(board, '_analyst_progress', return_value={}):
             read = types.SimpleNamespace(
                 agent_terminals=lambda: ([t_fake, t_spoof_d, t_am1, t_am2], runtime, True),
@@ -1264,7 +1264,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
             {'paneKey': 'tab:l5', 'agentType': 'claude', 'state': 'idle', 'conversationName': 'Designer · Report layout redesign · opus/high'},
         ])]
         good_inv = dict(inventory, worktrees=good_trees, totalCount=len(good_trees))
-        with patch('ce_coordinator_launch.read_analyst_launch', return_value=None), \
+        with patch('om_coordinator_launch.read_analyst_launch', return_value=None), \
                 patch.object(board, '_analyst_progress', return_value={}):
             read = types.SimpleNamespace(
                 agent_terminals=lambda: ([t_am1, t_am2], runtime, True),
@@ -1297,7 +1297,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
             ],
         }]
         dup_cs_inv = dict(inventory, worktrees=dup_cs_trees, totalCount=len(dup_cs_trees))
-        with patch('ce_coordinator_launch.read_analyst_launch', return_value=None), \
+        with patch('om_coordinator_launch.read_analyst_launch', return_value=None), \
                 patch.object(board, '_analyst_progress', return_value={}):
             read = types.SimpleNamespace(
                 agent_terminals=lambda: ([t_cs1, t_cs2], runtime, True),
@@ -1332,7 +1332,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                     'terminals': [t_am1, t_am2], 'truncated': False, 'totalCount': 2,
                     'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}}
             if args == ('orchestration', 'run-current', '--from', 'term_am1'):
-                raise hb.ReadCleanupUnknown('ce-observe-analyst-fallback.service')
+                raise hb.ReadCleanupUnknown('om-observe-analyst-fallback.service')
             raise AssertionError(f'Unexpected native call after cleanup-unknown halt: {args}')
 
         native = types.SimpleNamespace(project=project, orca=halt_orca)
@@ -1340,19 +1340,19 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         src.admin, src.native, src.page = types.SimpleNamespace(registered=(project,)), native, False
         src._native_halted, src._native_halt_unit = False, None
         gaps = []
-        with patch('ce_coordinator_launch.read_analyst_launch', return_value=None), \
+        with patch('om_coordinator_launch.read_analyst_launch', return_value=None), \
                 patch.object(board, '_analyst_progress', return_value={}):
             halted_facts = board._agent_facts(src, {'orca': good_inv}, [lead], [], [], [], {}, NOW, gaps=gaps)
         self.assertTrue(src._native_halted)
         self.assertNotIn('assigned_role', halted_facts.get(board._terminal_node(t_am1), {}))
         self.assertNotIn('assigned_role', halted_facts.get(board._terminal_node(t_am2), {}))
         self.assertNotIn(board._analyst_worktree_id(ambig_path), halted_facts)
-        self.assertIn('A bounded public read could not be confirmed stopped (ce-observe-analyst-fallback.service); remaining agents are unknown.', gaps)
+        self.assertIn('A bounded public read could not be confirmed stopped (om-observe-analyst-fallback.service); remaining agents are unknown.', gaps)
         self.assertFalse(any(a == ('orchestration', 'run-current', '--from', 'term_am2') for a in calls))
 
     def test_designer_launch_record_seats_legacy_analyst_and_child_designer_with_real_validators(self):
-        import ce_coordinator_launch as launch
-        import ce_hermes_broker as hb
+        import om_coordinator_launch as launch
+        import om_hermes_broker as hb
 
         runtime, project = 'fixture-runtime', 'os'
         boot = 'boot-fixture-590'
@@ -1518,8 +1518,8 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
             fake_read_analyst = lambda terminal, placement, parent: (
                 canon_analyst_launch if terminal['handle'] == canon_analyst['handle'] else None
             )
-            with patch('ce_coordinator_launch.boot_id', return_value=boot_val), \
-                    patch('ce_coordinator_launch.read_analyst_launch', side_effect=fake_read_analyst), \
+            with patch('om_coordinator_launch.boot_id', return_value=boot_val), \
+                    patch('om_coordinator_launch.read_analyst_launch', side_effect=fake_read_analyst), \
                     patch.object(board, '_analyst_progress', return_value={}):
                 projected = board.project(read, {'roles': [director, lead], 'orca': inv, 'github': [],
                                                  'closed': [], 'pod': [], 'operations': [], 'requests': [],
@@ -1547,8 +1547,8 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                             'page': {'limit': 100, 'hasMore': False, 'nextCursor': None, 'total': 1}}
                 raise AssertionError(f'Unexpected bind_designer call: {argv}')
 
-            with patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'analyst_pane_matches', return_value=True), \
                     patch.object(launch, 'boot_id', return_value=boot), \
@@ -1710,8 +1710,8 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                 read_gen4.native = types.SimpleNamespace(orca=stale_run_orca)
                 read_gen4.holder = lambda *_args: None
                 read_gen4.agent_terminals = lambda: ([canon_analyst, child_designer], runtime, True)
-                with patch('ce_coordinator_launch.boot_id', return_value=boot), \
-                        patch('ce_coordinator_launch.read_analyst_launch',
+                with patch('om_coordinator_launch.boot_id', return_value=boot), \
+                        patch('om_coordinator_launch.read_analyst_launch',
                               side_effect=lambda t, p, par: canon_gen4 if t['handle'] == canon_analyst['handle'] else None), \
                         patch.object(board, '_analyst_progress', return_value={}):
                     gen4_facts = board._agent_facts(read_gen4, {'orca': base_inv}, [director, lead], [], [], [], {}, NOW)
@@ -1725,7 +1725,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                             'terminals': [cs_analyst, cs_designer], 'truncated': False, 'totalCount': 2,
                             'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}}
                     if args[:2] == ('orchestration', 'run-current'):
-                        raise hb.ReadCleanupUnknown('ce-observe-designer-590.service')
+                        raise hb.ReadCleanupUnknown('om-observe-designer-590.service')
                     raise AssertionError(f'Unexpected native call after halt: {args}')
 
                 halt_src = status.Sources.__new__(status.Sources)
@@ -1733,8 +1733,8 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                 halt_src.native = types.SimpleNamespace(project=project, orca=halt_orca)
                 halt_src.page, halt_src._native_halted, halt_src._native_halt_unit = False, False, None
                 gaps = []
-                with patch('ce_coordinator_launch.boot_id', return_value=boot), \
-                        patch('ce_coordinator_launch.read_analyst_launch', return_value=None), \
+                with patch('om_coordinator_launch.boot_id', return_value=boot), \
+                        patch('om_coordinator_launch.read_analyst_launch', return_value=None), \
                         patch.object(board, '_analyst_progress', return_value={}):
                     halted_facts = board._agent_facts(halt_src, {'orca': base_inv}, [director, lead], [], [], [], {}, NOW, gaps=gaps)
                 self.assertTrue(halt_src._native_halted)
@@ -1743,7 +1743,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                 self.assertNotIn(cs_wt_node, halted_facts)
 
     def test_designer_parent_run_requires_exact_adopted_run_without_run_checked_bypass(self):
-        import ce_coordinator_launch as launch
+        import om_coordinator_launch as launch
 
         runtime, project, boot = 'fixture-runtime', 'os', 'boot-fixture-590-a31'
         director = {'role': 'director', 'project': project, 'state': 'running', 'host': 'local',
@@ -1823,8 +1823,8 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         with tempfile.TemporaryDirectory() as tmp:
             status_dir = pathlib.Path(tmp) / 'status'
             status_dir.mkdir(mode=0o700)
-            with patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, 'boot_id', return_value=boot):
                 # Publish exact-schema legacy_bind records WITH parent_run/parent_run_generation.
                 for d_term, a_term, attestation, p_run, p_gen in (
@@ -1860,7 +1860,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                         cn_launch if t['handle'] == cn_analyst['handle']
                         else ad_record if t['handle'] == ad_analyst['handle'] else None
                     )
-                    with patch('ce_coordinator_launch.read_analyst_launch', side_effect=fake_analyst), \
+                    with patch('om_coordinator_launch.read_analyst_launch', side_effect=fake_analyst), \
                             patch.object(board, '_analyst_progress', return_value={}):
                         return board._agent_facts(read, {'orca': inv}, [director, lead], [], [], [], {}, NOW)
 
@@ -1887,7 +1887,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                         self.assertNotIn('assigned_role', replaced.get(ad_d_node, {}))
 
     def test_designer_read_limit_and_shared_cache_scope_cap_fallout_narrowly(self):
-        import ce_coordinator_launch as launch
+        import om_coordinator_launch as launch
 
         self.assertEqual(board.DESIGNER_READ_LIMIT, 64)
         runtime, project, boot = 'fixture-runtime', 'os', 'boot-fixture-590-a32'
@@ -1969,8 +1969,8 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         with tempfile.TemporaryDirectory() as tmp:
             status_dir = pathlib.Path(tmp) / 'status'
             status_dir.mkdir(mode=0o700)
-            with patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, 'boot_id', return_value=boot):
                 for d_term, a_term in ((a_designer, a_analyst), (b_designer, b_analyst)):
                     _, vec, top = launch.designer_workspace(d_term, a_term, inv, allow_same_worktree=True)
@@ -2016,8 +2016,8 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                     )
                     fake_analyst = lambda t, _p, _par: c_launch if t['handle'] == c_analyst['handle'] else None
                     with patch.object(board, 'DESIGNER_READ_LIMIT', cap), \
-                            patch('ce_coordinator_launch.read_designer_launch', side_effect=counted_read), \
-                            patch('ce_coordinator_launch.read_analyst_launch', side_effect=fake_analyst), \
+                            patch('om_coordinator_launch.read_designer_launch', side_effect=counted_read), \
+                            patch('om_coordinator_launch.read_analyst_launch', side_effect=fake_analyst), \
                             patch.object(board, '_analyst_progress', return_value={}):
                         facts = board._agent_facts(read, {'orca': inv}, [director, lead], [], [], [], {}, NOW)
                     return facts, calls
@@ -2068,7 +2068,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                 }
                 shared_calls = []
                 with patch.object(board, 'DESIGNER_READ_LIMIT', 1), \
-                        patch('ce_coordinator_launch.read_designer_launch',
+                        patch('om_coordinator_launch.read_designer_launch',
                               side_effect=lambda t, p, par: (shared_calls.append((t['handle'], par['handle'])),
                                                              real_read(t, p, par))[1]):
                     board._analyst_designer_facts({'orca': inv}, shared_by_node, shared_facts, {})
@@ -2076,8 +2076,8 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                 self.assertNotIn('assigned_role', shared_facts.get(b_d_node, {}))
 
     def test_folder_analyst_and_designer_terminal_launch_pod_proof_and_ps_isolation_590(self):
-        import ce_coordinator_launch as launch
-        from ce_hermes_broker import ReadCleanupUnknown
+        import om_coordinator_launch as launch
+        from om_hermes_broker import ReadCleanupUnknown
 
         runtime, project, task_slug = 'fixture-runtime-590', 'os', 'team-dashboard'
         boot = '11111111-2222-4333-8444-555555555555'
@@ -2095,7 +2095,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
             root.mkdir(parents=True)
             os.chmod(root, 0o700)
             root_str = str(root)
-            status_dir = home / '.local/state/ce-dev/status'
+            status_dir = home / '.local/state/om/status'
             status_dir.mkdir(parents=True)
             os.chmod(status_dir, 0o700)
             (status_dir / launch.ANALYSTS_STATUS_PROJECT).mkdir(mode=0o700)
@@ -2312,7 +2312,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
 
             with patch.object(board.c, 'HOME', home), \
                     patch.dict(os.environ, {'POD_STATE_HOME': str(pod_state)}, clear=False), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
                     patch.object(board.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(board.c, 'config', return_value={'repos': {project: {}, 'other-repo': {}}}), \
                     patch.object(launch, 'boot_id', return_value=boot), \
@@ -2772,8 +2772,8 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
 
     def test_folder_isolation_production_entry_point_regressions_590(self):
         """Production `board.project` regressions for a12.1-a12.6 folder isolation invariants."""
-        import ce_coordinator_launch as launch
-        from ce_hermes_broker import ReadCleanupUnknown
+        import om_coordinator_launch as launch
+        from om_hermes_broker import ReadCleanupUnknown
 
         runtime, project = 'rt-a13-prod', 'os'
         task_slug, task_slug_2 = 'team-dashboard', 'team-metrics'
@@ -2791,7 +2791,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
             root.mkdir(parents=True)
             os.chmod(root, 0o700)
             root_str = str(root)
-            status_dir = home / '.local/state/ce-dev/status'
+            status_dir = home / '.local/state/om/status'
             status_dir.mkdir(parents=True)
             os.chmod(status_dir, 0o700)
             (status_dir / launch.ANALYSTS_STATUS_PROJECT).mkdir(mode=0o700)
@@ -3019,7 +3019,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
 
             with patch.object(board.c, 'HOME', home), \
                     patch.dict(os.environ, {'POD_STATE_HOME': str(pod_state)}, clear=False), \
-                    patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+                    patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
                     patch.object(board.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(board.c, 'config', return_value={'repos': {project: {}}}), \
                     patch.object(launch, 'boot_id', return_value=boot), \
@@ -3086,7 +3086,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                                  ('designer', a_node, run_a, ''))
 
                 # The publisher runs as root, but the active folder receipts and Pod logs belong to the CE owner.
-                with patch('ce_pod_reads.os.getuid', return_value=0):
+                with patch('om_pod_reads.os.getuid', return_value=0):
                     root_snapshot = run_project(make_read([a_term, d_term]), None)
                 root_cards = by_id(board.page({'agents': root_snapshot['agents'],
                                               'build': [{'records_at': board._iso(NOW)}]})['agents'])
@@ -3131,7 +3131,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                         return (git_run, 1)
                     if handle == a_term['handle']:
                         call_order.append('folder_run')
-                        raise ReadCleanupUnknown('ce-observe-folder.service')
+                        raise ReadCleanupUnknown('om-observe-folder.service')
                     return None
 
                 mixed_terms = [a_term, d_term, git_a_term, git_d_term, git_w_term, git_u_term]
@@ -3144,7 +3144,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                 holder_source = status.Sources.__new__(status.Sources)
                 holder_source._halt_lock = status.threading.Lock()
                 holder_source.native = types.SimpleNamespace(orca=Mock(
-                    side_effect=ReadCleanupUnknown('ce-observe-short-tail.service'),
+                    side_effect=ReadCleanupUnknown('om-observe-short-tail.service'),
                 ))
                 short_holder_read = make_read([a_term, d_term])
                 short_holder_read.holder = Mock(side_effect=lambda item, _: holder_source.holder(
@@ -3165,7 +3165,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                 self.assertEqual(call_order, ['git_run', 'git_workers', 'folder_run'])
                 self.assertTrue(halt_read._native_halted)
                 self.assertIn(board.FOLDER_BLOCK_GAP, snap_2['gaps'])
-                self.assertTrue(any('ce-observe-folder.service' in g for g in snap_2['gaps']))
+                self.assertTrue(any('om-observe-folder.service' in g for g in snap_2['gaps']))
                 self.assertNotIn('Board: unknown', snap_2['gaps'])
                 page_2 = by_id(board.page({'agents': snap_2['agents'], 'build': [{'records_at': board._iso(NOW)}]})['agents'])
                 self.assertEqual((page_2[git_a_node]['role'], page_2[git_a_node]['parent']), ('analyst', dir_id))
@@ -3252,7 +3252,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                 self.assertFalse(any(a['id'].startswith('orca-folder:') for a in snap_5a['agents']))
 
                 # Bounded directory scan cap stops before unbounded walk and skips agent_terminals on missing PS.
-                bound_status = home / '.local/state/ce-dev/status-bounded'
+                bound_status = home / '.local/state/om/status-bounded'
                 bound_analysts = bound_status / launch.ANALYSTS_STATUS_PROJECT
                 bound_analysts.mkdir(mode=0o700, parents=True, exist_ok=True)
                 os.chmod(bound_status, 0o700)
@@ -3270,7 +3270,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                         opened_ws.append(path)
                     return real_os_open(path, *args, **kwargs)
 
-                with patch('ce_roles_thin.CLAUDE_STATUS_DIR', bound_status), \
+                with patch('om_roles_thin.CLAUDE_STATUS_DIR', bound_status), \
                         patch.object(board, 'FOLDER_RECEIPT_PROBE_DIRS', 2), \
                         patch.object(board, 'FOLDER_RECEIPT_PROBE_ENTRIES', 64), \
                         patch.object(board.os, 'open', side_effect=counting_open):
@@ -3601,14 +3601,14 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                     if words[:2] == ('orchestration', 'run-show'):
                         return {'ok': False}
                     cleanup_timeouts.append((words, kwargs['timeout']))
-                    raise ReadCleanupUnknown('ce-hermes-observe-a147a147a147')
+                    raise ReadCleanupUnknown('om-hermes-observe-a147a147a147')
 
                 src_cu = make_real_sources(cleanup_orca)
                 with patch.object(board.time, 'monotonic', new=make_budget_clock(1.05)):
                     snap_7e = run_project(src_cu, ps_healthy_orca)
                 self.assertTrue(src_cu._native_halted)
-                self.assertEqual(src_cu._native_halt_unit, 'ce-hermes-observe-a147a147a147')
-                self.assertTrue(any('ce-hermes-observe-a147a147a147' in gap for gap in snap_7e['gaps']))
+                self.assertEqual(src_cu._native_halt_unit, 'om-hermes-observe-a147a147a147')
+                self.assertTrue(any('om-hermes-observe-a147a147a147' in gap for gap in snap_7e['gaps']))
                 self.assertEqual(len(cleanup_timeouts), 1)
                 self.assertEqual(cleanup_timeouts[0][0][:2], ('terminal', 'list'))
                 self.assertAlmostEqual(cleanup_timeouts[0][1], 1.05, places=6)
@@ -3616,7 +3616,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                 # 5. a16.1 regression through real Sources + real Native + mocked confined runner:
                 #    Both folder direct Native.orca run-current AND Git run-current/run-list compatibility
                 #    retries obey the enclosing Agents phase_deadline and MIN_READ_SECONDS floor.
-                from ce_admin_fam_pod import Native
+                from om_admin_fam_pod import Native
 
                 def full_refusal(subcmd):
                     return (1, json.dumps({
@@ -3840,8 +3840,8 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
 
     def test_resumed_folder_analyst_display_only_positive_and_negative_proofs(self):
         import uuid
-        import ce_coordinator_launch as launch
-        import ce_roles_thin as roles_thin
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles_thin
 
         runtime, project = 'rt-resumed-741', 'os'
         task_slug = 'seat-resume-study'
@@ -3864,7 +3864,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
             root.mkdir(parents=True)
             os.chmod(root, 0o700)
             root_str = str(root)
-            status_dir = home / '.cache/ce-dev/claude-status'
+            status_dir = home / '.cache/om/claude-status'
             status_dir.mkdir(parents=True)
             os.chmod(status_dir, 0o700)
             pod_state = home / '.local/state/pod'
@@ -3995,7 +3995,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                         raise roles_thin.RecordError('The native provider executable is not an installed Claude version.')
                     return {'pid': pid, 'start_ticks': info.get('start_ticks', '500')}
 
-                orca_cg = '/ce.slice/ce-workloads.slice/orca-serve.service'
+                orca_cg = '/om.slice/om-workloads.slice/orca-serve.service'
 
                 def fake_orca_service(deadline):
                     pid = fake_orca_pid(deadline)
@@ -4414,7 +4414,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                         patch.object(roles_thin, 'placement', side_effect=lambda role, repo=None: (
                             {'role': 'director', 'project': project, 'worktree': dir_wt}
                         )), \
-                        patch.object(roles_thin, 'orca_service_group_before', return_value=(100, '/ce.slice/ce-workloads.slice/orca-serve.service')), \
+                        patch.object(roles_thin, 'orca_service_group_before', return_value=(100, '/om.slice/om-workloads.slice/orca-serve.service')), \
                         patch.object(roles_thin, 'process_stat', side_effect=lambda pid, *, proc=None, include_session=False: (
                             dict({'pid': 100, 'uid': uid, 'parent': 1, 'start_ticks': '10', 'group': 100, 'tty': 0, 'foreground': 0},
                                  **({'session': 100} if include_session else {}))
@@ -4457,7 +4457,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                 uid = os.getuid()
                 setup_proc_entries(good_proc.keys())
                 counts = {'orca': 0, 'pid_stat': 0, 'cwd': 0, 'pane': 0, 'group': 0, 'argv': 0, 'prov': 0}
-                orca_cg = '/ce.slice/ce-workloads.slice/orca-serve.service'
+                orca_cg = '/om.slice/om-workloads.slice/orca-serve.service'
 
                 def fake_orca(deadline):
                     counts['orca'] += 1
@@ -4593,7 +4593,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
     def test_only_the_plan_header_can_supply_analyst_round_and_state(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(board.c, 'HOME', pathlib.Path(directory)), \
                 patch.object(board.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                patch('ce_roles_thin.status_directory', side_effect=lambda folder, **_: os.open(folder, os.O_RDONLY)):
+                patch('om_roles_thin.status_directory', side_effect=lambda folder, **_: os.open(folder, os.O_RDONLY)):
             home = pathlib.Path(directory)
             worktree = home / 'worktrees/os/research'
             folder = home / 'evidence/os/research'
@@ -4690,8 +4690,8 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         self.assertIsNone(unobserved['effective_route'])
 
     def test_direct_coordinator_receipt_managed_precedence_no_broad_scan_no_cap_and_mixed_halt(self):
-        import ce_coordinator_launch as launch
-        import ce_hermes_broker as hb
+        import om_coordinator_launch as launch
+        import om_hermes_broker as hb
 
         row = readings()('pod')[0]
         item = board._pod_item(row)
@@ -4747,8 +4747,8 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         #    zero subprocesses, and zero provider_shell/systemd calls, with no native path disclosure.
         held = {subject: dict(work[subject], holder='Coordinator', holder_route='codex',
                               route_gap='Model and effort unknown')}
-        with patch('ce_coordinator_launch.read_coordinator_launch', return_value=receipt) as r_coord, \
-                patch('ce_admin_fam_pod.provider_shell', side_effect=AssertionError('no provider_shell in Workboard')), \
+        with patch('om_coordinator_launch.read_coordinator_launch', return_value=receipt) as r_coord, \
+                patch('om_admin_fam_pod.provider_shell', side_effect=AssertionError('no provider_shell in Workboard')), \
                 patch('os.scandir', side_effect=AssertionError('must never scan /proc')), \
                 patch('subprocess.run', side_effect=AssertionError('no hot route subprocess')):
             found = board._agent_facts(read, {'orca': make_orca()}, [], cohorts, [row], [], held, NOW)[node]
@@ -4763,17 +4763,17 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
 
         # 1b. Display model length: 100-char model displays verbatim; >100-char model is never truncated with ellipsis.
         exact_100 = dict(direct_route, model='m' * 100)
-        with patch('ce_coordinator_launch.read_coordinator_launch', return_value=dict(receipt, route=exact_100)):
+        with patch('om_coordinator_launch.read_coordinator_launch', return_value=dict(receipt, route=exact_100)):
             ok_100 = board._agent_facts(read, {'orca': make_orca()}, [], cohorts, [row], [], work, NOW)[node]
         self.assertEqual(ok_100['model'], exact_100['model'])
         over_100 = dict(direct_route, model='m' * 110)
-        with patch('ce_coordinator_launch.read_coordinator_launch', return_value=dict(receipt, route=over_100)):
+        with patch('om_coordinator_launch.read_coordinator_launch', return_value=dict(receipt, route=over_100)):
             bad_110 = board._agent_facts(read, {'orca': make_orca()}, [], cohorts, [row], [], work, NOW)[node]
         self.assertEqual((bad_110['model'], bad_110['model_source']), ('', 'no launch record'))
 
         # 2. Native parent mismatch or unverifiableTerminalCount != 0 fails closed to no launch record.
         for bad_orca in (make_orca(parent_live_inst='gen-stale'), make_orca(unverifiable=1)):
-            with patch('ce_coordinator_launch.read_coordinator_launch', return_value=receipt) as r_coord:
+            with patch('om_coordinator_launch.read_coordinator_launch', return_value=receipt) as r_coord:
                 bad = board._agent_facts(read, {'orca': bad_orca}, [], cohorts, [row], [], work, NOW)[node]
             r_coord.assert_not_called()
             self.assertEqual((bad['model'], bad['effort'], bad['model_source']), ('', '', 'no launch record'))
@@ -4793,7 +4793,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
             },
         }
         managed_cohorts = [(item, task, {'holder': (term, runtime, 1)}, subject)]
-        with patch('ce_coordinator_launch.read_coordinator_launch', return_value=receipt) as r_coord:
+        with patch('om_coordinator_launch.read_coordinator_launch', return_value=receipt) as r_coord:
             managed = board._agent_facts(read, {'orca': make_orca(), 'operations': [op]}, [],
                                          managed_cohorts, [row], [], work, NOW)[node]
         r_coord.assert_not_called()
@@ -4802,7 +4802,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         self.assertEqual(managed['effective_route'], managed_route)
 
         op['pod']['route'] = {'requested': managed_route, 'effective': {'agent': 'codex', 'model': None, 'effort': None}}
-        with patch('ce_coordinator_launch.read_coordinator_launch', return_value=receipt) as r_coord:
+        with patch('om_coordinator_launch.read_coordinator_launch', return_value=receipt) as r_coord:
             unobserved = board._agent_facts(read, {'orca': make_orca(), 'operations': [op]}, [],
                                             managed_cohorts, [row], [], work, NOW)[node]
         r_coord.assert_not_called()
@@ -4811,7 +4811,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         self.assertIsNone(unobserved['effective_route'])
 
         # 4. Already-running legacy seat with no receipt leaves honest 'no launch record' gap with NO broad /proc scan.
-        with patch('ce_coordinator_launch.read_coordinator_launch', return_value=None), \
+        with patch('om_coordinator_launch.read_coordinator_launch', return_value=None), \
                 patch('os.scandir', side_effect=AssertionError('must never scan /proc')), \
                 patch('subprocess.run', side_effect=AssertionError('no hot route subprocess')):
             missing = board._agent_facts(read, {'orca': make_orca()}, [], cohorts, [row], [], work, NOW)[node]
@@ -4844,7 +4844,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         many_orca = {'runtime': runtime, 'truncated': False, 'totalCount': len(many_wts),
                      'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}, 'worktrees': many_wts}
         many_read = types.SimpleNamespace(agent_terminals=lambda: (many_terms, runtime, True))
-        with patch('ce_coordinator_launch.read_coordinator_launch', return_value=receipt) as r_many:
+        with patch('om_coordinator_launch.read_coordinator_launch', return_value=receipt) as r_many:
             many_facts = board._agent_facts(many_read, {'orca': many_orca}, [], many_cohorts,
                                             many_rows, [], many_work, NOW)
         self.assertEqual(r_many.call_count, 36)
@@ -4862,14 +4862,14 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         gaps_halt = []
 
         def raise_cleanup_unknown(_runtime, _missing):
-            raise hb.ReadCleanupUnknown('ce-observe-mixed590.service')
+            raise hb.ReadCleanupUnknown('om-observe-mixed590.service')
 
         halt_read = types.SimpleNamespace(
             _native_halted=False,
             agent_terminals=lambda: ([term], runtime, True),
             agent_run_holders=raise_cleanup_unknown,
         )
-        with patch('ce_coordinator_launch.read_coordinator_launch', return_value=receipt) as r_halt:
+        with patch('om_coordinator_launch.read_coordinator_launch', return_value=receipt) as r_halt:
             halted_facts = board._agent_facts(halt_read, {'orca': make_orca()}, [], mixed_cohorts,
                                               [row, row_missing], [], mixed_work, NOW, gaps=gaps_halt)
         self.assertTrue(halt_read._native_halted)
@@ -4877,12 +4877,12 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
         self.assertEqual((halted_facts[node]['model'], halted_facts[node]['effort'], halted_facts[node]['model_source']),
                          ('', '', ''))
         self.assertIn(
-            'A bounded public read could not be confirmed stopped (ce-observe-mixed590.service); remaining agents are unknown.',
+            'A bounded public read could not be confirmed stopped (om-observe-mixed590.service); remaining agents are unknown.',
             gaps_halt,
         )
 
     def test_direct_coordinator_labels_in_board_and_now(self):
-        import ce_coordinator_launch as launch
+        import om_coordinator_launch as launch
 
         repo, runtime = 'os', 'fixture-runtime'
         route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
@@ -4929,7 +4929,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
             read.agent_terminals = lambda: (inventory, runtime, True)
             paths_by_receipt = {launch.coordinator_status_path(term['worktreePath'], term['handle']):
                                 records.get(term['handle']) for term in inventory}
-            with patch('ce_roles_thin.read_status_file', side_effect=paths_by_receipt.get) as read_receipt, \
+            with patch('om_roles_thin.read_status_file', side_effect=paths_by_receipt.get) as read_receipt, \
                     patch.object(launch, 'boot_id', return_value='fixture-boot'):
                 if cohorts:
                     facts = board._agent_facts(read, data, [lead], cohorts, pod, [], work, NOW)
@@ -5033,7 +5033,7 @@ assert.deepEqual(out.data, before, 'roster leaves board state, topology and rout
                 self.assertEqual(row['tab_title'], previous_title)
 
         snapshot = render(receipts, github=[issue(605, 'Linked issue headline', labels=[])], raw=True)
-        with tempfile.TemporaryDirectory(prefix='ce-board-direct-') as temp:
+        with tempfile.TemporaryDirectory(prefix='om-board-direct-') as temp:
             root = pathlib.Path(temp)
             store = st.Store(root / 'admin', root / 'anchor')
             store.init()
@@ -5104,9 +5104,9 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 ''')
 
     def test_direct_coordinator_npm_codex_and_claude_receipt_renders_exact_agent_row(self):
-        import ce_coordinator_launch as launch
-        import ce_core as c
-        import ce_roles_thin as roles_thin
+        import om_coordinator_launch as launch
+        import om_core as c
+        import om_roles_thin as roles_thin
 
         def write_proc(proc_root, pid, *, start_ticks, handle, worktree, exe, tab='tab-1', leaf='leaf-1',
                        parent=100, group=None, session=100, foreground=None, tty_dev='/dev/null',
@@ -5298,8 +5298,8 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
                         patch.object(launch, 'PROC', proc_root), \
                         patch.object(launch, 'boot_id', return_value='boot-590'), \
                         patch.object(launch, '_is_registered_repo', return_value=True), \
-                        patch('ce_roles_thin.agent_executable', return_value=exe_link), \
-                        patch('ce_orca_names.orca', side_effect=fake_orca), \
+                        patch('om_roles_thin.agent_executable', return_value=exe_link), \
+                        patch('om_orca_names.orca', side_effect=fake_orca), \
                         patch('os.getpid', return_value=pid), \
                         patch('pathlib.Path.cwd', return_value=wt), \
                         patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': handle,
@@ -5308,7 +5308,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
                         patch('os.execve', side_effect=lambda e, a, env: captured.update(exe=e, argv=list(a), env=dict(env))):
                     self.assertIsNone(start_in_fresh_pane([*exception, agent, model, effort]), agent)
                     self.assertEqual(captured['exe'], exe_link, agent)
-                    self.assertEqual(captured['env']['CE_BROWSER_SCOPE'], 'none', agent)
+                    self.assertEqual(captured['env']['OM_BROWSER_SCOPE'], 'none', agent)
                     # Transition process to live provider binary / node and verify rendered Agent Map row.
                     write_proc(proc_root, pid, start_ticks=str(pid), handle=handle, worktree=str(wt),
                                exe=live_exe, parent=100, group=pid, session=100, foreground=pid,
@@ -5700,7 +5700,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
         self.assertEqual(proj_by_node[board._terminal_node(t_dup1)]['handle'], '')
 
     def test_assignment_lookup_uses_only_successful_unique_key_pod_status(self):
-        from ce_admin_fam_pod import Native
+        from om_admin_fam_pod import Native
 
         pod = dataclasses.replace(readings()('pod')[0], unaccepted=(('a1', 'task_1', 'ctx_1'),))
         receipt = {'assignment': 'a1', 'task': 'task_1', 'dispatch': 'ctx_1', 'kind': 'j3w1',
@@ -6084,7 +6084,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
         self.assertIn('Agent assignment coverage: reading 8 of 36 this snapshot', gaps)
 
     def test_live_roster_prioritizes_active_pod_workers_and_shared_runs_without_trusting_roster_model(self):
-        from ce_work import wake
+        from om_work import wake
 
         base = readings()('pod')[0]
         runtime = 'rt-live-priority'
@@ -6246,7 +6246,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
             self.assertNotEqual(row_fact['model'], 'FAKE-DOCK-MODEL')
 
     def test_overflow_live_pod_workers_use_private_companion_proof_and_canonical_local_inventory(self):
-        from ce_work import wake
+        from om_work import wake
 
         base = readings()('pod')[0]
         runtime = 'rt-overflow'
@@ -6492,7 +6492,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 
     def test_agy_worker_null_model_launch_and_overflow_roster_placement_reuse_pod_effective_route(self):
         import copy
-        from ce_work import live_feed, wake
+        from om_work import live_feed, wake
 
         # 1. observed_worker_launch treats agent-only {model: None, effort: None} as an agent-only claim (not False),
         #    while malformed claims still return False and all-None effective returns None.
@@ -6674,8 +6674,8 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 
     def test_designer_roster_state_requires_exact_private_proof_and_verified_analyst_parent(self):
         import sqlite3
-        from ce_work import live_feed, wake
-        import ce_coordinator_launch as launch
+        from om_work import live_feed, wake
+        import om_coordinator_launch as launch
 
         runtime = 'rt-designer-797'
         a_run = 'run_analyst_797'
@@ -6866,9 +6866,9 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 
     def test_nine_folder_seats_survive_pod_and_git_budget_pressure_797(self):
         """Production entry-path regression for the 5.0.185 9-seat folder projection loss (#797)."""
-        import ce_coordinator_launch as launch
-        import ce_roles_thin as roles_thin
-        import ce_pod_reads as pod_reads
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles_thin
+        import om_pod_reads as pod_reads
 
         runtime, project = 'rt-797-live', 'os'
         boot = '22222222-3333-4444-8555-666666666666'
@@ -6881,7 +6881,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
             root.mkdir(parents=True)
             os.chmod(root, 0o700)
             root_str = str(root)
-            status_dir = home / '.local/state/ce-dev/status'
+            status_dir = home / '.local/state/om/status'
             status_dir.mkdir(parents=True)
             os.chmod(status_dir, 0o700)
             (status_dir / launch.ANALYSTS_STATUS_PROJECT).mkdir(mode=0o700)
@@ -7163,7 +7163,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
                 if cmd == 'worker-show':
                     dispatch_id = words[3]
                     if halt_on_worker[0] is not None:
-                        from ce_hermes_broker import ReadCleanupUnknown
+                        from om_hermes_broker import ReadCleanupUnknown
                         raise ReadCleanupUnknown(halt_on_worker[0])
                     clock[0] += timeout
                     return pod_worker_replies.get(dispatch_id, {'ok': False})
@@ -7410,7 +7410,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
             # Halt guard: ReadCleanupUnknown during worker-show stops all remaining Pod and folder reads.
             clock[0] = 100.0
             calls.clear()
-            halt_on_worker[0] = 'ce-observe-halt797.service'
+            halt_on_worker[0] = 'om-observe-halt797.service'
             halt_src = make_sources(pressured_orca)
             with patch.object(board.c, 'HOME', home), \
                     patch.object(board.c, 'WORKTREES', home / 'worktrees'), \
@@ -7435,7 +7435,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
             halt_on_worker[0] = None
             self.assertEqual([cmd for cmd, *_ in calls if cmd == 'worker-show'], ['worker-show'])
             self.assertEqual([cmd for cmd, *_ in calls if cmd == 'run-current'], [])
-            self.assertTrue(any('ce-observe-halt797.service' in g for g in gen_halt['board']['gaps']))
+            self.assertTrue(any('om-observe-halt797.service' in g for g in gen_halt['board']['gaps']))
 
             # Fallback working rows without verified output time emit board status 'unknown' with 'output-age'.
             with patch.object(board.c, 'HOME', home):
@@ -7515,7 +7515,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
                          ('gpt-6.2-sol', 'OS launch record'))
 
     def test_global_duplicate_dispatch_rejection_deadline_and_read_cap_bounds_and_project_admitted_targets(self):
-        from ce_work import wake
+        from om_work import wake
 
         base = readings()('pod')[0]
         runtime = 'rt-bounds'
@@ -7682,7 +7682,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
         # 5. End-to-end real producer SQLite new-child row (resolvedWorktreeId=null) -> RosterWriter ->
         #    write_roster_state -> Sources.agent_roster -> overflow _agent_facts verification
         import sqlite3
-        from ce_work import live_feed as comms
+        from om_work import live_feed as comms
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -7923,7 +7923,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
                                  ('claude-opus-5-5', 'high', 'OS launch record'))
 
     def test_a6_2_fair_worker_pod_scheduling_under_30s_deadline_no_starvation_and_tail_rotation(self):
-        from ce_work import wake
+        from om_work import wake
 
         base = readings()('pod')[0]
         runtime = 'rt-a6-2'
@@ -8241,7 +8241,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
                                       {no_pty['handle']: (node, no_pty)}))
 
     def test_a6_5_only_project_admitted_targets_and_detached_null_branch_rejects_other_worktree_worker(self):
-        from ce_work import wake
+        from om_work import wake
 
         base = readings()('pod')[0]
         runtime = 'rt-a6-5'
@@ -8443,8 +8443,8 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
                 self.assertEqual(agent['effective_route'], route_a)
 
     def test_a9_2_fair_under_cap_rotation_budget_reserve_and_subgroup_balance(self):
-        import ce_hermes_broker as hb
-        from ce_work import wake
+        import om_hermes_broker as hb
+        from om_work import wake
 
         base = readings()('pod')[0]
         runtime = 'rt-a9-2'
@@ -8563,7 +8563,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
 
                     def halting_worker(d, _wc=w_calls):
                         _wc.append(d)
-                        raise hb.ReadCleanupUnknown('ce-observe-early1.service')
+                        raise hb.ReadCleanupUnknown('om-observe-early1.service')
 
                     read_kwargs = dict(
                         agent_terminals=lambda _t=terms: (_t, runtime, True), agent_terminals_at=NOW,
@@ -8578,7 +8578,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
                                        cohorts, objs, [], work, NOW + w * 300, gaps=gaps)
                     self.assertEqual(len(w_calls), 1)
                     self.assertEqual(p_calls, [], 'cleanup-unknown halt must stop follow-on Pod reads')
-                    self.assertTrue(any('ce-observe-early1.service' in g for g in gaps))
+                    self.assertTrue(any('om-observe-early1.service' in g for g in gaps))
                     first_attempts.append(w_calls[0])
                 self.assertEqual(first_attempts.count('ctx_r_00'), 3)
                 self.assertEqual(first_attempts.count('ctx_r_01'), 3)
@@ -8608,7 +8608,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
                 return replies2[did]
             return {'ok': False}
 
-        from ce_admin_fam_pod import Native
+        from om_admin_fam_pod import Native
 
         records = [{'assignment': 'a1', 'role': 'implement', 'title': 'Build',
                     'profile': 'build-deep', 'void': False, 'requested_route': eff, 'effective_route': eff,
@@ -8766,7 +8766,7 @@ if (sibling) assert.ok(lead.kids.some(n => n.id === sibling));
                 self.assertNotIn('assigned_role', facts[node])
 
     def test_a9_4_shared_run_and_worktree_require_exact_repo_and_work_records(self):
-        from ce_work import wake
+        from om_work import wake
 
         base = readings()('pod')[0]
         runtime = 'rt-a9-4'
@@ -9846,7 +9846,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(board._view_holder_routes(work, expired), work)
 
     def test_digest_decision_is_linkable_only_after_a_proved_delegated_transition(self):
-        from ce_admin_callers import DIRECTOR_DUTY
+        from om_admin_callers import DIRECTOR_DUTY
 
         at = board._iso(NOW - 30)
         operation = {'id': 'op-0123456789ab', 'capability': 'dev.roles.park', 'class': 'M',
@@ -9862,7 +9862,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual([(row['id'], row['kind'], row['stage'], row['closed_at']) for row in linked],
                          [(operation['id'], 'operation', 'done', at)])
 
-    """The rows come from the reading ce_work.status already makes; the generated text and digest never change."""
+    """The rows come from the reading om_work.status already makes; the generated text and digest never change."""
 
     @staticmethod
     def role_inventory(pane, *, state='working', other=()):
@@ -9932,7 +9932,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(project(OSError('fixture'), inventory)['role_evidence'], [])
 
     def test_page_carries_exact_reported_lead_status_without_live_binding(self):
-        from ce_telegram_results import target_ref
+        from om_telegram_results import target_ref
 
         lead, _, _, _, _, _ = self.settlement_reading()
         ident = 'role:lead:theme'
@@ -9955,7 +9955,7 @@ class ProjectionTests(unittest.TestCase):
     def test_unexpected_reported_role_projection_failure_keeps_the_page(self):
         lead, _, _, _, _, _ = self.settlement_reading()
         read = readings(roles=[lead], pod=[], **{'idle-reports': {}})
-        with patch('ce_work.status.fixed_role_reports', side_effect=RuntimeError('PRIVATE-FIXTURE')):
+        with patch('om_work.status.fixed_role_reports', side_effect=RuntimeError('PRIVATE-FIXTURE')):
             snapshot = status.generate(read, now=NOW)['board']
         self.assertIn('role:theme/lead', by_id(snapshot['agents']))
         self.assertIn('Reported role status unavailable: RuntimeError', snapshot['gaps'])
@@ -10158,7 +10158,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertGreater(read.holder.call_args.args[1], clock)
 
     def test_fixed_roles_and_later_holder_reads_share_one_allowance(self):
-        from ce_telegram_results import target_ref
+        from om_telegram_results import target_ref
 
         early, _, _, pane, _, _ = self.settlement_reading()
         early['orca_runtime'] = 'runtime-fixture'
@@ -10288,7 +10288,7 @@ class ProjectionTests(unittest.TestCase):
         report.assert_called_with(item['id'], holder=holder, **{k: v for k, v in board._pod_item(row).items() if k != 'id'})
 
     def test_pod_022_public_open_objective_with_exact_working_pane_stays_in_now(self):
-        from ce_admin_fam_pod import Native
+        from om_admin_fam_pod import Native
 
         listed = {
             'schema': 'pod-objectives/v1',
@@ -10405,7 +10405,7 @@ class ProjectionTests(unittest.TestCase):
                              ('2026-11-14T03:00:00Z', 'idle', NOW, NOW + 600, True))
 
     def test_refresh_uses_exact_managed_exit_proof_without_touching_watch(self):
-        from ce_admin_fam_pod import Native
+        from om_admin_fam_pod import Native
 
         row = readings()('pod')[0]
         item = board._pod_item(row)
@@ -10686,9 +10686,9 @@ class ProjectionTests(unittest.TestCase):
         reports = {ident: {'item': item, 'state': 'idle', 'reason': 'No active work.'}}
         read = readings(**{'idle-reports': reports})
         read.idle_sender = Mock(side_effect=[True, None])
-        runtime = self.enterContext(tempfile.TemporaryDirectory(prefix='ce-board-runtime-'))
+        runtime = self.enterContext(tempfile.TemporaryDirectory(prefix='om-board-runtime-'))
         self.enterContext(patch.object(board, 'POD_RUNTIME', pathlib.Path(runtime)))
-        with patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[objective]):
+        with patch('om_admin_fam_pod.Native.pod_objectives', return_value=[objective]):
             gaps, fresh = [], dict(row)
             board._pending_pod_runs([fresh], gaps, read)
             self.assertEqual((fresh['run'], fresh['idle_reason']), (objective.run, 'No active work.'))
@@ -10806,7 +10806,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertIn('repository lead could not be read', row['next'])
 
     def settlement_reading(self):
-        from ce_roles_thin import placement
+        from om_roles_thin import placement
 
         lead = dict(placement('lead', 'theme'), state='running', run='run_lead', terminal='term_lead',
                     incarnation='inc-lead', host='local', orca_runtime='runtime-lead',
@@ -10907,8 +10907,8 @@ class ProjectionTests(unittest.TestCase):
             self.assertNotIn(skipped, ids)
 
     def test_board_skips_dev_os_wait_and_on_hold_across_lanes_pod_sources_and_keeps_other_repos(self):
-        import ce_core
-        import ce_pod_reads
+        import om_core
+        import om_pod_reads
 
         github = [
             {'repository': {'nameWithOwner': 'j3w1/os'}, 'number': 831,
@@ -10934,7 +10934,7 @@ class ProjectionTests(unittest.TestCase):
             owner_home = pathlib.Path(tmp) / 'owner-home'
             service_home = pathlib.Path(tmp) / 'service-home'
             service_home.mkdir()
-            repo_dir = owner_home / '.local' / 'state' / 'pod' / 'objectives' / ce_pod_reads.key('j3w1/os')
+            repo_dir = owner_home / '.local' / 'state' / 'pod' / 'objectives' / om_pod_reads.key('j3w1/os')
             repo_dir.mkdir(parents=True)
             (repo_dir / 'issue-560-rest.jsonl').write_text(json.dumps({
                 'kind': 'objective',
@@ -10951,8 +10951,8 @@ class ProjectionTests(unittest.TestCase):
             clean_env = {k: v for k, v in os.environ.items() if k not in ('POD_STATE_HOME', 'XDG_STATE_HOME')}
             clean_env['HOME'] = str(service_home)
             with patch.dict(os.environ, clean_env, clear=True), \
-                    patch.object(ce_core, 'HOME', owner_home), \
-                    patch.object(ce_core, 'uidgid', return_value=(os.getuid(), os.getgid())):
+                    patch.object(om_core, 'HOME', owner_home), \
+                    patch.object(om_core, 'uidgid', return_value=(os.getuid(), os.getgid())):
                 projected = status.generate(readings(github=github, pod=pods), now=NOW)['board']
         ids = {row['id'] for row in projected['work']}
         self.assertNotIn('os#831', ids)
@@ -10968,7 +10968,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertIn('pod#12', ids_no_pod)
 
     def test_settlement_command_sends_the_exact_request_and_reference(self):
-        from ce_admin_capabilities import CLIENT_REF
+        from om_admin_capabilities import CLIENT_REF
 
         ident = 'op-0123456789ab'
         op = {'id': ident, 'capability': 'dev.roles.resume', 'state': 'unknown', 'args': {'project': 'theme'}}
@@ -11054,7 +11054,7 @@ class ProjectionTests(unittest.TestCase):
     def closed_week(self, total, *, slowest=100, known=(), numbers=None):
         """The closed read against a GitHub whose bounded read ends before it has sent more than `slowest` rows."""
         from unittest.mock import create_autospec
-        from ce_admin_fam_pod import Native
+        from om_admin_fam_pod import Native
 
         def call(argv, **kwargs):
             words = dict(word.split('=', 1) for word in argv if '=' in word and not word.startswith('{'))
@@ -11067,7 +11067,7 @@ class ProjectionTests(unittest.TestCase):
 
         native = create_autospec(Native, instance=True)
         native.call.side_effect = call
-        with patch('ce_admin_fam_pod.Native', return_value=native):
+        with patch('om_admin_fam_pod.Native', return_value=native):
             source = status.Sources(types.SimpleNamespace())
             source.closed_known = known
             return source, source('closed'), native.call.call_args_list
@@ -11119,7 +11119,7 @@ class ProjectionTests(unittest.TestCase):
     def test_one_failed_or_malformed_closed_page_is_no_reading(self):
         for reply in ((1, b'', b''), (0, b'[]', b''), (0, b'{"total": null, "rows": []}', b''), (0, b'{"total": 1}', b'')):
             native = Mock(call=Mock(return_value=reply))
-            with self.subTest(reply=reply), patch('ce_admin_fam_pod.Native', return_value=native):
+            with self.subTest(reply=reply), patch('om_admin_fam_pod.Native', return_value=native):
                 with self.assertRaises(ValueError):
                     status.Sources(types.SimpleNamespace())('closed')
 
@@ -11142,7 +11142,7 @@ class Fixture(unittest.TestCase):
     """A real admin store in a temporary folder, the monitor's generated status beside it, and the owner endpoint."""
 
     def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='ce-board-'))
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='om-board-'))
         self.addCleanup(__import__('shutil').rmtree, self.tmp, True)
         self.store = st.Store(self.tmp / 'admin', self.tmp / 'anchor')
         self.store.init()
@@ -11155,7 +11155,7 @@ class Fixture(unittest.TestCase):
         self.enterContext(patch.object(board, 'boottime_ns', side_effect=lambda: self.pod_now))
         self.refresh()
         self.peer = Mock()
-        self.enterContext(patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[]))
+        self.enterContext(patch('om_admin_fam_pod.Native.pod_objectives', return_value=[]))
 
     def refresh(self, **changes):
         status.refresh(self.admin, now=self.now, read=readings(**changes))
@@ -11166,7 +11166,7 @@ class Fixture(unittest.TestCase):
             return Service(self.admin).internal(request, who, self.peer)
         if request['op'] == 'board.read':
             return Service(self.admin).internal(request, OWNER, self.peer)
-        with patch('ce_admin.owner_principal', return_value=dict(PRINCIPAL)):
+        with patch('om_admin.owner_principal', return_value=dict(PRINCIPAL)):
             return board.owner_change(self.admin, request, now=self.now)
 
     def refused(self, request, who=J3W1):
@@ -11313,7 +11313,7 @@ class StepTests(Fixture):
             self.assertEqual([s['id'] for s in self.read(AGENT)['steps']], ['from-director'])
         for who in ({'kind': 'relay'}, {'kind': 'monitor'}):
             with self.subTest(who=who), self.assertRaises(Refused):
-                from ce_work.board import internal
+                from om_work.board import internal
                 internal(self.admin, {'v': 1, 'op': 'board.read'}, who, self.peer)
         with self.assertRaises(Refused):
             board.internal(self.admin, {'v': 1, 'op': 'board.read'}, OWNER, None)
@@ -11440,7 +11440,7 @@ class StepTests(Fixture):
             )
         self.assertEqual((self.store.root / 'board.json').read_bytes(), before)
 
-        # Instruction-only, prompt-only, non-ce-dev, multiline, dup-parts and ambiguous steps remain open.
+        # Instruction-only, prompt-only, non-om, multiline, dup-parts and ambiguous steps remain open.
         by_id = {s['id']: s for s in self.read()['steps']}
         for ident in ('instr-only', 'prompt-only', 'non-cedev', 'multiline', 'dup-parts', 'ambig-1', 'ambig-2', 'secret-guard'):
             self.assertEqual((by_id[ident]['status'], by_id[ident]['note']), ('open', ''), ident)
@@ -11448,11 +11448,11 @@ class StepTests(Fixture):
 
 class OwnerShellTests(Fixture):
     def test_a_hermes_task_or_any_other_process_outside_orca_reads_but_never_writes(self):
-        import ce_owner_requests
-        import ce_peer
+        import om_owner_requests
+        import om_peer
         facts = {'uids': [1000] * 4, 'no_new_privileges': 1, 'cgroup': HERMES_TASK}
-        with patch.object(ce_peer, 'proc_facts', return_value=facts):
-            who = ce_owner_requests.caller_facts(4321, 1000, owner_uid=1000)['who']
+        with patch.object(om_peer, 'proc_facts', return_value=facts):
+            who = om_owner_requests.caller_facts(4321, 1000, owner_uid=1000)['who']
         self.assertEqual(who['kind'], 'owner-question-view', 'the socket alone cannot tell a Hermes task from j3w1')
         writes = ({'op': 'board.step', 'action': 'add', 'sender': SENDER, 'step': {
                       'id': 'from-hermes', 'title': 'T', 'why': 'W',
@@ -11467,11 +11467,11 @@ class OwnerShellTests(Fixture):
         self.assertFalse((self.store.root / 'board.json').exists())
 
     def test_j3w1_writes_only_as_the_owner_ssh_principal(self):
-        import ce_admin
+        import om_admin
         request = {'v': 1, 'op': 'board.step', 'action': 'add', 'sender': SENDER, 'step': {
             'id': 'mine', 'title': 'T', 'why': 'W', 'parts': [{'kind': 'command', 'where': 'on dev', 'text': 'x'}]}}
-        refusal = ce_admin.Refusal('principal', "This comes from the owner's active SSH session.")
-        with patch('ce_admin.owner_principal', side_effect=refusal), self.assertRaises(Refused) as caught:
+        refusal = om_admin.Refusal('principal', "This comes from the owner's active SSH session.")
+        with patch('om_admin.owner_principal', side_effect=refusal), self.assertRaises(Refused) as caught:
             board.owner_change(self.admin, request, now=self.now)
         self.assertIn('active SSH session', str(caught.exception))
         self.assertFalse((self.store.root / 'board.json').exists())
@@ -11480,7 +11480,7 @@ class OwnerShellTests(Fixture):
                 '--command', 'on dev|x', '--json']
         with patch.object(cli, 'detect_role', return_value=registry.DEV), patch.object(board, '_as_root', return_value=True), \
                 patch.object(board, '_owner_admin', return_value=self.admin), \
-                patch('ce_admin.owner_principal', return_value=dict(PRINCIPAL)), \
+                patch('om_admin.owner_principal', return_value=dict(PRINCIPAL)), \
                 patch.object(board, 'exchange', side_effect=AssertionError('j3w1 writes in process')), \
                 patch('sys.stdout', new_callable=io.StringIO) as out:
             self.assertEqual(cli.run(argv), 0)
@@ -11675,7 +11675,7 @@ class ViewTests(Fixture):
         sibling = dataclasses.replace(objective, objective='issue-206', run='run_sibling')
         exact = dataclasses.replace(objective, run='run_exact', unaccepted=(('a2.3', 'task_one', 'ctx_one'),))
         page = {'op': 'board.read', 'part': 'page'}
-        with patch('ce_admin_fam_pod.Native.pod_objectives', side_effect=([sibling], [exact])) as live:
+        with patch('om_admin_fam_pod.Native.pod_objectives', side_effect=([sibling], [exact])) as live:
             self.call({'op': 'board.read', 'part': 'details'})
             live.assert_not_called()
             self.assertIsNone(by_id(self.call(page)['board']['work'])['os#205']['run'])
@@ -11705,7 +11705,7 @@ class ViewTests(Fixture):
         other_repo_problem = Row('another', 'j3w1--another-repo', problem='log_damaged')
         for inventory, still_listed in (([], False), ([sibling], False), ([sibling, other_repo_problem], True),
                                         ([Row('damaged', 'j3w1--os', problem='log_damaged')], True)):
-            with self.subTest(inventory=inventory), patch('ce_admin_fam_pod.Native.pod_objectives', return_value=inventory):
+            with self.subTest(inventory=inventory), patch('om_admin_fam_pod.Native.pod_objectives', return_value=inventory):
                 self.pod_now += POD_RECHECK_NS
                 view = self.call(request)['board']
                 row = by_id(view['work'])[original['id']]
@@ -11722,7 +11722,7 @@ class ViewTests(Fixture):
         malformed = dataclasses.replace(exact, worktree='relative-path')
         gap = 'Pod: could not refresh pending Run bindings'
         for case in ('expired', 'clock reversal', 'corrupt'):
-            with self.subTest(case=case), patch('ce_admin_fam_pod.Native.pod_objectives',
+            with self.subTest(case=case), patch('om_admin_fam_pod.Native.pod_objectives',
                                                side_effect=([old], [malformed], [exact])) as live:
                 self.pod_now += POD_RECHECK_NS
                 self.assertEqual(by_id(self.read()['work'])['os#205']['run'], 'run_old')
@@ -11745,19 +11745,19 @@ class ViewTests(Fixture):
         self.refresh(pod=[objective])
         old = dataclasses.replace(objective, run='run_old')
         exact = dataclasses.replace(objective, run='run_exact')
-        with patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[old]):
+        with patch('om_admin_fam_pod.Native.pod_objectives', return_value=[old]):
             self.assertEqual(by_id(self.read()['work'])['os#205']['run'], 'run_old')
         self.pod_now += POD_RECHECK_NS
 
         def produce(*, timeout):
-            with patch('ce_admin_fam_pod.Native.pod_objectives') as duplicate:
+            with patch('om_admin_fam_pod.Native.pod_objectives') as duplicate:
                 competing = self.read()
             duplicate.assert_not_called()
             self.assertIsNone(by_id(competing['work'])['os#205']['run'])
             self.assertIn('Pod: could not refresh pending Run bindings', competing['build'][0]['gaps'])
             return [exact]
 
-        with patch('ce_admin_fam_pod.Native.pod_objectives', side_effect=produce) as live:
+        with patch('om_admin_fam_pod.Native.pod_objectives', side_effect=produce) as live:
             page = self.call({'op': 'board.read', 'part': 'page'})['board']
             self.assertEqual(by_id(page['work'])['os#205']['run'], 'run_exact')
             self.assertEqual(by_id(self.read()['work'])['os#205']['run'], 'run_exact')
@@ -11772,8 +11772,8 @@ class ViewTests(Fixture):
         cache.write_text(json.dumps(row))
         build, = self.call({'op': 'board.read', 'part': 'page'})['board']['build']
         self.assertEqual((build['paused_agents'], build['soft_drained_agents']), (['codex'], ['agy-claude']))
-        from ce_work import status
-        with patch('ce_work.projection.read_soft_drained_agents', return_value=['agy-claude']) as drained:
+        from om_work import status
+        with patch('om_work.projection.read_soft_drained_agents', return_value=['agy-claude']) as drained:
             self.assertEqual(status.read_soft_drained_agents(), ['agy-claude'])
         drained.assert_called_once()
 
@@ -11786,7 +11786,7 @@ class ViewTests(Fixture):
         self.assertEqual(by_id(json.loads(before)['board']['work'])['os#444']['lane'], 'paused')
         fresh = Row(**dict(vars(objective), run='run_bb25e2750880'))
         wrong = Row(**dict(vars(fresh), repository='j3w1/other', run='run_other'))
-        with patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[wrong, fresh]) as live:
+        with patch('om_admin_fam_pod.Native.pod_objectives', return_value=[wrong, fresh]) as live:
             page = self.call({'op': 'board.read', 'part': 'page'})['board']
         row = by_id(page['work'])['os#444']
         self.assertEqual((row['stage'], row['who']), ('working', 'coordinator'))
@@ -11809,7 +11809,7 @@ class ViewTests(Fixture):
         request = {'op': 'board.read', 'part': 'page'}
         baseline = self.call(request)['board']
         self.pod_now += POD_RECHECK_NS
-        with patch('ce_admin_fam_pod.Native.pod_objectives', side_effect=([sibling], [exact])) as live:
+        with patch('om_admin_fam_pod.Native.pod_objectives', side_effect=([sibling], [exact])) as live:
             nonmatch = self.call(request)['board']
             self.assertEqual(nonmatch['work'][:-1], baseline['work'])
             self.assertEqual(nonmatch['build'][0]['gaps'],
@@ -11827,7 +11827,7 @@ class ViewTests(Fixture):
 
     def test_unread_late_bindings_leave_cached_rows_and_a_bounded_notice(self):
         request = {'op': 'board.read', 'part': 'page'}
-        with patch('ce_admin_fam_pod.Native.pod_objectives', return_value=readings()('pod')[:3]):
+        with patch('om_admin_fam_pod.Native.pod_objectives', return_value=readings()('pod')[:3]):
             baseline = self.call(request)['board']
         self.pod_now += POD_RECHECK_NS
         cache = self.tmp / 'monitor' / 'om-status.json'
@@ -11842,7 +11842,7 @@ class ViewTests(Fixture):
         )
         for mock_args, gap in cases:
             with self.subTest(gap=gap, exception=type(mock_args.get('side_effect'))):
-                with patch('ce_admin_fam_pod.Native.pod_objectives', **mock_args) as live:
+                with patch('om_admin_fam_pod.Native.pod_objectives', **mock_args) as live:
                     page = self.call(request)['board']
                 live.assert_called_once_with(timeout=5)
                 self.assertEqual(page['work'][:-1], baseline['work'])
@@ -11856,13 +11856,13 @@ class ViewTests(Fixture):
         self.refresh(pod=[first, second])
         self.add('open-step')
         request = {'op': 'board.read', 'part': 'page'}
-        with patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[first, second]):
+        with patch('om_admin_fam_pod.Native.pod_objectives', return_value=[first, second]):
             baseline = self.call(request)['board']
         self.pod_now += POD_RECHECK_NS
         cache = self.tmp / 'monitor' / 'om-status.json'
         before = cache.read_bytes()
         fresh = [dataclasses.replace(first, run='run_first'), dataclasses.replace(second, run='run_second')]
-        with patch('ce_admin_fam_pod.Native.pod_objectives', return_value=fresh), \
+        with patch('om_admin_fam_pod.Native.pod_objectives', return_value=fresh), \
              patch.object(board, '_pod_work_row', side_effect=[{'lane': 'now', 'run': 'run_first'},
                                                             RuntimeError('PRIVATE-FIXTURE' * 100)]) as place:
             page = self.call(request)['board']
@@ -11881,7 +11881,7 @@ class ViewTests(Fixture):
         self.refresh(pod=[objective])
         cache = self.tmp / 'monitor' / 'om-status.json'
         before = cache.read_bytes()
-        with patch('ce_admin_fam_pod.Native.pod_objectives') as live:
+        with patch('om_admin_fam_pod.Native.pod_objectives') as live:
             plain = self.read()
             page = self.call({'op': 'board.read', 'part': 'page'})['board']
         live.assert_not_called()
@@ -11891,7 +11891,7 @@ class ViewTests(Fixture):
 
     def test_live_page_keeps_new_recovery_visible_even_with_no_monitor_snapshot(self):
         owed = {'id': 'win-0123456789ab', 'ready': None, 'entries': []}
-        with patch('ce_orca_resume._manifests', side_effect=([owed], [])):
+        with patch('om_orca_resume._manifests', side_effect=([owed], [])):
             live = by_id(self.call({'op': 'board.read', 'part': 'page'})['board']['work'])
             finished = by_id(self.call({'op': 'board.read', 'part': 'page'})['board']['work'])
         self.assertEqual(live['orca-recovery']['stage'], 'paused')
@@ -11899,7 +11899,7 @@ class ViewTests(Fixture):
 
     def test_malformed_live_recovery_does_not_hide_unknown_operations(self):
         self.refresh()
-        with patch('ce_orca_resume._manifests', return_value=[[]]):
+        with patch('om_orca_resume._manifests', return_value=[[]]):
             live = self.call({'op': 'board.read', 'part': 'page'})['board']
         rows = by_id(live['work'])
         self.assertIn('op-000000000002', rows)
@@ -11908,7 +11908,7 @@ class ViewTests(Fixture):
 
     def test_recovery_decoder_recursion_remains_a_visible_reading_gap(self):
         self.refresh()
-        with patch('ce_orca_resume._manifests', side_effect=RecursionError('manifest JSON exceeded nesting limit')):
+        with patch('om_orca_resume._manifests', side_effect=RecursionError('manifest JSON exceeded nesting limit')):
             live = self.call({'op': 'board.read', 'part': 'page'})['board']
         rows = by_id(live['work'])
         self.assertIn('op-000000000002', rows)
@@ -11917,7 +11917,7 @@ class ViewTests(Fixture):
 
     def test_a_run_in_another_repository_does_not_unpause_the_cached_objective(self):
         wrong = dataclasses.replace(readings()('pod')[1], repository='j3w1/other', run='run_other', target='main')
-        with patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[wrong]):
+        with patch('om_admin_fam_pod.Native.pod_objectives', return_value=[wrong]):
             page = self.call({'op': 'board.read', 'part': 'page'})['board']
         self.assertEqual(by_id(page['work'])['os#205']['stage'], 'paused')
 
@@ -11947,14 +11947,14 @@ class ViewTests(Fixture):
 
 
 class WireSizeTests(Fixture):
-    """The owner-request socket sends json.dumps(reply) + newline (ce_peer.send_json): non-ASCII text is escaped."""
+    """The owner-request socket sends json.dumps(reply) + newline (om_peer.send_json): non-ASCII text is escaped."""
 
     def wire(self, reply):
         return len((json.dumps(reply) + '\n').encode())
 
     def test_an_oversized_board_shows_every_open_step_exactly_once(self):
-        import ce_admin
-        self.assertEqual(board.REPLY_BYTES, ce_admin.REPLY_LIMIT)
+        import om_admin
+        self.assertEqual(board.REPLY_BYTES, om_admin.REPLY_LIMIT)
         self.refresh(github=[issue(n, '\u770b\u677f' * 75) for n in range(1, 401)],   # 900 wire bytes a title
                      pod=readings()('pod')[:3])
         long = '\u6b65' * 290
@@ -12002,7 +12002,7 @@ class StepSizeTests(Fixture):
 
 
 class FrontDoorTests(unittest.TestCase):
-    """Every command through the real ce_dev dispatch argv, with the owner-request socket patched."""
+    """Every command through the real omctl dispatch argv, with the owner-request socket patched."""
 
     BOARD = {'work': [{'id': 'os#362', 'lane': 'later'}], 'releases': [{'id': 'dev'}], 'agents': [],
              'steps': [{'id': 'reboot-dev', 'title': 'Reboot dev', 'status': 'open', 'source': 'step',
@@ -12012,7 +12012,7 @@ class FrontDoorTests(unittest.TestCase):
              'build': [{'id': 'build', 'records_at': '2026-11-14T04:00:00Z', 'stale': False, 'gaps': []}]}
 
     def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='ce-board-cli-'))
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix='om-board-cli-'))
         self.addCleanup(__import__('shutil').rmtree, self.tmp, True)
         self.folder = self.tmp / 'board'
         self.sent = []
@@ -12124,19 +12124,19 @@ class FrontDoorTests(unittest.TestCase):
 
 class OmFacadeTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_page_reads_only_the_fixed_board_read_and_refuses_a_malformed_reply(self):
-        from ce_browser_ctl.facade import Refused as FacadeRefused, UiFacade
-        from ce_owner_requests import SOCKET
+        from om_browser_ctl.facade import Refused as FacadeRefused, UiFacade
+        from om_owner_requests import SOCKET
         ctl = types.SimpleNamespace(config=types.SimpleNamespace(downloads=pathlib.Path('/unused')), broker=None)
         view = board.page(FrontDoorTests.BOARD)
-        with patch('ce_telegram_relay.exchange', return_value={'ok': True, 'board': dict(view, extra='dropped')}) as send:
+        with patch('om_telegram_relay.exchange', return_value={'ok': True, 'board': dict(view, extra='dropped')}) as send:
             result = await UiFacade(ctl).om_board()
-        self.assertEqual((result, tuple(result)), (view, board.DATASETS), 'the facade spells ce_work.board.DATASETS')
+        self.assertEqual((result, tuple(result)), (view, board.DATASETS), 'the facade spells om_work.board.DATASETS')
         send.assert_called_once_with(SOCKET, {'v': 1, 'op': 'board.read', 'part': 'page'}, 30)
         for reply in ({'ok': False, 'message': 'PRIVATE-FIXTURE'}, {'ok': True, 'board': dict(view, steps='x')}, ['x']):
-            with self.subTest(reply=reply), patch('ce_telegram_relay.exchange', return_value=reply), \
+            with self.subTest(reply=reply), patch('om_telegram_relay.exchange', return_value=reply), \
                     self.assertRaises(FacadeRefused):
                 await UiFacade(ctl).om_board()
-        with patch('ce_telegram_relay.exchange', side_effect=OSError), self.assertRaises(FacadeRefused):
+        with patch('om_telegram_relay.exchange', side_effect=OSError), self.assertRaises(FacadeRefused):
             await UiFacade(ctl).om_board()
 
 
@@ -12155,7 +12155,7 @@ class OmPageTests(ui.Harness):
         self.assertEqual((code, doc['text'], doc['board']), (200, 'generated', None))
         self.assertFalse((support.ROOT / 'kit/browser/ui/pages/om.html').exists())
         self.assertFalse((support.ROOT / 'kit/browser/ui/static/om.js').exists())
-        work_read = (support.ROOT / 'kit/browser/ui/static/ce-work-read.js').read_text()
+        work_read = (support.ROOT / 'kit/browser/ui/static/om-work-read.js').read_text()
         for word in ('/api/om?view=board', '/api/om?view=answers'):
             self.assertIn(word, work_read)
         self.assertNotIn('innerHTML', work_read)
@@ -12164,11 +12164,11 @@ class OmPageTests(ui.Harness):
 class GuideTests(unittest.TestCase):
     def test_the_guides_put_owner_steps_on_the_board_through_these_commands(self):
         owner = ' '.join((support.ROOT / 'docs/agents/ROLES.md').read_text().split())
-        for phrase in ('omctl tasks board step add', 'omctl tasks board build --json', '~/.cache/ce-dev/board/',
+        for phrase in ('omctl tasks board step add', 'omctl tasks board build --json', '~/.cache/om/board/',
                        'the Director (in its own tab) and j3w1', 'The live Workboard at the configured viewer'):
             self.assertIn(phrase, owner)
         director = (support.ROOT / 'kit/templates/roles/director.md').read_bytes()
-        self.assertLessEqual(len(director), 12000, 'ce_roles.guide reads at most 12000 bytes')
+        self.assertLessEqual(len(director), 12000, 'om_roles.guide reads at most 12000 bytes')
         self.assertIn('tasks board step add', director.decode())
         self.assertIn('After every Workboard update j3w1 asked for, give the configured Workboard URL.',
                       director.decode())
@@ -12177,7 +12177,7 @@ class GuideTests(unittest.TestCase):
 
 
 # The fields the claude.ai Workboard page reads, per dataset, with the types of the evidence-folder builder it was made
-# for (~/evidence/os/ce-dev-om/WORKBOARD-PAGE-SCHEMA.md). That builder wrote None for a work row's number,
+# for (~/evidence/os/om-om/WORKBOARD-PAGE-SCHEMA.md). That builder wrote None for a work row's number,
 # age and idle hours when it had none (its step rows), and for an agent's last output; the page reads None as "none".
 S, I, L, N = (str,), (int,), (list,), (type(None),)
 PAGE_SCHEMA = {
@@ -12340,11 +12340,11 @@ class PageFieldTests(Fixture):
         guide.parent.mkdir(parents=True)
         guide.write_text(
             '## Roles and fixed routes\n\n| Role | Route | Owns |\n|---|---|---|\n'
-            '| Concierge | Hermes `gpt-6.2-sol`, **low** | Receives requests |\n\n## Another section\n'
+            '| OM Hermes | Hermes `gpt-6.2-sol`, **low** | Receives requests |\n\n## Another section\n'
         )
-        with patch.object(board, '__file__', str(self.tmp / 'lib' / 'ce_work' / 'board.py')):
+        with patch.object(board, '__file__', str(self.tmp / 'lib' / 'om_work' / 'board.py')):
             roles = board.page(self.read())['build'][0]['roles']
-        self.assertEqual(roles, [{'role': 'Concierge', 'route': 'Hermes gpt-6.2-sol, low', 'owns': 'Receives requests'}])
+        self.assertEqual(roles, [{'role': 'OM Hermes', 'route': 'Hermes gpt-6.2-sol, low', 'owns': 'Receives requests'}])
 
     def test_folded_operations_reach_both_page_views_with_the_full_count(self):
         self.refresh(operations=[
@@ -12359,8 +12359,8 @@ class PageFieldTests(Fixture):
 
     def test_the_checkout_role_guide_includes_the_published_roles(self):
         guide = {row['role']: row for row in board.role_catalogue()}
-        roles = {'Concierge', 'Director', 'Repository lead', 'Coordinator', 'Workers and reviewers',
-                 'Switchboard and monitor'}
+        roles = {'OM Hermes', 'Director', 'Repository lead', 'Coordinator', 'Workers and reviewers',
+                 'OS and monitor'}
         self.assertLessEqual(roles, guide.keys())
         self.assertTrue(all(row['route'] and row['owns'] for row in guide.values()))
 
@@ -12496,7 +12496,7 @@ class PageFieldTests(Fixture):
                          {('step', 'next', 'Notice', 'notice')})
         self.assertNotIn('PRIVATE-FIXTURE', json.dumps(found))
 
-    def test_fields_without_a_ce_dev_source_are_empty_of_their_type(self):
+    def test_fields_without_a_om_source_are_empty_of_their_type(self):
         _, found = self.page_view()
         empty = {'labels': '', 'updated': '', 'age_days': None, 'idle_hours': None, 'stalled': '', 'tabs': '', 'order': 0,
                  'track': '', 'track_why': '', 'from': '', 'created': '', 'why': '', 'release': '—'}
@@ -12558,7 +12558,7 @@ class PageFieldTests(Fixture):
             'record': '', 'at': '2026-11-14T11:58:00+08:00'})
         self.assertEqual(board.page(view)['releases'], rows[:1])
 
-    def test_agents_form_the_pages_tree_from_ce_devs_rows(self):
+    def test_agents_form_the_pages_tree_from_om_devs_rows(self):
         _, found = self.page_view()
         agents = {row['node']: row for row in found['agents']}
         director = agents['role:os/director']
@@ -12689,7 +12689,7 @@ class PageFieldTests(Fixture):
 
 
 class LocalWorkboardTests(unittest.TestCase):
-    def test_the_workboard_is_ce_authored_and_loads_only_its_own_same_origin_assets(self):
+    def test_the_workboard_is_om_authored_and_loads_only_its_own_same_origin_assets(self):
         root = support.ROOT / 'kit/browser/ui'
         for name in ('static/workboard.js', 'static/workboard.css', 'static/workboard-source.json', 'static/d3',
                      'pages/om.html', 'pages/om-first.html', 'static/om.js', 'static/om.css', 'om-generated.json'):
@@ -12697,18 +12697,18 @@ class LocalWorkboardTests(unittest.TestCase):
         page = (root / 'pages/renovation/site.html').read_text()
         self.assertNotRegex(page, r'(?:src|href)="(?:https?:)?//')
         self.assertEqual(re.findall(r'(?:src|href)="(\{\{static\}\}[^"]*)"', page),
-                         ['{{static}}app/ce-font.css', '{{static}}app/ce-ui.css',
-                          '{{static}}app/ce-ui.js', '{{static}}app/ce-site.js'])
+                         ['{{static}}app/om-font.css', '{{static}}app/om-ui.css',
+                          '{{static}}app/om-ui.js', '{{static}}app/om-site.js'])
 
 
 class LocalPageReadTests(Fixture):
     def test_agents_tab_preserves_only_observed_endpoints_when_run_read_halts(self):
-        from ce_hermes_broker import ReadCleanupUnknown
+        from om_hermes_broker import ReadCleanupUnknown
         from test_browser_ui_agents import run_agents_node
 
         runtime = 'rt-fixture'
         scope = {'hostIds': ['local'], 'omittedHostIds': []}
-        stop_unit = 'ce-hermes-observe-0123456789ab'
+        stop_unit = 'om-hermes-observe-0123456789ab'
         objective = Row(repository='j3w1/os', objective='issue-183',
                         worktree='/home/j3w1/worktrees/os/issue-183',
                         branch='orca/issue-183', run='run_fixture', target='main',
@@ -12953,15 +12953,15 @@ assert.equal(allIds(withoutProof.data).has('worker:ctx_exact'), false, 'roster n
     def test_catalog_truncation_retains_current_pod_and_orca_rows(self):
         view = {'work': [{'id': 'keep', 'lane': 'now', 'title': 'Keep the existing row'}], 'build': [{}]}
         baseline = board.page_reply(view)
-        ce_rows = [{'id': f'omctl:5.0.{n}', 'product': 'OS', 'version': f'5.0.{n}', 'date': '2026-12-03',
+        om_rows = [{'id': f'omctl:5.0.{n}', 'product': 'OS', 'version': f'5.0.{n}', 'date': '2026-12-03',
                     'summary': 'word ' * 70, 'issues': [], 'dev': None} for n in range(145, 141, -1)]
         pod_now = {'id': 'pod:0.23.31', 'product': 'Pod', 'version': '0.23.31',
                    'summary': 'Installed tool readback', 'issues': [], 'dev': 'now'}
         orca_now = {'id': 'orca:1.4.286', 'product': 'Orca', 'version': '1.4.286', 'date': '2026-11-20',
                     'summary': 'OS pin', 'issues': [], 'dev': 'now'}
-        rows = ce_rows + [orca_now, pod_now]
+        rows = om_rows + [orca_now, pod_now]
         # Budget fits two OS rows, so both current tool rows would be truncated without retention.
-        limit = board._wire(baseline) + len(json.dumps(ce_rows[0])) * 2 + 120
+        limit = board._wire(baseline) + len(json.dumps(om_rows[0])) * 2 + 120
         view['build'][0]['release_rows'] = rows
         with patch.object(board, 'REPLY_BYTES', limit):
             reply = board.page_reply(view)
@@ -13004,13 +13004,13 @@ assert.equal(allIds(withoutProof.data).has('worker:ctx_exact'), false, 'roster n
         self.assertLessEqual(board._page_extra_size(result_fit), room)
 
     def test_catalog_truncation_treats_stale_tool_rows_as_noncurrent(self):
-        ce_rows = [{'id': f'omctl:5.0.{n}', 'product': 'OS', 'version': f'5.0.{n}', 'date': '2026-12-03',
+        om_rows = [{'id': f'omctl:5.0.{n}', 'product': 'OS', 'version': f'5.0.{n}', 'date': '2026-12-03',
                     'summary': 'word ' * 40, 'issues': [], 'dev': None} for n in (145, 144)]
         pod_now = {'id': 'pod:0.23.31', 'product': 'Pod', 'version': '0.23.31',
                    'summary': 'Installed tool readback', 'issues': [], 'dev': 'now'}
         orca_now = {'id': 'orca:1.4.286', 'product': 'Orca', 'version': '1.4.286', 'date': '2026-11-20',
                     'summary': 'OS pin', 'issues': [], 'dev': 'now'}
-        stale_rows = board._release_catalog_rows(ce_rows + [orca_now, pod_now], stale=True)
+        stale_rows = board._release_catalog_rows(om_rows + [orca_now, pod_now], stale=True)
         self.assertTrue(all(not board._is_current_tool_row(row) for row in stale_rows))
         room = board._page_extra_size({'release_rows': stale_rows[:2], 'release_rows_omitted': len(stale_rows)})
         result = board._page_catalog(stale_rows, room)
@@ -13097,7 +13097,7 @@ assert.equal(allIds(withoutProof.data).has('worker:ctx_exact'), false, 'roster n
 class OwnerCardsTests(Fixture):
     def setUp(self):
         super().setUp()
-        self.enterContext(patch('ce_admin.owner_telegram_id', return_value='123456789'))
+        self.enterContext(patch('om_admin.owner_telegram_id', return_value='123456789'))
         self.requests = Requests(self.store, clock=lambda: self.now)
         self.message_id = 644
         objective = readings()('pod')[0]
@@ -13182,7 +13182,7 @@ class OwnerCardsTests(Fixture):
 
     def test_current_public_bot_link_is_page_only_and_requires_a_live_card(self):
         self.snapshot_bot({'username': 'CeDev_TestBot', 'fresh_until': NOW + 30})
-        with patch('ce_telegram_relay.control', side_effect=AssertionError('page contacted relay')) as control:
+        with patch('om_telegram_relay.control', side_effect=AssertionError('page contacted relay')) as control:
             self.assertEqual(self.page_read()['build'][0]['needs_you'], {'cards': [], 'coverage': 'complete', 'omitted_cards': 0})
             self.sent('Still waiting for an answer')
             needs = self.page_read()['build'][0]['needs_you']
@@ -13201,7 +13201,7 @@ class OwnerCardsTests(Fixture):
         self.assertNotIn('PRIVATE-FIXTURE', json.dumps(page))
 
     def test_public_bot_link_expires_with_the_proof_or_the_board(self):
-        from ce_telegram_relay import ME_RECHECK
+        from om_telegram_relay import ME_RECHECK
 
         self.sent('Still waiting for an answer')
         self.snapshot_bot({'username': 'CeDev_TestBot', 'fresh_until': NOW + 1})
@@ -13243,11 +13243,11 @@ class OwnerCardsTests(Fixture):
         self.assertLessEqual(board._wire(fitted), budget)
 
     def test_page_only_exact_binding_and_read_only_live_data(self):
-        from ce_decisions import SCOPES
+        from om_decisions import SCOPES
 
         self.add('kept')
         bound = self.sent('Approve the documented change?')
-        with patch('ce_owner_requests._check_new_card_wording'):
+        with patch('om_owner_requests._check_new_card_wording'):
             self.sent('This card has a similar title and issue #183', reference='other', run='run_other')
         self.sent('Wrong issue proof', reference='wrong', issue=184)
         default = {'type': 'default', 'operation': 'on', 'scope': SCOPES, 'widening': []}
@@ -13301,7 +13301,7 @@ class OwnerCardsTests(Fixture):
         self.assertEqual(self.page_read()['build'][0]['needs_you']['coverage'], 'unavailable')
 
     def test_operation_association_requires_the_exact_still_unknown_sealed_target(self):
-        from ce_decisions import confirm_row
+        from om_decisions import confirm_row
 
         ident = 'op-000000000002'
         args = {'op': ident, 'outcome': 'failed'}
@@ -13348,8 +13348,8 @@ class OwnerAnswersSocketTests(Fixture):
         super().setUp()
         self.admin.state = self.store.state
         self.service = Service(self.admin)
-        self.owner_read = self.enterContext(patch('ce_admin.owner_telegram_id', return_value='123456789'))
-        self.cgroup = '/ce.slice/ce-browser.slice/ce-browser-controller.service'
+        self.owner_read = self.enterContext(patch('om_admin.owner_telegram_id', return_value='123456789'))
+        self.cgroup = '/om.slice/om-browser.slice/om-browser-controller.service'
         self.peer.initial = {'who': OWNER, 'cgroup': self.cgroup, 'nnp': 1}
 
     def open_card(self, mid=100, *, question=None, expires_in_s=None):
@@ -13401,12 +13401,12 @@ class OwnerAnswersSocketTests(Fixture):
         self.assertEqual([row['answer'] for row in result['answers']], [words])
 
     def test_only_the_exact_template_controller_peer_reads_the_answers(self):
-        from ce_browser_instances import MAIN, render
-        from ce_owner_requests import caller_facts
+        from om_browser_instances import MAIN, render
+        from om_owner_requests import caller_facts
 
         words = 'Private answer fixture\nAnother line'
         row = self.record(words)
-        template = 'ce-browser-controller.service'
+        template = 'om-browser-controller.service'
         source = (support.ROOT / 'kit/templates' / template).read_text()
         proc = self.tmp / 'proc'
         pid = proc / '101'
@@ -13429,12 +13429,12 @@ class OwnerAnswersSocketTests(Fixture):
                     self.assertNotIn(private, json.dumps(result))
 
         for who, facts in ((OWNER, {'cgroup': '/user.slice/user-1000.slice/session.scope', 'nnp': 1}),
-                           (OWNER, {'cgroup': '/ce.slice/ce-browser.slice/ce-browser.service', 'nnp': 1}),
+                           (OWNER, {'cgroup': '/om.slice/om-browser.slice/om-browser.service', 'nnp': 1}),
                            (OWNER, {'cgroup': self.cgroup + '/extra.scope', 'nnp': 1}),
-                           (OWNER, {'cgroup': '/system.slice/ce-browser-controller.service', 'nnp': 1}),
+                           (OWNER, {'cgroup': '/system.slice/om-browser-controller.service', 'nnp': 1}),
                            (OWNER, {'cgroup': self.cgroup, 'nnp': 0}),
                            (OWNER, {}),
-                           (AGENT, {'cgroup': '/ce.slice/ce-workloads.slice/orca-serve.service', 'nnp': 1}),
+                           (AGENT, {'cgroup': '/om.slice/om-workloads.slice/orca-serve.service', 'nnp': 1}),
                            (AGENT, {'cgroup': self.cgroup, 'nnp': 1})):
             with self.subTest(facts=facts, who=who), patch.object(status, 'stored_owner_answers') as read:
                 self.peer.initial = dict(facts, who=who)
@@ -13448,7 +13448,7 @@ class OwnerAnswersSocketTests(Fixture):
         self.assertIn('Peer changed', self.refused(self.request))
 
     def test_generic_reads_initial_html_payload_and_publish_have_no_answer_path(self):
-        from ce_work import projection
+        from om_work import projection
 
         words = 'Unique answer privacy fixture'
         row = self.open_card()
@@ -13488,7 +13488,7 @@ class OwnerAnswersSocketTests(Fixture):
                 self.assertNotIn(private, published)
 
     def test_answer_limits_fit_actual_socket_bytes_and_preserve_whole_rows(self):
-        from ce_admin import REPLY_LIMIT
+        from om_admin import REPLY_LIMIT
 
         count = board.OWNER_ANSWER_LIMIT + 1
         words = 'Exact heading\n  ' + '🙂' * 2300
@@ -13996,17 +13996,17 @@ class ReleaseHistoryPageTests(Fixture):
         return self.call({'op': 'board.read', 'part': 'page'})['board']
 
     def test_install_chart_counts_four_days_before_fitting_notes(self):
-        import ce_release
+        import om_release
 
         self.now = datetime.datetime(2026, 11, 14, 4, tzinfo=datetime.timezone.utc).timestamp()
         dev_days = {'2026-11-11': 2, '2026-11-12': 3, '2026-11-13': 4, '2026-11-14': 5}
-        marker = self.tmp / ce_release.SWEEP_READY_NAME
+        marker = self.tmp / om_release.SWEEP_READY_NAME
         history = [dict(version=f'4.6.{i + 1}', source_commit=f'{i:040x}', completed_at=f'{day}T09:00:00+08:00')
                    for day, count in dev_days.items() for i in range(count)]
         identity = dict(schema_version=1, version='4.6.4', source_commit=f'{4:040x}')
         marker.write_text(json.dumps(dict(identity, history=history)))
-        with patch.object(ce_release, 'RECORD', self.tmp / 'release-update-status.json'), \
-                patch('ce_kit.INSTALLED_OWNER', os.getuid()):
+        with patch.object(om_release, 'RECORD', self.tmp / 'release-update-status.json'), \
+                patch('om_kit.INSTALLED_OWNER', os.getuid()):
             verified_days = status._dev_install_days(self.now)
             marker.write_text(json.dumps(dict(identity, history=[*history, {'version': '4.6.5'}])))
             incomplete_days = status._dev_install_days(self.now)
@@ -14028,7 +14028,7 @@ class ReleaseHistoryPageTests(Fixture):
         self.assertEqual([d['date'] for d in series if d['dev_lower_bound']], list(dev_days))
 
     def test_published_bound_steps_wait_for_the_exact_current_dev_commit(self):
-        from ce_work import projection
+        from om_work import projection
 
         dev = readings()('dev')
         bound = dev['source_commit'][:-1] + 'c'
@@ -14271,21 +14271,21 @@ class LocalPagePrivacyTests(ui.Harness):
 
 
 class AntigravityBoardTests(unittest.TestCase):
-    def test_ce_agents_registry_and_normalization(self):
-        import ce_agents
+    def test_om_agents_registry_and_normalization(self):
+        import om_agents
 
-        self.assertEqual(ce_agents.AGENTS, ('claude', 'codex', 'antigravity'))
-        self.assertIn('hermes', ce_agents.DISPLAY_AGENTS)
-        self.assertEqual(ce_agents.normalize('agy'), 'antigravity')
-        self.assertEqual(ce_agents.normalize('  AGY  '), 'antigravity')
-        self.assertEqual(ce_agents.normalize('Claude'), 'claude')
-        self.assertEqual(ce_agents.normalize(None), '')
-        self.assertTrue(ce_agents.is_agent('agy'))
-        self.assertTrue(ce_agents.is_display_agent('hermes'))
-        self.assertFalse(ce_agents.is_agent('hermes'))
+        self.assertEqual(om_agents.AGENTS, ('claude', 'codex', 'antigravity'))
+        self.assertIn('hermes', om_agents.DISPLAY_AGENTS)
+        self.assertEqual(om_agents.normalize('agy'), 'antigravity')
+        self.assertEqual(om_agents.normalize('  AGY  '), 'antigravity')
+        self.assertEqual(om_agents.normalize('Claude'), 'claude')
+        self.assertEqual(om_agents.normalize(None), '')
+        self.assertTrue(om_agents.is_agent('agy'))
+        self.assertTrue(om_agents.is_display_agent('hermes'))
+        self.assertFalse(om_agents.is_agent('hermes'))
 
     def test_1288_helium_routes_name_their_agent_and_leave_no_title_token(self):
-        from ce_work import live_feed
+        from om_work import live_feed
 
         self.assertIsNotNone(live_feed._ROUTE_TOKEN_RE.search('scout-fast · helium/med · Read the seed'))
 
@@ -14347,11 +14347,11 @@ class AntigravityBoardTests(unittest.TestCase):
         self.assertEqual(board._tab_role({'tab_title': 'Coordinator │ sol/med │ Agent Map #588', 'who': 'agent'}), 'coordinator')
 
     def test_broker_refusal_in_lead_holder_never_wipes_board_or_fixed_roles(self):
-        import ce_hermes_broker as hb
-        from ce_work import status
-        from ce_pod_reads import Row
+        import om_hermes_broker as hb
+        from om_work import status
+        from om_pod_reads import Row
 
-        lead_projects = ('os', 'pod', 'example', 'demo-app', 'demo-reports', 'project.example.com', 'ce-docs')
+        lead_projects = ('os', 'pod', 'example', 'demo-app', 'demo-reports', 'project.example.com', 'om-docs')
         role_dir = {'role': 'director', 'project': 'os', 'state': 'running', 'host': 'local',
                     'worktree': '/home/j3w1/worktrees/os/director', 'branch': 'orca/ce-director',
                     'run': 'run_dir', 'terminal': 'term_dir', 'incarnation': 'inc_dir', 'orca_runtime': 'rt-1',
@@ -14475,7 +14475,7 @@ class AntigravityBoardTests(unittest.TestCase):
                 return {}
 
         admin = types.SimpleNamespace(registered=lead_projects)
-        with patch('ce_admin_fam_pod.Native', return_value=native):
+        with patch('om_admin_fam_pod.Native', return_value=native):
             src = RealHolderSources(admin, native)
             generated = status.generate(src, now=NOW)
         snap = generated['board']
@@ -14511,9 +14511,9 @@ class AntigravityBoardTests(unittest.TestCase):
         self.assertTrue(any(w['id'] == 'op-016f9042b57c' for w in rendered['work']))
 
     def test_later_phase_cleanup_unknown_halts_follow_on_reads_and_retains_verified_facts(self):
-        import ce_hermes_broker as hb
-        from ce_work import status
-        from ce_pod_reads import Row
+        import om_hermes_broker as hb
+        from om_work import status
+        from om_pod_reads import Row
 
         runtime = 'rt-halt'
         place = '/home/j3w1/worktrees/os/issue-183'
@@ -14580,7 +14580,7 @@ class AntigravityBoardTests(unittest.TestCase):
             if args == ('orchestration', 'worker-show', '--dispatch', 'ctx_1'):
                 return w1_reply
             if args == ('orchestration', 'worker-show', '--dispatch', 'ctx_2'):
-                raise hb.ReadCleanupUnknown('ce-observe-worker2.service')
+                raise hb.ReadCleanupUnknown('om-observe-worker2.service')
             raise AssertionError(f'Unexpected follow-on native call after cleanup-unknown halt: {args}')
 
         gaps_1 = []
@@ -14588,7 +14588,7 @@ class AntigravityBoardTests(unittest.TestCase):
         analyst_rec = {'role': 'analyst', 'parent': 'role:os/director', 'topic': 'Adopted',
                        'dispatcher_role': 'director', 'route': {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'high'},
                        'projection': {}, 'run': 'run_an', 'run_generation': 2}
-        with patch('ce_coordinator_launch.read_analyst_launch', return_value=analyst_rec), \
+        with patch('om_coordinator_launch.read_analyst_launch', return_value=analyst_rec), \
                 patch.object(board, '_analyst_progress', return_value={}):
             facts_1 = board._agent_facts(src_1, data, [director], cohorts, [objective], [], work, NOW, gaps=gaps_1)
         self.assertTrue(src_1._native_halted)
@@ -14597,7 +14597,7 @@ class AntigravityBoardTests(unittest.TestCase):
         self.assertEqual(facts_1[board._terminal_node(w1)]['agent_title'], 'Verify first worker')
         self.assertNotIn('assigned_role', facts_1.get(board._terminal_node(w2), {}))
         self.assertNotIn('assigned_role', facts_1.get(board._terminal_node(w3), {}))
-        self.assertIn('A bounded public read could not be confirmed stopped (ce-observe-worker2.service); remaining agents are unknown.', gaps_1)
+        self.assertIn('A bounded public read could not be confirmed stopped (om-observe-worker2.service); remaining agents are unknown.', gaps_1)
         self.assertFalse(any(a[:2] == ('orchestration', 'run-current') or a == ('status',) for a in calls_1))
 
         # 2. ReadCleanupUnknown during adopted Analyst Run (a1): retains verified workers, halts adopted Analyst a2 + analyst workers + display routes
@@ -14611,18 +14611,18 @@ class AntigravityBoardTests(unittest.TestCase):
             if args == ('orchestration', 'worker-show', '--dispatch', 'ctx_1'):
                 return w1_reply
             if args == ('orchestration', 'run-current', '--from', 'term_a1'):
-                raise hb.ReadCleanupUnknown('ce-observe-analyst1.service')
+                raise hb.ReadCleanupUnknown('om-observe-analyst1.service')
             raise AssertionError(f'Unexpected follow-on native call after adopted analyst halt: {args}')
 
         gaps_2 = []
         obj_one = dataclasses.replace(objective, unaccepted=(('a1', 'task_1', 'ctx_1'),))
         src_2 = make_source(orca_analyst_halt, lambda *_a, **_k: pod_detail)
-        with patch('ce_coordinator_launch.read_analyst_launch', return_value=analyst_rec), \
+        with patch('om_coordinator_launch.read_analyst_launch', return_value=analyst_rec), \
                 patch.object(board, '_analyst_progress', return_value={}):
             facts_2 = board._agent_facts(src_2, data, [director], cohorts, [obj_one], [], work, NOW, gaps=gaps_2)
         self.assertTrue(src_2._native_halted)
         self.assertEqual(facts_2[board._terminal_node(w1)]['assigned_role'], 'reviewer')
-        self.assertIn('A bounded public read could not be confirmed stopped (ce-observe-analyst1.service); remaining agents are unknown.', gaps_2)
+        self.assertIn('A bounded public read could not be confirmed stopped (om-observe-analyst1.service); remaining agents are unknown.', gaps_2)
         self.assertFalse(any(a == ('orchestration', 'run-current', '--from', 'term_a2') or a == ('status',) for a in calls_2))
 
         # 3. ReadCleanupUnknown inside Reads phase (agent_run_holders): propagates snapshot-wide halt and blocks Pod assignment/worker/analyst/display reads
@@ -14635,19 +14635,19 @@ class AntigravityBoardTests(unittest.TestCase):
                     'terminals': [leader, w1, a1], 'truncated': False, 'totalCount': 3,
                     'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}}
             if args[:2] == ('orchestration', 'run-list'):
-                raise hb.ReadCleanupUnknown('ce-observe-reads1.service')
+                raise hb.ReadCleanupUnknown('om-observe-reads1.service')
             raise AssertionError(f'Unexpected follow-on native call after Reads halt: {args}')
 
         gaps_3 = []
         cohorts_missing = [(item, None, {}, work_id)]
         src_3 = make_source(orca_reads_halt, lambda *a, **k: (pod_obj_calls_3.append(a), pod_detail)[1])
-        with patch('ce_coordinator_launch.read_analyst_launch', return_value=analyst_rec), \
+        with patch('om_coordinator_launch.read_analyst_launch', return_value=analyst_rec), \
                 patch.object(board, '_analyst_progress', return_value={}):
             facts_3 = board._agent_facts(src_3, data, [director], cohorts_missing, [obj_one], [], work, NOW, gaps=gaps_3)
         self.assertTrue(src_3._native_halted)
         self.assertEqual(facts_3[board._terminal_node(leader)]['handle'], 'term_coord')
         self.assertEqual(pod_obj_calls_3, [], 'Reads halt must stop follow-on Pod assignment reads')
-        self.assertIn('A bounded public read could not be confirmed stopped (ce-observe-reads1.service); remaining agents are unknown.', gaps_3)
+        self.assertIn('A bounded public read could not be confirmed stopped (om-observe-reads1.service); remaining agents are unknown.', gaps_3)
         self.assertFalse(any(a[:2] in (('orchestration', 'worker-show'), ('orchestration', 'run-current')) or a == ('status',) for a in calls_3))
 
     def test_page_agents_orders_analysts_before_coordinators_under_their_lead(self):
@@ -14676,7 +14676,7 @@ class SeatAbsenceProjectionTests(unittest.TestCase):
     @staticmethod
     def _persisted_role(role, project, *, state='running', runtime='rt-669', host='local',
                         agent='claude', model='claude-sonnet-5-5', effort='medium', **extra):
-        from ce_roles_thin import SCHEMA as ROLE_SCHEMA, placement
+        from om_roles_thin import SCHEMA as ROLE_SCHEMA, placement
 
         place = placement(role, project)
         route = {'agent': agent, 'model': model, 'effort': effort}
@@ -14702,7 +14702,7 @@ class SeatAbsenceProjectionTests(unittest.TestCase):
 
     def _run_cold_board(self, persisted_roles, orca_ps, *, terminals=None, terminal_error=None,
                         holder_replies=None, holder_error=None, read_now=NOW, extra_roles=()):
-        from ce_roles_thin import RoleRecords
+        from om_roles_thin import RoleRecords
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -14894,7 +14894,7 @@ class SeatAbsenceProjectionTests(unittest.TestCase):
         self.assertTrue(all('seat_absence' not in row for row in no_build_page['agents']))
 
     def test_negative_guards_never_emit_positive_seat_absence_on_unverifiable_or_conflicting_inventory(self):
-        from ce_hermes_broker import Refusal as ObserveRefusal
+        from om_hermes_broker import Refusal as ObserveRefusal
 
         runtime = 'rt-669'
         base_lead = self._persisted_role('lead', 'theme', runtime=runtime)
@@ -15076,7 +15076,7 @@ class TypedPartsTests(Fixture):
             'REPLACE',
             'git status --short',
             'ls -la .',
-            'CE_LIVE_TESTS=1 bash tests/run.sh',
+            'OM_LIVE_TESTS=1 bash tests/run.sh',
             'Python -m pytest',
             'Make -C build install',
             'Git --version',
@@ -15255,7 +15255,7 @@ class TypedPartsTests(Fixture):
         path.unlink()
 
         # Unsafe schema names refused as malformed without creating any backup
-        for bad_schema in ('../../etc/passwd', '../escape', 'a/b/c', '', 'has space', 'ce-om-board/..', 123, None):
+        for bad_schema in ('../../etc/passwd', '../escape', 'a/b/c', '', 'has space', 'om-board/..', 123, None):
             with self.subTest(bad_schema=bad_schema):
                 st.write_atomic(path, st.canonical({'schema': bad_schema, 'steps': []}))
                 with self.assertRaisesRegex(Refused, 'malformed'):
@@ -15307,12 +15307,12 @@ class TypedPartsTests(Fixture):
 
     def test_pod2_no_code_path_reads_step_commands(self):
         files = (
-            'kit/lib/ce_work/board.py',
-            'kit/lib/ce_work/parts.py',
-            'kit/browser/ui/static/ce-work-read.js',
-            'kit/browser/ui/static/ce-work-pages.js',
-            'kit/browser/ui/static/ce-steps.js',
-            'kit/browser/ui/static/ce-agents.js',
+            'kit/lib/om_work/board.py',
+            'kit/lib/om_work/parts.py',
+            'kit/browser/ui/static/om-work-read.js',
+            'kit/browser/ui/static/om-work-pages.js',
+            'kit/browser/ui/static/om-page-steps.js',
+            'kit/browser/ui/static/om-page-agents.js',
         )
         pattern = re.compile(r"\bcommand_count\b|\bPAGE_STEP\b.*commands|['\"]commands['\"]|\.\bcommands\b")
         for rel in files:
@@ -15337,7 +15337,7 @@ class TypedPartsTests(Fixture):
         with patch.object(cli, 'detect_role', return_value=registry.DEV), \
                 patch.object(board, '_as_root', return_value=True), \
                 patch.object(board, '_owner_admin', return_value=self.admin), \
-                patch('ce_admin.owner_principal', return_value=dict(PRINCIPAL)), \
+                patch('om_admin.owner_principal', return_value=dict(PRINCIPAL)), \
                 patch('sys.stdout', new_callable=io.StringIO) as out:
             self.assertEqual(cli.run(argv), 0)
         added = json.loads(out.getvalue())['step']
@@ -15473,7 +15473,7 @@ class TypedPartsTests(Fixture):
         self.assertEqual(added['step']['title'], 'Astral \U0001f680 title')
 
     def test_a5_5_needs_you_shows_delivered_card_with_rg_run_tests_and_api_token_var_ref(self):
-        import ce_admin
+        import om_admin
 
         self.refresh()
         parts = [
@@ -15482,7 +15482,7 @@ class TypedPartsTests(Fixture):
         ]
         reqs = Requests(self.store, clock=lambda: self.now)
         # A historical card still projects its original command parts.
-        with patch('ce_owner_requests._check_new_card_wording'):
+        with patch('om_owner_requests._check_new_card_wording'):
             row = reqs.create(
                 thread={'project': 'os', 'task': 'check', 'route': 'standalone'},
                 source={'kind': 'orca', 'answer_run': 'run_secret_binding_1',
@@ -15499,7 +15499,7 @@ class TypedPartsTests(Fixture):
         reqs.claim_card(row['id'])
         reqs.bind_card(row['id'], nonce=row['card']['nonce'], message_id=784, owner=555001,
                        destination_verified=True)
-        with patch.object(ce_admin, 'owner_telegram_id', return_value='555001'):
+        with patch.object(om_admin, 'owner_telegram_id', return_value='555001'):
             now_board = self.call({'op': 'board.read', 'part': 'now'})['board']
         needs = now_board['build'][0]['needs_you']
         self.assertEqual(needs['coverage'], 'complete')
@@ -15568,7 +15568,7 @@ class TypedPartsTests(Fixture):
                 self.assertIn('malformed', msg)
 
     def test_a7_4_blankness_agreement_rejects_ufeff_and_odd_whitespace_at_cli_and_service(self):
-        from ce_work import parts as step_parts
+        from om_work import parts as step_parts
 
         odd_blanks = (
             '\ufeff',
@@ -15633,9 +15633,9 @@ class TypedPartsTests(Fixture):
     def test_a10_encoded_credentials_multiline_prose_timestamps_and_duplicate_step_ids(self):
         path = self.store.root / 'board.json'
 
-        # (1) Typed-part credential checks match published ce_redact.credential_literals unchanged
+        # (1) Typed-part credential checks match published om_redact.credential_literals unchanged
         # across all part kinds and labels at admission (socket + CLI) and read/projection.
-        from ce_redact import credential_literals
+        from om_redact import credential_literals
 
         refused_samples = (
             ('raw_password', 'Run with password=Hunter2!x'),
@@ -16373,7 +16373,7 @@ class PodWorkerRosterProjectionTests(unittest.TestCase):
 
 class PodWaitsBoardTests(Fixture):
     def _pod_payload(self, objectives, waits=None):
-        import ce_pod_reads as pod_reads
+        import om_pod_reads as pod_reads
 
         doc = {'schema': pod_reads.SCHEMA, 'objectives': objectives}
         if waits is not None:
@@ -16461,7 +16461,7 @@ class PodWaitsBoardTests(Fixture):
         self.assertFalse([gap for gap in build['gaps'] if gap.startswith('Pod waits:')])
 
     def test_unreadable_partial_duplicate_and_budget_truncated_waits_fail_closed_or_mark_omission(self):
-        import ce_pod_reads as pod_reads
+        import om_pod_reads as pod_reads
 
         # 1. Pod source raises Problem -> unavailable (omitted on page).
         self.refresh(pod=pod_reads.Problem('pod_unavailable', 'Pod unavailable.'))
@@ -16516,7 +16516,7 @@ class PodWaitsBoardTests(Fixture):
         self.assertIn(board.POD_WAITS_OMITTED_GAP, fitted['build'][0]['gaps'])
 
     def test_owner_wait_answer_verification_flags_unverified_and_distinguishes_verified_open_and_unavailable(self):
-        import ce_owner_requests as owner_requests
+        import om_owner_requests as owner_requests
 
         requests = owner_requests.Requests(self.admin.store, clock=lambda: self.now)
 
@@ -16587,7 +16587,7 @@ class PodWaitsBoardTests(Fixture):
         self.assertEqual(board._view_pod_waits(bad_type)['status'], 'unavailable')
 
     def test_pod_waits_surfaces_card_not_delivered_warning_only_after_failed_retry(self):
-        from ce_owner_requests import Requests
+        from om_owner_requests import Requests
 
         epoch = self.admin.store.state()['epoch']
         reqs = Requests(self.admin.store, clock=lambda: self.now)
@@ -16644,7 +16644,7 @@ class PodWaitsBoardTests(Fixture):
         dropped = board._view_pod_waits(cached_with_warn, live_owner_warnings=None, drop_unverified_warnings=True)
         self.assertNotIn('warning', dropped['items'][0])
         with patch.object(self.admin.store, 'foreign', return_value=False), \
-                patch('ce_admin_store.read_json', return_value={'mode': 'stopped', 'epoch': epoch}):
+                patch('om_admin_store.read_json', return_value={'mode': 'stopped', 'epoch': epoch}):
             self.assertEqual(board._read_pod_wait_warnings(status.Sources(self.admin, page=True), self.now), {})
 
         # Closing the failed request clears the live warning immediately on the next page read.
@@ -16825,11 +16825,11 @@ class BoardStateSinceTests(unittest.TestCase):
              'state': 'running', 'tab': 'working', 'last_output_at': t0 - 60, 'output_observed_at': t0,
              'state_since': iso_future, '_state_since_state': 'working'},  # future timestamp
             # Exact reported state-transition when output-age falls back to reported_status:
-            {'id': 'role:ce-ops/lead', 'who': 'ce-ops lead', 'source': 'role record', 'project': 'ce-ops',
+            {'id': 'role:om-ops/lead', 'who': 'om-ops lead', 'source': 'role record', 'project': 'om-ops',
              'state': 'running', 'tab': 'working',
              'reported_status': {'state': 'needs-you', 'note': 'waiting on card', 'at': rep_at}},
             # Unproved working (output-age silent) must omit state_since:
-            {'id': 'role:ce-silent/lead', 'who': 'ce-silent lead', 'source': 'role record', 'project': 'ce-silent',
+            {'id': 'role:om-silent/lead', 'who': 'om-silent lead', 'source': 'role record', 'project': 'om-silent',
              'state': 'running', 'tab': 'working', 'last_output_at': t0 - 720, 'output_observed_at': t0,
              'state_since': iso_earlier, '_state_since_state': 'working'},
             # Analyst with PLAN.md override omits underlying Orca state_since (even if states differ or match):
@@ -16850,11 +16850,11 @@ class BoardStateSinceTests(unittest.TestCase):
         self.assertNotIn('_state_since_state', fresh['role:os/lead'])
         self.assertNotIn('state_since', fresh['role:pod/lead'])
         self.assertNotIn('state_since', fresh['role:theme/lead'])
-        self.assertEqual(fresh['role:ce-ops/lead'].get('status'), 'needs-you')
-        self.assertEqual(fresh['role:ce-ops/lead'].get('status_source'), 'reported')
-        self.assertEqual(fresh['role:ce-ops/lead'].get('state_since'), board._iso(rep_at))
-        self.assertEqual(fresh['role:ce-silent/lead'].get('status'), 'silent')
-        self.assertNotIn('state_since', fresh['role:ce-silent/lead'])
+        self.assertEqual(fresh['role:om-ops/lead'].get('status'), 'needs-you')
+        self.assertEqual(fresh['role:om-ops/lead'].get('status_source'), 'reported')
+        self.assertEqual(fresh['role:om-ops/lead'].get('state_since'), board._iso(rep_at))
+        self.assertEqual(fresh['role:om-silent/lead'].get('status'), 'silent')
+        self.assertNotIn('state_since', fresh['role:om-silent/lead'])
         self.assertNotIn('state_since', fresh['orca:/wt/analyst-1:t1:l1'])
         self.assertEqual(fresh['orca:/wt/analyst-2:t1:l1'].get('state_since'), iso_earlier)
 
@@ -16933,7 +16933,7 @@ class BoardStateSinceTests(unittest.TestCase):
                 base_read.agent_terminals = lambda deadline=None: (list(terminal_list), term_runtime, complete)
                 base_read.agent_terminals_at = t0
                 base_read.agent_roster = lambda: None
-                with patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[]):
+                with patch('om_admin_fam_pod.Native.pod_objectives', return_value=[]):
                     status.refresh(admin, now=t0, read=base_read)
                     tab = board.tab_page(admin, lambda: t0, 'agents')
                 row = next(r for r in tab['agents'] if r['node'] == 'role:programme/director')
@@ -17024,8 +17024,8 @@ class BoardStateSinceTests(unittest.TestCase):
 
     def test_designer_working_state_since_retained_without_override_and_suppressed_only_on_validated_roster_override(self):
         """Finding 3: real Designer receipt keeps native working state_since without roster override and suppresses only when validated roster overrides."""
-        import ce_coordinator_launch as launch
-        from ce_work import wake
+        import om_coordinator_launch as launch
+        from om_work import wake
 
         t0 = 1_796_280_000.0
         ep_design = t0 - 210.0
@@ -17101,8 +17101,8 @@ class BoardStateSinceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             status_dir = pathlib.Path(tmp) / 'status'
             status_dir.mkdir(mode=0o700)
-            with patch('ce_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())), \
+            with patch('om_roles_thin.CLAUDE_STATUS_DIR', status_dir), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, 'boot_id', return_value=boot):
                 _, vec, top = launch.designer_workspace(d_term, a_term, inv, allow_same_worktree=False)
                 self.assertEqual(top, 'child_worktree')
@@ -17223,7 +17223,7 @@ class BoardStateSinceTests(unittest.TestCase):
             base_read.agent_terminals = lambda deadline=None: ([term_dir, term_done, term_silent], runtime, True)
             base_read.agent_terminals_at = t0
             base_read.agent_roster = lambda: None
-            with patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[]):
+            with patch('om_admin_fam_pod.Native.pod_objectives', return_value=[]):
                 status.refresh(admin, now=t0, read=base_read)
 
                 # Fresh default authenticated board.read: no _state_since_state anywhere; only effective fresh state_since.
@@ -17352,7 +17352,7 @@ class BoardStateSinceTests(unittest.TestCase):
                 base_read.agent_terminals = lambda deadline=None: (list(terminals), runtime, complete)
                 base_read.agent_terminals_at = t0
                 base_read.agent_roster = lambda: None
-                with patch('ce_admin_fam_pod.Native.pod_objectives', return_value=[]):
+                with patch('om_admin_fam_pod.Native.pod_objectives', return_value=[]):
                     status.refresh(admin, now=t0, read=base_read)
                     raw = board.internal(admin, {'v': 1, 'op': 'board.read'}, OWNER, peer, clock=lambda: t0)
                     page_reply = board.internal(admin, {'v': 1, 'op': 'board.read', 'part': 'page'}, OWNER, peer, clock=lambda: t0)
@@ -17459,7 +17459,7 @@ class AgentsTabLogTests(unittest.TestCase):
 
     def test_tab_page_agents_populates_log_when_fresh_and_omits_when_stale_or_halted(self):
         import datetime as dt
-        from ce_work import live_feed
+        from om_work import live_feed
 
         now = dt.datetime(2026, 12, 6, 16, 20, 0, tzinfo=board.CHINA).timestamp()
         page_stub = {
@@ -17470,7 +17470,7 @@ class AgentsTabLogTests(unittest.TestCase):
             'work': [],
             'build': [{'snapshot_at': board._iso(now), 'stale': False}],
         }
-        with tempfile.TemporaryDirectory(prefix='ce-tab-log-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-tab-log-') as tmp:
             comms_path = pathlib.Path(tmp) / 'comms.ndjson'
             live_feed.CommsRingWriter(comms_path).append_many([
                 {
@@ -17497,7 +17497,7 @@ class AgentsTabLogTests(unittest.TestCase):
         """#903 a3 findings 1 & 2: real CommsTailer.poll + ring output for historical handles, builder->reviewer dispatch, synthesized launch, and unbound aliases."""
         import datetime as dt
         from contextlib import closing
-        from ce_work import live_feed
+        from om_work import live_feed
         from test_om_comms import _make_orca_db
 
         now = dt.datetime(2026, 12, 6, 16, 20, 0, tzinfo=board.CHINA).timestamp()
@@ -17550,7 +17550,7 @@ class AgentsTabLogTests(unittest.TestCase):
             conn.commit()
             launch_events = tailer.poll()
 
-        with tempfile.TemporaryDirectory(prefix='ce-board-real-ring-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-board-real-ring-') as tmp:
             ring_path = pathlib.Path(tmp) / 'comms.ndjson'
             ring = live_feed.CommsRingWriter(ring_path)
             ring.append_many(first_events)
@@ -17587,7 +17587,7 @@ class AgentsTabLogTests(unittest.TestCase):
         """#903 a4: pre-upgrade resolved-only rows (no observed_handle) and missing current handles are omitted while new-writer proofs and valid launches are retained."""
         import datetime as dt
         from contextlib import closing
-        from ce_work import live_feed
+        from om_work import live_feed
         from test_om_comms import _make_orca_db
 
         now = dt.datetime(2026, 12, 6, 16, 20, 0, tzinfo=board.CHINA).timestamp()
@@ -17655,7 +17655,7 @@ class AgentsTabLogTests(unittest.TestCase):
             },
         ]
 
-        with tempfile.TemporaryDirectory(prefix='ce-board-legacy-ring-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='om-board-legacy-ring-') as tmp:
             ring_path = pathlib.Path(tmp) / 'comms.ndjson'
             ring = live_feed.CommsRingWriter(ring_path)
             ring.append_many(legacy_events)
@@ -18093,8 +18093,8 @@ class AgentsTabLogTests(unittest.TestCase):
         self.assertNotIn('since_events', fit_tight['build'][0])
 
     def test_plan_so_far_posts_store_validation_view_and_budget(self):
-        import ce_telegram_results as tr
-        from ce_owner_requests import Refused
+        import om_telegram_results as tr
+        from om_owner_requests import Refused
 
         now = board.dt.datetime(2026, 12, 7, 16, 0, 0, tzinfo=board.CHINA).timestamp()
         with tempfile.TemporaryDirectory() as tmp:
@@ -18208,7 +18208,7 @@ class WatchNoticeBoardTests(unittest.TestCase):
     """Watch notices on the Workboard."""
 
     def test_workboard_removes_the_overdue_follow_up_row_when_the_answer_is_sent(self):
-        import ce_telegram_results as results
+        import om_telegram_results as results
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -18262,7 +18262,7 @@ def agents_map_1061_inputs():
         {'id': director, 'who': 'Director', 'handle': 'term_dir', 'agent': 'claude', 'model': 'opus', 'tab': 'working'},
         {'id': lead, 'who': project, 'project': project, 'agent': 'claude', 'model': 'opus',
          'tab': 'working', 'idle_reason': 'No open requests'},
-        {'id': 'role:concierge', 'who': 'Concierge', 'agent': 'hermes', 'model': 'sol', 'state': 'idle'},
+        {'id': 'role:concierge', 'who': 'OM Hermes', 'agent': 'hermes', 'model': 'sol', 'state': 'idle'},
         *[{'id': f'role:{repo}/lead', 'project': repo, 'agent': 'claude', 'tab': 'idle',
            'terminal_title': f'Lead │ {model}/med │ {repo}'}
           for repo, model in zip(('demo-app', 'demo-client', 'theme', 'pod', 'demo-intake', 'project.example.com'),
@@ -18307,7 +18307,7 @@ def agents_map_1061_tab():
     now, found, roster = agents_map_1061_inputs()
     admin = types.SimpleNamespace(store=None)
     with (patch.object(board, '_cached', return_value=(found, now)),
-          patch('ce_work.wake.read_display_roster', return_value=roster)):
+          patch('om_work.wake.read_display_roster', return_value=roster)):
         return board.tab_page(admin, lambda: now, 'agents', roster_path='fixture/roster.json')
 
 
@@ -18316,7 +18316,7 @@ class Issue1061AgentsSnapshotTests(unittest.TestCase):
         now, found, roster = agents_map_1061_inputs()
         admin = types.SimpleNamespace(store=None)
         with (patch.object(board, '_cached', return_value=(found, now)) as cached,
-              patch('ce_work.wake.read_display_roster', return_value=roster),
+              patch('om_work.wake.read_display_roster', return_value=roster),
               patch.object(board, '_page_read', side_effect=AssertionError('Agents used the bounded Workboard page'))):
             tab = board.tab_page(admin, lambda: now, 'agents', roster_path='fixture/roster.json')
             cached.assert_called_once_with(admin)
@@ -18339,7 +18339,7 @@ class Issue1061AgentsSnapshotTests(unittest.TestCase):
         for number, reason in ((1050, 'gate'), (1048, 'review'), (763, 'j3w1 card')):
             self.assertEqual(rows[f'orca:fixture:{number}']['wait_reason'], reason)
         with (patch.object(board, '_cached', return_value=(found, now + 30)),
-              patch('ce_work.wake.read_display_roster', return_value=None)):
+              patch('om_work.wake.read_display_roster', return_value=None)):
             unavailable = board.tab_page(admin, lambda: now + 30, 'agents', roster_path='fixture/roster.json')
         self.assertTrue(unavailable['build']['roster_unavailable'])
         self.assertGreater(unavailable['build']['board_at'], tab['build']['board_at'])
@@ -18442,7 +18442,7 @@ class Issue943AgentsMapLiveMatchTests(unittest.TestCase):
             return reads, board_gaps
 
         reads_ok, gaps_ok = make_reads(trees)
-        with patch('ce_coordinator_launch._is_analysts_root_path', side_effect=lambda p: p == analysts_root):
+        with patch('om_coordinator_launch._is_analysts_root_path', side_effect=lambda p: p == analysts_root):
             got, rt, valid = status._inventory(reads_ok, 'worktrees')
         self.assertTrue(valid)
         self.assertEqual(rt, 'rt-inv')
@@ -18452,7 +18452,7 @@ class Issue943AgentsMapLiveMatchTests(unittest.TestCase):
         # Duplicate non-analysts git worktree path still fails closed.
         dup_git = trees[:1] + [dict(trees[0], worktreeId='wt_dir_2')]
         reads_bad_git, gaps_bad_git = make_reads(dup_git)
-        with patch('ce_coordinator_launch._is_analysts_root_path', side_effect=lambda p: p == analysts_root):
+        with patch('om_coordinator_launch._is_analysts_root_path', side_effect=lambda p: p == analysts_root):
             _, _, valid_git = status._inventory(reads_bad_git, 'worktrees')
         self.assertFalse(valid_git)
         self.assertIn('Public worktrees coverage is incomplete.', gaps_bad_git)
@@ -18460,13 +18460,13 @@ class Issue943AgentsMapLiveMatchTests(unittest.TestCase):
         # Duplicate worktreeId among analysts-root folder workspaces still fails closed.
         dup_wid = [trees[1], dict(trees[1])]
         reads_bad_wid, gaps_bad_wid = make_reads(dup_wid)
-        with patch('ce_coordinator_launch._is_analysts_root_path', side_effect=lambda p: p == analysts_root):
+        with patch('om_coordinator_launch._is_analysts_root_path', side_effect=lambda p: p == analysts_root):
             _, _, valid_wid = status._inventory(reads_bad_wid, 'worktrees')
         self.assertFalse(valid_wid)
         self.assertIn('Public worktrees coverage is incomplete.', gaps_bad_wid)
 
     def test_live_pod_worker_never_starved_or_replaced_by_older_unaccepted_dispatch(self):
-        from ce_work import wake
+        from om_work import wake
 
         base = readings()('pod')[0]
         runtime = 'rt-943-worker'
@@ -18609,8 +18609,8 @@ class Issue943AgentsMapLiveMatchTests(unittest.TestCase):
         self.assertEqual(merged[w_node]['status'], 'working')
 
     def test_resumed_folder_analyst_without_resume_flag_gets_ps_state_and_route(self):
-        import ce_coordinator_launch as launch
-        import ce_roles_thin as roles_thin
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles_thin
 
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
@@ -18619,7 +18619,7 @@ class Issue943AgentsMapLiveMatchTests(unittest.TestCase):
             os.chmod(root, 0o700)
             root_str = str(root)
             pod_state = home / 'pod-state'
-            status_dir = home / '.cache/ce-dev/claude-status'
+            status_dir = home / '.cache/om/claude-status'
             status_dir.mkdir(parents=True)
             os.chmod(status_dir, 0o700)
             fake_proc = home / 'proc'
@@ -18714,7 +18714,7 @@ class Issue943AgentsMapLiveMatchTests(unittest.TestCase):
                         patch.object(launch, '_validate_repo_and_task', side_effect=lambda r, t: (r, t)), \
                         patch.object(launch, 'boot_id', return_value='99999999-8888-4777-8666-555555555555'), \
                         patch.object(roles_thin, 'placement', return_value={'role': 'director', 'project': project, 'worktree': dir_wt}), \
-                        patch.object(roles_thin, 'orca_service_group_before', return_value=(100, '/ce.slice/ce-workloads.slice/orca-serve.service')), \
+                        patch.object(roles_thin, 'orca_service_group_before', return_value=(100, '/om.slice/om-workloads.slice/orca-serve.service')), \
                         patch.object(roles_thin, 'process_stat', side_effect=lambda pid, *, proc=None, include_session=False: (
                             dict({'pid': 100, 'uid': uid, 'parent': 1, 'start_ticks': '10', 'group': 100, 'tty': 0, 'foreground': 0},
                                  **({'session': 100} if include_session else {}))
@@ -18745,14 +18745,14 @@ class Issue943AgentsMapLiveMatchTests(unittest.TestCase):
             self.assertEqual(page_rows[row['id']]['status'], 'idle')
             self.assertEqual((page_rows[row['id']]['model'], page_rows[row['id']]['effort']), ('opus', 'high'))
 
-    def test_recorded_orca_fixture_projected_tree_matches_live_tabs_and_ce_agents_js(self):
-        """Acceptance (e): full end-to-end board.project() + board.tab_page() (real display roster, no dispatch_proofs) + ce-agents.js."""
+    def test_recorded_orca_fixture_projected_tree_matches_live_tabs_and_om_agents_js(self):
+        """Acceptance (e): full end-to-end board.project() + board.tab_page() (real display roster, no dispatch_proofs) + om-page-agents.js."""
         import subprocess
         import time as _time
-        import ce_coordinator_launch as launch
-        import ce_pod_reads as pod_reads
-        import ce_roles_thin as roles_thin
-        from ce_work import wake
+        import om_coordinator_launch as launch
+        import om_pod_reads as pod_reads
+        import om_roles_thin as roles_thin
+        from om_work import wake
 
         root_ui = pathlib.Path(__file__).resolve().parents[1] / 'kit' / 'browser' / 'ui' / 'static'
         t0 = float(int(_time.time()))
@@ -18770,7 +18770,7 @@ class Issue943AgentsMapLiveMatchTests(unittest.TestCase):
             os.chmod(root, 0o700)
             root_str = str(root)
             pod_state = home / 'pod-state'
-            status_dir = home / '.cache/ce-dev/claude-status'
+            status_dir = home / '.cache/om/claude-status'
             status_dir.mkdir(parents=True)
             os.chmod(status_dir, 0o700)
             fake_proc = home / 'proc'
@@ -19077,7 +19077,7 @@ class Issue943AgentsMapLiveMatchTests(unittest.TestCase):
                         patch.object(launch, 'boot_id', return_value=boot), \
                         patch.object(launch, 'analyst_provider_matches', return_value=True), \
                         patch.object(roles_thin, 'placement', return_value={'role': 'director', 'project': project, 'worktree': dir_wt}), \
-                        patch.object(roles_thin, 'orca_service_group_before', return_value=(100, '/ce.slice/ce-workloads.slice/orca-serve.service')), \
+                        patch.object(roles_thin, 'orca_service_group_before', return_value=(100, '/om.slice/om-workloads.slice/orca-serve.service')), \
                         patch.object(roles_thin, 'process_stat', side_effect=lambda pid, *, proc=None, include_session=False: (
                             dict({'pid': 100, 'uid': uid, 'parent': 1, 'start_ticks': '10', 'group': 100, 'tty': 0, 'foreground': 0},
                                  **({'session': 100} if include_session else {}))
@@ -19195,7 +19195,7 @@ class Issue943AgentsMapLiveMatchTests(unittest.TestCase):
             self.assertEqual(iso_page[analyst_nodes['a2']]['status'], 'quiet')
             self.assertEqual(iso_page[analyst_nodes['a3']]['status'], 'quiet')
 
-            # 4. Verify ce-agents.js places all 4 Analysts, leads, coordinator, superseded live worker, and live reviewer!
+            # 4. Verify om-page-agents.js places all 4 Analysts, leads, coordinator, superseded live worker, and live reviewer!
             script = f"""
 import assert from 'node:assert/strict';
 import {{ readFileSync }} from 'node:fs';
@@ -19209,11 +19209,11 @@ globalThis.document = {{
   addEventListener: () => {{}},
 }};
 globalThis.matchMedia = () => ({{ matches: false, addEventListener() {{}}, removeEventListener() {{}} }});
-vm.runInThisContext(readFileSync({json.dumps(str(root_ui / 'ce-ui.js'))}, 'utf8'), {{ filename: 'ce-ui.js' }});
-vm.runInThisContext(readFileSync({json.dumps(str(root_ui / 'ce-agent-map.js'))}, 'utf8'), {{ filename: 'ce-agent-map.js' }});
+vm.runInThisContext(readFileSync({json.dumps(str(root_ui / 'om-ui.js'))}, 'utf8'), {{ filename: 'om-ui.js' }});
+vm.runInThisContext(readFileSync({json.dumps(str(root_ui / 'om-agent-map.js'))}, 'utf8'), {{ filename: 'om-agent-map.js' }});
 const CEUI = globalThis.window.CEUI;
 const CEAM = globalThis.window.CEAM;
-const CEAgents = await import({json.dumps((root_ui / 'ce-agents.js').as_uri())});
+const CEAgents = await import({json.dumps((root_ui / 'om-page-agents.js').as_uri())});
 
 const rows = {json.dumps(merged)};
 const adapted = CEAgents.adaptBoardToMap({{ tab: {{ agents: rows, build: {{ snapshot_at: {json.dumps(stamp)}, stale: false }} }} }}, {{ CEUI }});
@@ -19514,7 +19514,7 @@ for (const [id, node] of M.byId) {{
         self.assertLessEqual(board._wire(projected), board.REPLY_BYTES)
 
     def test_1070_workboard_shows_weekly_counters_with_not_measured_gaps(self):
-        import ce_delivery_admission as admission
+        import om_delivery_admission as admission
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -19544,7 +19544,7 @@ for (const [id, node] of M.byId) {{
             admin = types.SimpleNamespace(store=store, registered={'os'})
             with patch.object(board, '_cached', return_value=({
                 'work': [], 'releases': [], 'agents': [], 'gaps': [], 'incomplete': [],
-            }, now - 10)), patch('ce_core.HOME', root):
+            }, now - 10)), patch('om_core.HOME', root):
                 out = board.view(admin, now=now, part='board', initial=True)
 
             # Weekly delivery view renders observed counts and marks partial week & unmeasured prior week 'not measured'.
@@ -19561,10 +19561,10 @@ for (const [id, node] of M.byId) {{
             self.assertEqual(paged['build'][0]['weekly_delivery'], weekly)
 
     def test_a5_12_real_start_ready_writer_reaches_board_through_sources_default_path(self):
-        import ce_admin_store as st
-        import ce_delivery_admission as admission
-        import ce_start_ready as start_ready
-        import ce_work.status as om_status
+        import om_admin_store as st
+        import om_delivery_admission as admission
+        import om_start_ready as start_ready
+        import om_work.status as om_status
 
         now = 1_796_788_800.0  # 2026-12-09 12:00 CST (2026-W50)
         week_now = admission.china_iso_week(now)
@@ -19575,8 +19575,8 @@ for (const [id, node] of M.byId) {{
             store.update_state(lambda s: s.update(mode='normal', setup={'completed': True}))
             admin = types.SimpleNamespace(store=store, registered={'os'})
 
-            with patch('ce_core.HOME', root), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())):
+            with patch('om_core.HOME', root), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())):
                 # Write weekly counters via the REAL _admission_attempt writer using the default state dir resolver!
                 sr_env = start_ready.StartReadyEnv(
                     owner_uid=os.getuid(), euid=os.getuid(), watch_reservation=True, now=now,
@@ -19607,9 +19607,9 @@ for (const [id, node] of M.byId) {{
 
     def test_a1_11_workboard_dashboard_model_and_markup_render_weekly_delivery_summaries_and_coverage(self):
         import subprocess
-        import ce_admin_store as st
-        import ce_delivery_admission as admission
-        import ce_start_ready as start_ready
+        import om_admin_store as st
+        import om_delivery_admission as admission
+        import om_start_ready as start_ready
 
         now = 1_796_788_800.0  # 2026-12-09 12:00 CST (2026-W50)
         week_now = admission.china_iso_week(now)
@@ -19621,8 +19621,8 @@ for (const [id, node] of M.byId) {{
             store.update_state(lambda s: s.update(mode='normal', setup={'completed': True}))
             admin = types.SimpleNamespace(store=store, registered={'os'})
 
-            with patch('ce_core.HOME', root), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())):
+            with patch('om_core.HOME', root), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())):
                 sr_env = start_ready.StartReadyEnv(
                     owner_uid=os.getuid(), euid=os.getuid(), watch_reservation=True, now=now,
                 )
@@ -19653,8 +19653,8 @@ globalThis.document = {{
   addEventListener() {{}},
   querySelectorAll() {{ return []; }},
 }};
-vm.runInThisContext(fs.readFileSync(base + '/ce-ui.js', 'utf8'));
-const {{ buildDashboardModel, renderDashboardMarkup }} = await import(pathToFileURL(base + '/ce-dashboard.js'));
+vm.runInThisContext(fs.readFileSync(base + '/om-ui.js', 'utf8'));
+const {{ buildDashboardModel, renderDashboardMarkup }} = await import(pathToFileURL(base + '/om-dashboard.js'));
 const {{ boardDoc, nowMs, weekNow, weekPrev }} = JSON.parse(process.argv[2]);
 
 const model = buildDashboardModel({{ board: boardDoc }}, null, nowMs);
@@ -19693,7 +19693,7 @@ assert.ok(omittedHtml.includes('Weekly delivery counters unavailable.'));
             self.assertEqual(proc.returncode, 0, f'Node dashboard check failed:\n{proc.stdout}\n{proc.stderr}')
 
     def test_board_and_live_feed_readers_treat_operator_like_coordinator(self):
-        from ce_work import board, live_feed
+        from om_work import board, live_feed
 
         for prefix in ('Coordinator', 'Operator'):
             self.assertEqual(board._tab_role({'tab_title': f'{prefix} │ neon/med │ #42'}), 'coordinator')
@@ -19704,8 +19704,8 @@ assert.ok(omittedHtml.includes('Weekly delivery counters unavailable.'));
         self.assertEqual(live_feed._infer_role(stated='Coordinator'), 'coordinator')
 
     def test_coordinator_objective_facts_preserves_running_prefix_without_spurious_rename(self):
-        from ce_pod_reads import Row
-        from ce_work import board
+        from om_pod_reads import Row
+        from om_work import board
 
         for prefix in ('Coordinator', 'Operator'):
             wt = f'/home/j3w1/worktrees/demo/issue-42-{prefix.lower()}'

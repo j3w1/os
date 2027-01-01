@@ -5,7 +5,7 @@ The stand-in is called orca-serve.service, because stop() names that unit. It ta
 kit/templates/orca-serve.service, with a short time limit. It is never a real Orca: this refuses to run outside
 a GitHub runner, or where such a unit already exists.
 
-Real: systemd, systemctl and the first stop of an update in ce_orca_update, with its command check, state reads,
+Real: systemd, systemctl and the first stop of an update in om_orca_update, with its command check, state reads,
 reset, final proof and refusal of a forced end.
 Replaced: the sealed Orca window around the stop, and the place of the profile database.
 """
@@ -26,8 +26,8 @@ LIMIT_S = 5
 SETTINGS = ('Type', 'OOMPolicy', 'Restart', 'RestartPreventExitStatus', 'SuccessExitStatus', 'RestartSec', 'KillMode')
 #: A change to one of these runs the trial.
 PATHS = frozenset({
-    'kit/lib/ce_orca.py', 'kit/lib/ce_orca_maintenance.py', 'kit/lib/ce_orca_proc.py', 'kit/lib/ce_orca_update.py',
-    'kit/lib/ce_orca_window.py', 'kit/templates/orca-serve.service', 'tools/try-orca-stop.py',
+    'kit/lib/om_orca.py', 'kit/lib/om_orca_maintenance.py', 'kit/lib/om_orca_proc.py', 'kit/lib/om_orca_update.py',
+    'kit/lib/om_orca_window.py', 'kit/templates/orca-serve.service', 'tools/try-orca-stop.py',
     '.github/workflows/pr.yml'})
 SERVER = '''import pathlib, signal, subprocess, sys, time
 mode, folder = sys.argv[1], pathlib.Path(sys.argv[2])
@@ -75,9 +75,9 @@ def alive(pid: int) -> bool:
 def trial(mode: str, folder: pathlib.Path) -> dict:
     sys.path.insert(0, str(ROOT / 'kit/lib'))
     from unittest.mock import patch
-    import ce_orca_proc
-    import ce_orca_update as update
-    import ce_orca_window
+    import om_orca_proc
+    import om_orca_update as update
+    import om_orca_window
 
     folder.mkdir()
     (folder / 'server.py').write_text(SERVER)
@@ -105,8 +105,8 @@ def trial(mode: str, folder: pathlib.Path) -> dict:
         return {'changed': True, 'window': None}
 
     try:
-        with (patch.object(ce_orca_window, 'unit', unit),
-              patch.object(ce_orca_proc, 'profile_database_paths', lambda: [folder / 'profile-state.db'])):
+        with (patch.object(om_orca_window, 'unit', unit),
+              patch.object(om_orca_proc, 'profile_database_paths', lambda: [folder / 'profile-state.db'])):
             token = update._STOP_ATTEMPT.set({'first': True})       # as an update marks its first stop
             try:
                 try:

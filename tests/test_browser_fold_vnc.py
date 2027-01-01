@@ -14,14 +14,14 @@ from unittest.mock import ANY, AsyncMock, Mock, patch
 import support  # noqa: F401
 from celive import requires_live
 
-from ce_browser_ctl import Config
-from ce_browser_ctl.control import Refused, Session
-from ce_browser_ctl import fold_rfb as rfb
-from ce_browser_ctl.fold import FOLD, FoldPhone, FoldSpec
-from ce_browser_ctl.fold_rfb import PIXEL_FORMAT, RAW_ONLY, first_frame, raw_update
-from ce_browser_ctl.fold_vnc import FoldVnc
-from ce_browser_ctl.phone_view import PhoneView
-from ce_browser_ctl.tailnet import open_tailnet
+from om_browser_ctl import Config
+from om_browser_ctl.control import Refused, Session
+from om_browser_ctl import fold_rfb as rfb
+from om_browser_ctl.fold import FOLD, FoldPhone, FoldSpec
+from om_browser_ctl.fold_rfb import PIXEL_FORMAT, RAW_ONLY, first_frame, raw_update
+from om_browser_ctl.fold_vnc import FoldVnc
+from om_browser_ctl.phone_view import PhoneView
+from om_browser_ctl.tailnet import open_tailnet
 
 
 SPEC = FoldSpec('100.64.0.20', 5900, '11111111-1111-4111-8111-111111111111')
@@ -32,7 +32,7 @@ UPGRADE = b'HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: 
 
 def saver_encoder_available():
     # These tests only check executable access. They never run the encoder.
-    return patch('ce_browser_ctl.fold_vnc.JPEG_ENCODER', sys.executable)
+    return patch('om_browser_ctl.fold_vnc.JPEG_ENCODER', sys.executable)
 
 
 class FirstFrameTests(unittest.IsolatedAsyncioTestCase):
@@ -297,7 +297,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
 
         viewer, downstream, passwd = await self.viewer()
         task, peer, upstream = await self.endpoint()
-        with (patch.multiple('ce_browser_ctl.fold_vnc', WIDTH=width, HEIGHT=height),
+        with (patch.multiple('om_browser_ctl.fold_vnc', WIDTH=width, HEIGHT=height),
               patch.object(self.vnc, '_window', AsyncMock(return_value='123')),
               patch.object(self.vnc, '_capture', capture)):
             await self.handshake(peer, upstream, viewer, downstream, passwd)
@@ -411,7 +411,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             await release.wait()
             return asyncio.StreamReader(), writer
 
-        with patch('ce_browser_ctl.tailnet.asyncio.open_unix_connection', side_effect=connect):
+        with patch('om_browser_ctl.tailnet.asyncio.open_unix_connection', side_effect=connect):
             pending = asyncio.create_task(ask('frame', view=tab, lifetime=1, refresh=True, session=session))
             self.addCleanup(pending.cancel)
             try:
@@ -509,7 +509,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             await wait_for_urgency()
 
         # Keep the timer outside the test's observation window. Release the gate via urgency.
-        self.enterContext(patch('ce_browser_ctl.fold_vnc.SAVER_INTERVAL', 60))
+        self.enterContext(patch('om_browser_ctl.fold_vnc.SAVER_INTERVAL', 60))
         self.enterContext(patch.object(self.vnc.urgent_update, 'wait', wait))
         return entered
 
@@ -763,7 +763,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_cjpeg_uses_standard_before_saver_negotiation(self):
         dial = AsyncMock(return_value=True)
         self.vnc.requested_profile = 'saver'
-        with (patch('ce_browser_ctl.fold_vnc.os.access', return_value=False),
+        with (patch('om_browser_ctl.fold_vnc.os.access', return_value=False),
               patch.object(self.vnc, '_connect', dial)):
             self.assertTrue(await self.vnc._connect_profile(SESSION))
         dial.assert_awaited_once_with(SESSION, 'standard', check=ANY)
@@ -894,7 +894,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         peer, upstream, viewer, _downstream = await self.compressed_connection()
         relay = self.vnc._relay
         self.vnc.log = Mock()
-        with patch('ce_browser_ctl.fold_rfb.TRANSFER_TIMEOUT', 0.03, create=True):
+        with patch('om_browser_ctl.fold_rfb.TRANSFER_TIMEOUT', 0.03, create=True):
             with self.assertRaises(TimeoutError):
                 await asyncio.wait_for(asyncio.shield(relay), 0.08)
             self.assertIsNotNone(self.vnc.generation())
@@ -923,7 +923,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         remote_writer = next(writer for writer in self.vnc._writers
                              if writer.get_extra_info('peername') == str(self.vnc.runtime / 'fake.sock'))
         with (patch.object(remote_writer, 'drain', side_effect=drain),
-              patch('ce_browser_ctl.fold_rfb.TRANSFER_TIMEOUT', 0.03, create=True)):
+              patch('om_browser_ctl.fold_rfb.TRANSFER_TIMEOUT', 0.03, create=True)):
             key = struct.pack('>BBHI', 4, 1, 0, 0xff50)
             downstream.write(key)
             await asyncio.wait_for(blocked.wait(), 2)
@@ -962,9 +962,9 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.vnc._xserver = self.vnc._viewer = SimpleNamespace(alive=lambda: True)
         self.vnc._relay = asyncio.create_task(asyncio.Event().wait())
         self.vnc._ready = object()
-        with (patch('ce_browser_ctl.fold_vnc.subprocess.Popen', side_effect=launch) as spawn,
-              patch('ce_browser_ctl.fold_vnc.os.pidfd_open', return_value=pidfd) as pidfd_open,
-              patch('ce_browser_ctl.fold_vnc.signal.pidfd_send_signal', side_effect=kill)):
+        with (patch('om_browser_ctl.fold_vnc.subprocess.Popen', side_effect=launch) as spawn,
+              patch('om_browser_ctl.fold_vnc.os.pidfd_open', return_value=pidfd) as pidfd_open,
+              patch('om_browser_ctl.fold_vnc.signal.pidfd_send_signal', side_effect=kill)):
             action = asyncio.create_task(self.vnc.desktop.click(1, 1))
             self.addCleanup(action.cancel)
             await asyncio.wait_for(started.wait(), 2)
@@ -982,7 +982,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reaped, [proc.pid])
 
     async def test_bad_localapi_response_starts_no_native_or_credential_work(self):
-        with patch('ce_browser_ctl.fold_vnc.subprocess.Popen', side_effect=AssertionError('native work')):
+        with patch('om_browser_ctl.fold_vnc.subprocess.Popen', side_effect=AssertionError('native work')):
             task, reader, writer = await self.endpoint()
             writer.write(b'HTTP/1.1 200 OK\r\nDial-Self: true\r\n\r\n' + VERSION)
             self.assertFalse(await asyncio.wait_for(task, 2))

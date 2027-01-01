@@ -11,12 +11,12 @@ import unittest
 from unittest.mock import call, patch
 
 import support
-import ce_core as c
-import ce_machine_update as mu
-import ce_maintenance_inputs as inputs
+import om_core as c
+import om_machine_update as mu
+import om_maintenance_inputs as inputs
 from test_admin_dev import DevCase
-import ce_admin_fam_dev as dev
-import ce_admin_families as families
+import om_admin_fam_dev as dev
+import om_admin_families as families
 
 
 class ApprovalInputTests(DevCase):
@@ -156,7 +156,7 @@ class NativeInputTests(unittest.TestCase):
             ])
             verify.assert_called_once()
             self.assertEqual(admin.store.read.call_count, 1)
-            hook = (hooks / '00-ce-approved-inputs.hook').read_text()
+            hook = (hooks / '00-om-approved-inputs.hook').read_text()
             self.assertIn('Operation=Install\nOperation=Upgrade\nOperation=Remove\nType=Package\nTarget=*\n', hook)
             self.assertIn('When=PreTransaction\nAbortOnFail\n', hook)
             command = shlex.split(hook.split('Exec=', 1)[1])
@@ -170,10 +170,10 @@ class NativeInputTests(unittest.TestCase):
             mutations.append('pkg')
 
         with patch.object(inputs, 'SNAPSHOTS', snapshot.parent), \
-                patch.dict(os.environ, {inputs.INPUT_ENV: str(self.path), 'CE_ADMIN_OPERATION': 'fixture'}), \
+                patch.dict(os.environ, {inputs.INPUT_ENV: str(self.path), 'OM_ADMIN_OPERATION': 'fixture'}), \
                 patch.object(inputs, 'verify', wraps=inputs.verify) as verify, \
                 patch.object(c, 'require_host') as require_host, \
-                patch('ce_stage_d.assert_no_hold'), patch('ce_admin.Admin') as admin_class, \
+                patch('om_hold.assert_no_hold'), patch('om_admin.Admin') as admin_class, \
                 patch.object(inputs.os, 'readlink', side_effect=['mnt:[fixture]', 'mnt:[host]']), \
                 patch.object(inputs.subprocess, 'run') as mount, \
                 patch.object(inputs.os, 'execv', side_effect=native_pacman) as execv:
@@ -258,9 +258,9 @@ class NativeInputTests(unittest.TestCase):
                 patch.object(c, 'capture', return_value=(0, json.dumps(receipt))) as capture:
             self.assertEqual(self.fresh_reader(['pkg']), receipt)
         argv = capture.call_args.args[0]
-        self.assertIn(str(c.INSTALLED / 'lib/ce_maintenance_inputs.py'), argv)
+        self.assertIn(str(c.INSTALLED / 'lib/om_maintenance_inputs.py'), argv)
         self.assertNotIn(inputs.__file__, argv)
-        self.assertIn('--property=CacheDirectory=ce-dev/package-metadata', argv)
+        self.assertIn('--property=CacheDirectory=om/package-metadata', argv)
         self.assertFalse(any('disable-sandbox' in argument for argument in argv))
 
     def test_failed_refresh_has_no_cached_success_fallback(self):
@@ -294,7 +294,7 @@ class NativeInputTests(unittest.TestCase):
                          b'fresh mirror database')
 
     def test_save_and_load_plan_enforces_ownership_digest_age_and_prunes_expired(self):
-        import ce_admin_store as st
+        import om_admin_store as st
         self.stack.enter_context(patch.object(inputs, 'SNAPSHOTS', self.tmp / 'snapshots'))
         old_plan = {'scope': 'system', 'upgrades': ['pkg 1.0-1']}
         old_digest = st.digest(old_plan)
@@ -332,7 +332,7 @@ SRI = 'sha512-' + 'A' * 86 + '=='
 
 
 def confined(**over):
-    """What a unit built as CE builds it reports about itself (ce_maintenance_inputs.confinement)."""
+    """What a unit built as CE builds it reports about itself (om_maintenance_inputs.confinement)."""
     return dict({'invocation': 'f' * 32, 'uid': OWNER_UID, 'euid': OWNER_UID, 'pid': 1, 'no_new_privs': '1',
                  'caps': {k: inputs.NO_CAPS for k in inputs.CAPS}, 'pts': ['ptmx'], 'interfaces': ['lo']}, **over)
 
@@ -344,12 +344,12 @@ def record(name, version, **over):
 
 def npm_lock(npm, **records):
     """A v3 lock for exactly `npm`, every record from the registry with its integrity."""
-    packages = {'': {'name': 'ce-npm-tools', 'dependencies': dict(sorted(npm.items()))},
+    packages = {'': {'name': 'om-npm-tools', 'dependencies': dict(sorted(npm.items()))},
                 **{'node_modules/' + name: record(name, version) for name, version in npm.items()},
                 'node_modules/esbuild': record('esbuild', '0.25.0', hasInstallScript=True),
                 'node_modules/fsevents': record('fsevents', '2.3.3', hasInstallScript=True, optional=True, os=['darwin'])}
     packages.update(records)
-    return json.dumps({'name': 'ce-npm-tools', 'lockfileVersion': 3, 'requires': True,
+    return json.dumps({'name': 'om-npm-tools', 'lockfileVersion': 3, 'requires': True,
                        'packages': {k: v for k, v in packages.items() if v is not None}})
 
 
@@ -374,25 +374,25 @@ class ConfinedDiscoveryTests(unittest.TestCase):
         return 'npm warn something\n' + inputs.TOOLS_MARK + json.dumps(found or self.found)
 
     def test_typed_discovery_runs_as_the_owner_in_a_confined_unit(self):
-        import ce_kit
+        import om_kit
         calls = []
 
         def capture(argv, timeout=20, stdin=None):
             calls.append(argv)
             return 0, self.answer()
         forbidden = AssertionError('the broker itself must not discover or run owner code')
-        with patch.object(ce_kit, '_reader_root', return_value=True), patch.object(c, 'capture', side_effect=capture), \
+        with patch.object(om_kit, '_reader_root', return_value=True), patch.object(c, 'capture', side_effect=capture), \
                 patch.object(mu, 'running_npm', return_value=self.running), \
                 patch.object(inputs, 'tool_inputs', side_effect=forbidden), patch.object(mu, 'plan', side_effect=forbidden), \
                 patch.object(c, 'as_owner', side_effect=forbidden), patch('urllib.request.urlopen', side_effect=forbidden), \
                 patch('os.chown', side_effect=forbidden):
-            found = inputs.discover(pathlib.Path('/usr/local/lib/ce-dev'), frozenset({'pnpm'}))
+            found = inputs.discover(pathlib.Path('/usr/local/lib/om'), frozenset({'pnpm'}))
         self.assertEqual(found, self.found)
         # PES #102 delta review F2: root holds the unit to what each npm launcher runs now.
-        with patch.object(ce_kit, '_reader_root', return_value=True), patch.object(c, 'capture', side_effect=capture), \
+        with patch.object(om_kit, '_reader_root', return_value=True), patch.object(c, 'capture', side_effect=capture), \
                 patch.object(mu, 'running_npm', return_value=dict(self.running, vercel='63.1.0')), \
                 self.assertRaisesRegex(ValueError, 'moved npm tools nobody named: vercel'):
-            inputs.discover(pathlib.Path('/usr/local/lib/ce-dev'), frozenset({'pnpm'}))
+            inputs.discover(pathlib.Path('/usr/local/lib/om'), frozenset({'pnpm'}))
         calls[1:] = []
         (argv,) = calls
         self.assertEqual(argv[0], 'systemd-run')
@@ -400,14 +400,14 @@ class ConfinedDiscoveryTests(unittest.TestCase):
                      'PrivatePIDs=yes', 'AmbientCapabilities='):
             self.assertIn('--property=' + prop, argv)
         self.assertIn('--uid=' + c.OWNER, argv)
-        self.assertIn('--setenv=npm_config_cache=/tmp/ce-npm-cache', argv)
+        self.assertIn('--setenv=npm_config_cache=/tmp/om-npm-cache', argv)
         tail = argv[argv.index('--') + 1:]
-        self.assertEqual(tail, ['/usr/bin/python3', '-I', '/usr/local/lib/ce-dev/lib/ce_maintenance_inputs.py',
-                                'tools', '/usr/local/lib/ce-dev', '["pnpm"]'])
+        self.assertEqual(tail, ['/usr/bin/python3', '-I', '/usr/local/lib/om/lib/om_maintenance_inputs.py',
+                                'tools', '/usr/local/lib/om', '["pnpm"]'])
 
     def test_a_failed_unit_is_a_discovery_refusal(self):
-        import ce_kit
-        with patch.object(ce_kit, '_reader_root', return_value=True), \
+        import om_kit
+        with patch.object(om_kit, '_reader_root', return_value=True), \
                 patch.object(c, 'capture', return_value=(1, 'npm error E503')):
             with self.assertRaisesRegex(ValueError, 'discovery in its confined unit failed'):
                 inputs.discover(pathlib.Path('/kit'), frozenset({'pnpm'}))
@@ -631,14 +631,14 @@ class ConfinedDiscoveryTests(unittest.TestCase):
     def test_the_discovery_unit_isolates_like_a_coding_worker(self):
         # PES #102 review F3: the unit lacked a private PID namespace, a private terminal and ambient-capability
         # clearing. It now carries every worker invariant except what discovery needs (the network).
-        import ce_kit
-        from ce_policy import invariant_props
-        from ce_owner_pts import properties as terminal
-        with patch.object(ce_kit, '_reader_root', return_value=True):
-            argv = inputs.discovery_argv(pathlib.Path('/usr/local/lib/ce-dev'), frozenset({'pnpm'}))
+        import om_kit
+        from om_policy import invariant_props
+        from om_owner_pts import properties as terminal
+        with patch.object(om_kit, '_reader_root', return_value=True):
+            argv = inputs.discovery_argv(pathlib.Path('/usr/local/lib/om'), frozenset({'pnpm'}))
         props = [a[len('--property='):] for a in argv[:argv.index('--')] if a.startswith('--property=')]
         (unit,) = [a[len('--unit='):] for a in argv[:argv.index('--')] if a.startswith('--unit=')]
-        self.assertTrue(unit.startswith('ce-owner-tools-') and unit.endswith('.service'))
+        self.assertTrue(unit.startswith('om-owner-tools-') and unit.endswith('.service'))
         for prop in terminal(unit):
             self.assertIn(prop, props, 'a private terminal for this unit')
         hidden = {p for prop in props if prop.startswith('InaccessiblePaths=') for p in prop.split('=', 1)[1].split()}
@@ -647,21 +647,21 @@ class ConfinedDiscoveryTests(unittest.TestCase):
                 self.assertLessEqual(set(prop.split('=', 1)[1].split()), hidden)
             elif prop not in terminal():
                 self.assertIn(prop, props)
-        for prop in ('PrivatePIDs=yes', 'AmbientCapabilities=', 'IPAddressDeny=' + ' '.join(ce_kit.LOCAL_NETWORKS)):
+        for prop in ('PrivatePIDs=yes', 'AmbientCapabilities=', 'IPAddressDeny=' + ' '.join(om_kit.LOCAL_NETWORKS)):
             self.assertIn(prop, props)
         self.assertLess(argv.index('--property=PrivatePIDs=yes'), argv.index('--'))
 
     def test_discovery_memory_limit_applies_only_to_npm_lock_resolve(self):
-        import ce_kit
+        import om_kit
         def mem_props(argv):
             head = argv[:argv.index('--')]
             return [a[len('--property='):] for a in head if a.startswith('--property=MemoryMax=')]
-        with patch.object(ce_kit, '_reader_root', return_value=True):
-            full = inputs.discovery_argv(pathlib.Path('/usr/local/lib/ce-dev'))
-            npm_only = inputs.discovery_argv(pathlib.Path('/usr/local/lib/ce-dev'), frozenset({'pnpm'}))
-            non_npm = inputs.discovery_argv(pathlib.Path('/usr/local/lib/ce-dev'), frozenset({'claude'}))
-            verify = inputs.verification_argv(pathlib.Path('/usr/local/lib/ce-dev'), ('claude', 'pnpm'))
-            generic = ce_kit.owner_net_argv(['/usr/bin/true'], as_root=True)
+        with patch.object(om_kit, '_reader_root', return_value=True):
+            full = inputs.discovery_argv(pathlib.Path('/usr/local/lib/om'))
+            npm_only = inputs.discovery_argv(pathlib.Path('/usr/local/lib/om'), frozenset({'pnpm'}))
+            non_npm = inputs.discovery_argv(pathlib.Path('/usr/local/lib/om'), frozenset({'claude'}))
+            verify = inputs.verification_argv(pathlib.Path('/usr/local/lib/om'), ('claude', 'pnpm'))
+            generic = om_kit.owner_net_argv(['/usr/bin/true'], as_root=True)
         self.assertEqual(mem_props(full), ['MemoryMax=' + inputs.TOOLS_MEMORY_MAX])
         self.assertEqual(mem_props(npm_only), ['MemoryMax=' + inputs.TOOLS_MEMORY_MAX])
         self.assertEqual(mem_props(non_npm), ['MemoryMax=512M'])
@@ -669,33 +669,33 @@ class ConfinedDiscoveryTests(unittest.TestCase):
         self.assertEqual(mem_props(generic), ['MemoryMax=512M'])
 
     def test_confined_unit_oom_or_signal_reports_plain_message(self):
-        import ce_kit
+        import om_kit
         argv_tail = ("Package metadata/transaction refused: Command '['/usr/bin/npm', '--prefix', "
-                     "'/tmp/ce-npm-lock-deadbeef', 'install', '--package-lock-only', '--ignore-scripts']' "
+                     "'/tmp/om-npm-lock-deadbeef', 'install', '--package-lock-only', '--ignore-scripts']' "
                      "died with <Signals.SIGKILL: 9>.")
         cases = (
-            ('sigkill negative rc', -9, 'npm --prefix /tmp/ce-npm-lock-deadbeef install --package-lock-only',
+            ('sigkill negative rc', -9, 'npm --prefix /tmp/om-npm-lock-deadbeef install --package-lock-only',
              'killed by SIGKILL, likely ran out of memory (1536M) while resolving the npm lock'),
-            ('sigkill 128+9 rc', 137, 'npm --prefix /tmp/ce-npm-lock-deadbeef install --package-lock-only',
+            ('sigkill 128+9 rc', 137, 'npm --prefix /tmp/om-npm-lock-deadbeef install --package-lock-only',
              'killed by SIGKILL, likely ran out of memory (1536M) while resolving the npm lock'),
             ('sigkill in stderr', 1, argv_tail,
              'killed by SIGKILL, likely ran out of memory (1536M) while resolving the npm lock'),
-            ('oom-kill in stderr', 1, "Service ce-owner-tools-123456789abc.service failed with result 'oom-kill'.",
+            ('oom-kill in stderr', 1, "Service om-owner-tools-123456789abc.service failed with result 'oom-kill'.",
              'ran out of memory (1536M) while resolving the npm lock'),
-            ('sigterm negative rc', -15, 'npm --prefix /tmp/ce-npm-lock-deadbeef install --package-lock-only',
+            ('sigterm negative rc', -15, 'npm --prefix /tmp/om-npm-lock-deadbeef install --package-lock-only',
              'killed by SIGTERM while resolving the npm lock'),
         )
         phase = inputs.TOOLS_PHASE_MARK + inputs.TOOLS_LOCK_PHASE + '\n'
         for name, rc, text, expected in cases:
-            with self.subTest(name), patch.object(ce_kit, '_reader_root', return_value=True), \
+            with self.subTest(name), patch.object(om_kit, '_reader_root', return_value=True), \
                     patch.object(c, 'capture', return_value=(rc, phase + text)):
                 with self.assertRaises(ValueError) as exc:
                     inputs.discover(pathlib.Path('/kit'))
                 message = str(exc.exception)
                 self.assertIn(expected, message)
                 self.assertNotIn('--package-lock-only', message)
-                self.assertNotIn('ce-npm-lock-', message)
-        with patch.object(ce_kit, '_reader_root', return_value=True), \
+                self.assertNotIn('om-npm-lock-', message)
+        with patch.object(om_kit, '_reader_root', return_value=True), \
                 patch.object(c, 'capture', return_value=(-9, 'noise')):
             with self.assertRaises(ValueError) as exc:
                 inputs.discover(pathlib.Path('/kit'), frozenset({'claude'}))
@@ -707,7 +707,7 @@ class ConfinedDiscoveryTests(unittest.TestCase):
             self.assertIn('ran out of memory (512M)', str(exc.exception))
 
     def test_confined_unit_reads_systemd_result_and_resets_failed_state(self):
-        import ce_kit
+        import om_kit
         for name, show_out, expected in (
             ('oom-kill', 'Result=oom-kill\nExecMainCode=2\nExecMainStatus=9\n',
              'ran out of memory (1536M) while resolving the npm lock'),
@@ -723,13 +723,13 @@ class ConfinedDiscoveryTests(unittest.TestCase):
                 calls.append(list(argv))
                 if argv[0] == 'systemd-run':
                     return 1, (inputs.TOOLS_PHASE_MARK + inputs.TOOLS_LOCK_PHASE + '\n'
-                               'npm --prefix /tmp/ce-npm-lock-deadbeef install --package-lock-only')
+                               'npm --prefix /tmp/om-npm-lock-deadbeef install --package-lock-only')
                 if argv[:2] == ['systemctl', 'show']:
                     return 0, show_out
                 if argv[:2] == ['systemctl', 'reset-failed']:
                     return 0, ''
                 raise AssertionError(argv)
-            with self.subTest(name), patch.object(ce_kit, '_reader_root', return_value=True), \
+            with self.subTest(name), patch.object(om_kit, '_reader_root', return_value=True), \
                     patch.object(c, 'capture', side_effect=fake_capture):
                 with self.assertRaises(ValueError) as exc:
                     inputs.discover(pathlib.Path('/kit'))
@@ -743,7 +743,7 @@ class ConfinedDiscoveryTests(unittest.TestCase):
             self.assertEqual(calls[2], ['systemctl', 'reset-failed', unit])
 
     def test_discovery_unit_failure_attributes_pre_lock_and_lock_phases(self):
-        import ce_kit, ce_machine_update as mu
+        import om_kit, om_machine_update as mu
         phase_line = inputs.TOOLS_PHASE_MARK + inputs.TOOLS_LOCK_PHASE + '\n'
         # Failure before the npm lock phase marker uses neutral wording, not npm lock attribution.
         for only in (None, frozenset({'pnpm'})):
@@ -766,7 +766,7 @@ class ConfinedDiscoveryTests(unittest.TestCase):
                         return 0, ''
                     raise AssertionError(argv)
                 with self.subTest(phase='pre-lock', only=only, case=name), \
-                        patch.object(ce_kit, '_reader_root', return_value=True), \
+                        patch.object(om_kit, '_reader_root', return_value=True), \
                         patch.object(c, 'capture', side_effect=fake_capture):
                     with self.assertRaises(ValueError) as exc:
                         inputs.discover(pathlib.Path('/kit'), only)
@@ -776,14 +776,14 @@ class ConfinedDiscoveryTests(unittest.TestCase):
         # Failure after the npm lock phase marker attributes the failure to npm lock resolution.
         for only in (None, frozenset({'pnpm'})):
             with self.subTest(phase='npm-lock', only=only), \
-                    patch.object(ce_kit, '_reader_root', return_value=True), \
+                    patch.object(om_kit, '_reader_root', return_value=True), \
                     patch.object(c, 'capture', return_value=(-9, phase_line + 'npm killed')):
                 with self.assertRaises(ValueError) as exc:
                     inputs.discover(pathlib.Path('/kit'), only)
                 self.assertIn('killed by SIGKILL, likely ran out of memory (1536M) while resolving the npm lock',
                               str(exc.exception))
         # Non-npm discovery never attributes failure to npm lock even if output contains a phase marker.
-        with patch.object(ce_kit, '_reader_root', return_value=True), \
+        with patch.object(om_kit, '_reader_root', return_value=True), \
                 patch.object(c, 'capture', return_value=(-9, phase_line + 'noise')):
             with self.assertRaises(ValueError) as exc:
                 inputs.discover(pathlib.Path('/kit'), frozenset({'claude'}))
@@ -826,8 +826,8 @@ class ConfinedDiscoveryTests(unittest.TestCase):
             inputs.main(['tools', '/kit', '[]'])
 
     def test_unprivileged_discovery_runs_in_process(self):
-        import ce_kit
-        with patch.object(ce_kit, '_reader_root', return_value=False), \
+        import om_kit
+        with patch.object(om_kit, '_reader_root', return_value=False), \
                 patch.object(inputs, 'tool_inputs', return_value=self.found) as local:
             self.assertEqual(inputs.discover(pathlib.Path('/kit'), frozenset({'pnpm'})), self.found)
         local.assert_called_once()
@@ -851,18 +851,18 @@ class VerificationUnitTests(unittest.TestCase):
                                                               'confinement': confinement or confined()})
 
     def test_the_unit_has_no_network_and_every_coding_worker_invariant(self):
-        import ce_kit
-        from ce_policy import invariant_props
-        from ce_owner_pts import properties as terminal
-        argv = inputs.verification_argv(pathlib.Path('/usr/local/lib/ce-dev'), self.tools)
+        import om_kit
+        from om_policy import invariant_props
+        from om_owner_pts import properties as terminal
+        argv = inputs.verification_argv(pathlib.Path('/usr/local/lib/om'), self.tools)
         head = argv[:argv.index('--')]
         props = [a[len('--property='):] for a in head if a.startswith('--property=')]
         (unit,) = [a[len('--unit='):] for a in head if a.startswith('--unit=')]
-        self.assertTrue(unit.startswith('ce-owner-verify-') and unit.endswith('.service'))
+        self.assertTrue(unit.startswith('om-owner-verify-') and unit.endswith('.service'))
         for prop in ('PrivateNetwork=yes', 'IPAddressDeny=any', *terminal(unit)):
             self.assertIn(prop, props)
         self.assertFalse([p for p in props if p.startswith('IPAddressAllow=')], 'not even the resolver')
-        self.assertNotIn('IPAddressDeny=' + ' '.join(ce_kit.LOCAL_NETWORKS), props)
+        self.assertNotIn('IPAddressDeny=' + ' '.join(om_kit.LOCAL_NETWORKS), props)
         hidden = {p for prop in props if prop.startswith('InaccessiblePaths=') for p in prop.split('=', 1)[1].split()}
         for prop in invariant_props(c.HOME):
             if prop.startswith('InaccessiblePaths='):
@@ -870,8 +870,8 @@ class VerificationUnitTests(unittest.TestCase):
             elif prop not in terminal():
                 self.assertIn(prop, props)
         self.assertIn('--uid=' + c.OWNER, head)
-        self.assertEqual(argv[argv.index('--') + 1:], ['/usr/bin/python3', '-I', '/usr/local/lib/ce-dev/lib/ce_maintenance_inputs.py',
-                                                       'versions', '/usr/local/lib/ce-dev', '["claude", "pnpm"]'])
+        self.assertEqual(argv[argv.index('--') + 1:], ['/usr/bin/python3', '-I', '/usr/local/lib/om/lib/om_maintenance_inputs.py',
+                                                       'versions', '/usr/local/lib/om', '["claude", "pnpm"]'])
 
     def test_only_an_executing_observation_of_exactly_the_named_tools_is_accepted(self):
         self.assertEqual(inputs.checked_versions(self.answer(), self.tools), self.observed)
@@ -900,7 +900,7 @@ class VerificationUnitTests(unittest.TestCase):
             inputs.verified_launchers(pathlib.Path('/kit'), self.tools)
 
     def test_the_unit_runs_each_launcher_as_the_owner_only(self):
-        import ce_toolchain as tc
+        import om_toolchain as tc
         with patch('os.geteuid', return_value=0), self.assertRaisesRegex(ValueError, 'never as root'):
             inputs.main(['versions', '/kit', '["pnpm"]'])
         with patch('os.geteuid', return_value=OWNER_UID), patch.object(c, 'require_host'), \
@@ -921,7 +921,7 @@ class VerificationUnitTests(unittest.TestCase):
 
     def test_a_confined_observation_runs_the_launcher_under_no_new_privileges(self):
         # The unit has NoNewPrivileges, so _restricted() is true inside it; only `confined` lets the run happen.
-        import ce_toolchain as tc
+        import om_toolchain as tc
         with patch.object(tc, '_metadata', return_value=tc.seen('12.11.2', 'metadata')), \
                 patch.object(tc, '_restricted', return_value=True), \
                 patch.object(tc, 'capture', return_value=(0, '12.11.2')) as run:

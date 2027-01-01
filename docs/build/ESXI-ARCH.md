@@ -95,12 +95,12 @@ If you use TSM-SSH, verify the ESXi host key first and turn it off afterward. Ne
 3. On **dev**, with no other heavy jobs, run a bounded baseline:
 
    ```bash
-   B=$HOME/.local/state/ce-dev/benchmarks
+   B=$HOME/.local/state/om/benchmarks
    mkdir -p "$B"
    sysbench cpu --threads=12 --time=60 run | tee "$B/balanced-cpu12.txt"
    sysbench cpu --threads=24 --time=60 run | tee "$B/balanced-cpu24.txt"
-   fio --name=ce-dev-file --filename="$HOME/.cache/ce-fio-test.bin" --size=2G --rw=randrw --rwmixread=70 --bs=16k --iodepth=16 --ioengine=libaio --direct=1 --runtime=60 --time_based --group_reporting --output="$B/balanced-io.txt"
-   rm -f "$HOME/.cache/ce-fio-test.bin"
+   fio --name=om-file --filename="$HOME/.cache/om-fio-test.bin" --size=2G --rw=randrw --rwmixread=70 --bs=16k --iodepth=16 --ioengine=libaio --direct=1 --runtime=60 --time_based --group_reporting --output="$B/balanced-io.txt"
+   rm -f "$HOME/.cache/om-fio-test.bin"
    ```
 
    Never point fio at a raw disk device or a VMDK. Read the whole output file, not the progress

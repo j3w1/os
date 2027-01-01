@@ -22,6 +22,7 @@
  "test_afk": 0.8,
  "test_agent": 0.6,
  "test_agent_questions": 0.2,
+ "test_agents_quota": 0.2,
  "test_agents_survive_step2a_1325": 1.5,
  "test_analyst_plans": 0.3,
  "test_analysts_return_1304": 1.5,

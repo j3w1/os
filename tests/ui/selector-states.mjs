@@ -789,7 +789,7 @@ export function mountHelperGallery(container, { C = window.CEUI, A = window.CEAM
   if (C.scrollArea) {
     const { vp: probe } = addStateBlock(container, 'current-kit-states', [
       C.wbTabs('work', { live: true }),
-      `<span class="kr r-concierge">${C.rm('◈')}Concierge</span>`,
+      `<span class="kr r-concierge">${C.rm('◈')}OM Hermes</span>`,
       C.scrollArea({ id: 'gallery-scroll-hover', label: 'Hover rails',
         body: C.raw('<div style="width:1600px;height:120px">Scrollable sample</div>'),
         viewAttrs: C.raw('style="height:48px"') }),

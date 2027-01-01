@@ -1,7 +1,7 @@
 {
   "start": {
     "Purpose, Arch Linux and fresh installation status": ["README.md"],
-    "Request, implementation, owner decisions and recorded evidence": ["docs/agents/ROLES.md", "kit/lib/ce_pod_reads.py"],
+    "Request, implementation, owner decisions and recorded evidence": ["docs/agents/ROLES.md", "kit/lib/om_pod_reads.py"],
     "Independent review and passing hosted checks": ["AGENTS.md", ".github/workflows/pr.yml"],
     "Delivery to the server": ["docs/run/MAINTAIN.md"],
     "One trusted owner and the authority of Orca sessions": ["docs/secure/SECURITY.md"],
@@ -16,22 +16,22 @@
   },
   "turn": {
     "Recorded work, assignee, time and next step": ["docs/agents/ROLES.md", "docs/run/ADMIN.md"],
-    "Workboard states and Steps": ["docs/site/BROWSER-UI.md", "kit/lib/ce_work/board.py"],
+    "Workboard states and Steps": ["docs/browser/BROWSER-UI.md", "kit/lib/om_work/board.py"],
     "Merge preference, spending, deployment, unfinished work, public posts and review limits": ["docs/agents/ROLES.md"],
-    "When a sign-in needs an owner code": ["docs/site/BROWSER.md", "docs/run/ADMIN.md", "kit/lib/ce_browser_ctl/login.py"],
+    "When a sign-in needs an owner code": ["docs/browser/BROWSER.md", "docs/run/ADMIN.md", "kit/lib/om_browser_ctl/login.py"],
     "Watch and ten minutes of unexplained silence": ["docs/run/ADMIN.md"],
     "DRAINED and the session list": ["docs/run/MAINTAIN.md"]
   },
   "reach": {
-    "Private phone access, Tailscale, account and device": ["docs/site/BROWSER-UI.md", "docs/secure/SECURITY.md"],
+    "Private phone access, Tailscale, account and device": ["docs/browser/BROWSER-UI.md", "docs/secure/SECURITY.md"],
     "Reviewed manifest, plan, apply, public access, expiry and gateway": ["docs/run/PREVIEWS.md", "docs/reference/COMMANDS.md"],
     "Orca privileges and restricted project workers": ["docs/secure/SECURITY.md", "docs/run/PROJECTS.md"],
     "Password Manager access, session history and Default confirmation": ["docs/secure/SECRETS.md"]
   },
   "server": {
-    "Merged, published, installed and Workboard release status": ["docs/run/MAINTAIN.md", "docs/site/BROWSER-UI.md"],
+    "Merged, published, installed and Workboard release status": ["docs/run/MAINTAIN.md", "docs/browser/BROWSER-UI.md"],
     "Cut trials and Ship promotion": ["docs/run/MAINTAIN.md"],
-    "Version comparison and status output": ["docs/run/MAINTAIN.md", "kit/lib/ce_release.py"],
+    "Version comparison and status output": ["docs/run/MAINTAIN.md", "kit/lib/om_release.py"],
     "Install, interruption and rollback of the kit versus tools": ["docs/run/MAINTAIN.md"],
     "Checking the repair on the original device": ["docs/agents/ROLES.md"]
   },
@@ -45,14 +45,14 @@
     "Pod": ["docs/agents/ROLES.md", "AGENTS.md", "kit/templates/roles/coordinator.md"],
     "Reviewer": ["docs/agents/ROLES.md", "docs/agents/MODEL-STRATEGY.md"],
     "GitHub": ["AGENTS.md", "docs/agents/ROLES.md", ".github/workflows/pr.yml"],
-    "OM Browser": ["docs/site/BROWSER.md", "docs/site/BROWSER-UI.md"],
-    "Phone": ["docs/reference/SOURCES.md", "docs/site/BROWSER-UI.md", "kit/browser/guide.md"],
+    "OM Browser": ["docs/browser/BROWSER.md", "docs/browser/BROWSER-UI.md"],
+    "Phone": ["docs/reference/SOURCES.md", "docs/browser/BROWSER-UI.md", "kit/browser/guide.md"],
     "Preview": ["docs/run/PREVIEWS.md"],
     "Cut and Ship": ["docs/run/MAINTAIN.md"],
-    "omctl": ["docs/reference/COMMANDS.md", "kit/lib/ce_dev/cli.py"],
-    "Workboard": ["docs/agents/ROLES.md", "docs/site/BROWSER-UI.md"],
-    "Watch": ["docs/run/ADMIN.md", "kit/lib/ce_monitor.py"],
-    "Password Manager": ["docs/secure/SECRETS.md", "docs/site/BROWSER-UI.md"],
+    "omctl": ["docs/reference/COMMANDS.md", "kit/lib/omctl/cli.py"],
+    "Workboard": ["docs/agents/ROLES.md", "docs/browser/BROWSER-UI.md"],
+    "Watch": ["docs/run/ADMIN.md", "kit/lib/om_monitor.py"],
+    "Password Manager": ["docs/secure/SECRETS.md", "docs/browser/BROWSER-UI.md"],
     "Reference lists": ["docs/reference/COMMANDS.md", "settings.example.toml"]
   },
   "owner_reasons": ["OM Hermes", "Lead", "Analyst", "Orca", "Coordinator", "Reviewer", "Preview", "Cut and Ship"]

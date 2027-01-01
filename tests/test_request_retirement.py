@@ -10,11 +10,11 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_admin
-import ce_admin_store as st
-import ce_core as c
-import ce_owner_request_cli as cli
-import ce_owner_requests as q
+import om_admin
+import om_admin_store as st
+import om_core as c
+import om_owner_request_cli as cli
+import om_owner_requests as q
 from test_owner_requests import ATTRIBUTION, Native, NOW, OWNER, Peer, SENDER, THREAD, WHO
 
 
@@ -26,19 +26,19 @@ class RetirementTests(unittest.TestCase):
         self.store = st.Store(self.base / 'admin', self.base / 'anchor/instance')
         self.store.init()
         self.store.update_state(lambda s: s.update(setup={'by': 'synthetic owner setup'}))
-        self.policy = dict(ce_admin.POLICY_DEFAULT, owner={'login': c.OWNER, 'github_id': OWNER})
-        policy = patch.object(ce_admin, 'read_policy', side_effect=lambda _: copy.deepcopy(self.policy))
+        self.policy = dict(om_admin.POLICY_DEFAULT, owner={'login': c.OWNER, 'github_id': OWNER})
+        policy = patch.object(om_admin, 'read_policy', side_effect=lambda _: copy.deepcopy(self.policy))
         policy.start()
         self.addCleanup(policy.stop)
         self.refresh = Mock(return_value={'ok': True, 'accepted': True})
-        self.admin = ce_admin.Admin(self.store, registered=['fixture'], relay=self.refresh, wall=lambda: NOW)
+        self.admin = om_admin.Admin(self.store, registered=['fixture'], relay=self.refresh, wall=lambda: NOW)
         self.requests = q.Requests(self.store, clock=lambda: NOW)
         self.native = Native()
         self.service = q.Service(self.admin, native=self.native, clock=lambda: NOW)
         self.principal = {'kind': 'owner', 'peer': 'owner', 'session': '42', 'tty': '/dev/pts/fixture'}
         self.context = {'euid': 0, 'loginuid': '1000', 'sudo_uid': '1000',
             'cgroup': '0::/user.slice/session-42.scope', 'tty': '/dev/pts/fixture'}
-        principal = patch.object(ce_admin, 'owner_principal', side_effect=lambda: copy.deepcopy(self.principal))
+        principal = patch.object(om_admin, 'owner_principal', side_effect=lambda: copy.deepcopy(self.principal))
         context = patch.object(q, 'principal_context', side_effect=lambda: copy.deepcopy(self.context))
         self.owner_check = principal.start()
         context.start()
@@ -84,7 +84,7 @@ class RetirementTests(unittest.TestCase):
     def notice_apply(self, expected):
         return cli.retire_notices(self.admin, 'apply', expected=expected)
 
-    def test_bulk_notice_plan_selects_only_ce_needs_you_open_and_unknown_notices(self):
+    def test_bulk_notice_plan_selects_only_om_needs_you_open_and_unknown_notices(self):
         opened, unknown = self.notice(), self.notice('unknown')
         self.requests.update(unknown['id'], lambda r: r.update(state='unknown',
             delivery={**r['delivery'], 'attempted_at': NOW, 'receipt': {'telegram_message': 90}}))
@@ -206,9 +206,9 @@ class RetirementTests(unittest.TestCase):
     def test_bulk_notice_plan_refuses_non_owner_without_reading_or_writing_rows(self):
         row = self.notice()
         before = self.raw(row)
-        with patch.object(ce_admin, 'owner_principal', side_effect=ce_admin.Refusal('principal', 'No SSH owner')), \
+        with patch.object(om_admin, 'owner_principal', side_effect=om_admin.Refusal('principal', 'No SSH owner')), \
                 patch.object(q.Requests, 'retire_notices', side_effect=AssertionError('No records read')):
-            with self.assertRaises(ce_admin.Refusal):
+            with self.assertRaises(om_admin.Refusal):
                 self.notice_plan()
         self.assertEqual(self.raw(row), before)
         self.refresh.assert_not_called()
@@ -216,8 +216,8 @@ class RetirementTests(unittest.TestCase):
     def test_bulk_notice_owner_checks_and_final_control_guard_fail_closed(self):
         self.notice()
         expected = self.notice_plan()['expectation']
-        with patch.object(ce_admin, 'owner_principal', side_effect=ce_admin.Refusal('principal', 'No SSH owner')):
-            with self.assertRaises(ce_admin.Refusal):
+        with patch.object(om_admin, 'owner_principal', side_effect=om_admin.Refusal('principal', 'No SSH owner')):
+            with self.assertRaises(om_admin.Refusal):
                 self.notice_apply(expected)
         original = q.Requests.retire_notices
         def raced(records, **kwargs):
@@ -385,9 +385,9 @@ class RetirementTests(unittest.TestCase):
         row = self.create()
         before = self.raw(row)
         for origin in ('root shell', 'Orca service', 'owner executor'):
-            with self.subTest(origin=origin), patch.object(ce_admin, 'owner_principal',
-                    side_effect=ce_admin.Refusal('principal', origin + ' is not an active SSH login')):
-                with self.assertRaises(ce_admin.Refusal):
+            with self.subTest(origin=origin), patch.object(om_admin, 'owner_principal',
+                    side_effect=om_admin.Refusal('principal', origin + ' is not an active SSH login')):
+                with self.assertRaises(om_admin.Refusal):
                     self.apply(row)
                 self.assertEqual(self.raw(row), before)
         self.refresh.assert_not_called()
@@ -461,8 +461,8 @@ class RetirementTests(unittest.TestCase):
         row = self.create()
         expected = self.plan(row)
         before = self.raw(row)
-        with patch.object(ce_admin, 'owner_principal', side_effect=[self.principal,
-                ce_admin.Refusal('principal', 'synthetic session ended')]), self.assertRaises(ce_admin.Refusal):
+        with patch.object(om_admin, 'owner_principal', side_effect=[self.principal,
+                om_admin.Refusal('principal', 'synthetic session ended')]), self.assertRaises(om_admin.Refusal):
             self.apply(row, expected)
         self.assertEqual(self.raw(row), before)
 
@@ -482,7 +482,7 @@ class RetirementTests(unittest.TestCase):
         def principal():
             self.assertEqual(depth[0], 0)
             return copy.deepcopy(self.principal)
-        with patch.object(self.store, 'lock', tracked), patch.object(ce_admin, 'owner_principal', side_effect=principal):
+        with patch.object(self.store, 'lock', tracked), patch.object(om_admin, 'owner_principal', side_effect=principal):
             self.apply(row)
 
     def test_setup_change_refuses_final_write(self):
@@ -577,7 +577,7 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(self.raw(row), before)
 
     def test_delivered_orca_recovery_notice_retires_via_bulk_while_genuine_decision_stays_refused(self):
-        import ce_decisions as d
+        import om_decisions as d
 
         reference = 'orca-resume:' + 'a' * 64
         recovery = self.requests.create(
@@ -625,7 +625,7 @@ class RetirementTests(unittest.TestCase):
 class RetirementCLITests(unittest.TestCase):
     def test_bulk_notice_cli_dispatches_plan_and_literal_digest(self):
         expected = 'sha256:' + 'a' * 64
-        with patch.object(cli, 'retirement_installed'), patch.object(ce_admin, 'Admin') as admin, \
+        with patch.object(cli, 'retirement_installed'), patch.object(om_admin, 'Admin') as admin, \
                 patch.object(cli, 'retire_notices', return_value={'ok': True}) as retire, \
                 patch('sys.stdout', new_callable=io.StringIO):
             self.assertEqual(cli.main(['retire-request', 'plan', '--notices', '--json']), 0)
@@ -635,7 +635,7 @@ class RetirementCLITests(unittest.TestCase):
             retire.assert_called_once_with(admin.return_value, 'apply', expected=expected)
 
     def test_bulk_notice_cli_still_requires_installed_root_and_refuses_ambiguous_scope(self):
-        with patch.object(ce_admin, 'Admin') as admin, patch.object(cli, 'exchange') as exchange, \
+        with patch.object(om_admin, 'Admin') as admin, patch.object(cli, 'exchange') as exchange, \
                 patch('sys.stdout', new_callable=io.StringIO):
             self.assertEqual(cli.main(['retire-request', 'plan', '--notices', '--json']), 3)
         admin.assert_not_called()
@@ -647,12 +647,12 @@ class RetirementCLITests(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
 
     def test_help_examples_include_bulk_notice_plan(self):
-        from ce_dev import registry
+        from omctl import registry
         self.assertIn('sudo omctl tasks retire-request plan --notices --json',
                       registry.examples_for(registry.by_path(('tasks', 'retire-request'))))
 
     def test_public_registry_dispatches_bulk_notice_scope_without_request_id(self):
-        from ce_dev import cli as public, registry
+        from omctl import cli as public, registry
         spec = registry.by_path(('tasks', 'retire-request'))
         called = []
         expected = 'sha256:' + 'a' * 64
@@ -663,7 +663,7 @@ class RetirementCLITests(unittest.TestCase):
             ['apply', '--notices', '--expect', expected, '--json']])
 
     def test_source_copy_refuses_before_constructing_administration_or_exchange(self):
-        with patch.object(cli, 'exchange') as exchange, patch.object(ce_admin, 'Admin') as admin, \
+        with patch.object(cli, 'exchange') as exchange, patch.object(om_admin, 'Admin') as admin, \
                 patch('sys.stdout', new_callable=io.StringIO) as out:
             code = cli.main(['retire-request', 'plan', 'oq-' + '0' * 24, '--json'])
         self.assertEqual(code, 3)
@@ -674,15 +674,15 @@ class RetirementCLITests(unittest.TestCase):
     def test_installed_path_chain_refuses_symlinks_nonroot_and_writable_parents(self):
         installed = pathlib.Path('/synthetic-installed')
         for mode, uid in ((stat.S_IFLNK | 0o755, 0), (stat.S_IFREG | 0o775, 0), (stat.S_IFREG | 0o755, 1000)):
-            with self.subTest(mode=mode, uid=uid), patch.object(cli, '__file__', str(installed / 'lib/ce_owner_request_cli.py')), \
+            with self.subTest(mode=mode, uid=uid), patch.object(cli, '__file__', str(installed / 'lib/om_owner_request_cli.py')), \
                     patch.object(c, 'INSTALLED', installed), patch('os.geteuid', return_value=0), \
-                    patch('ce_admin_exec.trusted_path'), patch.object(pathlib.Path, 'lstat',
+                    patch('om_admin_exec.trusted_path'), patch.object(pathlib.Path, 'lstat',
                         return_value=types.SimpleNamespace(st_mode=mode, st_uid=uid)):
                 with self.assertRaises(q.Refused):
                     cli.retirement_installed()
 
     def test_public_registry_dispatches_real_plan_and_exact_apply_verb(self):
-        from ce_dev import cli as public, registry
+        from omctl import cli as public, registry
         spec = registry.by_path(('tasks', 'retire-request'))
         ident = 'oq-' + '0' * 24
         called = []
@@ -693,7 +693,7 @@ class RetirementCLITests(unittest.TestCase):
         self.assertTrue(spec.root)
 
     def test_apply_requires_the_explicit_bounded_expectation_and_has_no_sender_claim(self):
-        with patch.object(cli, 'retirement_installed'), patch.object(ce_admin, 'Admin') as admin, \
+        with patch.object(cli, 'retirement_installed'), patch.object(om_admin, 'Admin') as admin, \
                 patch.object(cli, 'retire_request', return_value={'ok': True}) as retire, \
                 patch('sys.stdout', new_callable=io.StringIO):
             code = cli.main(['retire-request', 'apply', 'oq-' + '0' * 24, '--expect', '{"synthetic":"expectation"}', '--json'])
@@ -708,7 +708,7 @@ class RetirementCLITests(unittest.TestCase):
                 stdout='Remote=yes\nService=sshd\nType=tty\nState=active\nUser=1000\nTTY=pts/fixture\n'))
             cases = [({'SUDO_UID': '0'}, '1000', '0::/user.slice/session-42.scope', True, run.return_value),
                 ({'SUDO_UID': '1000'}, '4294967295', '0::/system.slice/orca-serve.service', True, run.return_value),
-                ({'SUDO_UID': '1000'}, '1000', '0::/system.slice/ce-admin-fixture.service', True, run.return_value),
+                ({'SUDO_UID': '1000'}, '1000', '0::/system.slice/om-admin-fixture.service', True, run.return_value),
                 ({'SUDO_UID': '1000'}, '1000', '0::/user.slice/session-42.scope', False, run.return_value),
                 ({'SUDO_UID': '1000'}, '1000', '0::/user.slice/session-42.scope', True,
                  types.SimpleNamespace(returncode=0, stdout=run.return_value.stdout.replace('State=active', 'State=closing'))),
@@ -722,8 +722,8 @@ class RetirementCLITests(unittest.TestCase):
                     (proc / 'self/loginuid').write_text(uid)
                     (proc / 'self/cgroup').write_text(cgroup)
                     run.return_value = response
-                    with self.assertRaises(ce_admin.Refusal):
-                        ce_admin.owner_principal(proc=proc, run=run)
+                    with self.assertRaises(om_admin.Refusal):
+                        om_admin.owner_principal(proc=proc, run=run)
 
 
 if __name__ == '__main__':

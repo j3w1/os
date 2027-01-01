@@ -9,12 +9,12 @@ import pathlib, sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
 
-from ce_dev.cli import run
+from omctl.cli import run
 
 if __name__ == '__main__':
     try:
         sys.exit(run())
     except KeyboardInterrupt:
-        from ce_dev.cli import interrupted
+        from omctl.cli import interrupted
         print(interrupted(sys.stderr), file=sys.stderr)
         sys.exit(130)

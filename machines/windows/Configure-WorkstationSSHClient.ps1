@@ -355,8 +355,8 @@ function Invoke-WorkstationSSHClient($Spec,[bool]$Apply,[bool]$Replace) {
     $Proposed=Get-ClientCandidate $Original $Spec $Replace
     Write-Host "PLAN: $($Spec.WorkstationName) -> $($Spec.Destination) ($($Spec.VerifiedTailnetIp)), $($Spec.ConfigPath)"
     Write-Host $Proposed
-    $Candidate=$Spec.ConfigPath+'.ce-candidate-'+[guid]::NewGuid().ToString('N')
-    $Rollback=$Spec.ConfigPath+'.ce-rollback-'+[guid]::NewGuid().ToString('N')
+    $Candidate=$Spec.ConfigPath+'.om-candidate-'+[guid]::NewGuid().ToString('N')
+    $Rollback=$Spec.ConfigPath+'.om-rollback-'+[guid]::NewGuid().ToString('N')
     $HadConfig=Test-Path -LiteralPath $Spec.ConfigPath
     $Installed=$false
     $Success=$false

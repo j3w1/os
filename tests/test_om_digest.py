@@ -10,15 +10,15 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
-import ce_admin_capabilities as caps
-import ce_telegram_results as family
-import ce_admin_store as st
-from ce_work import status
+import om_admin_capabilities as caps
+import om_telegram_results as family
+import om_admin_store as st
+from om_work import status
 import test_admin_mcp_concierge as mcp
 
 
 def helper():
-    path = support.ROOT / 'kit/bin/ce-om-digest'
+    path = support.ROOT / 'kit/bin/om-digest'
     loader = importlib.machinery.SourceFileLoader('om_digest_script', str(path))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
@@ -28,16 +28,16 @@ def helper():
 
 class DigestTests(unittest.TestCase):
     def setUp(self):
-        monitor = patch('ce_browser_ui.system_view.read_monitor_findings', return_value={
+        monitor = patch('om_browser_ui.system_view.read_monitor_findings', return_value={
             'available': True, 'incomplete': False, 'items': []})
-        plans = patch('ce_work.analyst_plans.read_open_plans', return_value=[])
+        plans = patch('om_work.analyst_plans.read_open_plans', return_value=[])
         self.monitor_reader = monitor.start()
         self.addCleanup(monitor.stop)
         self.plan_reader = plans.start()
         self.addCleanup(plans.stop)
 
     def test_plan_progress_uses_exact_issue_states_including_old_closures_and_unreadable_issues(self):
-        from ce_work.analyst_plans import OpenPlan
+        from om_work.analyst_plans import OpenPlan
 
         self.plan_reader.return_value = [
             OpenPlan('fixture', 'next-release', (('j3w1/fixture', 12), ('j3w1/fixture', 14),
@@ -112,7 +112,7 @@ class DigestTests(unittest.TestCase):
 
     def test_exact_release_gate_wordings_match_the_linked_step(self):
         import datetime as dt
-        from ce_work.board import page, step_dev_version
+        from om_work.board import page, step_dev_version
 
         slot = dt.datetime.fromisoformat('2026-11-20T09:00:00+08:00')
         for why in ('Run it once OS 4.6.242 is installed.', 'only after 4.6.242'):
@@ -161,7 +161,7 @@ class DigestTests(unittest.TestCase):
         self.assertIn('/steps/s3"', detail)
 
     def test_page_and_digest_share_dotted_step_gates_and_verified_dev_evidence(self):
-        from ce_work.board import page, step_dev_version
+        from om_work.board import page, step_dev_version
 
         step = {'id': 'release-check', 'status': 'open', 'title': 'Check the result', 'from': 'Director',
                 'created': '2026-11-20T01:00:00Z',
@@ -184,7 +184,7 @@ class DigestTests(unittest.TestCase):
                     self.assertEqual(list(status.due_digest_steps([stored], verified)), [stored] if ready else [])
 
     def test_waiting_label_preserves_original_safe_prose_and_passes_page_validator(self):
-        from ce_work.board import _page_step
+        from om_work.board import _page_step
 
         step = {'id': 'release-check', 'status': 'open', 'title': 'Check the result', 'from': 'Director',
                 'created': '2026-11-20T01:00:00Z',
@@ -201,8 +201,8 @@ class DigestTests(unittest.TestCase):
 import assert from 'node:assert/strict';
 import {{pathToFileURL}} from 'node:url';
 const base = {json.dumps(str(static))};
-const {{validateTypedParts}} = await import(pathToFileURL(base + '/ce-work-read.js'));
-const {{extractBoardWorkState}} = await import(pathToFileURL(base + '/ce-work-pages.js'));
+const {{validateTypedParts}} = await import(pathToFileURL(base + '/om-work-read.js'));
+const {{extractBoardWorkState}} = await import(pathToFileURL(base + '/om-work-pages.js'));
 const steps = JSON.parse(process.argv[2]);
 const nowMs = Date.parse(steps[0].created);
 const board = rows => ({{board: {{work: [], releases: [], agents: [], steps: rows, build: [{{id: 'build', at: steps[0].created, stale: false}}]}}}});
@@ -228,16 +228,16 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
 
         future = dt.datetime.fromisoformat('2026-11-20T21:00:00+08:00')
         with patch('pwd.getpwnam', return_value=types.SimpleNamespace(pw_uid=10)), \
-                patch('ce_hermes_broker.read_next_om_digest', return_value=future), \
-                patch('ce_hermes_state.read_user_env', side_effect=RuntimeError('PRIVATE-FIXTURE')):
+                patch('om_hermes_broker.read_next_om_digest', return_value=future), \
+                patch('om_hermes_state.read_user_env', side_effect=RuntimeError('PRIVATE-FIXTURE')):
             shown = status._digest_display(future.timestamp() - 3600)
         self.assertEqual(shown, {'next_at': future.isoformat()})
 
-    @patch.multiple('ce_hermes_broker', OM_DIGEST_JOB='111111111111', OM_PREVIOUS_DIGEST_JOB='222222222222')
+    @patch.multiple('om_hermes_broker', OM_DIGEST_JOB='111111111111', OM_PREVIOUS_DIGEST_JOB='222222222222')
     def test_display_needs_all_digest_parts_and_a_verified_future_hermes_slot(self):
         import datetime as dt
-        import ce_hermes_broker as broker
-        from ce_telegram_relay import Relay, telegram_parts
+        import om_hermes_broker as broker
+        from om_telegram_relay import Relay, telegram_parts
 
         slot = dt.datetime.fromisoformat('2026-11-20T09:00:00+08:00')
         now = slot.timestamp() + 300
@@ -277,15 +277,15 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
 
     def test_digest_gateway_can_only_request_the_fixed_owner_delivery(self):
         import datetime as dt
-        import ce_admin
-        import ce_hermes_broker as broker
-        from ce_telegram_relay import OM_DIGEST_KEY
+        import om_admin
+        import om_hermes_broker as broker
+        from om_telegram_relay import OM_DIGEST_KEY
 
         slot = dt.datetime.fromisoformat('2026-11-20T21:00:00+08:00')
         request, gateway = {'action': 'om.digest'}, {'kind': 'gateway'}
         peer = types.SimpleNamespace(check=Mock(), uid=18)
         with patch.object(broker, 'read_om_digest_job', return_value=('local', slot)) as read, \
-                patch.object(ce_admin, 'Admin') as make_admin, \
+                patch.object(om_admin, 'Admin') as make_admin, \
                 patch.object(status, 'scheduled_digest', return_value='fixed digest') as render:
             admin = make_admin.return_value
             admin.store.foreign.return_value = False
@@ -319,8 +319,8 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
 
     def test_scheduled_digest_resumes_only_a_confirmed_refusal_in_the_same_slot(self):
         import datetime as dt
-        import ce_admin
-        import ce_hermes_broker as broker
+        import om_admin
+        import om_hermes_broker as broker
 
         slot = dt.datetime.fromisoformat('2026-11-20T21:00:00+08:00')
         due = ('local', slot)
@@ -337,7 +337,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
                 (TimeoutError(), [due] * 2, 1, 'delivery_unverified', [])):
             with self.subTest(first=first, state=state), \
                     patch.object(broker, 'read_om_digest_job', side_effect=readings), \
-                    patch.object(broker.time, 'sleep') as sleep, patch.object(ce_admin, 'Admin') as make_admin, \
+                    patch.object(broker.time, 'sleep') as sleep, patch.object(om_admin, 'Admin') as make_admin, \
                     patch.object(status, 'scheduled_digest', return_value='original digest') as render:
                 peer = types.SimpleNamespace(check=Mock(), uid=18)
                 admin = make_admin.return_value
@@ -354,9 +354,9 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
 
     def test_digest_reports_confirmed_parts_when_retry_stops(self):
         import datetime as dt
-        import ce_admin
-        import ce_hermes_broker as broker
-        import ce_peer
+        import om_admin
+        import om_hermes_broker as broker
+        import om_peer
 
         slot = dt.datetime.fromisoformat('2026-11-20T21:00:00+08:00')
         due = ('local', slot)
@@ -366,7 +366,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
         for parts, third_read, second_control, peer_error, second_reply, expected in (
                 ([37], ('local', None), control, None, None, stopped),
                 ([37], due, dict(control, epoch=10), None, None, stopped),
-                ([37], due, control, ce_peer.Refusal('caller', 'Changed'), None, stopped),
+                ([37], due, control, om_peer.Refusal('caller', 'Changed'), None, stopped),
                 ([37], due, control, None, {'ok': False, 'sent': False, 'message_ids': [37, 38]},
                  'OS digest delivery stopped after 2 parts.'),
                 ([37], due, control, None, TimeoutError(),
@@ -375,7 +375,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
                 ([], ('local', None), control, None, None, 'OS digest schedule changed before delivery.')):
             with self.subTest(expected=expected, third_read=third_read, peer_error=peer_error), \
                     patch.object(broker, 'read_om_digest_job', side_effect=[due, due, third_read]), \
-                    patch.object(broker.time, 'sleep'), patch.object(ce_admin, 'Admin') as make_admin, \
+                    patch.object(broker.time, 'sleep'), patch.object(om_admin, 'Admin') as make_admin, \
                     patch.object(status, 'scheduled_digest', return_value='original digest'):
                 peer = types.SimpleNamespace(check=Mock(side_effect=[None, None, peer_error]), uid=18)
                 admin = make_admin.return_value
@@ -388,14 +388,14 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
 
     def test_digest_reports_partial_delivery_if_store_proof_becomes_malformed(self):
         import datetime as dt
-        import ce_admin
-        import ce_hermes_broker as broker
+        import om_admin
+        import om_hermes_broker as broker
 
         slot = dt.datetime.fromisoformat('2026-11-20T21:00:00+08:00')
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(broker, 'read_om_digest_job', return_value=('local', slot)), \
                 patch.object(broker.time, 'sleep'), \
-                patch.object(ce_admin, 'Admin') as make_admin, \
+                patch.object(om_admin, 'Admin') as make_admin, \
                 patch.object(status, 'scheduled_digest', return_value='original digest'):
             root = pathlib.Path(tmp)
             admin = make_admin.return_value
@@ -419,7 +419,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
     def test_scheduled_html_keeps_live_rows_and_full_detail_within_telegram_parts(self):
         import datetime as dt
         import re
-        import ce_telegram_relay as relay
+        import om_telegram_relay as relay
         from fake_telegram import render
 
         slot = dt.datetime.fromisoformat('2026-11-20T09:00:00+08:00')
@@ -480,16 +480,16 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
             self.assertNotIn(f'/steps/over-{idx}"', overflow)
             self.assertNotIn(f'for fixture {idx} ', over_text)
 
-    @patch.multiple('ce_hermes_broker', OM_DIGEST_JOB='111111111111', OM_PREVIOUS_DIGEST_JOB='222222222222')
+    @patch.multiple('om_hermes_broker', OM_DIGEST_JOB='111111111111', OM_PREVIOUS_DIGEST_JOB='222222222222')
     def test_fixed_job_and_china_slot_are_derived_from_the_installed_schedule(self):
         import datetime as dt
-        from ce_hermes_broker import om_digest_slot
+        from om_hermes_broker import om_digest_slot
 
-        job = {'id': '111111111111', 'name': 'OS OM 09:00', 'enabled': True, 'state': 'scheduled',
-               'no_agent': True, 'script': 'ce-om-digest.py', 'deliver': 'local',
+        job = {'id': '111111111111', 'name': 'Daily digest 09:00', 'enabled': True, 'state': 'scheduled',
+               'no_agent': True, 'script': 'om-digest.py', 'deliver': 'local',
                'schedule': {'kind': 'cron', 'expr': '0 8,20 * * *'},
                'next_run_at': '2026-11-20T08:00:00-05:00'}
-        earlier = dict(job, id='222222222222', name='OS OM 21:00', deliver='telegram')
+        earlier = dict(job, id='222222222222', name='Daily digest 21:00', deliver='telegram')
         morning = dt.datetime.fromisoformat('2026-11-20T09:00:00+08:00')
         evening = morning.replace(hour=21)
 
@@ -528,7 +528,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
                 view=lambda op: {'id': op['id'], 'state': op['state']})
             op = store.create({'state': 'running', 'capability': 'work.overview', 'args': {'generated': True}})
             with patch.object(status, 'read_text', return_value='cached digest') as read, \
-                 patch('ce_work.projection.read_published', side_effect=AssertionError):
+                 patch('om_work.projection.read_published', side_effect=AssertionError):
                 result = family.FRONT['work.overview'](op, {'generated': True}, {}, admin=admin)
             read.assert_called_once_with(root / 'monitor', digest=True)
             self.assertEqual(result['generated_text'], 'cached digest')
@@ -539,7 +539,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
         """Reconstructed minimal sanitized fixture from the Wed 09:00 screenshots (live send record unread)."""
         import datetime as dt
         import re
-        import ce_telegram_relay as relay
+        import om_telegram_relay as relay
         from fake_telegram import render
 
         slot = dt.datetime.fromisoformat('2026-12-02T09:00:00+08:00')
@@ -629,7 +629,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
 
     def test_scheduled_digest_reads_fresh_verified_versions_and_honest_unknown_on_failure(self):
         import datetime as dt
-        from ce_work import board as board_mod
+        from om_work import board as board_mod
         from fake_telegram import render
 
         slot = dt.datetime.fromisoformat('2026-12-02T09:00:00+08:00')
@@ -697,8 +697,8 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
 
     def test_scheduled_digest_excludes_five_answered_cards_and_keeps_pending_card(self):
         import datetime as dt
-        from ce_work import board as board_mod
-        from ce_owner_requests import Requests
+        from om_work import board as board_mod
+        from om_owner_requests import Requests
         from fake_telegram import render
 
         slot = dt.datetime.fromisoformat('2026-12-02T09:00:00+08:00')
@@ -759,7 +759,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
                     return []
                 raise AssertionError(f'unexpected source {name}')
 
-            with patch('ce_admin.owner_telegram_id', return_value='123456789'), \
+            with patch('om_admin.owner_telegram_id', return_value='123456789'), \
                     patch.object(board_mod, '_cached', return_value=(board_snapshot, now - 60)), \
                     patch.object(status.Sources, '__call__', fake_read):
                 rendered = status.scheduled_digest(admin, slot, now)
@@ -773,8 +773,8 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
 
     def _render_open_owner_cards(self, *questions, gaps=()):
         import datetime as dt
-        from ce_work import board as board_mod
-        from ce_owner_requests import Requests
+        from om_work import board as board_mod
+        from om_owner_requests import Requests
 
         slot = dt.datetime.fromisoformat('2026-12-02T09:00:00+08:00')
         now = int(slot.timestamp())
@@ -797,13 +797,13 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
             admin = types.SimpleNamespace(store=store, policy={})
             board = {'work': [], 'releases': [], 'gaps': list(gaps), 'release_history': {}}
             readings = {'dev': {'state': 'missing'}, 'edge': None, 'operations': []}
-            with patch('ce_admin.owner_telegram_id', return_value=str(owner)), \
+            with patch('om_admin.owner_telegram_id', return_value=str(owner)), \
                     patch.object(board_mod, '_cached', return_value=(board, now - 60)), \
                     patch.object(status.Sources, '__call__', side_effect=readings.__getitem__):
                 return status.scheduled_digest(admin, slot, now)
 
     def test_scheduled_digest_budgets_whole_open_card_rows_before_folding(self):
-        from ce_telegram_relay import _utf16_len, telegram_parts
+        from om_telegram_relay import _utf16_len, telegram_parts
         from fake_telegram import render
 
         def headline(label):
@@ -873,7 +873,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
     def test_scheduled_html_caps_large_folded_list_to_one_telegram_message(self):
         import datetime as dt
         import re
-        import ce_telegram_relay as relay
+        import om_telegram_relay as relay
         from fake_telegram import render
 
         slot = dt.datetime.fromisoformat('2026-12-02T09:00:00+08:00')
@@ -911,8 +911,8 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
 
     def test_scheduled_digest_shows_slot_age_for_delivered_open_cards_only(self):
         import datetime as dt
-        from ce_owner_requests import Requests
-        from ce_work import board as board_mod
+        from om_owner_requests import Requests
+        from om_work import board as board_mod
         from fake_telegram import render
 
         slot = dt.datetime.fromisoformat('2026-12-02T21:00:00+08:00')
@@ -948,7 +948,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
             admin = types.SimpleNamespace(store=store, policy={})
             board = {'work': [], 'releases': [], 'gaps': [], 'release_history': {}}
             readings = {'dev': {'state': 'missing'}, 'edge': None, 'operations': []}
-            with patch('ce_admin.owner_telegram_id', return_value=str(owner)), \
+            with patch('om_admin.owner_telegram_id', return_value=str(owner)), \
                     patch.object(board_mod, '_cached', return_value=(board, now - 60)), \
                     patch.object(status.Sources, '__call__', side_effect=readings.__getitem__):
                 rendered = status.scheduled_digest(admin, slot, now)
@@ -974,7 +974,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
 
     def test_1070_0900_digest_renders_weekly_delivery_counts_and_not_measured_for_gaps_and_partial_weeks(self):
         import datetime as dt
-        import ce_delivery_admission as admission
+        import om_delivery_admission as admission
         from fake_telegram import render
 
         slot = dt.datetime.fromisoformat('2026-12-09T09:00:00+08:00')
@@ -1029,9 +1029,9 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
         import pathlib
         import tempfile
         import types
-        import ce_admin_store as st
-        import ce_delivery_admission as admission
-        import ce_start_ready as start_ready
+        import om_admin_store as st
+        import om_delivery_admission as admission
+        import om_start_ready as start_ready
         from fake_telegram import render
 
         slot = dt.datetime.fromisoformat('2026-12-09T09:00:00+08:00')
@@ -1044,8 +1044,8 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
             store.update_state(lambda s: s.update(mode='normal', setup={'completed': True}))
             admin = types.SimpleNamespace(store=store, registered={'os'})
 
-            with patch('ce_core.HOME', root), \
-                    patch('ce_core.uidgid', return_value=(os.getuid(), os.getgid())):
+            with patch('om_core.HOME', root), \
+                    patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())):
                 sr_env = start_ready.StartReadyEnv(
                     owner_uid=os.getuid(), euid=os.getuid(), watch_reservation=True, now=now,
                 )
@@ -1096,7 +1096,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
             reader = types.SimpleNamespace(_native_call=native, _native_orca=orca)
             with patch.object(status.c, 'HOME', root), \
                     patch.object(status.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch('ce_work.analyst_plans.live_analyst_plans',
+                    patch('om_work.analyst_plans.live_analyst_plans',
                           return_value=frozenset({('os', 'live-plan')})):
                 plans = status._digest_plans(reader, gaps)
 
@@ -1124,7 +1124,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
             gaps_unavail = []
             with patch.object(status.c, 'HOME', root), \
                     patch.object(status.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch('ce_work.analyst_plans.live_analyst_plans', return_value=None):
+                    patch('om_work.analyst_plans.live_analyst_plans', return_value=None):
                 plans_unavail = status._digest_plans(reader, gaps_unavail)
             self.assertIn('Live Analyst workspaces unavailable.', gaps_unavail)
             self.assertFalse(any(len(row) > 2 and row[2] == 'stale' for row in plans_unavail))
