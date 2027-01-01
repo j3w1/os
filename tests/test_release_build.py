@@ -1,6 +1,7 @@
 """Tests for tools/build-release.py and the hosted Cut release / Ship workflows."""
 from __future__ import annotations
 
+import datetime
 import hashlib
 import io
 import json
@@ -1424,6 +1425,7 @@ class PublishAndPromoteTests(unittest.TestCase):
                     if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/500'):
                         return 200, {
                             'id': 500, 'draft': not state['published'], 'prerelease': True, 'tag_name': 'v0.6.630',
+                            'body': 'Pre-release',
                             'assets': [{'id': 600, 'name': 'os-0.6.630.tar.gz', 'digest': draft_digest}],
                         }
                     if (method, endpoint) == ('PATCH', 'repos/j3w1/os/releases/500'):
@@ -3919,6 +3921,7 @@ class LayoutTransitionTrialTests(unittest.TestCase):
                 if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/501'):
                     return 200, {
                         'id': 501, 'draft': not state['published'], 'prerelease': True, 'tag_name': 'v0.6.635',
+                        'body': captured_body['text'],
                         'assets': [{'id': 601, 'name': 'os-0.6.635.tar.gz', 'digest': f'sha256:{digest}'}],
                     }
                 if (method, endpoint) == ('PATCH', 'repos/j3w1/os/releases/501'):
@@ -4318,6 +4321,318 @@ class ShipUrgentPreservationTests(unittest.TestCase):
             next(s for s in ship_wf['jobs']['prepare']['steps'] if s.get('id') == 'notes')['env']['OS_URGENT_REASON'],
             '${{ steps.select.outputs.urgent_reason }}',
         )
+
+
+class CutDailyLimitAndUrgentTests(unittest.TestCase):
+    @staticmethod
+    def _routine_notes(prev_tag: str = 'v0.6.630', commit: str = SHA_A) -> str:
+        return build_release.render_notes(
+            repo='j3w1/os', tag='v0.6.631', prev_tag=prev_tag, commit=commit, prs=[],
+        )
+
+    @staticmethod
+    def _urgent_notes(reason: str = 'Fix update lock', prev_tag: str = 'v0.6.630', commit: str = SHA_A) -> str:
+        return build_release.render_notes(
+            repo='j3w1/os', tag='v0.6.631', prev_tag=prev_tag, commit=commit, prs=[],
+            urgent_reason=reason,
+        )
+
+    def test_resolve_cut_commit_daily_china_guard_manual_ordinary_urgent_and_dry_run(self):
+        green_runs = [
+            {'id': 950, 'head_sha': SHA_B, 'head_branch': 'main', 'event': 'push',
+             'status': 'completed', 'conclusion': 'success', 'html_url': 'https://example/runs/950'}
+        ]
+        routine_body = self._routine_notes()
+        urgent_body = self._urgent_notes('Fix update lock')
+        # 2026-12-29 19:05 China time = 2026-12-29T11:05:00Z
+        now_evening = lambda: datetime.datetime(2026, 12, 29, 11, 5, 0, tzinfo=datetime.timezone.utc)
+
+        def call_resolve(*, releases, event_name, dry_run=False, urgent_reason='', now=now_evening):
+            return build_release.resolve_cut_commit(
+                target_sha=SHA_B,
+                main_commits=[SHA_B, SHA_A],
+                fetch_runs=lambda: green_runs,
+                jobs_for_run=lambda _id: _full_jobs(),
+                existing_tags={'v0.6.631': SHA_A},
+                existing_releases=releases,
+                is_ancestor=lambda o, n: o == SHA_A and n == SHA_B,
+                tree_for_commit=lambda _sha: TREE_B,
+                dry_run=dry_run,
+                event_name=event_name,
+                urgent_reason=urgent_reason,
+                now=now,
+            )
+
+        routine_today = [{
+            'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True,
+            'published_at': '2026-12-29T02:00:00Z',  # 10:00 China on Dec 29
+            'body': routine_body,
+            'assets': [{'name': 'os-0.6.631.tar.gz'}],
+        }]
+        routine_yesterday = [{
+            'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True,
+            'published_at': '2026-12-28T15:59:59Z',  # 23:59:59 China on Dec 28
+            'body': routine_body,
+            'assets': [{'name': 'os-0.6.631.tar.gz'}],
+        }]
+        routine_just_after_midnight_china = [{
+            'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True,
+            'published_at': '2026-12-28T16:05:00Z',  # 00:05 China on Dec 29
+            'body': routine_body,
+            'assets': [{'name': 'os-0.6.631.tar.gz'}],
+        }]
+        urgent_today = [{
+            'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True,
+            'published_at': '2026-12-29T02:00:00Z',
+            'body': urgent_body,
+            'assets': [{'name': 'os-0.6.631.tar.gz'}],
+        }]
+        half_failed_published_today = [{
+            'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True,
+            'published_at': '2026-12-29T03:00:00Z',
+            'body': routine_body,
+            'assets': [],  # archive missing (failed half-way after publish)
+        }]
+
+        # 1. Routine already published today: schedule ends quietly; ordinary manual refuses.
+        res_sched = call_resolve(releases=routine_today, event_name='schedule')
+        self.assertEqual(res_sched['outcome'], 'already_released_today')
+        self.assertEqual(res_sched['nothing_new'], 'true')
+        self.assertIn('v0.6.631', res_sched['reason'])
+        self.assertIn('10:00 China time on 2026-12-29', res_sched['reason'])
+
+        with self.assertRaisesRegex(build_release.ReleaseError, 'v0.6.631.*2026-12-29.*urgent_reason'):
+            call_resolve(releases=routine_today, event_name='workflow_dispatch')
+
+        # 2. Ordinary manual start stays possible when no routine release came out today (including midnight boundary).
+        now_just_after_midnight = lambda: datetime.datetime(2026, 12, 28, 16, 0, 1, tzinfo=datetime.timezone.utc)
+        res_manual_ok = call_resolve(
+            releases=routine_yesterday, event_name='workflow_dispatch', now=now_just_after_midnight,
+        )
+        self.assertEqual(res_manual_ok['outcome'], 'cut')
+        self.assertEqual(res_manual_ok['tag'], 'v0.6.632')
+
+        # 3. Post-midnight China release (00:05 China = 16:05Z previous UTC day) counts for the same China day.
+        res_midnight = call_resolve(releases=routine_just_after_midnight_china, event_name='schedule')
+        self.assertEqual(res_midnight['outcome'], 'already_released_today')
+        self.assertIn('00:05 China time on 2026-12-29', res_midnight['reason'])
+
+        # 4. Urgent release today does NOT use up the evening Cut or ordinary manual Cut.
+        for ev in ('schedule', 'workflow_dispatch'):
+            res_after_urgent = call_resolve(releases=urgent_today, event_name=ev)
+            self.assertEqual(res_after_urgent['outcome'], 'cut')
+
+        # 5. Urgent manual Cut IS allowed even when a routine release already came out today.
+        res_urgent_second = call_resolve(
+            releases=routine_today, event_name='workflow_dispatch', urgent_reason='Fix update lock',
+        )
+        self.assertEqual(res_urgent_second['outcome'], 'cut')
+
+        # 6. Dry run is always allowed without urgent_reason, even after today's routine release.
+        res_dry = call_resolve(releases=routine_today, event_name='workflow_dispatch', dry_run=True)
+        self.assertEqual(res_dry['outcome'], 'cut')
+
+        # 7. Half-failed published release today (missing archive) still counts as today's routine release.
+        res_half = call_resolve(releases=half_failed_published_today, event_name='schedule')
+        self.assertEqual(res_half['outcome'], 'already_released_today')
+        with self.assertRaisesRegex(build_release.ReleaseError, 'v0.6.631.*2026-12-29'):
+            call_resolve(releases=half_failed_published_today, event_name='workflow_dispatch')
+
+        # 8. Schedule forbids urgent_reason; invalid/whitespace urgent_reason fails even on dry_run.
+        with self.assertRaisesRegex(build_release.ReleaseError, 'Scheduled Cut cannot set urgent_reason'):
+            call_resolve(releases=routine_yesterday, event_name='schedule', urgent_reason='Fix lock')
+        for bad in ('   ', 'line1\nline2', '<!-- hidden -->'):
+            with self.subTest(bad=bad), self.assertRaises(build_release.ReleaseError):
+                call_resolve(releases=routine_yesterday, event_name='workflow_dispatch', dry_run=True, urgent_reason=bad)
+
+        # 9. Unreadable timestamp or release body fails closed.
+        for bad_rel in (
+            [{'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True, 'published_at': '2026-12-29 10:00:00',
+              'body': routine_body, 'assets': []}],
+            [{'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True, 'published_at': '2026-12-29T02:00:00Z',
+              'body': '', 'assets': []}],
+            [{'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True, 'published_at': None,
+              'body': routine_body, 'assets': []}],
+        ):
+            with self.subTest(bad_rel=bad_rel), self.assertRaises(build_release.ReleaseError):
+                call_resolve(releases=bad_rel, event_name='schedule')
+
+        # 10. Strict pagination rejects non-dict release entries (a3.1).
+        with patch.object(build_release, '_gh_api_json', return_value=[[{'id': 1}, 'bad-entry']]):
+            with self.assertRaisesRegex(build_release.ReleaseError, 'unreadable entry'):
+                build_release._gh_paginated_list('repos/j3w1/os/releases?per_page=100', strict_items=True)
+
+        # 11. Half-finished draft/tag repair advice qualifies hand-publication with China-day rule (a5.3).
+        draft_fault = build_release._incomplete_release_fault(
+            'v0.6.633', SHA_A, [{'tag_name': 'v0.6.633', 'draft': True, 'prerelease': True, 'assets': []}],
+        )
+        tag_fault = build_release._incomplete_release_fault('v0.6.633', SHA_A, [])
+        for msg in (draft_fault, tag_fault):
+            self.assertIsNotNone(msg)
+            self.assertIn('only if no routine release has published today (China time) and no Cut is running', msg)
+
+    def test_publish_prerelease_daily_limit_races_body_integrity_and_cli_wiring(self):
+        routine_body = self._routine_notes()
+        urgent_body = self._urgent_notes('Fix update lock')
+        now_evening = lambda: datetime.datetime(2026, 12, 29, 11, 5, 0, tzinfo=datetime.timezone.utc)
+        routine_today = [{
+            'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True,
+            'published_at': '2026-12-29T02:00:00Z', 'body': routine_body, 'assets': [],
+        }]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tarball = pathlib.Path(tmp) / 'os-0.6.632.tar.gz'
+            tarball.write_bytes(b'archive-bytes')
+            digest = hashlib.sha256(b'archive-bytes').hexdigest()
+
+            def make_api(*, draft_body=urgent_body, post_body=urgent_body):
+                state = {'published': False, 'posts': [], 'patch_called': False}
+
+                def fake_api(endpoint, *, method='GET', body=None, **kwargs):
+                    if method == 'POST':
+                        state['posts'].append(endpoint)
+                    if (method, endpoint) == ('GET', 'repos/j3w1/os/git/ref/tags/v0.6.632'):
+                        if not state['posts']:
+                            return 404, {}
+                        return 200, {'object': {'type': 'commit', 'sha': SHA_B}}
+                    if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/tags/v0.6.632'):
+                        return 404, {}
+                    if (method, endpoint) == ('POST', 'repos/j3w1/os/git/refs'):
+                        return 201, {'object': {'type': 'commit', 'sha': SHA_B}}
+                    if (method, endpoint) == ('POST', 'repos/j3w1/os/releases'):
+                        return 201, {'id': 700}
+                    if method == 'POST' and endpoint.endswith('/releases/700/assets?name=os-0.6.632.tar.gz'):
+                        return 201, {'id': 800, 'name': 'os-0.6.632.tar.gz'}
+                    if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/700'):
+                        return 200, {
+                            'id': 700, 'draft': not state['published'], 'prerelease': True, 'tag_name': 'v0.6.632',
+                            'body': post_body if state['published'] else draft_body,
+                            'assets': [{'id': 800, 'name': 'os-0.6.632.tar.gz', 'digest': f'sha256:{digest}'}],
+                        }
+                    if (method, endpoint) == ('PATCH', 'repos/j3w1/os/releases/700'):
+                        state['patch_called'] = True
+                        state['published'] = True
+                        return 200, {'id': 700}
+                    raise AssertionError(f'Unexpected call: {method} {endpoint}')
+
+                return fake_api, state
+
+            # 1. Pre-tag daily guard refuses with 0 POSTs.
+            api_pre, st_pre = make_api(draft_body=routine_body, post_body=routine_body)
+            with self.assertRaisesRegex(build_release.ReleaseError, 'refusing to publish a second routine release today'):
+                build_release.publish_prerelease(
+                    repo='j3w1/os', tag='v0.6.632', version='0.6.632', sha=SHA_B,
+                    tarball_path=tarball, expected_sha256=digest, notes=routine_body,
+                    enforce_daily_limit=True, list_releases=lambda: routine_today, now=now_evening,
+                    api_request=api_pre,
+                )
+            self.assertEqual(st_pre['posts'], [])
+
+            # 2. Pre-PATCH upload race leaves release in draft.
+            calls = {'n': 0}
+
+            def raced_releases():
+                calls['n'] += 1
+                return [] if calls['n'] == 1 else routine_today
+
+            api_race, st_race = make_api(draft_body=routine_body, post_body=routine_body)
+            with self.assertRaisesRegex(build_release.ReleaseError, 'remains a draft'):
+                build_release.publish_prerelease(
+                    repo='j3w1/os', tag='v0.6.632', version='0.6.632', sha=SHA_B,
+                    tarball_path=tarball, expected_sha256=digest, notes=routine_body,
+                    enforce_daily_limit=True, list_releases=raced_releases, now=now_evening,
+                    api_request=api_race,
+                )
+            self.assertFalse(st_race['patch_called'])
+
+            # 3. Draft body drift (e.g., stripped Urgent: line) refuses before PATCH (a5.2).
+            api_drift, st_drift = make_api(draft_body=routine_body, post_body=routine_body)
+            with self.assertRaisesRegex(build_release.ReleaseError, 'remains a draft'):
+                build_release.publish_prerelease(
+                    repo='j3w1/os', tag='v0.6.632', version='0.6.632', sha=SHA_B,
+                    tarball_path=tarball, expected_sha256=digest, notes=urgent_body,
+                    api_request=api_drift,
+                )
+            self.assertFalse(st_drift['patch_called'])
+
+            # 4. Post-PATCH body drift flags unexpected post-publish state (a5.2).
+            api_post_drift, st_post_drift = make_api(draft_body=urgent_body, post_body=routine_body)
+            with self.assertRaisesRegex(build_release.ReleaseError, 'Unexpected post-publish state'):
+                build_release.publish_prerelease(
+                    repo='j3w1/os', tag='v0.6.632', version='0.6.632', sha=SHA_B,
+                    tarball_path=tarball, expected_sha256=digest, notes=urgent_body,
+                    api_request=api_post_drift,
+                )
+            self.assertTrue(st_post_drift['patch_called'])
+
+            # 5. CLI publish-prerelease sets enforce_daily_limit for schedule and ordinary manual, not urgent manual.
+            routine_md = pathlib.Path(tmp) / 'routine.md'
+            routine_md.write_text(routine_body, encoding='utf-8')
+            urgent_md = pathlib.Path(tmp) / 'urgent.md'
+            urgent_md.write_text(urgent_body, encoding='utf-8')
+
+            for ev, env_reason, notes_path, expect_daily in (
+                ('schedule', '', routine_md, True),
+                ('workflow_dispatch', '', routine_md, True),
+                ('workflow_dispatch', 'Fix update lock', urgent_md, False),
+            ):
+                with self.subTest(ev=ev, env_reason=env_reason), \
+                     patch.dict(os.environ, {
+                         'GITHUB_REF': 'refs/heads/main',
+                         'GITHUB_EVENT_NAME': ev,
+                         'OS_URGENT_REASON': env_reason,
+                     }, clear=False), \
+                     patch.object(build_release, 'publish_prerelease', return_value={'ok': True}) as pub:
+                    rc = build_release.main([
+                        'publish-prerelease', '--repo', 'j3w1/os', '--tag', 'v0.6.632', '--version', '0.6.632',
+                        '--sha', SHA_B, '--archive', str(tarball), '--expected-sha256', digest,
+                        '--notes-file', str(notes_path), '--require-main-ref',
+                    ])
+                self.assertEqual(rc, 0)
+                self.assertEqual(pub.call_args.kwargs['enforce_daily_limit'], expect_daily)
+
+            # Mismatch between OS_URGENT_REASON and rendered notes must refuse.
+            with patch.dict(os.environ, {
+                'GITHUB_REF': 'refs/heads/main',
+                'GITHUB_EVENT_NAME': 'workflow_dispatch',
+                'OS_URGENT_REASON': 'Fix update lock',
+            }, clear=False), patch.object(build_release, 'publish_prerelease') as pub:
+                rc_mismatch = build_release.main([
+                    'publish-prerelease', '--repo', 'j3w1/os', '--tag', 'v0.6.632', '--version', '0.6.632',
+                    '--sha', SHA_B, '--archive', str(tarball), '--expected-sha256', digest,
+                    '--notes-file', str(routine_md), '--require-main-ref',
+                ])
+            self.assertEqual(rc_mismatch, 1)
+            pub.assert_not_called()
+
+    def test_cut_workflow_wires_urgent_reason_via_env_only_and_skips_gate_on_already_released_today(self):
+        raw = (ROOT / '.github/workflows/cut-release.yml').read_text(encoding='utf-8')
+        wf = yaml.safe_load(raw)
+        on_block = wf.get('on') or wf.get(True)
+        inputs = on_block['workflow_dispatch']['inputs']
+        self.assertIn('urgent_reason', inputs)
+        self.assertEqual(inputs['urgent_reason']['type'], 'string')
+        self.assertFalse(inputs['urgent_reason']['required'])
+        self.assertEqual(inputs['urgent_reason']['default'], '')
+
+        jobs = wf['jobs']
+        select_step = next(s for s in jobs['resolve']['steps'] if s.get('id') == 'select')
+        notes_step = next(s for s in jobs['build']['steps'] if s.get('id') == 'notes')
+        archive_step = next(s for s in jobs['build']['steps'] if s.get('id') == 'archive')
+        pub_step = next(s for s in jobs['publish']['steps'] if 'publish-prerelease' in s.get('run', ''))
+
+        self.assertEqual(select_step['env']['GITHUB_EVENT_NAME'], '${{ github.event_name }}')
+        self.assertEqual(select_step['env']['OS_URGENT_REASON'], '${{ inputs.urgent_reason }}')
+        self.assertEqual(notes_step['env']['OS_URGENT_REASON'], '${{ inputs.urgent_reason }}')
+        self.assertEqual(pub_step['env']['GITHUB_EVENT_NAME'], '${{ github.event_name }}')
+        self.assertEqual(pub_step['env']['OS_URGENT_REASON'], '${{ inputs.urgent_reason }}')
+        self.assertNotIn('--urgent', archive_step['run'])
+        self.assertIn("needs.resolve.outputs.outcome != 'already_released_today'", jobs['gate']['if'])
+
+        # Workflow text with urgent_reason must never be interpolated into any shell run: line.
+        for job in jobs.values():
+            for step in job.get('steps', []):
+                self.assertNotIn('inputs.urgent_reason', step.get('run', ''))
 
 
 if __name__ == '__main__':
