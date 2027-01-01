@@ -18309,8 +18309,10 @@ class ApprovedRouteSwitchWording1285Tests(unittest.TestCase):
 
     def test_exact_words_of_dec_24_are_kept_as_said(self):
         self.assertEqual(launch._normalize_owner_words(self.WORDS), self.WORDS)
-        for words in ('no', 'no, run it later', 'no limits until Friday, run it',
-                      'no limits on refusing, run',
+        for words in ('no limits until Friday, run it', 'no limits on refusing, run'):
+            with self.subTest(accepted=words):
+                self.assertEqual(launch._normalize_owner_words(words), words)
+        for words in ('no', 'no, run it later',
                       'do not run. no limitations. only claude quota pool is up'):
             with self.subTest(words=words):
                 self.assertIsNone(launch._normalize_owner_words(words))
@@ -22277,6 +22279,41 @@ class OwnerWordsFreeForm414Tests(unittest.TestCase):
         )
         self.assertEqual(code, 'coordinator_lead_required')
         self.assertEqual((closed, created, sent), ([], [], []))
+
+    def test_444_leading_stop_no_never_requests_pass_and_switch_refusals_stay_refused(self):
+        for words in (
+            'stop using codex, use agy',
+            'no more codex, switch to agy',
+            'never mind codex, use agy',
+        ):
+            with self.subTest(accepted=words):
+                result, closed, created, sent, receipt = self._run(
+                    words=words, route='antigravity/gemini-4-neon/high',
+                )
+                self.assertIsInstance(result, dict, f'Expected switch success, got refusal: {result!r}')
+                self.assertTrue(result['ok'])
+                self.assertEqual(result['route_switch']['owner_words'], words)
+                self.assertEqual(receipt['route_switch']['owner_words'], words)
+                self.assertEqual((len(closed), len(created)), (1, 1))
+                self.assertTrue(any('pod record --decision' in text and words in text for _, text in sent))
+
+        for bad_words in (
+            'no',
+            'no, keep codex',
+            'stop',
+            'stop it',
+            'stop the switch',
+            'cancel',
+            'cancel that',
+            "don't switch",
+            'never use agy for this',
+        ):
+            with self.subTest(refused=bad_words):
+                code, closed, created, sent, _ = self._run(
+                    words=bad_words, route='antigravity/gemini-4-neon/high',
+                )
+                self.assertEqual(code, 'coordinator_owner_evidence_invalid')
+                self.assertEqual((closed, created, sent), ([], [], []))
 
 
 if __name__ == '__main__':
