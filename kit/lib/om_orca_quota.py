@@ -29,7 +29,7 @@ import om_core as c
 from om_shared_fmt import CHINA, MONTHS, TIME_FORWARD_SKEW
 
 SCHEMA = 'ce-orca-quota/v1'
-VIEW_SCHEMA = 'om-quota-view/v1'
+VIEW_SCHEMA = 'quota-view/v1'
 CACHE_SCHEMA = 'ce-orca-quota-cache/v2'
 HISTORY_SCHEMA = 'ce-orca-quota-history/v1'
 SOURCE = 'orca-account-list'
