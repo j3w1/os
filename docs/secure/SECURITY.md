@@ -1851,9 +1851,26 @@ internal control interfaces, secret configuration or database administration. De
 
 Each registered workstation has its own separate keys for dev and edge.
 Dev has separate keys for edge and each Windows workstation.
-Enroll public keys individually and pin each host's key before first use. The dev → edge key is limited to dev's address and cannot open
+Enroll public keys individually and pin each host's key before first use. The dev → edge key (`gateway-key`) is limited to dev's address and cannot open
 a terminal. Diagnose login failures from the logs, never by turning off host key checking. Being on
 the tailnet does not by itself grant SSH or Orca access. See [SSH.md](../run/SSH.md).
+
+Governed gateway release installs (`edge.release.install`) split network access and keys across
+two confined units so no unit ever holds both public internet access and gateway SSH keys:
+
+- **Step 1 (uncredentialed verifier):** a transient `DynamicUser=yes` unit with no SSH keys and
+  `IPAddressDeny` over `LOCAL_NETWORKS` (allowing only local DNS `127.0.0.53` and public HTTPS)
+  checks the `j3w1/ce-edge` tag-to-commit ref, downloads the release archive from GitHub, verifies
+  its card-bound SHA-256 and public build attestation bundle (`gh attestation verify --bundle` with
+  `--source-digest`), and validates archive structure before staging the verified bytes as
+  `edge-archive`.
+- **Step 2 (credentialed gateway executor):** the `govx` unit receives `gateway-owner-key`,
+  `gateway-key`, and the staged `edge-archive` via `LoadCredential=`, with `IPAddressDeny=any` and
+  `IPAddressAllow` restricted to the pinned `edge.address` only. It re-verifies the staged bytes,
+  connects only to `edge.address` with the pinned `edge.host_key` and non-interactive `sudo -n`,
+  and runs the install inside a detached systemd unit on the gateway.
+- The three restricted gateway operations (`edge.health`, `edge.preview.list`, `edge.preview.remove`)
+  never receive `gateway-owner-key` and remain unchanged.
 
 ## Updates and generated files
 

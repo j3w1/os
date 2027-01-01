@@ -4,6 +4,9 @@ A fake SSH process records the arguments, environment, files and JSON input and 
 The policy, the registry and the store are temporary files. No gateway is reached."""
 import base64
 import contextlib
+import fcntl
+import hashlib
+import io
 import json
 import os
 import pathlib
@@ -11,7 +14,10 @@ import selectors
 import stat
 import struct
 import subprocess
+import sys
+import tarfile
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -23,6 +29,8 @@ import om_admin_exec as ex
 import om_admin_families as families
 import om_admin_fam_edge as edge
 import om_core as c
+import om_decisions as decisions
+import test_confirm_cards
 from celive import requires_live
 from test_admin import REGISTERED, AdminCase, ed25519_key
 
@@ -306,15 +314,22 @@ class PlannerTests(unittest.TestCase):
 
     def test_every_row_has_its_step_planner_network_and_credential(self):
         rows = {cap.id for cap in caps.CAPABILITIES if cap.family == 'E' and cap.status != 'deferred'}
-        self.assertEqual(rows, {HEALTH, 'edge.preview.list', 'edge.preview.remove'})
+        self.assertEqual(rows, {HEALTH, 'edge.preview.list', 'edge.preview.remove', 'edge.release.install'})
         self.assertEqual(set(edge.ROWS), rows)
-        for cap_id in edge.ROWS:
+        for cap_id in edge.RESTRICTED_ROWS:
             cap = caps.get(cap_id)
             self.assertEqual((cap.profile, cap.audience), ('govx', ('gateway-key',)))
             self.assertEqual(families.steps()[cap_id], (edge.edge_step, 'gateway-key'))
             self.assertIs(families.planner(cap_id), edge.PLANNERS[cap_id])
             self.assertIsNone(families.launcher(cap_id))
             self.assertIs(edge.NETWORK[cap_id], edge.allowed_address)
+        rel = caps.get('edge.release.install')
+        self.assertEqual((rel.profile, rel.audience), ('govx', ('gateway-owner-key', 'gateway-key')))
+        self.assertEqual(families.steps()['edge.release.install'], (edge.edge_release_step, 'gateway-owner-key'))
+        self.assertIs(families.planner('edge.release.install'), edge.PLANNERS['edge.release.install'])
+        self.assertIs(families.launcher('edge.release.install'), edge.launch_edge_release)
+        self.assertIs(families.readback('edge.release.install'), edge.readback_edge_release)
+        self.assertIs(edge.NETWORK['edge.release.install'], edge.allowed_address)
 
     def test_an_unsettled_removal_stays_unknown_until_the_edge_is_read(self):
         readback = families.readback('edge.preview.remove')
@@ -586,11 +601,16 @@ class AdmissionFlowTests(AdminCase):
 
     def test_without_an_edge_in_the_policy_nothing_is_planned_or_recorded(self):
         self.use_policy({})
-        for cap_id in edge.ROWS:
+        for cap_id in edge.RESTRICTED_ROWS:
             args = {'id': SMOKE} if cap_id.endswith('remove') else {}
             with self.subTest(cap_id), self.assertRaises(adm.Refusal) as e:
                 self.ask(cap_id, args)
             self.assertEqual(e.exception.code, 'edge_not_configured')
+        sample_rel = {'tag': 'v0.1.4', 'commit': 'a' * 40, 'archive_sha256': 'b' * 64,
+                      'test_hostname': SMOKE, 'test_target': '198.51.100.10:8080'}
+        with self.assertRaises(adm.Refusal) as e:
+            self.ask('edge.release.install', sample_rel)
+        self.assertEqual(e.exception.code, 'confirm_card')
         self.assertEqual(self.store.list(), [])
 
     def test_local_session_setup_error_is_distinct_from_gateway_and_monitor_classifies_both(self):
@@ -717,6 +737,460 @@ class AdmissionFlowTests(AdminCase):
         self.assertEqual(readback_calls, [(LIST, False), (CLOSE, True), (CLOSE, False), (LIST, False)])
         self.assertEqual(rb_err.exception.code, 'gateway')
         self.assertNotIn('nothing was sent', str(rb_err.exception))
+
+
+# ---------- governed gateway release install (Part 1: install + readback) ----------
+
+EDGE_RELEASE_COMMIT = 'a' * 40
+EDGE_RELEASE_POLICY = {'user': 'owner_edge'}
+LOCAL_TEST_IP = '198.51.100.10'
+LOCAL_TEST_TARGET = f'{LOCAL_TEST_IP}:18080'
+
+
+def _make_release_archive(version='0.1.4', commit=EDGE_RELEASE_COMMIT, *, omit=(), extra=None,
+                          prefix=None, add_symlink=False, version_text=None, commit_text=None) -> tuple[bytes, str]:
+    root = prefix if prefix is not None else f'ce-edge-{version}'
+    files = {
+        'VERSION': (version_text if version_text is not None else version + '\n').encode('utf-8'),
+        'COMMIT': (commit_text if commit_text is not None else commit + '\n').encode('utf-8'),
+        'scripts/install.py': b'print("install")\n',
+        'scripts/check.py': b'print("check")\n',
+        'scripts/switch-on.py': b'print("switch-on")\n',
+        'scripts/try.py': b'print("try")\n',
+        'scripts/undo.py': b'print("undo")\n',
+    }
+    if extra:
+        files.update(extra)
+    for key in omit:
+        files.pop(key, None)
+    sums = ''.join(f'{hashlib.sha256(body).hexdigest()}  {name}\n' for name, body in sorted(files.items()))
+    if 'SHA256SUMS' not in omit:
+        files['SHA256SUMS'] = sums.encode('utf-8')
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w:gz') as tar:
+        if root:
+            d = tarfile.TarInfo(root)
+            d.type = tarfile.DIRTYPE
+            d.mode = 0o755
+            tar.addfile(d)
+        for name, body in sorted(files.items()):
+            info = tarfile.TarInfo(f'{root}/{name}' if root else name)
+            info.size = len(body)
+            info.mode = 0o644
+            tar.addfile(info, io.BytesIO(body))
+        if add_symlink:
+            sym = tarfile.TarInfo(f'{root}/link')
+            sym.type = tarfile.SYMTYPE
+            sym.linkname = '/etc/passwd'
+            tar.addfile(sym)
+    data = buf.getvalue()
+    return data, hashlib.sha256(data).hexdigest()
+
+
+class EdgeReleaseVerificationTests(unittest.TestCase):
+    def test_verify_archive_valid_and_rejects_bad_paths_symlinks_missing_scripts_and_wrong_identity(self):
+        data, _ = _make_release_archive()
+        self.assertEqual(edge.verify_edge_archive(data, '0.1.4', EDGE_RELEASE_COMMIT)['files'], 8)
+        bad_cases = (
+            _make_release_archive(prefix='other-0.1.4')[0],
+            _make_release_archive(extra={'../escape': b'x'})[0],
+            _make_release_archive(add_symlink=True)[0],
+            _make_release_archive(omit=('scripts/undo.py',))[0],
+            _make_release_archive(version_text='0.1.3\n')[0],
+            _make_release_archive(commit_text='b' * 40 + '\n')[0],
+            b'not-a-gzip-tar',
+        )
+        for payload in bad_cases:
+            with self.assertRaises(edge.Refused) as err:
+                edge.verify_edge_archive(payload, '0.1.4', EDGE_RELEASE_COMMIT)
+            self.assertEqual(err.exception.code, 'archive')
+
+    def test_fetch_and_verify_checks_tag_commit_sha256_and_public_attestation_bundle(self):
+        data, sha = _make_release_archive()
+        urls = {
+            f'https://api.github.com/repos/{edge.EDGE_RELEASE_REPO}/git/ref/tags/v0.1.4':
+                json.dumps({'ref': 'refs/tags/v0.1.4', 'object': {'type': 'commit', 'sha': EDGE_RELEASE_COMMIT}}).encode(),
+            f'https://github.com/{edge.EDGE_RELEASE_REPO}/releases/download/v0.1.4/ce-edge-0.1.4.tar.gz': data,
+            f'https://api.github.com/repos/{edge.EDGE_RELEASE_REPO}/attestations/sha256:{sha}':
+                json.dumps({'attestations': [{'bundle': {'mediaType': 'application/vnd.dev.sigstore.bundle'}}]}).encode(),
+        }
+        seen_gh = {}
+        def fake_fetch(url, *, max_bytes, timeout):
+            return urls[url]
+        def fake_gh_run(argv, **kw):
+            seen_gh['argv'] = argv
+            seen_gh['env'] = kw.get('env', {})
+            bundle_idx = argv.index('--bundle')
+            seen_gh['bundle_exists'] = pathlib.Path(argv[bundle_idx + 1]).is_file()
+            proof = [{'verificationResult': {'statement': {'subject': [{'digest': {'sha256': sha}}]}}}]
+            return subprocess.CompletedProcess(argv, 0, json.dumps(proof).encode(), b'')
+        with tempfile.TemporaryDirectory() as tmp, patch.object(edge.subprocess, 'run', side_effect=fake_gh_run):
+            res = edge.fetch_and_verify_edge_release('v0.1.4', EDGE_RELEASE_COMMIT, expected_sha256=sha,
+                                                     fetch_bytes=fake_fetch, tmp_dir=tmp)
+        self.assertEqual(res['archive_sha256'], sha)
+        self.assertIn('--bundle', seen_gh['argv'])
+        self.assertIn('--source-digest', seen_gh['argv'])
+        self.assertTrue(seen_gh['bundle_exists'])
+        self.assertNotIn('GH_TOKEN', seen_gh['env'])
+
+        # Tampered archive bytes refused before attestation.
+        bad_urls = dict(urls)
+        bad_urls[f'https://github.com/{edge.EDGE_RELEASE_REPO}/releases/download/v0.1.4/ce-edge-0.1.4.tar.gz'] = data + b'x'
+        with tempfile.TemporaryDirectory() as tmp, patch.object(edge.subprocess, 'run') as gh_run:
+            with self.assertRaises(edge.Refused) as err:
+                edge.fetch_and_verify_edge_release('v0.1.4', EDGE_RELEASE_COMMIT, expected_sha256=sha,
+                                                   fetch_bytes=lambda u, **k: bad_urls[u], tmp_dir=tmp)
+        self.assertEqual(err.exception.code, 'checksum')
+        gh_run.assert_not_called()
+
+        # Wrong tag commit refused.
+        bad_ref = dict(urls)
+        bad_ref[f'https://api.github.com/repos/{edge.EDGE_RELEASE_REPO}/git/ref/tags/v0.1.4'] = json.dumps(
+            {'ref': 'refs/tags/v0.1.4', 'object': {'type': 'commit', 'sha': 'b' * 40}}).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(edge.Refused) as err:
+                edge.fetch_and_verify_edge_release('v0.1.4', EDGE_RELEASE_COMMIT, expected_sha256=sha,
+                                                   fetch_bytes=lambda u, **k: bad_ref[u], tmp_dir=tmp)
+        self.assertEqual(err.exception.code, 'release')
+
+        # Missing attestation bundle or wrong subject digest refused with provenance.
+        no_att = dict(urls)
+        no_att[f'https://api.github.com/repos/{edge.EDGE_RELEASE_REPO}/attestations/sha256:{sha}'] = json.dumps({'attestations': []}).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(edge.Refused) as err:
+                edge.fetch_and_verify_edge_release('v0.1.4', EDGE_RELEASE_COMMIT, expected_sha256=sha,
+                                                   fetch_bytes=lambda u, **k: no_att[u], tmp_dir=tmp)
+        self.assertEqual(err.exception.code, 'provenance')
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(edge.Refused) as err:
+                edge.fetch_and_verify_edge_release('v0.1.4', EDGE_RELEASE_COMMIT, expected_sha256=sha,
+                                                   fetch_bytes=fake_fetch, tmp_dir=tmp,
+                                                   verify_attestation=lambda *a, **k: [])
+        self.assertEqual(err.exception.code, 'provenance')
+
+    def test_upgrade_and_test_target_validation(self):
+        self.assertEqual(edge.check_edge_upgrade('0.1.2', '0.1.4'), ((0, 1, 2), (0, 1, 4)))
+        for old, new in (('0.1.4', '0.1.4'), ('0.1.4', '0.1.3'), ('0.1.1', '0.1.4'), ('0.1.2', '0.1.1')):
+            with self.subTest(old=old, new=new), self.assertRaises(edge.Refused) as err:
+                edge.check_edge_upgrade(old, new)
+            self.assertEqual(err.exception.code, 'version')
+        self.assertEqual(edge.check_test_target(LOCAL_TEST_TARGET, allowed_addresses={LOCAL_TEST_IP}), LOCAL_TEST_TARGET)
+        for bad in ('198.51.100.99:8080', 'not-an-ip:8080', '198.51.100.10:0', '198.51.100.10:70000', '198.51.100.10'):
+            with self.subTest(bad=bad), self.assertRaises(edge.Refused) as err:
+                edge.check_test_target(bad, allowed_addresses={LOCAL_TEST_IP})
+            self.assertEqual(err.exception.code, 'test_target')
+
+    def test_verify_release_argv_uses_isolated_python_and_blocks_local_networks(self):
+        argv = edge.verify_release_argv('v0.1.4', EDGE_RELEASE_COMMIT, 'c' * 64, as_root=True, unit='om-edge-verify-test.service')
+        self.assertIn('--property=DynamicUser=yes', argv)
+        self.assertIn('--property=IPAddressAllow=127.0.0.53', argv)
+        self.assertTrue(any(a.startswith('--property=IPAddressDeny=') and '127.0.0.0/8' in a for a in argv))
+        self.assertFalse(any('LoadCredential=' in a for a in argv))
+        cmd = edge.verify_release_argv('bad-tag', EDGE_RELEASE_COMMIT, 'c' * 64, as_root=False)
+        self.assertEqual(cmd[:4], ['/usr/bin/python3', '-I', '-B', '-c'])
+        done = subprocess.run([sys.executable, *cmd[1:]], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('format:', done.stderr)
+
+
+class _FakeReleaseTransport:
+    def __init__(self, *, healths, preflight_reply=None, install_reply=None, status_reply=None):
+        self._healths = list(healths)
+        self._preflight = preflight_reply if preflight_reply is not None else {'state': 'ready'}
+        self._install = install_reply
+        self._status = status_reply if status_reply is not None else {'state': 'missing'}
+        self.calls = []
+
+    def probe_health(self):
+        self.calls.append('health')
+        item = self._healths.pop(0) if len(self._healths) > 1 else self._healths[0]
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def preflight(self, version, commit):
+        self.calls.append(('preflight', version, commit))
+        return self._preflight
+
+    def install_release(self, release, test_host, test_target, before_version):
+        self.calls.append(('install', release['version'], test_host, test_target, before_version))
+        if isinstance(self._install, BaseException):
+            raise self._install
+        return self._install
+
+    def read_status(self, version, commit):
+        self.calls.append(('status', version, commit))
+        return self._status
+
+
+class EdgeReleaseOrchestrationAndRemoteScriptTests(unittest.TestCase):
+    def _args(self, sha):
+        return {'tag': 'v0.1.4', 'commit': EDGE_RELEASE_COMMIT, 'archive_sha256': sha,
+                'test_hostname': SMOKE, 'test_target': LOCAL_TEST_TARGET}
+
+    def test_install_happy_path_pre_copy_refusal_self_undo_and_unknown_states(self):
+        data, sha = _make_release_archive()
+        dispatched = []
+        tx = _FakeReleaseTransport(healths=[{'version': '0.1.2'}, {'version': '0.1.4'}],
+                                   install_reply={'state': 'succeeded', 'changed': True, 'stage': 'done'})
+        res = edge.run_edge_release_install(self._args(sha), tx, allowed_addresses={LOCAL_TEST_IP},
+                                            dispatch=dispatched.append, verified_release={'archive_bytes': data})
+        self.assertEqual(res['native']['version'], '0.1.4')
+        self.assertEqual(dispatched, ['edge.release.install'])
+
+        # Tampered staged archive refused before any gateway call.
+        tx_bad = _FakeReleaseTransport(healths=[{'version': '0.1.2'}])
+        with self.assertRaises(ex.StepError) as err:
+            edge.run_edge_release_install(self._args(sha), tx_bad, allowed_addresses={LOCAL_TEST_IP},
+                                          dispatch=dispatched.append, verified_release={'archive_bytes': data + b'!'})
+        self.assertEqual((err.exception.code, err.exception.definite), ('checksum', True))
+        self.assertEqual(tx_bad.calls, [])
+
+        # Previous interrupted install blocks next install before copy.
+        tx_int = _FakeReleaseTransport(healths=[{'version': '0.1.2'}], preflight_reply={'state': 'interrupted', 'status': {'state': 'interrupted'}})
+        with self.assertRaises(ex.StepError) as err:
+            edge.run_edge_release_install(self._args(sha), tx_int, allowed_addresses={LOCAL_TEST_IP},
+                                          dispatch=dispatched.append, verified_release={'archive_bytes': data})
+        self.assertEqual((err.exception.code, err.exception.definite), ('interrupted', True))
+        self.assertIn('ADMIN.md', str(err.exception))
+
+        # Detached runner self-undo cleanly restored previous version -> definite rolled_back.
+        tx_rb = _FakeReleaseTransport(healths=[{'version': '0.1.2'}, {'version': '0.1.2'}],
+                                      install_reply={'state': 'rolled_back', 'changed': True, 'stage': 'switch_on_failed'})
+        with self.assertRaises(ex.StepError) as err:
+            edge.run_edge_release_install(self._args(sha), tx_rb, allowed_addresses={LOCAL_TEST_IP},
+                                          dispatch=dispatched.append, verified_release={'archive_bytes': data})
+        self.assertEqual((err.exception.code, err.exception.definite), ('rolled_back', True))
+
+        # Lost connection during install stays unknown (definite=False, no automatic undo).
+        tx_lost = _FakeReleaseTransport(healths=[{'version': '0.1.2'}], install_reply=OSError('connection reset'))
+        with self.assertRaises(ex.StepError) as err:
+            edge.run_edge_release_install(self._args(sha), tx_lost, allowed_addresses={LOCAL_TEST_IP},
+                                          dispatch=dispatched.append, verified_release={'archive_bytes': data})
+        self.assertEqual((err.exception.code, err.exception.definite), ('gateway', False))
+
+    def _run_remote(self, script, argv, env):
+        done = subprocess.run([sys.executable, '-I', '-c', script, *argv],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=15)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout) if done.stdout.strip() else {}
+
+    def test_remote_preflight_and_status_scripts_check_locks_and_affirmative_unit_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            releases, state_dir, cfg_dir = root / 'releases', root / 'release-state', root / 'etc'
+            route_lock, tls_lock = root / 'route.lock', root / 'tls.lock'
+            releases.mkdir(); state_dir.mkdir(); cfg_dir.mkdir()
+            route_lock.write_text(''); tls_lock.write_text('')
+            (cfg_dir / 'paths.json').write_text(json.dumps({'tls_lock': str(tls_lock)}))
+            fake_sc = root / 'fake-systemctl'
+            def set_systemctl(body):
+                fake_sc.write_text('#!/bin/sh\n' + body + '\n')
+                fake_sc.chmod(0o755)
+            env = {'PATH': '/usr/bin:/bin', 'OM_EDGE_RELEASES_ROOT': str(releases), 'OM_EDGE_STATE_DIR': str(state_dir),
+                   'OM_EDGE_CONFIG_DIR': str(cfg_dir), 'OM_EDGE_ROUTE_LOCK': str(route_lock), 'OM_EDGE_SYSTEMCTL': str(fake_sc)}
+            rel_id, unit = edge._remote_ids('0.1.4', EDGE_RELEASE_COMMIT)
+
+            set_systemctl('echo "LoadState=not-found"; echo "ActiveState=inactive"; exit 0')
+            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id, unit], env)['state'], 'ready')
+
+            # Held tls_lock -> busy.
+            with open(tls_lock, 'rb') as f:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id, unit], env)['state'], 'busy')
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+            # Unreadable paths.json -> busy.
+            (cfg_dir / 'paths.json').write_text('{bad')
+            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id, unit], env)['state'], 'busy')
+            (cfg_dir / 'paths.json').write_text(json.dumps({'tls_lock': str(tls_lock)}))
+
+            # Active gateway-wildcard.service -> busy.
+            set_systemctl('if [ "$4" = "gateway-wildcard.service" ]; then echo "LoadState=loaded"; echo "ActiveState=activating"; else echo "LoadState=not-found"; echo "ActiveState=inactive"; fi; exit 0')
+            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id, unit], env)['state'], 'busy')
+
+            # Running status.json + nonzero systemctl show -> stays unknown (never falsely treated as stopped/interrupted!).
+            prior = releases / '0.1.3-111111111111'
+            prior.mkdir()
+            (prior / 'status.json').write_text(json.dumps({'schema': 1, 'state': 'running', 'stage': 'switch-on', 'changed': True}))
+            set_systemctl('exit 1')
+            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id, unit], env)['state'], 'unknown')
+            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['status', '0.1.3-111111111111', 'ce-edge-release-0.1.3-111111111111.service'], env)['state'], 'unknown')
+
+            # Running status.json + affirmative inactive unit -> interrupted (blocks next install).
+            set_systemctl('echo "LoadState=loaded"; echo "ActiveState=inactive"; exit 0')
+            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id, unit], env)['state'], 'interrupted')
+            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['status', '0.1.3-111111111111', 'ce-edge-release-0.1.3-111111111111.service'], env)['state'], 'interrupted')
+
+    def test_remote_detached_runner_self_undoes_on_switch_on_failure_and_succeeds_when_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            state_dir = root / 'release-state'
+            state_dir.mkdir()
+            for mode in ('fail_switch', 'succeed'):
+                base = root / f'base-{mode}'
+                pkg = base / 'ce-edge-0.1.4'
+                (pkg / 'scripts').mkdir(parents=True)
+                (pkg / 'scripts' / 'install.py').write_text(
+                    f'import pathlib; pathlib.Path({str(state_dir / "pending.json")!r}).write_text("{{}}")\n')
+                (pkg / 'scripts' / 'check.py').write_text('import sys; sys.exit(0)\n')
+                (pkg / 'scripts' / 'switch-on.py').write_text('import sys; sys.exit(1)\n' if mode == 'fail_switch' else 'import sys; sys.exit(0)\n')
+                (pkg / 'scripts' / 'undo.py').write_text(
+                    f'import pathlib; pathlib.Path({str(state_dir / "pending.json")!r}).unlink(missing_ok=True); print("After undo: 0.1.2")\n')
+                env = {'PATH': '/usr/bin:/bin', 'OM_EDGE_STATE_DIR': str(state_dir), 'OM_EDGE_PYTHON': sys.executable}
+                done = subprocess.run([sys.executable, '-I', '-c', edge._REMOTE_DETACHED_RUNNER,
+                                       str(base), str(pkg), '0.1.2', '0.1.4', SMOKE, LOCAL_TEST_TARGET],
+                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=15)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                st_doc = json.loads((base / 'status.json').read_text('utf-8'))
+                if mode == 'fail_switch':
+                    self.assertEqual((st_doc['state'], st_doc['stage'], st_doc['after_version']), ('rolled_back', 'switch_on_failed', '0.1.2'))
+                    self.assertFalse((state_dir / 'pending.json').exists())
+                else:
+                    self.assertEqual((st_doc['state'], st_doc['after_version']), ('succeeded', '0.1.4'))
+
+
+class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
+    def setUp(self):
+        super().setUp()
+        self.now = time.time()
+        self.admin.wall = lambda: self.now
+        self.policy_path = pathlib.Path(self.tmp.name) / 'admin-policy.json'
+        self._write_policy({'schema_version': 1, 'owner': {'login': 'j3w1', 'github_id': 4242},
+                            'edge': EDGE, 'edge_release': EDGE_RELEASE_POLICY})
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(adm, 'POLICY', self.policy_path))
+        stack.enter_context(patch.object(c, 'config', return_value={'repos': REGISTERED}))
+        stack.enter_context(patch.object(edge, 'local_ipv4_addresses', return_value={LOCAL_TEST_IP}))
+
+    def _write_policy(self, doc):
+        self.policy_path.write_text(json.dumps(doc))
+        self.admin.ctx['policy'] = adm.validate_policy(doc, REGISTERED)
+
+    def _rel_args(self, sha):
+        return {'tag': 'v0.1.4', 'commit': EDGE_RELEASE_COMMIT, 'archive_sha256': sha,
+                'test_hostname': SMOKE, 'test_target': LOCAL_TEST_TARGET}
+
+    def test_missing_edge_release_policy_refuses_cleanly_and_older_policy_stays_valid(self):
+        old_doc = {'schema_version': 1, 'owner': {'login': 'j3w1', 'github_id': 4242}, 'edge': EDGE}
+        self._write_policy(old_doc)
+        self.assertIsNone(self.admin.ctx['policy']['edge_release'])
+        self.assertEqual(self.admin.plan(caps.get('edge.health'), {})['facts']['edge'], EDGE)
+        with self.assertRaises(adm.Refusal) as err:
+            self.admin.plan(caps.get('edge.release.install'), self._rel_args('d' * 64))
+        self.assertEqual(err.exception.code, 'edge_release_not_configured')
+
+    def test_end_to_end_owner_tap_card_rendering_delivery_step_and_readback(self):
+        data, sha = _make_release_archive()
+        rel_args = self._rel_args(sha)
+        proposed = self.propose('edge.release.install', rel_args, reason='Install verified ce-edge v0.1.4.', client_ref='edge-rel-1')
+        row = self.requests.get(proposed['card'])
+        rendered = decisions.confirm_text(row)
+        self.assertIn('v0.1.4', rendered)
+        self.assertIn(EDGE_RELEASE_COMMIT, rendered)
+        self.assertIn(sha, rendered)
+        self.assertNotIn(SMOKE, rendered)
+        self.assertNotIn(LOCAL_TEST_TARGET, rendered)
+        self.assertIn('omctl admin ops', rendered)
+
+        tapped = self.tap(self.shown(row['id']))
+        self.assertTrue(decisions.authentic(tapped))
+
+        recorded_argvs = []
+        def runner(argv, timeout=None):
+            recorded_argvs.append(argv)
+            if any('om-edge-verify-' in a for a in argv):
+                return 0, data, b''
+            return 0, b'', b''
+        self.admin.runner = runner
+
+        admitted = self.admin.admit_card(row['id'])
+        op = self.store.read(admitted['op']['id'])
+        self.assertEqual(op['state'], 'running')
+        govx_argv = next(a for a in recorded_argvs if any('om-govx-' in x for x in a))
+        self.assertIn('--property=IPAddressDeny=any', govx_argv)
+        self.assertIn('--property=IPAddressAllow=198.51.100.48', govx_argv)
+        self.assertIn('--property=LoadCredential=gateway-owner-key:' + str(adm.CREDENTIAL_SOCKET), govx_argv)
+        self.assertIn('--property=LoadCredential=gateway-key:' + str(adm.CREDENTIAL_SOCKET), govx_argv)
+        self.assertIn('--property=LoadCredential=edge-archive:' + str(adm.CREDENTIAL_SOCKET), govx_argv)
+
+        # Real credential delivery of both 'step' and 'edge-archive'.
+        unit = op['steps'][-1]['unit']
+        delivered_step = json.loads(cred.deliver(unit, 'step', store=self.store).decode('utf-8'))
+        delivered_archive = cred.deliver(unit, 'edge-archive', store=self.store)
+        self.assertEqual(delivered_archive, data)
+
+        # Real edge_release_step with delivered step + archive.
+        fake_tx = _FakeReleaseTransport(healths=[{'version': '0.1.2'}, {'version': '0.1.4'}],
+                                        install_reply={'state': 'succeeded', 'changed': True, 'stage': 'done'})
+        intent = {'dispatched': False}
+        tok = ex.DISPATCH.set(intent)
+        try:
+            res = edge.edge_release_step(delivered_step, KEY,
+                                         read_credential=lambda name: delivered_archive if name == 'edge-archive' else KEY,
+                                         transport=fake_tx)
+        finally:
+            ex.DISPATCH.reset(tok)
+        self.assertTrue(intent['dispatched'])
+        self.assertEqual(res['native']['version'], '0.1.4')
+
+        # Real readback_step with delivered op_view when op is unknown.
+        def mark_unknown(o):
+            o['state'] = 'unknown'
+            o['steps'][-1]['state'] = 'unknown'
+        self.store.update(op['id'], mark_unknown)
+        unknown_op = self.store.read(op['id'])
+        self.admin.launch_step(unknown_op, caps.get('edge.release.install'), kind='readback')
+        rb_unit = self.store.read(op['id'])['steps'][-1]['unit']
+        rb_step = json.loads(cred.deliver(rb_unit, 'step', store=self.store).decode('utf-8'))
+        rb_tx = _FakeReleaseTransport(healths=[{'version': '0.1.4'}],
+                                      status_reply={'schema': 1, 'state': 'succeeded', 'before_version': '0.1.2', 'target_version': '0.1.4'})
+        with patch.object(edge, 'SshReleaseTransport', return_value=rb_tx):
+            rb_res = ex.run_step(rb_step, read_credential=lambda name: KEY)
+        self.assertEqual(rb_res['native']['outcome'], 'succeeded')
+
+    def test_card_binding_rejects_mismatched_args_and_expired_tap_and_admin_resolve_lifts_block(self):
+        data, sha = _make_release_archive()
+        rel_args = self._rel_args(sha)
+        row = self.tap(self.shown(self.propose('edge.release.install', rel_args, reason='Install v0.1.4.', client_ref='edge-rel-2')['card']))
+        self.admin.runner = lambda argv, timeout=None: (0, data, b'') if any('om-edge-verify-' in a for a in argv) else (0, b'', b'')
+        admitted = self.admin.admit_card(row['id'])
+        op = self.store.read(admitted['op']['id'])
+        cap = caps.get('edge.release.install')
+
+        # Mutated args refused by effect_binding.
+        bad_op = json.loads(json.dumps(op))
+        bad_op['args']['archive_sha256'] = 'e' * 64
+        with self.assertRaises(adm.Refusal) as err:
+            self.admin.effect_binding(bad_op, cap)
+        self.assertEqual(err.exception.code, 'binding')
+
+        # Expired tap refused by effect_binding.
+        self.now += decisions.CONFIRM_TAP_SECONDS + 10
+        with self.assertRaises(adm.Refusal) as err:
+            self.admin.effect_binding(op, cap)
+        self.assertEqual(err.exception.code, 'binding')
+        self.now = time.time()
+
+        # Mark op unknown (blocking edge:nginx lock), then lift via admin.resolve card and admit next install cleanly.
+        def mark_unknown(o):
+            o['state'] = 'unknown'
+            o['steps'][-1]['state'] = 'unknown'
+        self.store.update(op['id'], mark_unknown)
+
+        res_card = self.tap(self.shown(self.propose(
+            'admin.resolve', {'op': op['id'], 'outcome': 'failed', 'evidence': 'Verified manual undo on gateway; version 0.1.2.'},
+            reason='Lift blocked unknown gateway release install after manual recovery.', client_ref='resolve-edge-1')['card']))
+        resolved = self.admin.admit_card(res_card['id'])
+        self.assertEqual(resolved['op']['state'], 'succeeded')
+        self.assertEqual(self.store.read(op['id'])['state'], 'failed')
+
+        # Next install now admits and starts cleanly (not waiting on the cleared lock).
+        row2 = self.tap(self.shown(self.propose('edge.release.install', rel_args, reason='Retry v0.1.4 after recovery.', client_ref='edge-rel-3')['card']))
+        admitted2 = self.admin.admit_card(row2['id'])
+        self.assertEqual(admitted2['op']['state'], 'running')
+        self.assertNotIn('waiting_on', admitted2)
 
 
 if __name__ == '__main__':

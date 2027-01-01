@@ -274,6 +274,8 @@ POLICY_DEFAULT = {
     'owner': None,
     # ce-edge as the owner accepted it: {address, host_key ("ssh-ed25519 …"), user}. Unset: no E family.
     'edge': None,
+    # Optional owner SSH login for governed gateway release install: {user}. Reuses edge.address and edge.host_key.
+    'edge_release': None,
 }
 #: Retired policy keys. The release migration drops them (om_admin_setup.migrate_policy); a
 #: release refuses to install while one remains (om_admin_setup.retired_keys).
@@ -319,6 +321,12 @@ def validate_policy(data, registered) -> dict:
             ok = False
         if not ok:
             raise Refusal('policy', str(POLICY) + ': edge holds exactly address (an IP), host_key ("ssh-ed25519 …") and user.')
+    if d['edge_release'] is not None:
+        er = d['edge_release']
+        ok = (d['edge'] is not None and isinstance(er, dict) and set(er) == {'user'}
+              and bool(re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', str(er['user']))))
+        if not ok:
+            raise Refusal('policy', str(POLICY) + ': edge_release holds exactly user and requires edge.')
     return d
 
 
@@ -921,6 +929,8 @@ class Admin:
             raise Refusal('drain_card', cap.id + ' requires j3w1\'s verified drain confirmation card.')
         if cap.id == 'dev.config.replace' and (card is None or replace_binding is None):
             raise Refusal('replace_card', 'dev.config.replace requires j3w1\'s verified REPLACE confirmation card.')
+        if cap.id == 'edge.release.install' and card is None:
+            raise Refusal('confirm_card', 'edge.release.install requires j3w1\'s verified confirmation card.')
         recover_reboot = (cap.id == 'dev.reboot' and card is not None and is_recover_confirm(card))
         if recover_reboot:
             recover_reboot_guard = True
@@ -1471,6 +1481,30 @@ class Admin:
         if cap.id == 'dev.config.replace':
             if actor != 'owner-card' or op.get('replace_card') is None:
                 raise Refusal('replace_card', 'dev.config.replace requires j3w1\'s verified REPLACE confirmation card.')
+        if cap.id == 'edge.release.install':
+            if actor != 'owner-card':
+                raise Refusal('confirm_card', 'edge.release.install requires j3w1\'s verified confirmation card.')
+            card_id = (op.get('source') or {}).get('id')
+            if not isinstance(card_id, str) or not card_id:
+                raise Refusal('confirm_card', 'edge.release.install lost its verified confirmation card binding.')
+            from om_owner_requests import Requests, Refused as RequestRefused
+            requests = Requests(self.store, clock=self.wall)
+            try:
+                row = requests._read(card_id) if locked else requests.get(card_id)
+            except (FileNotFoundError, OSError, RequestRefused, st.StoreError, ValueError):
+                raise Refusal('confirm_card', 'The confirmation card for edge.release.install could not be verified.') from None
+            dec = row.get('decision') if isinstance(row, dict) else None
+            answered = row.get('answered_at') if isinstance(row, dict) else None
+            if (not isinstance(row, dict) or row.get('kind') != 'decision'
+                    or row.get('decision_origin') != 'owner-card' or not decisions.authentic(row)
+                    or not isinstance(dec, dict) or dec.get('type') != 'confirm'
+                    or dec.get('capability') != cap.id or dec.get('args') != op.get('args')
+                    or row.get('epoch') != op.get('epoch') or 'confirm_refused' in row
+                    or row.get('confirm_operation') not in (None, op.get('id'))):
+                raise Refusal('card_changed', 'The confirmation card no longer matches edge.release.install; no effect starts.')
+            if not op.get('steps') and (not decisions._finite_ts(answered)
+                                        or not 0 <= self.wall() - answered <= decisions.CONFIRM_TAP_SECONDS):
+                raise Refusal('card_stale', 'The confirmation card tap expired before edge.release.install started.')
         if actor == 'admitted-continuation' and sum(op.get(key) is not None for key in (
                 'work_continuation', 'orca_resume', 'boot_restore')) != 1:
             raise Refusal('continuation', 'The admitted continuation lost its exact parent binding.')
@@ -5551,8 +5585,11 @@ def govx_props(op_id, n, cap, extra=(), args=None) -> list[str]:
              'InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root -/var/lib/om',
              'TemporaryFileSystem=/etc/om:ro',
              'BindReadOnlyPaths=-/etc/om/settings.toml',
-             'IPAddressAllow=' + ' '.join(('127.0.0.53',) + families.network_allow(cap.id)),
-             'IPAddressDeny=' + ' '.join(LOCAL_NETWORKS),
+             *(('IPAddressDeny=any',
+                'IPAddressAllow=' + ' '.join(families.network_allow(cap.id)))
+               if cap.id == 'edge.release.install' else
+               ('IPAddressAllow=' + ' '.join(('127.0.0.53',) + families.network_allow(cap.id)),
+                'IPAddressDeny=' + ' '.join(LOCAL_NETWORKS))),
              'LoadCredential=step:' + str(CREDENTIAL_SOCKET)]
     for cred in list(cap.audience) + list(extra):
         props.append('LoadCredential=' + cred + ':' + str(CREDENTIAL_SOCKET))
