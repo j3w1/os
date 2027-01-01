@@ -1681,10 +1681,10 @@ for the answer before acting. An ID alone grants no approval. For a whole-seat s
 jobs count as Standard when comparing jobs. The holder keeps its reserved tier. Restore unreadable
 Pod source and retry `--whole-seat`. If Standard and Complex jobs share the Run, finish the jobs
 of one tier before switching the rest.
-A step of the seat's own chain needs no approval. `--words` given there may be general ("run all work at full speed")
-and are recorded as said; general words that say anything more are refused, so leave them out. For a route outside the
-chain they must name this coordinator and the route. Never reword them. A refusal, a condition, or
-another coordinator, issue or route is always refused.
+A step of the seat's own chain needs no approval. For `--words`, the lead reads j3w1's wish and names
+the route (including a group wish such as "those coordinators"), storing the words as typed; if model or
+level is unclear, the lead asks once. Never reword them. Empty, over-length or secret words, a clear
+refusal, or words naming only another job's number are refused.
 
 <a id="route-switch-card"></a>
 **Card for a route outside the chain.** Use the reference `PROJECT/TASK` and exactly two paragraphs:
