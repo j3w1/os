@@ -473,6 +473,8 @@ def _effective_recovery_command(record):
     restore_info = record.get('restore') if isinstance(record, dict) else None
     if not isinstance(restore_info, dict):
         return None
+    if record.get('status') == 'HOLD':
+        return None
     if record.get('status') == 'RESTORE':
         try:
             if recovery_step(record) == 'restored_unaccepted':
@@ -487,8 +489,10 @@ def _retarget_sys_path(old_lib, new_lib):
     sys.path[:] = [new_str if entry == old_str else entry for entry in sys.path]
 
 
-def _result(record=None, code='', recovery=None, recovery_command=None):
-    cmd = recovery_command if recovery_command is not None else _effective_recovery_command(record)
+def _result(record=None, code='', recovery=None, recovery_command=None, *, omit_recovery_command=False):
+    cmd = None if omit_recovery_command else (
+        recovery_command if recovery_command is not None else _effective_recovery_command(record)
+    )
     return {'schema': 1, 'transaction_id': record.get('transaction_id') if record else None,
             'status': record.get('status') if record else 'HOLD', 'code': code,
             'reason': record.get('reason', '') if record else code,
@@ -1269,7 +1273,7 @@ def recover(transaction, kit=None):
     if record['status'] != 'RESTORE':
         return _result(record, 'recovery_state_invalid')
     if not _require_live_settings():
-        return _result(record, 'settings_unreadable')
+        return _result(record, 'settings_unreadable', omit_recovery_command=True)
     try:
         step = recovery_step(record)
     except Exception:
@@ -1342,7 +1346,7 @@ def boot_resume():
     if record.get('status') != 'RESTORE':
         return _result(record, 'no_active_restore')
     if not _require_live_settings():
-        return _result(record, 'settings_unreadable')
+        return _result(record, 'settings_unreadable', omit_recovery_command=True)
     import om_release
     from om_core import HOSTS, require_host
     require_host(HOSTS['dev'])
@@ -1383,7 +1387,7 @@ def main(argv=None):
             parser.error('--transaction is required for recover')
         if _SETTINGS_ERROR is not None:
             lstate, rec = read_record()
-            result = _result(rec if lstate == 'good' else None, 'settings_unreadable')
+            result = _result(rec if lstate == 'good' else None, 'settings_unreadable', omit_recovery_command=True)
         else:
             result = recover(args.transaction)
     else:
@@ -1398,8 +1402,8 @@ def main(argv=None):
             print('Recovery command: ' + result['recovery_command'])
     if args.action == 'boot-resume':
         return 0 if (result['code'] in ('boot_resume_disabled', 'no_active_restore')
-                     or result['status'] in ('COMPLETE', 'FAILED_RESTORED')) else 1
-    return 0 if result['status'] == 'COMPLETE' else 1
+                     or (result['status'] in ('COMPLETE', 'FAILED_RESTORED') and not result['code'])) else 1
+    return 0 if (result['status'] == 'COMPLETE' and not result['code']) else 1
 
 
 if __name__ == '__main__':

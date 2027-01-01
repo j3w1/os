@@ -2497,16 +2497,26 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                         self.assertEqual(seen_attempts, [1])
                         self.assertEqual(run_mock.call_count, 1)
                         self.assertEqual(first['status'], 'RESTORE')
-                        # 5. Second boot after incomplete resume -> strict one-try bound settles HOLD without retrying.
+                        # 5. Second boot after incomplete resume -> strict one-try bound settles HOLD without retrying
+                        # and omits any actionable recovery_command (a2.1).
                         second = lane.boot_resume()
                         self.assertEqual(run_mock.call_count, 1)
                         self.assertEqual((second['status'], second['reason']), ('HOLD', 'boot_resume_exhausted'))
+                        self.assertIsNone(second['recovery_command'])
                         self.assertEqual(lane.load()['status'], 'HOLD')
 
-                # 6. Missing/broken live settings (a1.1): both boot-resume and retained recover refuse cleanly
-                # with settings_unreadable (even when runner is outside /usr/local/lib/om) without burning attempt.
+                # 6. Missing/broken live settings (a1.1 / a2.1 / a2.2): both boot-resume and retained recover
+                # refuse cleanly with settings_unreadable, omit any stale recovery_command even after an
+                # interrupted exchange, and exit nonzero even if a COMPLETE journal exists.
                 import om_settings
-                lane.save(dict(restore_rec))
+                stale_restore = {
+                    **restore_rec,
+                    'restore': {
+                        'state': 'restore_intent_recorded', 'step': 'exchange',
+                        'recovery_command': f'sudo python3 -I {base}/rollback/kit-1/lib/om_release_lane.py recover --transaction {tx_id}',
+                    },
+                }
+                lane.save(stale_restore)
                 before_err = rec_path.read_text()
                 missing_settings = base / 'no-settings.toml'
                 with (patch.object(om_settings, 'SETTINGS_PATH', missing_settings),
@@ -2515,7 +2525,9 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                     with contextlib.redirect_stdout(buf2):
                         rc_err = lane.main(['boot-resume', '--json'])
                     self.assertEqual(rc_err, 1)
-                    self.assertEqual(json.loads(buf2.getvalue())['code'], 'settings_unreadable')
+                    out2 = json.loads(buf2.getvalue())
+                    self.assertEqual((out2['status'], out2['code']), ('RESTORE', 'settings_unreadable'))
+                    self.assertIsNone(out2['recovery_command'])
                     self.assertEqual(rec_path.read_text(), before_err)
                 # Also exercise recover() directly with missing live SETTINGS_PATH (non-installed runner path).
                 snap = base / 'rollback/kit-1'
@@ -2524,7 +2536,18 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                       patch.object(lane, '_runner_record', return_value=(lane.load(), '', None))):
                     rec_res = lane.recover(tx_id, kit=snap)
                 self.assertEqual((rec_res['status'], rec_res['code']), ('RESTORE', 'settings_unreadable'))
+                self.assertIsNone(rec_res['recovery_command'])
                 self.assertEqual(rec_path.read_text(), before_err)
+                # a2.2: main(['recover', ...]) with _SETTINGS_ERROR exits 1 even when journal is COMPLETE.
+                lane.save({**stale_restore, 'status': 'COMPLETE', 'phase': 'COMPLETE'})
+                with patch.object(lane, '_SETTINGS_ERROR', 'Broken /etc/om/settings.toml'):
+                    buf3 = io.StringIO()
+                    with contextlib.redirect_stdout(buf3):
+                        rc_comp = lane.main(['recover', '--transaction', tx_id, '--json'])
+                    self.assertEqual(rc_comp, 1)
+                    out3 = json.loads(buf3.getvalue())
+                    self.assertEqual(out3['code'], 'settings_unreadable')
+                    self.assertIsNone(out3['recovery_command'])
 
 
 if __name__ == '__main__':
