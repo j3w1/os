@@ -1043,10 +1043,11 @@ class EdgeReleaseOrchestrationAndRemoteScriptTests(unittest.TestCase):
             fake_srun.chmod(0o755)
             data, sha = _make_release_archive()
             inst_env = dict(env, OM_EDGE_RUNNER='print(1)\n', OM_EDGE_SYSTEMD_RUN=str(fake_srun))
+            cfg_header = json.dumps({'test_hostname': SMOKE, 'test_target': LOCAL_TEST_TARGET}).encode('utf-8') + b'\n'
             inst_done = subprocess.run(
                 [sys.executable, '-I', '-c', edge._REMOTE_GATEWAY_SCRIPT, 'install', rel_id2, unit2,
-                 '0.1.4', EDGE_RELEASE_COMMIT, sha, '0.1.2', attempt2, SMOKE, LOCAL_TEST_TARGET],
-                input=data, capture_output=True, env=inst_env, timeout=15)
+                 '0.1.4', EDGE_RELEASE_COMMIT, sha, '0.1.2', attempt2],
+                input=cfg_header + data, capture_output=True, env=inst_env, timeout=15)
             self.assertEqual(inst_done.returncode, 0, inst_done.stderr)
             inst_out = json.loads(inst_done.stdout.decode('utf-8'))
             self.assertEqual((inst_out['state'], inst_out['changed'], inst_out['error_code']),
@@ -1058,18 +1059,22 @@ class EdgeReleaseOrchestrationAndRemoteScriptTests(unittest.TestCase):
             state_dir = root / 'release-state'
             state_dir.mkdir()
             attempt = 'op-111111111111'
-            for mode in ('fail_switch', 'succeed', 'status_write_fail', 'foreign_pending'):
+            for mode in ('fail_switch', 'succeed', 'status_write_fail', 'foreign_same_release_pending'):
                 base = root / f'base-{mode}'
                 pkg = base / 'ce-edge-0.1.4'
                 (pkg / 'scripts').mkdir(parents=True)
+                (base / 'config.json').write_text(json.dumps({'test_hostname': SMOKE, 'test_target': LOCAL_TEST_TARGET}))
                 undo_marker = root / f'undo-{mode}.ran'
-                if mode == 'foreign_pending':
-                    # Another install created pending.json for 0.1.9 between preflight and install.py.
+                if mode == 'foreign_same_release_pending':
+                    # Competing attempt of the EXACT same version & commit created pending.json.
                     (pkg / 'scripts' / 'install.py').write_text(
-                        f'import json, pathlib, sys; pathlib.Path({str(state_dir / "pending.json")!r}).write_text(json.dumps({{"version": "0.1.9"}})); sys.exit(1)\n')
+                        f'import json, pathlib, sys; pathlib.Path({str(state_dir / "pending.json")!r}).write_text('
+                        f'json.dumps({{"version": "0.1.4", "commit": {EDGE_RELEASE_COMMIT!r}, '
+                        f'"package_dir": "/var/lib/ce-edge/releases/0.1.4-aaaaaaaaaaaa-op-999999999999/ce-edge-0.1.4"}})); sys.exit(1)\n')
                 else:
                     (pkg / 'scripts' / 'install.py').write_text(
-                        f'import json, pathlib; pathlib.Path({str(state_dir / "pending.json")!r}).write_text(json.dumps({{"version": "0.1.4"}}))\n')
+                        f'import json, pathlib; pathlib.Path({str(state_dir / "pending.json")!r}).write_text('
+                        f'json.dumps({{"version": "0.1.4", "package_dir": {str(pkg)!r}}}))\n')
                 (pkg / 'scripts' / 'check.py').write_text('import sys; sys.exit(0)\n')
                 if mode == 'fail_switch':
                     (pkg / 'scripts' / 'switch-on.py').write_text('import sys; sys.exit(1)\n')
@@ -1084,7 +1089,7 @@ class EdgeReleaseOrchestrationAndRemoteScriptTests(unittest.TestCase):
                 env = {'PATH': '/usr/bin:/bin', 'OM_EDGE_STATE_DIR': str(state_dir), 'OM_EDGE_PYTHON': sys.executable}
                 try:
                     done = subprocess.run([sys.executable, '-I', '-c', edge._REMOTE_DETACHED_RUNNER,
-                                           str(base), str(pkg), '0.1.2', '0.1.4', EDGE_RELEASE_COMMIT, attempt, SMOKE, LOCAL_TEST_TARGET],
+                                           str(base), str(pkg), '0.1.2', '0.1.4', EDGE_RELEASE_COMMIT, attempt],
                                           stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=15)
                 finally:
                     os.chmod(base, 0o700)
@@ -1102,8 +1107,8 @@ class EdgeReleaseOrchestrationAndRemoteScriptTests(unittest.TestCase):
                     # Bookkeeping write failure after successful switch-on MUST NOT undo!
                     self.assertFalse(undo_marker.exists())
                     self.assertEqual(st_doc['state'], 'running')
-                elif mode == 'foreign_pending':
-                    # Foreign pending.json MUST NOT trigger undo!
+                elif mode == 'foreign_same_release_pending':
+                    # Competing same-version, same-commit pending.json MUST NOT trigger undo!
                     self.assertFalse(undo_marker.exists())
                     self.assertEqual((st_doc['state'], st_doc['error_code']), ('unknown', 'pending_owner_unclear'))
 
@@ -1171,7 +1176,17 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
             return 0, b'', b''
         self.admin.runner = runner
 
-        op_id = self.admin.admit_card(row['id'])
+        # Immediate tap admission runs inside PrivateNetwork=yes (empty host addresses) and hands off to om-govf launcher.
+        with patch.object(edge, 'local_ipv4_addresses', return_value=set()):
+            op_id = self.admin.admit_card(row['id'])
+        op = self.store.read(op_id)
+        self.assertEqual(op['state'], 'planned')
+        self.assertTrue(op.get('reserved'))
+        self.assertIsInstance(op.get('launch_handoff'), dict)
+        self.assertTrue(any('--launch' in a for a in recorded_argvs))
+
+        # Detached host-network launcher now sees host interfaces, verifies archive, stages edge-archive and launches govx.
+        self.admin.run_launch(op_id, generation=op['reservation_generation'])
         op = self.store.read(op_id)
         self.assertEqual(op['state'], 'running')
         govx_argv = next(a for a in recorded_argvs if any('om-govx-' in x for x in a))
@@ -1232,6 +1247,8 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
         self.store.update(op['id'], lambda o: o.__setitem__('state', 'succeeded'))
         bad_op_id = self.admin.admit_card(bad_row['id'])
         bad_op = self.store.read(bad_op_id)
+        self.admin.run_launch(bad_op_id, generation=bad_op['reservation_generation'])
+        bad_op = self.store.read(bad_op_id)
         self.assertEqual(bad_op['state'], 'failed')
         self.assertIn('test_target:', bad_op['verdict'])
 
@@ -1241,6 +1258,8 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
         row = self.tap(self.shown(self.propose('edge.release.install', rel_args, reason='Install v0.1.4.', client_ref='edge-rel-2')['card']))
         self.admin.runner = lambda argv, timeout=None: (0, data, b'') if any('om-edge-verify-' in a for a in argv) else (0, b'', b'')
         op_id = self.admin.admit_card(row['id'])
+        op = self.store.read(op_id)
+        self.admin.run_launch(op_id, generation=op['reservation_generation'])
         op = self.store.read(op_id)
         cap = caps.get('edge.release.install')
 
@@ -1271,9 +1290,12 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
         self.assertEqual(resolved_id, op['id'])
         self.assertEqual(self.store.read(op['id'])['state'], 'failed')
 
-        # Next install now admits and starts cleanly (not waiting on the cleared lock).
+        # Next install now admits and launches cleanly (not waiting on the cleared lock).
         row2 = self.tap(self.shown(self.propose('edge.release.install', rel_args, reason='Retry v0.1.4 after recovery.', client_ref='edge-rel-3')['card']))
         op_id2 = self.admin.admit_card(row2['id'])
+        op2 = self.store.read(op_id2)
+        self.assertNotIn('waiting_on', op2)
+        self.admin.run_launch(op_id2, generation=op2['reservation_generation'])
         op2 = self.store.read(op_id2)
         self.assertEqual(op2['state'], 'running')
         self.assertNotIn('waiting_on', op2)

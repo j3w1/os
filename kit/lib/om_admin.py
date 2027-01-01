@@ -1628,11 +1628,11 @@ class Admin:
                 self._not_started(op, refused)
             raise
         custom = families.launcher(cap.id)
-        # Label archival writes to the owner's home. Admission has a read-only
-        # view of it, so run the launcher in the existing family unit even when
-        # the request can start immediately. Both GitHub steps still use govx.
-        archive_launch = cap.id == 'github.labels.delete'
-        detached_launch = (custom is not None and (detached or archive_launch)
+        # Label archival writes to the owner's home (read-only in admission), and gateway
+        # release installs need host network interfaces (PrivateNetwork=yes in admission),
+        # so both run their launcher in the existing family unit even when starting immediately.
+        forced_launch = cap.id in ('github.labels.delete', 'edge.release.install')
+        detached_launch = (custom is not None and (detached or forced_launch)
                            and cap.profile not in ('broker-read', 'internal', 'owner-confined')
                            and not (cap.ephemeral_in or cap.ephemeral_out))
         claimed = False
@@ -1654,7 +1654,7 @@ class Admin:
             o['reserved'] = True
             o['reservation_generation'] = generation
             o.pop('needs_check', None)
-            if detached_launch and (prior_waiting or archive_launch):
+            if detached_launch and (prior_waiting or forced_launch):
                 attempt = int(o.get('launch_attempts') or 0) + 1
                 o['launch_attempts'] = attempt
                 o['launch_handoff'] = {
@@ -1714,11 +1714,12 @@ class Admin:
             rc, _, err = self.runner(front_argv(op['id'], cap, mode='--launch', generation=generation), timeout=60)
             if rc:
                 handoff = op.get('launch_handoff')
-                if archive_launch and handoff and not handoff['waiting_on']:
+                if forced_launch and handoff and not handoff['waiting_on']:
                     # End only an unclaimed reservation. A unit that already
                     # claimed it owns settlement, even if the start reply failed.
-                    if self._end_unclaimed_launcher(op, handoff, Refusal(
-                            'launch', 'The label archive launcher could not start.')) and wake_waiters:
+                    msg = ('The label archive launcher could not start.' if cap.id == 'github.labels.delete'
+                           else 'The gateway release launcher could not start.')
+                    if self._end_unclaimed_launcher(op, handoff, Refusal('launch', msg)) and wake_waiters:
                         try:
                             self.start_waiting()
                         except Exception:

@@ -697,7 +697,7 @@ def _remote_ids(version: str, commit: str, attempt_id: str | None = None) -> tup
 _REMOTE_DETACHED_RUNNER = r"""
 import json, os, pathlib, subprocess, sys
 base, pkg = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-before_ver, target_ver, commit, attempt_id, test_host, test_target = sys.argv[3:9]
+before_ver, target_ver, commit, attempt_id = sys.argv[3:7]
 state_dir = pathlib.Path(os.environ.get('OM_EDGE_STATE_DIR', '/var/lib/ce-edge/release-state'))
 status_file, pending_file = base / 'status.json', state_dir / 'pending.json'
 python_bin = os.environ.get('OM_EDGE_PYTHON', '/usr/bin/python3')
@@ -724,14 +724,13 @@ def run_script(script, *args):
         return 127, '', 'exec_error'
 def owns_pending():
     try:
-        raw = pending_file.read_text('utf-8')
-        doc = json.loads(raw)
+        doc = json.loads(pending_file.read_text('utf-8'))
     except (OSError, ValueError):
         return False
-    if not isinstance(doc, dict):
+    if not isinstance(doc, dict) or not attempt_id:
         return False
-    tokens = {target_ver, commit, str(pkg)}
-    return any(isinstance(v, str) and (v in tokens or str(pkg) in v) for v in doc.values())
+    pkg_str = str(pkg)
+    return any(isinstance(v, str) and (v == attempt_id or v == pkg_str or pkg_str in v) for v in doc.values())
 def do_undo(stage_code):
     last_ver = None
     for _ in range(2):
@@ -743,6 +742,11 @@ def do_undo(stage_code):
             write_status('rolled_back', stage_code, True, after_ver=before_ver, error_code=stage_code)
             return
     write_status('undo_failed', stage_code, True, after_ver=last_ver, error_code='undo_failed')
+try:
+    cfg = json.loads((base / 'config.json').read_text('utf-8'))
+    test_host, test_target = cfg['test_hostname'], cfg['test_target']
+except (OSError, ValueError, KeyError, TypeError):
+    write_status('failed', 'config', False, after_ver=before_ver, error_code='config_unreadable'); sys.exit(0)
 if pending_file.exists():
     write_status('busy', 'install', False, after_ver=before_ver, error_code='busy'); sys.exit(0)
 if not write_status('running', 'install', False):
@@ -858,16 +862,25 @@ if cmd == 'preflight':
         emit({'state': 'busy', 'message': 'Gateway certificate signing is active or unclear.'})
     emit({'state': 'ready'})
 if cmd == 'install':
-    version, commit, expected_sha, before_ver, attempt_id, test_host, test_target = sys.argv[4:11]
+    version, commit, expected_sha, before_ver, attempt_id = sys.argv[4:9]
     releases_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     base = releases_root / rel_id
     try:
         os.mkdir(base, 0o700)
     except FileExistsError:
         emit({'state': 'exists'})
+    cfg_line = sys.stdin.buffer.readline()
+    try:
+        cfg = json.loads(cfg_line.decode('utf-8'))
+        if not isinstance(cfg, dict) or not isinstance(cfg.get('test_hostname'), str) or not isinstance(cfg.get('test_target'), str):
+            raise ValueError('bad config')
+    except (UnicodeDecodeError, ValueError):
+        emit({'state': 'failed', 'stage': 'copy', 'changed': False, 'error_code': 'config_mismatch'})
     data = sys.stdin.buffer.read()
     if hashlib.sha256(data).hexdigest() != expected_sha:
         emit({'state': 'failed', 'stage': 'copy', 'changed': False, 'error_code': 'checksum_mismatch'})
+    with os.fdopen(os.open(base / 'config.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'w', encoding='utf-8') as f:
+        json.dump({'test_hostname': cfg['test_hostname'], 'test_target': cfg['test_target']}, f); f.flush(); os.fsync(f.fileno())
     archive = base / f'ce-edge-{version}.tar.gz'
     with os.fdopen(os.open(archive, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'wb') as f:
         f.write(data); f.flush(); os.fsync(f.fileno())
@@ -885,7 +898,7 @@ if cmd == 'install':
         f.write(os.environ['OM_EDGE_RUNNER']); f.flush(); os.fsync(f.fileno())
     systemd_run = os.environ.get('OM_EDGE_SYSTEMD_RUN', 'systemd-run')
     start = subprocess.run([systemd_run, '--unit=' + unit, '--collect', '--no-block', '--', '/usr/bin/python3', '-I',
-                            str(runner_path), str(base), str(pkg), before_ver, version, commit, attempt_id, test_host, test_target],
+                            str(runner_path), str(base), str(pkg), before_ver, version, commit, attempt_id],
                            stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if start.returncode != 0:
         emit({'state': 'unknown', 'stage': 'launch', 'changed': True, 'attempt_id': attempt_id,
@@ -946,11 +959,12 @@ class SshReleaseTransport:
 
     def install_release(self, release: dict, test_hostname: str, test_target: str,
                         before_version: str, attempt_id: str | None = None) -> dict:
+        header = json.dumps({'test_hostname': test_hostname, 'test_target': test_target}).encode('utf-8') + b'\n'
         return self._ssh_sudo_python(
             ['install', *_remote_ids(release['version'], release['commit'], attempt_id),
-             release['version'], release['commit'], release['archive_sha256'], before_version,
-             attempt_id or '', test_hostname, test_target],
-            stdin_bytes=release['archive_bytes'], extra_env={'OM_EDGE_RUNNER': _REMOTE_DETACHED_RUNNER}, timeout=660)
+             release['version'], release['commit'], release['archive_sha256'], before_version, attempt_id or ''],
+            stdin_bytes=header + release['archive_bytes'],
+            extra_env={'OM_EDGE_RUNNER': _REMOTE_DETACHED_RUNNER}, timeout=660)
 
     def read_status(self, version: str, commit: str, attempt_id: str | None = None) -> dict:
         return self._ssh_sudo_python(['status', *_remote_ids(version, commit, attempt_id)], timeout=30)

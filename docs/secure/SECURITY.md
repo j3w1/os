@@ -1858,11 +1858,12 @@ the tailnet does not by itself grant SSH or Orca access. See [SSH.md](../run/SSH
 Governed gateway release installs (`edge.release.install`) split network access and keys across
 two confined units so no unit ever holds both public internet access and gateway SSH keys:
 
-- **Step 1 (uncredentialed verifier):** a transient `DynamicUser=yes` unit with no SSH keys and
-  `IPAddressDeny` over `LOCAL_NETWORKS` (allowing only local DNS `127.0.0.53` and public HTTPS)
-  checks the `j3w1/ce-edge` tag-to-commit ref, downloads the release archive from GitHub, verifies
-  its card-bound SHA-256 and public build attestation bundle (`gh attestation verify --bundle` with
-  `--source-digest`), and validates archive structure before staging the verified bytes as
+- **Step 1 (uncredentialed verifier):** a transient `DynamicUser=yes` unit with no SSH keys;
+  at the network layer it denies `LOCAL_NETWORKS` and allows `127.0.0.53` plus non-local addresses,
+  while its fetch commands (`curl --proto =https` and `gh attestation verify`) contact only fixed
+  public GitHub HTTPS URLs to check the `j3w1/ce-edge` tag-to-commit ref, download the release
+  archive, verify its card-bound SHA-256 and public build attestation bundle (`--bundle` with
+  `--source-digest`), and validate archive structure before staging the verified bytes as
   `edge-archive`.
 - **Step 2 (credentialed gateway executor):** the `govx` unit receives `gateway-owner-key`,
   `gateway-key`, and the staged `edge-archive` via `LoadCredential=`, with `IPAddressDeny=any` and

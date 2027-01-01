@@ -3229,9 +3229,13 @@ when `status.json` matches the exact `attempt_id`, `commit`, and `target_version
    `ActiveState=inactive` / `failed`), inspect
    `/var/lib/ce-edge/releases/<version>-<commit[:12]>-<op_id>/status.json` and
    `/var/lib/ce-edge/release-state/pending.json`.
-3. If the release did not finish cleanly, run `scripts/undo.py` as root on the gateway using
-   `/usr/bin/python3 -I` from `/var/lib/ce-edge/releases/<version>-<commit[:12]>-<op_id>/ce-edge-<version>`,
-   and verify `edge.health` reports the previous version.
+3. If `status.json` reports `pending_owner_unclear`, or if `/var/lib/ce-edge/release-state/pending.json`
+   belongs to another attempt or its owner is unclear, **do not run manual undo** — another attempt
+   may own the shared state even when this unit has stopped; inspect all active units and leave the
+   operation unresolved until clear. Otherwise, if this release did not finish cleanly, run
+   `scripts/undo.py` as root on the gateway using `/usr/bin/python3 -I` from
+   `/var/lib/ce-edge/releases/<version>-<commit[:12]>-<op_id>/ce-edge-<version>`, and verify
+   `edge.health` reports the previous version.
 4. If the interrupted attempt left a stale `running` `status.json` in
    `/var/lib/ce-edge/releases/<version>-<commit[:12]>-<op_id>/status.json` (which preflight blocks
    on), clear or update that stale `status.json` only after confirming the unit is stopped and the
