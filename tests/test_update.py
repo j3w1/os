@@ -2522,6 +2522,8 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
             with (patch.object(om_release, 'RECORD', tx_path),
                   patch.object(om_release, 'record_rollback_retention', side_effect=fake_retention),
                   patch.object(jobs, '_directory', return_value=jobs_dir),
+                  patch.object(jobs.os, 'chown'),
+                  patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
                   patch.object(jobs, 'management_lock'),
                   patch.object(jobs, '_completed_transaction', return_value={'id': tx_id, 'status': 'complete', 'source_commit': commit}),
                   patch.object(om_release, '_seat_admission_peer', return_value={'pid': 1}),
@@ -2549,6 +2551,8 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                 'retry': 'sudo omctl host update apply --resume-job ' + ident,
             }
             with (patch.object(jobs, '_directory', return_value=jobs_dir),
+                  patch.object(jobs.os, 'chown'),
+                  patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
                   patch.object(jobs, 'management_lock'),
                   patch.object(lane, 'RECORD', rec_path),
                   patch.object(lane, 'ROOT_UID', os.getuid()),

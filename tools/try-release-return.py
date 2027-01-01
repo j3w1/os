@@ -262,7 +262,7 @@ def run_case_box4(work_root: pathlib.Path) -> None:
         stage.rename(retired)
         inst.fsync_directory(installed.parent)
         events.append('retire_and_fsync')
-        backup = inst._retain_prior(retired, rollback / 'kit-box4')
+        backup = inst._retain_prior(retired, rollback / 'kit-1')
         events.append('retain_prior')
 
     expected_order = [
@@ -274,7 +274,7 @@ def run_case_box4(work_root: pathlib.Path) -> None:
         'retain_prior',
     ]
     assert events == expected_order, f'Flush order mismatch: {events} != {expected_order}'
-    assert backup == rollback / 'kit-box4' and backup.is_dir(), f'Expected retained prior at {backup}'
+    assert backup == rollback / 'kit-1' and backup.is_dir(), f'Expected retained prior at {backup}'
     assert not list(installed.parent.glob('.om-old-*')), 'Leftover .om-old-* after retention'
     assert (installed / 'VERSION').read_text(encoding='utf-8').strip() == '0.6.901'
 
