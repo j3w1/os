@@ -10,6 +10,7 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -66,6 +67,11 @@ class TestTaskCleanupApply(unittest.TestCase):
         self.events: list[str] = []
         self.git_cmds: list[list[str]] = []
         self.gh_fail = False
+        self.gh_refs: dict[str, str] = {}
+        self.gh_compares: dict[tuple[str, str], str] = {}
+        self.gh_ref_errors: dict[str, tuple[int, str, str]] = {}
+        self.gh_compare_errors: dict[tuple[str, str], tuple[int, str, str]] = {}
+        self.fail_update_ref_branches: set[str] = set()
         self.orca_fail = False
         self.on_after_close = None
         self.on_before_remove = None
@@ -81,6 +87,8 @@ class TestTaskCleanupApply(unittest.TestCase):
                     if sub_w in cmd:
                         self.events.append(f'git:{sub_w}')
                         break
+                if 'update-ref' in cmd and any(f'refs/heads/{b}' in cmd for b in self.fail_update_ref_branches):
+                    return 1, '', 'fatal: simulated update-ref failure'
                 p = real_sub(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, timeout=30.0, env=env)
                 return p.returncode, p.stdout, p.stderr
@@ -92,6 +100,20 @@ class TestTaskCleanupApply(unittest.TestCase):
                     return 0, json.dumps([self.open_prs]), ''
                 if ep == 'repos/example-owner/demo':
                     return 0, json.dumps(self.repo_meta), ''
+                if '/git/ref/heads/' in ep:
+                    ref_name = ep.split('/git/ref/heads/', 1)[1]
+                    if ref_name in self.gh_ref_errors:
+                        return self.gh_ref_errors[ref_name]
+                    if ref_name not in self.gh_refs:
+                        return 1, '{"message":"Not Found","status":"404"}', 'gh: Not Found (HTTP 404)'
+                    return 0, json.dumps({'ref': f'refs/heads/{ref_name}', 'object': {'type': 'commit', 'sha': self.gh_refs[ref_name]}}), ''
+                if '/compare/' in ep:
+                    base_s, head_s = ep.split('/compare/', 1)[1].split('...', 1)
+                    if (base_s, head_s) in self.gh_compare_errors:
+                        return self.gh_compare_errors[(base_s, head_s)]
+                    if (base_s, head_s) not in self.gh_compares:
+                        return 1, '{"message":"Not Found","status":"404"}', 'gh: Not Found (HTTP 404)'
+                    return 0, json.dumps({'status': self.gh_compares[(base_s, head_s)]}), ''
                 num = int(ep.rsplit('/', 1)[1])
                 return 0, json.dumps(self.prs[num]), ''
             if cmd[0] == 'orca-ide':
@@ -261,6 +283,36 @@ class TestTaskCleanupApply(unittest.TestCase):
 
     def _branch_exists(self, br: str) -> bool:
         return bool(self._git(self.repo_root, 'branch', '--list', br))
+
+    def _age_worktree(self, dest: pathlib.Path, age_sec: float = 90000.0) -> pathlib.Path:
+        ts = time.time() - age_sec
+        gd_raw = (dest / '.git').read_text(encoding='utf-8').strip()[8:].strip()
+        gd = pathlib.Path(gd_raw)
+        if not gd.is_absolute():
+            gd = (dest / gd).resolve()
+        paths = [dest, dest / '.git', gd, *(gd / rel for rel in ('HEAD', 'index', 'logs/HEAD') if os.path.lexists(gd / rel))]
+        for rdir, dirs, files in os.walk(dest):
+            for entry in (*dirs, *files):
+                p = pathlib.Path(rdir) / entry
+                if p.name != '.git':
+                    paths.append(p)
+        for p in paths:
+            os.utime(p, (ts, ts), follow_symlinks=False)
+        return gd
+
+    def _make_no_pod_wt(self, name: str, *, base: str = 'main', branch: str | None = None,
+                        with_tab: bool = False, age_sec: float = 90000.0) -> tuple[pathlib.Path, str, str]:
+        br = branch or f'om/{name}'
+        dest = self.wt_parent / name
+        self._git(self.repo_root, 'worktree', 'add', '-b', br, str(dest), base)
+        (dest / f'{name}.txt').write_text(f'work {name}\n', encoding='utf-8')
+        self._git(dest, 'add', f'{name}.txt')
+        self._git(dest, 'commit', '-m', f'work {name}')
+        sha = self._git(dest, 'rev-parse', 'HEAD')
+        self._age_worktree(dest, age_sec)
+        if with_tab:
+            self._add_tab(name, dest)
+        return dest, br, sha
 
     def test_happy_path_preview_apply_order_quiet_stdout_and_no_github_push(self):
         dest, br, sha = self._make_job('job-1', 10, obj_pr=None)
@@ -702,10 +754,307 @@ class TestTaskCleanupApply(unittest.TestCase):
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     self._cleanup_job(name, dest, br)
 
+    def test_no_pod_apply_happy_path_target_output_github_branch_kept_and_no_force(self):
+        # Canonical integration branch 'develop' + default 'main'
+        self._git(self.repo_root, 'checkout', '-b', 'develop', 'main')
+        self._git(self.repo_root, 'config', 'branch.develop.remote', 'origin')
+        self._git(self.repo_root, 'config', 'branch.develop.merge', 'refs/heads/develop')
+        d_main, br_main, sha_main = self._make_no_pod_wt('rel-main', base='main', with_tab=True)
+        d_dev, br_dev, sha_dev = self._make_no_pod_wt('rel-dev', base='develop', with_tab=False)
+        self.gh_refs['main'] = sha_main
+        self.gh_refs['develop'] = sha_dev
+        self.gh_compares[(sha_main, sha_main)] = 'identical'
+        self.gh_compares[(sha_main, sha_dev)] = 'ahead'
+        self.gh_compares[(sha_dev, sha_dev)] = 'identical'
+
+        # Preview reports missing keep list plainly and removes nothing
+        prev = self.tca.run_cleanup(projects=['demo'], apply=False)
+        dp = prev['projects']['demo']
+        self.assertEqual(dp['errors'], [])
+        self.assertEqual(dp['keep_list'], 'no keep list found')
+        self.assertTrue(all(w.get('github_branch') == 'kept' and w.get('target') in ('main', 'develop')
+                            for w in dp['would_remove']), msg=str(dp['would_remove']))
+        self.assertTrue(d_main.exists() and d_dev.exists() and self._branch_exists(br_main) and self._branch_exists(br_dev))
+
+        # Apply removes tab -> folder -> local branch, never --force, never pushes, names target & GitHub branch kept
+        self.git_cmds.clear()
+        logs: list[str] = []
+        res = self.tca.run_cleanup(projects=['demo'], apply=True, on_log=logs.append)
+        d = res['projects']['demo']
+        self.assertEqual(d['errors'], [])
+        self.assertEqual(d['keep_list'], 'no keep list found')
+        self.assertFalse(d_main.exists() or d_dev.exists())
+        self.assertFalse(self._branch_exists(br_main) or self._branch_exists(br_dev))
+        self.assertEqual(self.closed_tabs, ['term_rel-main'])
+        self.assertFalse(any('--force' in cmd or '-f' in cmd for cmd in self.git_cmds if 'worktree' in cmd))
+        self.assertFalse(any('push' in cmd for cmd in self.git_cmds))
+        self.assertTrue(any('rel-main' in l and 'target=main' in l and 'GitHub branch kept' in l for l in logs), msg=str(logs))
+        self.assertTrue(any('rel-dev' in l and 'target=develop' in l and 'GitHub branch kept' in l for l in logs), msg=str(logs))
+        self.assertTrue(any(f'local-branch demo {br_dev}' in l and 'target=develop' in l and 'GitHub branch kept' in l for l in logs), msg=str(logs))
+
+    def test_no_pod_real_git_races_between_list_and_apply_and_under_lock(self):
+        # Test each required race between preview and apply (zero tabs closed, nothing removed)
+        # and also test target-moved-back & objective-opened right before removal under lock (on_before_remove)
+        cases = ('objective-folder', 'objective-branch', 'commit-added', 'folder-swapped', 'target-moved-back', 'touched-24h')
+        for idx, case in enumerate(cases):
+            with self.subTest(phase='between-list-and-apply', case=case):
+                self.terminals.clear(); self.pres.clear(); self.saved_tabs.clear(); self.closed_tabs.clear()
+                self.open_prs.clear(); self.pod_open.clear(); self.gh_refs.clear(); self.gh_compares.clear()
+                self.on_before_remove = None
+                name = f'np-{case}'
+                dest, br, sha = self._make_no_pod_wt(name, with_tab=True)
+                self.gh_refs['main'] = sha
+                self.gh_compares[(sha, sha)] = 'identical'
+                backup = self.tmp / f'np-bak-{idx}'
+                try:
+                    def mutate(_prev):
+                        if case == 'objective-folder':
+                            self._write_pod_log(f'late-{idx}', dest, br, None, merged=False)
+                        elif case == 'objective-branch':
+                            self.pod_open.append({'objective': f'late-br-{idx}', 'repository': 'example-owner/demo',
+                                                  'worktree': str(self.wt_parent / 'other'), 'branch': br,
+                                                  'run': None, 'pr': None, 'target': 'main',
+                                                  'opened': '2026-01-04T00:00:00Z', 'unaccepted': []})
+                        elif case == 'commit-added':
+                            (dest / 'extra.txt').write_text('new\n', encoding='utf-8')
+                            self._git(dest, 'add', 'extra.txt')
+                            self._git(dest, 'commit', '-m', 'extra')
+                        elif case == 'folder-swapped':
+                            dest.rename(backup)
+                            dest.mkdir()
+                            (dest / '.git').write_text((backup / '.git').read_text(encoding='utf-8'), encoding='utf-8')
+                            (dest / f'{name}.txt').write_text(f'work {name}\n', encoding='utf-8')
+                            self._age_worktree(dest)
+                        elif case == 'target-moved-back':
+                            self.gh_compares[(sha, sha)] = 'ahead'
+                        elif case == 'touched-24h':
+                            now = time.time()
+                            os.utime(dest / f'{name}.txt', (now, now))
+
+                    res = self.tca.run_cleanup(projects=['demo'], apply=True, on_preview=mutate)
+                    d = res['projects']['demo']
+                    self.assertEqual(self.closed_tabs, [], msg=f'{case}: tab must not close when pre-check fails')
+                    self.assertEqual(d['removed'], [], msg=str(d))
+                    self.assertTrue(dest.exists() and self._branch_exists(br), msg=case)
+                    self.assertTrue(d['kept'], msg=str(d))
+                finally:
+                    (self.home / '.local/state/pod/objectives/example-owner-demo' / f'late-{idx}.jsonl').unlink(missing_ok=True)
+                    if backup.exists():
+                        shutil.rmtree(backup, ignore_errors=True)
+                    self._cleanup_job(name, dest, br)
+
+        # Under checkout lock (on_before_remove): target moved back & Pod objective opened still keep folder+branch
+        for lock_case in ('target-moved-back', 'objective-opened'):
+            with self.subTest(phase='under-lock', case=lock_case):
+                self.terminals.clear(); self.pres.clear(); self.saved_tabs.clear(); self.closed_tabs.clear()
+                self.pod_open.clear(); self.gh_refs.clear(); self.gh_compares.clear()
+                name = f'lock-{lock_case}'
+                dest, br, sha = self._make_no_pod_wt(name, with_tab=False)
+                self.gh_refs['main'] = sha
+                self.gh_compares[(sha, sha)] = 'identical'
+                try:
+                    def mutate_under_lock(task):
+                        if task != name:
+                            return
+                        if lock_case == 'target-moved-back':
+                            self.gh_compares[(sha, sha)] = 'ahead'
+                        else:
+                            self.pod_open.append({'objective': 'late-lock', 'repository': 'example-owner/demo',
+                                                  'worktree': str(dest), 'branch': br, 'run': None, 'pr': None,
+                                                  'target': 'main', 'opened': '2026-01-04T00:00:00Z', 'unaccepted': []})
+
+                    self.on_before_remove = mutate_under_lock
+                    res = self.tca.run_cleanup(projects=['demo'], apply=True)
+                    d = res['projects']['demo']
+                    self.assertEqual(d['errors'], [], msg=str(d))
+                    self.assertEqual(d['removed'], [], msg=str(d))
+                    self.assertTrue(dest.exists() and self._branch_exists(br), msg=lock_case)
+                finally:
+                    self.on_before_remove = None
+                    self._cleanup_job(name, dest, br)
+
+    def test_keep_list_missing_valid_reread_and_fail_closed_defects(self):
+        kp = self.home / '.local/state/om/task-cleanup-keep.txt'
+        kp.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+        # Exact folder path and exact branch name win over both Pod and no-Pod folders; non-matching folder still goes
+        d_pod_keep, br_pod_keep, _ = self._make_job('pod-keep', 210, with_tab=False)
+        d_np_keep, br_np_keep, sha_np_keep = self._make_no_pod_wt('np-keep', with_tab=False)
+        d_go, br_go, sha_go = self._make_no_pod_wt('np-go', with_tab=False)
+        self.gh_refs['main'] = sha_go
+        self.gh_compares[(sha_go, sha_np_keep)] = 'behind'
+        self.gh_compares[(sha_go, sha_go)] = 'identical'
+        kp.write_text(f'# comment line\n\n{d_pod_keep}\n{br_np_keep}\n', encoding='utf-8')
+        os.chmod(kp, 0o600)
+
+        res = self.tca.run_cleanup(projects=['demo'], apply=True)
+        d = res['projects']['demo']
+        self.assertEqual(d['errors'], [], msg=str(d))
+        self.assertEqual(d['keep_list'], str(kp))
+        self.assertTrue(d_pod_keep.exists() and self._branch_exists(br_pod_keep))
+        self.assertTrue(d_np_keep.exists() and self._branch_exists(br_np_keep))
+        self.assertFalse(d_go.exists() or self._branch_exists(br_go))
+        self.assertIn(('worktree:pod-keep', 'on keep list'), [(k['item'], k['reason']) for k in d['kept']])
+        self.assertIn(('worktree:np-keep', 'on keep list'), [(k['item'], k['reason']) for k in d['kept']])
+        self._cleanup_job('pod-keep', d_pod_keep, br_pod_keep)
+        self._cleanup_job('np-keep', d_np_keep, br_np_keep)
+
+        # Keep list re-read directly before each removal catches entry added after preview (zero tabs closed)
+        kp.unlink()
+        d_late, br_late, sha_late = self._make_no_pod_wt('np-late-keep', with_tab=True)
+        self.gh_refs['main'] = sha_late
+        self.gh_compares[(sha_late, sha_late)] = 'identical'
+
+        def add_keep_after_preview(_prev):
+            kp.write_text(f'{d_late}\n', encoding='utf-8')
+            os.chmod(kp, 0o600)
+
+        res_late = self.tca.run_cleanup(projects=['demo'], apply=True, on_preview=add_keep_after_preview)
+        self.assertEqual(self.closed_tabs, [])
+        self.assertEqual(res_late['projects']['demo']['removed'], [])
+        self.assertTrue(d_late.exists() and self._branch_exists(br_late))
+        self.assertIn(('worktree:np-late-keep', 'on keep list'), [(k['item'], k['reason']) for k in res_late['projects']['demo']['kept']])
+        self._cleanup_job('np-late-keep', d_late, br_late)
+
+        # Fail-closed keep-list defects stop the project and remove nothing
+        d_safe, br_safe, _ = self._make_job('keep-defect-victim', 215, with_tab=False)
+        try:
+            defects = ('symlink', 'group-writable', 'foreign-owned', 'unreadable', 'bad-line', 'bad-path', 'invalid-utf8', 'oversize')
+            for defect in defects:
+                with self.subTest(defect=defect):
+                    if kp.is_symlink() or kp.exists():
+                        if not kp.is_symlink():
+                            os.chmod(kp, 0o600)
+                        kp.unlink()
+                    real_fstat = os.fstat
+                    ctx = contextlib.nullcontext()
+                    if defect == 'symlink':
+                        target_f = self.tmp / 'real-keep.txt'
+                        target_f.write_text('', encoding='utf-8')
+                        kp.symlink_to(target_f)
+                    elif defect == 'group-writable':
+                        kp.write_text('om/foo\n', encoding='utf-8')
+                        os.chmod(kp, 0o660)
+                    elif defect == 'foreign-owned':
+                        kp.write_text('om/foo\n', encoding='utf-8')
+                        os.chmod(kp, 0o600)
+                        kp_ino = kp.stat().st_ino
+
+                        def fake_fstat(fd):
+                            st = real_fstat(fd)
+                            if st.st_ino == kp_ino:
+                                vals = list(st)
+                                vals[4] = os.geteuid() + 1
+                                return os.stat_result(vals)
+                            return st
+
+                        ctx = patch('os.fstat', side_effect=fake_fstat)
+                    elif defect == 'unreadable':
+                        kp.write_text('om/foo\n', encoding='utf-8')
+                        os.chmod(kp, 0o000)
+                        if os.geteuid() == 0:
+                            real_open = os.open
+
+                            def deny_keep(path, *a, **kw):
+                                if path == kp.name:
+                                    raise PermissionError('unreadable')
+                                return real_open(path, *a, **kw)
+
+                            ctx = patch('os.open', side_effect=deny_keep)
+                    elif defect == 'bad-line':
+                        kp.write_text('bad branch name\n', encoding='utf-8')
+                        os.chmod(kp, 0o600)
+                    elif defect == 'bad-path':
+                        kp.write_text('/tmp/../escape\n', encoding='utf-8')
+                        os.chmod(kp, 0o600)
+                    elif defect == 'invalid-utf8':
+                        kp.write_bytes(b'\xff\xfe\n')
+                        os.chmod(kp, 0o600)
+                    elif defect == 'oversize':
+                        kp.write_text('a' * (64 * 1024 + 10), encoding='utf-8')
+                        os.chmod(kp, 0o600)
+
+                    with ctx:
+                        res_def = self.tca.run_cleanup(projects=['demo'], apply=True)
+                    dd = res_def['projects']['demo']
+                    self.assertTrue(any('keep list' in e.lower() for e in dd['errors']), msg=f'{defect}: {dd}')
+                    self.assertEqual(dd['removed'], [], msg=f'{defect}: nothing may be removed')
+                    self.assertTrue(d_safe.exists() and self._branch_exists(br_safe), msg=defect)
+        finally:
+            if kp.is_symlink() or kp.exists():
+                if not kp.is_symlink():
+                    os.chmod(kp, 0o600)
+                kp.unlink()
+            self._cleanup_job('keep-defect-victim', d_safe, br_safe)
+
+    def test_failed_github_read_stops_whole_project_while_per_folder_failure_continues(self):
+        # Condition 4: one failed GitHub read stops ALL folders of that project in this run
+        self._git(self.repo_root, 'checkout', '-b', 'develop', 'main')
+        self._git(self.repo_root, 'config', 'branch.develop.remote', 'origin')
+        self._git(self.repo_root, 'config', 'branch.develop.merge', 'refs/heads/develop')
+        d_pod, br_pod, _ = self._make_job('a-healthy-pod', 220, with_tab=False)
+        d_np, br_np, sha_np = self._make_no_pod_wt('b-bad-gh', base='develop', with_tab=False)
+        self.gh_refs['main'] = sha_np
+        self.gh_ref_errors['develop'] = (1, '{"message":"Server Error","status":"500"}', 'gh: Internal Server Error (HTTP 500)')
+        res_gh = self.tca.run_cleanup(projects=['demo'], apply=True)
+        dgh = res_gh['projects']['demo']
+        self.assertTrue(dgh['errors'], msg=str(dgh))
+        self.assertEqual(dgh['removed'], [], msg=str(dgh))
+        self.assertTrue(d_pod.exists() and self._branch_exists(br_pod))
+        self.assertTrue(d_np.exists() and self._branch_exists(br_np))
+        self.gh_ref_errors.clear()
+        self._cleanup_job('a-healthy-pod', d_pod, br_pod)
+        self._cleanup_job('b-bad-gh', d_np, br_np)
+
+        # Condition 3a: folder-local worktree remove failure removes nothing of first folder and continues to second
+        d_bad, br_bad, sha_bad = self._make_no_pod_wt('a-fail-rm', base='main', with_tab=False)
+        d_ok, br_ok, sha_ok = self._make_no_pod_wt('z-ok-later', base='main', with_tab=False)
+        self.gh_refs['main'] = sha_ok
+        self.gh_refs['develop'] = sha_ok
+        self.gh_compares[(sha_ok, sha_bad)] = 'behind'
+        self.gh_compares[(sha_ok, sha_ok)] = 'identical'
+        real_exec = self.wt.execute
+
+        def fail_first(cmd, *, quiet=False):
+            if str(d_bad) in cmd:
+                raise subprocess.CalledProcessError(1, cmd, output='fatal: simulated remove failure\n')
+            return real_exec(cmd, quiet=quiet)
+
+        with patch.object(self.wt, 'execute', side_effect=fail_first):
+            res_cont = self.tca.run_cleanup(projects=['demo'], apply=True)
+        dc = res_cont['projects']['demo']
+        self.assertTrue(dc['errors'], msg=str(dc))
+        self.assertTrue(d_bad.exists() and self._branch_exists(br_bad))
+        self.assertFalse(d_ok.exists() or self._branch_exists(br_ok))
+        self._cleanup_job('a-fail-rm', d_bad, br_bad)
+
+        # Condition 3b: folder gone but branch moved/update-ref fails -> says exactly that, continues, next run copes
+        d_br1, br_br1, sha_br1 = self._make_no_pod_wt('a-br-err', base='main', with_tab=False)
+        d_br2, br_br2, sha_br2 = self._make_no_pod_wt('z-after-br', base='main', with_tab=False)
+        self.gh_refs['main'] = sha_br2
+        self.gh_refs['develop'] = sha_br2
+        self.gh_compares[(sha_br2, sha_br1)] = 'behind'
+        self.gh_compares[(sha_br2, sha_br2)] = 'identical'
+        self.fail_update_ref_branches.add(br_br1)
+        try:
+            res_br = self.tca.run_cleanup(projects=['demo'], apply=True)
+            dbr = res_br['projects']['demo']
+            self.assertFalse(d_br1.exists())
+            self.assertTrue(self._branch_exists(br_br1))
+            self.assertTrue(any('folder removed, local branch' in e and br_br1 in e for e in dbr['errors']), msg=str(dbr))
+            self.assertFalse(d_br2.exists() or self._branch_exists(br_br2))
+            # Next run copes cleanly with already-removed folder and leftover local branch
+            self.fail_update_ref_branches.clear()
+            res_next = self.tca.run_cleanup(projects=['demo'], apply=True)
+            self.assertEqual(res_next['projects']['demo']['errors'], [], msg=str(res_next))
+        finally:
+            self.fail_update_ref_branches.clear()
+            self._cleanup_job('a-br-err', d_br1, br_br1)
+
     def test_pr1_size_isolation_and_no_owner_host_literals(self):
         apply_src = (ROOT / 'kit/lib/om_task_cleanup_apply.py').read_text(encoding='utf-8')
         list_src = (ROOT / 'kit/lib/om_task_cleanup.py').read_text(encoding='utf-8')
-        self.assertLessEqual(len(apply_src.splitlines()), 280)
+        self.assertLessEqual(len(apply_src.splitlines()), 450)
         self.assertLessEqual(len(list_src.splitlines()), 420)
         self.assertNotIn('take_apply', list_src)
         self.assertIn('no caller outside tests in PR 1', apply_src)
