@@ -1824,8 +1824,8 @@ async function runTopology() {
     const box = g => g?.querySelector('rect')?.getBoundingClientRect() || null;
     const inside = (a, b) => Boolean(a && b && a.left >= b.left - 0.5 && a.right <= b.right + 0.5 && a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5);
     const overlaps = (a, b) => Boolean(a && b && a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5);
-    const nodeGroups = [...(svg?.querySelectorAll('g[transform]') || [])].filter(g => g.querySelector('rect.n'));
-    const nodeRects = nodeGroups.map(g => g.querySelector('rect.n').getBoundingClientRect());
+    const nodeGroups = [...(svg?.querySelectorAll('g[transform]') || [])].filter(g => g.querySelector(':scope > rect.n'));
+    const nodeRects = nodeGroups.map(g => g.querySelector(':scope > rect.n').getBoundingClientRect());
     let anyOverlap = false;
     for (let i = 0; i < nodeRects.length; i++) {
       for (let j = i + 1; j < nodeRects.length; j++) {
@@ -1833,8 +1833,8 @@ async function runTopology() {
       }
     }
     const textFits = nodeGroups.every(g => {
-      const r = g.querySelector('rect.n').getBoundingClientRect();
-      return [...g.querySelectorAll('text')].every(t => inside(t.getBoundingClientRect(), r));
+      const r = g.querySelector(':scope > rect.n').getBoundingClientRect();
+      return [...g.querySelectorAll(':scope > text')].every(t => inside(t.getBoundingClientRect(), r));
     });
     const viewerBox = box(viewerG);
     const previewsBox = box(previewsG);
@@ -1902,7 +1902,7 @@ async function runTopology() {
                 faults.push(`${tag}: overlap/clip/overflow: ${JSON.stringify(info)}`);
               }
               if (!info.aria.includes(orient) || !info.aria.includes('Private tailnet') || !info.aria.includes('private viewer')
-                  || !info.aria.includes('gateway') || !info.aria.includes('Public internet: previews behind the gateway')) {
+                  || !info.aria.includes('gateway') || !info.aria.includes('Public internet: previews through the gateway')) {
                 faults.push(`${tag}: aria-label mismatch: ${info.aria}`);
               }
               // Open gateway detail drawer on wide and narrow to verify c2 & c3 there too.

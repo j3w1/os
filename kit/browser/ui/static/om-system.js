@@ -1481,7 +1481,7 @@
         ].join('')
         : '';
       const narrowAria = edge
-        ? `Network topology, top to bottom. Private tailnet: ${deviceCount}, the dev hub with the private viewer, and the gateway. Public internet: previews behind the gateway.`
+        ? `Network topology, top to bottom. Private tailnet: ${deviceCount}, the dev hub with the private viewer, and the gateway. Public internet: previews through the gateway.`
         : `Network topology, top to bottom. Private tailnet: ${deviceCount} and the dev hub with the private viewer.`;
       return `<svg class="topo-svg" viewBox="0 0 ${W} ${H}" role="group" aria-label="${C.esc(narrowAria)}">
         <rect class="z" data-topo-zone="private" aria-hidden="true" x="0" y="0" width="${W}" height="${privH}"/>${T(10, 18, 'TAILNET · PRIVATE', 'zl')}
@@ -1557,7 +1557,7 @@
       : '';
     const turnX = showChips ? xh - 10 : xh - gap * 0.42;
     const wideAria = edge
-      ? `Network topology, left to right. Private tailnet: ${deviceCount}, the dev hub with the private viewer, and the gateway. Public internet: previews behind the gateway.`
+      ? `Network topology, left to right. Private tailnet: ${deviceCount}, the dev hub with the private viewer, and the gateway. Public internet: previews through the gateway.`
       : `Network topology, left to right. Private tailnet: ${deviceCount} and the dev hub with the private viewer.`;
 
     return `<svg class="topo-svg" viewBox="0 0 ${W} ${H}" role="group" aria-label="${C.esc(wideAria)}">
