@@ -265,6 +265,70 @@ class AnalystEmptyTabCleanupTests(AnalystDesk):
         self.assertIn('term_reused', self.desk.panes)
         self.assertFalse(self.words('terminal', 'close'))
 
+    def test_prior_boot_mismatched_tab_or_handle_holds_without_closing(self):
+        # a1.1 / a1.3: prior-boot attempt with (1) same handle on a different tabId/leafId,
+        # and (2) different handle on created_terminal's tabId/leafId must both hold without closing.
+        for case, handle, tab_id, leaf_id, expected_code in (
+            ('reused-handle-other-pane', 'term_prevempty', 'tab-other', 'leaf-other', 'analyst_attempt_pending'),
+            ('other-handle-same-pane', 'term_stranger', 'tab-prev', 'leaf-prev', 'role_tab_unproved'),
+        ):
+            with self.subTest(case=case):
+                self.setUp()
+                self.desk.panes.clear()
+                pane = self.desk.pane(handle, ANALYST_ROOT, worktreeId=self.rec['workspace_id'],
+                                      tabId=tab_id, leafId=leaf_id, incarnationId='inc-other',
+                                      ptyId='pty-other', agentIdentity=None, title='Analyst │ opus/high')
+                asleep(pane)
+                attempt_doc = {
+                    'kind': 'fence_in_place', 'stage': 'launching', 'ticket': 'a' * 32,
+                    'prior': st.digest(self.rec), 'terminal': None,
+                    'created_terminal': {'handle': 'term_prevempty', 'tabId': 'tab-prev', 'leafId': 'leaf-prev'},
+                    'runtime': 'rt-prior', 'boot_id': 'boot-prior', 'former': [],
+                }
+                self.attempt.write_text(json.dumps(attempt_doc))
+                self.attempt.chmod(0o600)
+                with patch.object(roles, 'prove_tab_unused'):
+                    res = coord.relink_restored_analysts(
+                        native=self.desk, status_root=self.base.path.parent.parent, proc=self.base.proc,
+                        effect_check=lambda: None,
+                    )
+                self.assertEqual(res['items'][0]['status'], 'held', res['items'][0])
+                self.assertEqual(res['items'][0]['code'], expected_code, res['items'][0])
+                self.assertIn(handle, self.desk.panes)
+                self.assertFalse(self.words('terminal', 'close'))
+
+    def test_processless_created_tab_with_agent_identity_or_missing_ids_holds_without_closing(self):
+        # a1.2: processless row with non-empty agentIdentity or missing tabId/leafId holds cleanly (no KeyError, no close).
+        for case, extra in (
+            ('non-empty-agent', {'tabId': 'tab-prev', 'leafId': 'leaf-prev', 'agentIdentity': 'claude'}),
+            ('missing-tab-id', {'tabId': None, 'leafId': 'leaf-prev', 'agentIdentity': None}),
+        ):
+            with self.subTest(case=case):
+                self.setUp()
+                self.desk.panes.clear()
+                pane = self.desk.pane('term_prevempty', ANALYST_ROOT, worktreeId=self.rec['workspace_id'],
+                                      tabId='tab-prev', leafId='leaf-prev', incarnationId='inc-prev',
+                                      ptyId='pty-prev', agentIdentity=None)
+                asleep(pane)
+                pane.update(extra)
+                attempt_doc = {
+                    'kind': 'fence_in_place', 'stage': 'launching', 'ticket': 'a' * 32,
+                    'prior': st.digest(self.rec), 'terminal': None,
+                    'created_terminal': {'handle': 'term_prevempty'},
+                    'runtime': 'rt-prior', 'boot_id': 'boot-prior', 'former': [],
+                }
+                self.attempt.write_text(json.dumps(attempt_doc))
+                self.attempt.chmod(0o600)
+                with patch.object(roles, 'prove_tab_unused'):
+                    res = coord.relink_restored_analysts(
+                        native=self.desk, status_root=self.base.path.parent.parent, proc=self.base.proc,
+                        effect_check=lambda: None,
+                    )
+                self.assertEqual(res['items'][0]['status'], 'held', res['items'][0])
+                self.assertEqual(res['items'][0]['code'], 'analyst_attempt_pending', res['items'][0])
+                self.assertIn('term_prevempty', self.desk.panes)
+                self.assertFalse(self.words('terminal', 'close'))
+
 
 class AnalystUnownedEmptyTabHoldTests(AnalystDesk):
     """Part 1 safety: without Part 2 empty-tab cleanup, an unowned empty tab holds as role_tab_unproved and closes nothing."""
