@@ -336,6 +336,23 @@ def installs_display(state) -> str:
     return 'off'
 
 
+def single_seat_restart_on(state) -> bool:
+    """The only reader of the owner's switch for cardless single-seat restarts. Anything but exactly on is off, and so is Stop."""
+    setting = state.get('single_seat_restart') if isinstance(state, dict) and state.get('mode') == 'normal' else None
+    return (isinstance(setting, dict) and setting.get('state') == 'on' and set(setting) <= {'state', 'since', 'by'}
+            and type(since := setting.get('since', 0)) in (int, float) and 0 <= since < float('inf')  # nor NaN
+            and isinstance(setting.get('by', ''), str))
+
+
+def single_seat_restart_display(state) -> str:
+    """Human-readable status of the single-seat restart switch, derived solely from single_seat_restart_on."""
+    if single_seat_restart_on(state):
+        return 'on'
+    if isinstance(state, dict) and state.get('mode') == 'stopped' and single_seat_restart_on(dict(state, mode='normal')):
+        return 'on, paused by Stop'
+    return 'off'
+
+
 def _unique_json_object(pairs):
     result = {}
     for key, value in pairs:

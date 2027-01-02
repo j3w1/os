@@ -507,8 +507,10 @@ def _scope(admin, cap, args, proof, row=None, *, data=None, operation=None, lock
         elif duty == 'director-status-sweep' and set(authority) == {'duty'}:
             allowed = role in DIRECTORS and cap.id in DIRECTOR_SWEEP and cap.cls == 'O' and not args
         elif duty == DIRECTOR_DUTY and set(authority) == {'duty'}:
+            cardless_restart = (decisions.is_single_seat_restart(cap.id, args)
+                                and st.single_seat_restart_on(admin.state()))
             allowed = (role == 'director' and cap.id in CLAUDE_DIRECTOR_HOST
-                       and decisions.confirm_row(cap.id, args) is None)
+                       and (decisions.confirm_row(cap.id, args) is None or cardless_restart))
         elif duty == 'one-off-record-read' and set(authority) == {'duty', 'project', 'task'}:
             allowed = (role == 'one-off' and authority['project'] == target['project']
                 and authority['task'] == caller['runtime']['task'] and cap.id in ONE_OFF_READ
@@ -582,9 +584,13 @@ def validate_binding(admin, op, *, locked=False, native=False, flow=None):
     # against the delivered request again. The admitted effect may end that caller.
     authority = proof['authority']
     self_park = cap.id == 'dev.roles.park' and op.get('args') == {'role': 'director'}
+    self_restart = (cap.id == 'dev.roles.switch'
+                    and op.get('args') == {'targets': [{'role': 'director', 'action': 'restart'}]}
+                    and authority == {'duty': DIRECTOR_DUTY})
     detached_exit = (op.get('front_claimed') is True and proof['caller']['role'] == 'director'
                      and (cap.id == 'dev.roles.switch' and set(authority) == {'request'}
-                          or self_park and (set(authority) == {'request'} or authority == {'duty': DIRECTOR_DUTY})))
+                          or (self_park or self_restart)
+                          and (set(authority) == {'request'} or authority == {'duty': DIRECTOR_DUTY})))
     if detached_exit and self_park:
         from om_roles_thin import RoleRecords, runtime_binding
         records = flow.roles or RoleRecords(admin.store)

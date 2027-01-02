@@ -1052,7 +1052,7 @@ sudo omctl tasks roles director ACTION [OPTIONS] [apply]
 
 | Argument | Meaning |
 |---|---|
-| `ACTION` | start \| status \| park \| resume \| reconcile \| retire \| reestablish \| switch \| bring-back \| relaunch-in-pane \| adopt-this-tab Choices: start, status, park, resume, reconcile, retire, reestablish, switch, bring-back, relaunch-in-pane, adopt-this-tab. |
+| `ACTION` | start \| status \| park \| resume \| reconcile \| retire \| reestablish \| switch \| bring-back \| restart \| relaunch-in-pane \| adopt-this-tab Choices: start, status, park, resume, reconcile, retire, reestablish, switch, bring-back, restart, relaunch-in-pane, adopt-this-tab. |
 
 **ACTION=start** — From j3w1's SSH terminal only: start the one Director on the lead default route, with an optional admitted handoff. Plan, then apply. Supports JSON. Options: `--json`, `--model <model>`, `--effort <level>`, `--handoff <file>`.
 
@@ -1071,6 +1071,8 @@ sudo omctl tasks roles director ACTION [OPTIONS] [apply]
 **ACTION=switch** — Save a handoff and switch the Director after verifying the old session and pane exited. Plan, then apply. Supports JSON. Options: `--json`, `--agent <claude|codex|antigravity>`, `--model <model>`, `--effort <level>`, `--client-ref <ref>`.
 
 **ACTION=bring-back** — Bring back the Director on its retained route. Plan, then apply. Supports JSON. Options: `--json`, `--client-ref <ref>`.
+
+**ACTION=restart** — Restart an idle Director with an empty input line, keeping its exact model, effort, settings and conversation. Plan, then apply. Supports JSON. Options: `--json`, `--client-ref <ref>`.
 
 **ACTION=relaunch-in-pane** — Prepare the fenced exec from the idle restored Director shell. Use the supervised command substitution documented in Manual role recovery. Plan, then apply.
 
@@ -1111,7 +1113,7 @@ sudo omctl tasks roles lead PROJECT ACTION [OPTIONS] [apply]
 | Argument | Meaning |
 |---|---|
 | `PROJECT` | A repository registered with OS. Its canonical clone lives at ~/dev/<project>. |
-| `ACTION` | start \| status \| park \| resume \| reconcile \| retire \| reestablish \| switch \| bring-back \| adopt-this-tab Choices: start, status, park, resume, reconcile, retire, reestablish, switch, bring-back, adopt-this-tab. |
+| `ACTION` | start \| status \| park \| resume \| reconcile \| retire \| reestablish \| switch \| bring-back \| restart \| adopt-this-tab Choices: start, status, park, resume, reconcile, retire, reestablish, switch, bring-back, restart, adopt-this-tab. |
 
 **ACTION=start** — Start the lead on its default or owner-chosen Claude route. Plan, then apply. Supports JSON. Options: `--json`, `--model <model>`, `--effort <level>`.
 
@@ -1130,6 +1132,8 @@ sudo omctl tasks roles lead PROJECT ACTION [OPTIONS] [apply]
 **ACTION=switch** — Start a fresh lead session after verifying the old session and pane exited. Select a Claude model or effort, or use the retained route. Plan, then apply. Supports JSON. Options: `--json`, `--agent <claude>`, `--model <model>`, `--effort <level>`, `--client-ref <ref>`.
 
 **ACTION=bring-back** — Bring back the lead on its retained route. Plan, then apply. Supports JSON. Options: `--json`, `--client-ref <ref>`.
+
+**ACTION=restart** — Restart an idle lead with an empty input line, keeping its exact model, effort, settings and conversation. Plan, then apply. Supports JSON. Options: `--json`, `--client-ref <ref>`.
 
 **ACTION=adopt-this-tab** — Use your own sudo in this lead tab to adopt it and resume the retained session if idle. Changes state directly.
 

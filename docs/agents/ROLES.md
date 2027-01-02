@@ -271,7 +271,12 @@ Director, which runs one `dev.roles.switch` operation for the named roles. From 
 [confirmation card](../run/ADMIN.md#confirmation-cards) covers the entire batch. It can include the Director itself.
 OS proves the old provider and pane exited and keeps the worktree and Run. A lead can switch to a
 fresh session on its retained route or choose a Claude model and effort. Bring-back resumes the exact
-retained session. See
+retained session. To restart one live, idle seat keeping its exact model, effort, settings and conversation,
+use `"action":"restart"` without route overrides: OS proves the seat is exact, unique, idle and has an empty
+input line before closing and resuming it (refusing on unreadable state, non-empty input or a busy turn).
+Once j3w1 turns on the `single_seat_restart` switch by card (default off; not before Jan 11), a single-seat
+same-conversation restart runs without a confirmation card; any model/effort change, fresh session or multi-seat
+restart still asks by card. See
 [switching roles](../run/ADMIN.md#switch-or-bring-back-roles) for the SSH commands and how to inspect a held result.
 
 Closing a lead or the Director uses `dev.roles.park`. OS verifies the terminal close and records its

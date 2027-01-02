@@ -1454,11 +1454,12 @@ def _role_capabilities():
             positive=({'role': 'director'}, {'role': 'lead', 'project': 'os'}),
             negative=(({'role': 'lead'}, 'role'), ({'role': 'director', 'project': 'os'}, 'role'),
                       ({'role': 'supervisor'}, 'choice'))))
-    rows.append(Capability('dev.roles.switch', 'R', 'Switch or bring back the Director or repository leads.',
+    rows.append(Capability('dev.roles.switch', 'R', 'Switch, restart or bring back the Director or repository leads.',
         'M', 'required', {'targets': F('objects', min=1, max=SWITCH_BATCH_MAX,
                                       help='Each target names role and exact project for a lead. Use action "bring-back" '
-                                           'to resume the retained session, or omit action to switch with optional '
-                                           'agent, model and effort. A lead can only choose Claude.')},
+                                           'to resume a stopped seat\'s retained session, action "restart" to restart one '
+                                           'idle live seat keeping its exact model, effort, settings and conversation, '
+                                           'or omit action to switch with optional agent, model and effort. A lead can only choose Claude.')},
         'one or more existing role bindings', 'owner-confined',
         'Prove old exit and replace roles on the chosen or retained routes',
         'Read back the exact terminal, holder generation, session and route. Retain ambiguous effects.',

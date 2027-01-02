@@ -43,7 +43,7 @@ ROLES = ('director', 'lead')
 ACTIVE_ROLES = ('director', 'lead')
 CHOICE_ROLES = ('director', 'lead')
 STATES = ('unstarted', 'reserved', 'starting', 'running', 'parked', 'retired', 'unknown')
-ACTIONS = ('start', 'status', 'park', 'resume', 'reconcile', 'retire', 'reestablish', 'switch', 'bring-back')
+ACTIONS = ('start', 'status', 'park', 'resume', 'reconcile', 'retire', 'reestablish', 'switch', 'bring-back', 'restart')
 DIRECTOR_BRANCH = 'os/director'
 ROLE_NATIVE_TIMEOUT_SECONDS = 120
 DIRECTOR_ACTOR_READ_SECONDS = 4.0
@@ -3033,7 +3033,7 @@ def _settle_abandoned_pending(records, adapter, record, place, *, effect_check=N
             return record, None
 
     nonce = pending.get('attempt')
-    if (pending.get('action') in ('resume', 'bring-back') and pending.get('run') == record.get('run')
+    if (pending.get('action') in ('resume', 'bring-back', 'restart') and pending.get('run') == record.get('run')
             and pending.get('previous') == runtime_binding(record) and NONCE_RE.fullmatch(str(nonce))):
         route = pending.get('route', record.get('effective_route'))
         session = pending.get('provider_session', record.get('provider_session'))
@@ -5837,6 +5837,42 @@ def require_empty_composer(adapter, pane, runtime) -> None:
                                         'text); nothing was typed.')
 
 
+def _verify_idle_seat_for_restart(adapter, runtime: str, existing: dict, route: dict, *,
+                                  expected_provider=None) -> dict:
+    """Prove one live seat is exact, unique, idle and has an empty input line before closing it for restart."""
+    from om_admin_fam_pod import _reply_runtime
+
+    show_reply = _local_role_call(adapter, 'terminal', 'show', '--terminal', existing['terminal'])
+    pane = _native_field(show_reply, 'terminal')
+    if (_reply_runtime(show_reply) != runtime or not _exact_role_pane(pane, existing)
+            or pane.get('connected') is not True or pane.get('orphaned') is not False):
+        raise RoleProblem('held', 'role_pane_unverified',
+                          'Orca did not prove the exact connected role pane for restart.')
+    if not _only_listed_role_tab(adapter, runtime, pane):
+        raise RoleProblem('held', 'role_pane_conflict',
+                          'The reserved role workspace has an unexpected or duplicate tab.')
+    pane_state, pane_proc = _inspect_live_role_pane(adapter, runtime, pane, existing, route)
+    if pane_state != 'live_provider':
+        raise RoleProblem('held', 'restart_seat_unverified',
+                          'The recorded role pane does not hold the live provider process.')
+    if expected_provider is not None and pane_proc != expected_provider:
+        raise RoleProblem('held', 'role_pane_changed',
+                          'The recorded provider process changed before restart.')
+    waiting = pane.get('agentWait')
+    if isinstance(waiting, dict) and str(waiting.get('state') or '').lower() in ('running', 'working', 'busy'):
+        raise RoleProblem('held', 'seat_mid_turn', 'The seat is busy mid-turn; nothing was restarted.')
+    wait_reply = _local_role_call(adapter, 'terminal', 'wait', '--terminal', pane['handle'],
+                                  '--for', 'tui-idle', '--timeout-ms', '1')
+    wait = _native_field(wait_reply, 'wait')
+    if _reply_runtime(wait_reply) != runtime or not isinstance(wait, dict):
+        raise RoleProblem('held', 'idle_state_unverified',
+                          'Orca did not prove whether the seat is idle; nothing was restarted.')
+    if wait.get('satisfied') is not True or wait.get('blockedReason'):
+        raise RoleProblem('held', 'seat_mid_turn', 'The seat is busy or not idle; nothing was restarted.')
+    require_empty_composer(adapter, pane, runtime)
+    return pane_proc
+
+
 def _prove_idle_shell_process(pane, *, proc=pathlib.Path('/proc')) -> dict:
     """Hold unless the pane's one foreground process is an owner shell in its worktree."""
     from om_admin_fam_pod import LauncherScan
@@ -6883,7 +6919,7 @@ def _clear_failed_start(records, adapter, record, place, *, effect_check=None, p
     new tab stays pending until the next Orca start, unless it can be finished or taken over."""
     pending = record.get('pending')
     if (not isinstance(pending, dict) or pending.get('kind') != 'role_launch'
-            or pending.get('action') not in ('switch', 'start', 'resume', 'bring-back', 'reestablish')
+            or pending.get('action') not in ('switch', 'start', 'resume', 'bring-back', 'reestablish', 'restart')
             or (pending['action'] != 'switch' and pending.get('pane') is not None)
             or pending.get('first_launch') is True or record.get('retire_close') is not None
             or not isinstance(pending.get('previous'), dict) or not isinstance(pending.get('runtime'), str)):
@@ -6892,7 +6928,7 @@ def _clear_failed_start(records, adapter, record, place, *, effect_check=None, p
     if runtime != pending['runtime']:
         return None  # The ordinary settlement handles an attempt whose Orca runtime is gone.
 
-    switch = pending['action'] == 'switch'
+    switch = pending['action'] in ('switch', 'restart')
     # The attempt ran on this Orca, so on this boot. Only the seat it wanted to replace can be from an earlier one.
     prior_boot = _earlier_boot(record)
 
@@ -7448,7 +7484,7 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                 and pending.get('kind') == 'role_launch' and pending.get('action') == 'reestablish'):
             return _reconcile_pending_director(records, adapter, existing, place, effect_check)
         if (isinstance(pending, dict) and pending.get('kind') == 'role_launch'
-                and pending.get('action') == 'bring-back' and 'run_holder' in pending):
+                and pending.get('action') in ('bring-back', 'restart') and 'run_holder' in pending):
             result = _reconcile_bring_back(records, adapter, existing, place, allow_run_use=rebind, effect_check=effect_check)
             return _refresh_lead_sidebar(adapter, result, effect_check=effect_check)
         if rebind:
@@ -7701,7 +7737,27 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
             return _result(action, role, project, existing, outcome=problem.outcome,
                            code=problem.code, message=problem.message)
     fresh_session = False
-    if card_check and action == 'bring-back':
+    outgoing_provider = None
+    if action == 'restart':
+        if any(value is not None for value in (agent, model, effort, handoff)):
+            return _result(action, role, project, existing, outcome='failed', code='route_override_refused',
+                           message='Restart keeps the exact same model, effort and settings; use switch for route changes.')
+        if (not settled_standing_role(existing) or existing.get('state') != 'running'
+                or existing.get('boot_id') != st.boot_id()
+                or existing.get('requested_route') != existing.get('effective_route')
+                or existing.get('effective_route') != route):
+            return _result(action, role, project, existing, outcome='held', code='restart_seat_unverified',
+                           message='Restart requires a live, settled running seat on the current boot with unchanged route.')
+        try:
+            retained_session = _bring_back_session(existing, place, route, allow_running_shell=True)
+            restart_runtime = existing.get('orca_runtime')
+            if not isinstance(restart_runtime, str) or not c.ORCA_RUNTIME_ID.fullmatch(restart_runtime):
+                raise RoleProblem('held', 'run_runtime_unverified', 'The retained role lacks a proved Orca runtime.')
+            outgoing_provider = _verify_idle_seat_for_restart(adapter, restart_runtime, existing, route)
+        except RoleProblem as problem:
+            return _result(action, role, project, existing, outcome=problem.outcome,
+                           code=problem.code, message=problem.message)
+    elif card_check and action == 'bring-back':
         try:
             retained_session = _bring_back_session(
                 existing, place, route,
@@ -7740,7 +7796,8 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
             else:
                 saved = _launch_role(action, role, project, records, adapter, existing, place, route,
                                      card_check=card_check, retained_session=retained_session,
-                                     outgoing_shell=outgoing_shell, cross_runtime=cross_runtime_bring_back,
+                                     outgoing_shell=outgoing_shell, outgoing_provider=outgoing_provider,
+                                     cross_runtime=cross_runtime_bring_back,
                                      effect_check=effect_check, vanished_running=vanished_running, vanished_proved=vanished_proved,
                                      fresh_session=fresh_session, listed_tab=listed_tab,
                                      allow_forward_generation=allow_forward_generation)
@@ -8310,7 +8367,7 @@ def _wait_seat_ready(adapter, handle, *, deadline=None, max_ms: int = 15000) -> 
 
 
 def _launch_role(action, role, project, records, adapter, existing, place, route, *, card_check=None,
-                 retained_session=None, outgoing_shell=None, cross_runtime=None,
+                 retained_session=None, outgoing_shell=None, outgoing_provider=None, cross_runtime=None,
                  effect_check=None, before_create=None,
                  vanished_running: bool = False, vanished_proved: bool = False, fresh_session: bool = False,
                  allow_forward_generation: bool = False, recovery: bool = False, listed_tab: bool = False,
@@ -8322,10 +8379,10 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
     if problem := _director_branch_problem(role, place, existing):
         raise RoleProblem('held', *problem)
 
-    outgoing = action == 'switch' or outgoing_shell is not None
+    outgoing = action in ('switch', 'restart') or outgoing_shell is not None
     bring_back = retained_session is not None
-    recorded_runtime = existing.get('orca_runtime') if action in ('resume', 'bring-back') else None
-    if action in ('resume', 'bring-back') and (
+    recorded_runtime = existing.get('orca_runtime') if action in ('resume', 'bring-back', 'restart') else None
+    if action in ('resume', 'bring-back', 'restart') and (
             not isinstance(recorded_runtime, str) or not c.ORCA_RUNTIME_ID.fullmatch(recorded_runtime)):
         raise RoleProblem('held', 'run_runtime_unverified', 'The retained role lacks a proved Orca runtime.')
     boot = st.boot_id()
@@ -8346,7 +8403,8 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
     check_exit = bring_back or listed_tab
     snapshot = _retained_run(adapter, existing, runtime=target_runtime, outgoing=outgoing,
                              bring_back=check_exit and not outgoing, vanished_exit=vanished_running,
-                             allow_forward_generation=allow_forward_generation or bring_back, released=released)
+                             allow_forward_generation=allow_forward_generation or (bring_back and action != 'restart'),
+                             released=released)
     runtime, binding = snapshot
     replace_run = binding is None
     if replace_run and action != 'reestablish':
@@ -8355,17 +8413,20 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
         raise RoleProblem('held', 'run_not_found', 'The retained Run is absent. Only reestablish can request a replacement.')
 
     def check_launch_workspace():
-        if confirmed_reboot or cross_runtime is not None or vanished_running or vanished_proved:
+        if (confirmed_reboot or cross_runtime is not None or vanished_running or vanished_proved
+                or (action == 'restart' and exit_proof is not None)):
             panes, tabs = _role_tabs(adapter, runtime, existing['worktree'])
             if panes or tabs:
                 raise _rebind_hold('ambiguous', 'The reserved role workspace still has a listed pane or tab.')
         # A saved exit says nothing about a later resume elsewhere. Check even if Orca dropped
         # the old tab, both now and just before creation, never after the replacement starts.
-        if prior_boot == boot and (action == 'bring-back' or vanished_running or vanished_proved):
+        if prior_boot == boot and (action == 'bring-back' or vanished_running or vanished_proved
+                                   or (action == 'restart' and exit_proof is not None)):
             if not _prove_session_absent(existing, shell=outgoing_shell):
                 raise _rebind_hold('process_unverified',
                                    'The previous standing-role session or handle is not positively absent.')
 
+    exit_proof = absent_exit
     check_launch_workspace()
     guard_check = card_check or effect_check
     attempt = _RoleLaunch(records, role, project, existing, guard_check)
@@ -8391,11 +8452,12 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
         # begun_recovery: a later pass of this Orca start may finish it, with the exit of the old pane proved here.
         pending_entry.update(recovery=True, vanished_exit=vanished_running)
     attempt.change(lambda current: current.update(pending=pending_entry))
-    exit_proof = absent_exit
     closed_here = False
     if outgoing and absent_exit is None:
         try:
-            if outgoing_shell is not None:
+            if action == 'restart':
+                _verify_idle_seat_for_restart(adapter, runtime, existing, route, expected_provider=outgoing_provider)
+            elif outgoing_shell is not None:
                 show_reply = _local_role_call(adapter, 'terminal', 'show', '--terminal', existing['terminal'])
                 show_pane = _native_field(show_reply, 'terminal')
                 if (_reply_runtime(show_reply) != runtime or not _exact_role_pane(show_pane, existing)
@@ -8501,7 +8563,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
                 _wait_seat_ready(adapter, handle, deadline=settle_deadline)
             return _complete_bring_back(attempt, adapter, existing, draft, checked, allow_run_use=True,
                                         vanished_exit=vanished_running, settle=True,
-                                        settle_deadline=settle_deadline)
+                                        settle_deadline=settle_deadline, publish_action=action)
         draft['run_generation'] = _bind_run(adapter, existing, draft, checked, attempt.remember_effect, guard=guard,
                                             pane_key=draft['pane_key'] if listed_tab else None,
                                             exit_proof=exit_proof, vanished_exit=vanished_running)
@@ -8551,7 +8613,7 @@ def _brought_back_pane_waiting(rows, existing, draft, pending_pane, route) -> bo
 def _complete_bring_back(attempt, adapter, existing, draft, snapshot=None, *, allow_run_use,
                          vanished_exit=False, settle=False,
                          settle_s=BRING_BACK_SETTLE_S, settle_poll_s=BRING_BACK_SETTLE_POLL_S,
-                         settle_deadline=None):
+                         settle_deadline=None, publish_action: str = 'bring-back'):
     pending = attempt.saved['pending']
     runtime = pending['runtime']
     route = draft['requested_route']
@@ -8611,7 +8673,7 @@ def _complete_bring_back(attempt, adapter, existing, draft, snapshot=None, *, al
             if _rebind_pane(rows, existing) != pane:
                 raise _rebind_hold('pane_changed', 'The resumed pane changed before publication.')
             _confirm_role_run(adapter, runtime, draft['run'], expected, pane_key)
-            _publish_role_launch(attempt, existing, draft, 'bring-back',
+            _publish_role_launch(attempt, existing, draft, publish_action,
                                  exit_proof=pending_exit or existing.get('exit_proof'),
                                  reason='vanished_pane_resumed' if vanished_exit else None)
     return attempt.saved
@@ -8662,7 +8724,7 @@ def _role_launch_command(draft, *, environment=None, remove_env=(), prepare=Fals
 
 
 def _role_launch_record(action, existing, place, route, session_id, nonce):
-    resumed = existing and action in ('resume', 'bring-back') and existing.get('provider_session') == session_id
+    resumed = existing and action in ('resume', 'bring-back', 'restart') and existing.get('provider_session') == session_id
     return {
         'schema': SCHEMA,
         **place,
@@ -8727,8 +8789,8 @@ def check_args(cap, args: dict, ctx=None) -> dict:
         identities = set()
         for target in args['targets']:
             choice = {k: target[k] for k in OPTION_KEYS if k in target}
-            if 'action' in target and (target['action'] != 'bring-back' or choice):
-                raise Invalid('role', 'The only explicit switch target action is bring-back, without route overrides.')
+            if 'action' in target and (target['action'] not in ('bring-back', 'restart') or choice):
+                raise Invalid('role', 'Explicit switch target actions are bring-back and restart, without route overrides.')
             check_args(None, {k: v for k, v in target.items() if k != 'action' and k not in choice}, ctx)
             key = identity(target['role'], target.get('project'))
             if key[0] not in CHOICE_ROLES or key in identities:
@@ -8801,7 +8863,7 @@ def switch_card_binding(row: dict | None, *, action=None) -> dict | None:
         'identity': proof_binding(row), 'route': row.get('requested_route'), 'state': row['state'],
         'pending': row.get('pending'), 'exit': row.get('exit_proof'), 'operation': row.get('operation'),
         **({key: row.get(key) for key in ('effective_route', 'run_generation', 'session_observation', 'requested_provider_session')}
-           if action == 'bring-back' else {}),
+           if action in ('bring-back', 'restart') else {}),
     })}
 
 

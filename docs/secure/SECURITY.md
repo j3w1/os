@@ -622,6 +622,12 @@ The active authorities that admit a Director row are:
   `dev.release.install`, `dev.config.replace`, `dev.orca.maintain` with action `restart` or `drain:true`
   (`restart`/`update`), `dev.roles.start`, `dev.roles.retire`, `dev.roles.switch`, and `dev.roles.resume` or
   `dev.roles.reestablish` that carries `model`, `effort` or `agent`.
+  As the one switch-gated exception on `dev.roles.switch`, when the owner's `single_seat_restart` switch
+  (`om_admin_store.single_seat_restart_on`, default off and off under Stop, switched on only by owner card)
+  is on, `director-standing-delegation` may run a single-target `dev.roles.switch` with `"action":"restart"`
+  and no route overrides; OS proves the seat is live, exact, unique in its reserved workspace, idle, and has
+  an empty input line before closing it and resuming the exact retained conversation and settings. Multi-seat
+  batches, model/effort changes, fresh sessions, and `bring-back` still require a confirmation card.
   `dev.roles.reconcile` and typed idle Orca updates remain available to the duty. The Orca busy gate
   rechecks for working sessions before the stop. Outside `dev.release.install`, a listed
   operation needs j3w1's tap on an ordinary confirmation card (the `owner-card` principal, below; generic delivered
