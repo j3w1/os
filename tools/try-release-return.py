@@ -1256,6 +1256,13 @@ def _seed_exact_standalone_pod_from_tarball(
     sys.path.insert(0, str(work_root / 'kit/lib'))
     import om_pod_install as pi
 
+    # Match real OS canonical ~/.claude -> .local/state/claude and ~/.codex -> .local/state/codex layout
+    for alias, rel_target in (('.claude', '.local/state/claude'), ('.codex', '.local/state/codex')):
+        real_dir = home / rel_target
+        real_dir.mkdir(parents=True, exist_ok=True)
+        link_path = home / alias
+        if not link_path.exists() and not link_path.is_symlink():
+            link_path.symlink_to(rel_target)
     paths = pi.resolve_paths(home, env={})
     canon, clink, launcher, receipt = paths['canonical'], paths['claude_link'], paths['launcher'], paths['receipt']
     with tempfile.TemporaryDirectory() as tmp:
@@ -1268,10 +1275,7 @@ def _seed_exact_standalone_pod_from_tarball(
         (canon / 'VERSION').write_bytes((src_repo / 'VERSION').read_bytes())
     (canon / 'scripts/pod.py').chmod(0o755)
     clink.parent.mkdir(parents=True, exist_ok=True)
-    os.symlink(os.path.relpath(canon, clink.parent), clink, target_is_directory=True)
-    codex_link = home / '.codex/skills/pod'
-    codex_link.parent.mkdir(parents=True, exist_ok=True)
-    os.symlink(os.path.relpath(canon, codex_link.parent), codex_link, target_is_directory=True)
+    os.symlink(os.path.relpath(canon, clink.parent.resolve()), clink, target_is_directory=True)
     launcher.parent.mkdir(parents=True, exist_ok=True)
     lbytes = f'#!/bin/sh\n# pod-launcher\nexec /usr/bin/python3 -I -B "{canon}/scripts/pod.py" "$@"\n'.encode('utf-8')
     launcher.write_bytes(lbytes)
