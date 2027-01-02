@@ -115,7 +115,8 @@ class PublicationTests(unittest.TestCase):
             self.store.publish()
         self.assertEqual(self.public(), {
             'schema': st.SCHEMA, 'mode': 'stopped', 'epoch': 7, 'ready': True, 'setup_at': at.isoformat(),
-            'monitoring': 'active', 'operations': {'succeeded': 1, 'running': 2, 'failed': 1, '?': 1},
+            'monitoring': 'active', 'installs': 'off',
+            'operations': {'succeeded': 1, 'running': 2, 'failed': 1, '?': 1},
             'updated_at': at.isoformat()})
         path = self.store.pub / 'status.json'
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
@@ -617,27 +618,46 @@ class InstallsSwitchWriterTests(unittest.TestCase):
         self.assertEqual(self.store.state()['installs']['state'], 'off')
         self.assertEqual(json.loads((self.store.pub / 'status.json').read_text(encoding='utf-8'))['installs'], 'off')
 
-    def test_foreign_store_refuses_on_reports_off_and_allows_off(self):
+    def test_foreign_store_refuses_on_and_reports_off(self):
         self.store.set_installs('on', by='owner-card', now=self.after_jan11)
         self.store.anchor.write_text('other-instance\n', encoding='utf-8')
         self.assertTrue(self.store.foreign())
         self.store.publish()
         self.assertEqual(json.loads((self.store.pub / 'status.json').read_text(encoding='utf-8'))['installs'], 'off')
+        with patch.object(acli, '_store', return_value=self.store), \
+                patch.object(acli.os, 'geteuid', return_value=0):
+            self.assertEqual(acli.status_model()['installs'], 'off')
         with self.assertRaises(st.StoreError):
             self.store.set_installs('on', by='owner-card', now=self.after_jan11 + 1)
-        self.store.set_installs('off', by='root', now=self.before_jan11)
-        self.assertEqual(self.store.state()['installs']['state'], 'off')
+        with self.assertRaises(st.ControlStateError):
+            self.store.set_installs('off', by='root', now=self.before_jan11)
 
     def test_repair_witness_resets_installs_to_off(self):
         self.store.set_installs('on', by='owner-card', now=self.after_jan11)
         self.assertTrue(st.installs_on(self.store.state()))
         self.store.witness_path.write_text('{corrupt', encoding='utf-8')
-        repaired = self.store.repair_witness(by='owner-ssh')
+        repaired = self.store.control_repair(by='owner-ssh')
         self.assertIsNotNone(repaired)
         state = self.store.state()
         self.assertNotIn('installs', state)
         self.assertFalse(st.installs_on(state))
         self.assertEqual(st.installs_display(state), 'off')
+
+    def test_public_status_hides_private_installs_fields_in_normal_and_stopped_modes(self):
+        pub_path = self.store.pub / 'status.json'
+        for mode, expected in (('normal', 'on'), ('stopped', 'on, paused by Stop')):
+            with self.subTest(mode=mode):
+                state = self.store.default_state()
+                state['mode'] = mode
+                state['installs'] = {'state': 'on', 'since': self.after_jan11, 'by': 'PRIVATE-FIXTURE-ONLY'}
+                state['history'] = [{'at': '2027-01-11T00:00:00+00:00', 'field': 'installs',
+                                     'from': 'off', 'to': 'on', 'by': 'PRIVATE-FIXTURE-ONLY',
+                                     'reason': 'PRIVATE-FIXTURE-ONLY', 'epoch': state['epoch']}]
+                st.write_atomic(self.store.state_path, st.canonical(state))
+                self.store.publish()
+                raw = pub_path.read_bytes()
+                self.assertEqual(json.loads(raw.decode('utf-8'))['installs'], expected)
+                self.assertNotIn(b'PRIVATE-FIXTURE-ONLY', raw)
 
     def test_missing_or_unreadable_installs_counts_as_off_everywhere(self):
         pub_path = self.store.pub / 'status.json'
