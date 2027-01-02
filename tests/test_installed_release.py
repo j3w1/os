@@ -992,7 +992,8 @@ class UnattendedLockAndGateC1b2b2Tests(unittest.TestCase):
                         rj.verify_unattended_job(commit, '0.6.20', active=jid, cgroup_path=good_cg)
 
         # om_kit.update_main rejects hand-typed and incompatible --unattended invocations up front.
-        with patch.object(om_kit, 'host_role', return_value='dev'):
+        import omctl.cli as omctl_cli
+        with patch.object(omctl_cli, 'detect_role', return_value='dev'):
             for argv in (
                 ['plan', '--unattended'],
                 ['apply', '--unattended', '--check-only'],
@@ -1004,7 +1005,7 @@ class UnattendedLockAndGateC1b2b2Tests(unittest.TestCase):
                     om_kit.update_main(argv)
 
     def test_start_unattended_queues_and_install_forwards_flag_and_import_error(self):
-        import contextlib
+        import contextlib, sys
         import om_admin_store as st
         import om_release_jobs as rj
 

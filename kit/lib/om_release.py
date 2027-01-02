@@ -3371,6 +3371,7 @@ def write_sweep_ready(tx, *, save_tx=True):
 
 
 def _unattended_in_lock_facts(p, tx, protected_source, *, orca_recovery: bool = False) -> dict:
+    import shutil
     import om_auto_install as ai
 
     verified = bool(protected_source and protected_source.get('origin') == 'github-release'
