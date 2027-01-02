@@ -325,6 +325,61 @@ class TestTaskCleanupApply(unittest.TestCase):
         with self.assertRaises(self.tc.ReadError):
             with self.tca.cleanup_lock(pathlib.Path('relative/clean.lock')):
                 pass
+        # a1.2: body OSError / BlockingIOError / BrokenPipeError propagate unchanged (never CleanupBusy / ReadError)
+        with self.assertRaises(BrokenPipeError):
+            with self.tca.cleanup_lock(lp):
+                raise BrokenPipeError('callback pipe closed')
+        with self.assertRaises(BlockingIOError):
+            with self.tca.cleanup_lock(lp):
+                raise BlockingIOError('body non-blocking io')
+        # Also verify on_preview callback BrokenPipeError propagates unchanged through run_cleanup
+        self._make_job('pipe-job', 19, with_tab=False)
+        with self.assertRaises(BrokenPipeError):
+            self.tca.run_cleanup(projects=['demo'], apply=False, lock_path=lp,
+                                 on_preview=lambda _p: (_ for _ in ()).throw(BrokenPipeError('stderr pipe')))
+
+    def test_a1_1_pod_checkout_lock_symlink_halts_without_closing_later_tabs_and_a1_4_cwd_guard(self):
+        # a1.1: symlinked Pod checkout lock directory is an error that halts the run before closing later tabs
+        d1, br1, _ = self._make_job('a-lock-err', 150)
+        d2, br2, _ = self._make_job('z-later-tab', 151)
+        pod_dir = self.home / '.local/state/pod'
+        pod_dir.mkdir(parents=True, exist_ok=True)
+        real_locks = self.tmp / 'elsewhere-locks'
+        real_locks.mkdir()
+        (pod_dir / 'run-locks').symlink_to(real_locks)
+        res = self.tca.run_cleanup(projects=['demo'], apply=True)
+        d = res['projects']['demo']
+        self.assertTrue(any('symlink' in e for e in d['errors']), msg=str(d))
+        self.assertEqual(self.closed_tabs, ['term_a-lock-err'])
+        self.assertNotIn('term_z-later-tab', self.closed_tabs)
+        self.assertTrue(d1.exists() and self._branch_exists(br1))
+        self.assertTrue(d2.exists() and self._branch_exists(br2))
+        (pod_dir / 'run-locks').unlink()
+        self._cleanup_job('a-lock-err', d1, br1)
+        self._cleanup_job('z-later-tab', d2, br2)
+
+        # Real Pod checkout lock contention ('holds the checkout lock') stays benign kept with 0 errors
+        self.terminals.clear(); self.pres.clear(); self.saved_tabs.clear(); self.closed_tabs.clear()
+        d3, br3, _ = self._make_job('contended-wt', 152, with_tab=False)
+        with patch.object(self.wt, '_pod_checkout_locks',
+                          side_effect=ValueError('A Pod command holds the checkout lock for this worktree; no worktree was removed.')):
+            res_c = self.tca.run_cleanup(projects=['demo'], apply=True)
+        dc = res_c['projects']['demo']
+        self.assertEqual(dc['errors'], [])
+        self.assertTrue(d3.exists() and self._branch_exists(br3))
+        self.assertTrue(any('holds the checkout lock' in k['reason'] for k in dc['kept']), msg=str(dc))
+        self._cleanup_job('contended-wt', d3, br3)
+
+        # a1.4 advisory: non-empty cwd_map entry for handle without pane key blocks _close_tab
+        self.terminals.clear(); self.pres.clear(); self.saved_tabs.clear(); self.closed_tabs.clear(); self.cwds.clear()
+        d4, br4, _ = self._make_job('cwd-nopane', 153)
+        self.cwds['term_cwd-nopane'] = [{'pane': None, 'cwd': str(self.tmp)}]
+        res_p = self.tca.run_cleanup(projects=['demo'], apply=True)
+        dp = res_p['projects']['demo']
+        self.assertEqual(self.closed_tabs, [])
+        self.assertEqual(dp['removed'], [])
+        self.assertTrue(d4.exists() and self._branch_exists(br4))
+        self.assertTrue(any('changed before close' in k['reason'] for k in dp['kept']), msg=str(dp))
 
     def test_hard_exclusions_roles_director_analysts_keep_list_and_dirty_states(self):
         for i, role_name in enumerate(('lead', 'director', 'analysts')):

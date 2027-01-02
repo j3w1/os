@@ -33,12 +33,20 @@ def cleanup_lock(lock_path: pathlib.Path | None = None):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != uid or (st.st_mode & 0o022): raise tc.ReadError('Unsafe cleanup lock file.')
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
-    except BlockingIOError: raise CleanupBusy('Another finished-job cleanup run is already active.') from None
-    except (pod_reads.Problem, OSError) as exc: raise tc.ReadError(f'Cannot open cleanup lock: {exc}') from None
-    finally:
+    except BlockingIOError:
         for h in (dfd, fd):
             if h >= 0: os.close(h)
+        raise CleanupBusy('Another finished-job cleanup run is already active.') from None
+    except (pod_reads.Problem, OSError) as exc:
+        for h in (dfd, fd):
+            if h >= 0: os.close(h)
+        raise tc.ReadError(f'Cannot open cleanup lock: {exc}') from None
+    except BaseException:
+        for h in (dfd, fd):
+            if h >= 0: os.close(h)
+        raise
+    try: yield
+    finally: os.close(fd)
 
 def _repo_lock(root: pathlib.Path, branch: str) -> str | None:
     return next((r for r in ('packed-refs.lock', 'shallow.lock', 'config.lock', f'refs/heads/{branch}.lock') if (root / '.git' / r).exists()), None)
@@ -88,8 +96,8 @@ def _close_tab(dest: pathlib.Path, tab: dict[str, Any], pres: list[dict[str, Any
     def _matches(r: Any) -> bool:
         return (isinstance(r, dict) and r.get('executionHostId') in (None, 'local') and r.get('handle') == tab['handle']
                 and r.get('tabId') == tab['tabId'] and r.get('leafId') == tab['leafId'] and r.get('worktreeId') == tab['worktreeId']
-                and tc._same_path(r.get('worktreePath'), dest) and tc._is_ended_coordinator(r, dest, pres, cwd_map)
-                and not prune.saved_single_pane(saved, terms, r))
+                and tc._same_path(r.get('worktreePath'), dest) and not cwd_map.get(tab['handle'])
+                and tc._is_ended_coordinator(r, dest, pres, cwd_map) and not prune.saved_single_pane(saved, terms, r))
     if not _matches(row) or tab_counts[tab['tabId']] != 1: return f"Orca tab {tab['tabId']} changed before close"
     show_rep = tc._orca('terminal', 'show', '--environment', 'local', '--terminal', tab['handle'])
     shown = (show_rep.get('result') or {}).get('terminal') if isinstance(show_rep.get('result'), dict) else None
@@ -189,7 +197,7 @@ def _apply_one(rn: str, root: pathlib.Path, p: dict[str, Any], rep: dict[str, An
         kept_r = None if isinstance(exc, tc.ReadError) else (
             msg[6:] if msg.startswith('kept: ')
             else (msg.split(' is still in use by ', 1)[1].split('. ', 1)[0] if ' is still in use by ' in msg and ' Also: ' not in msg
-                  else (msg if any(t in msg for t in ('checkout lock', 'Dirty/uninspectable', ' is locked,')) else None)))
+                  else (msg if any(t in msg for t in ('holds the checkout lock', 'Dirty/uninspectable', ' is locked,')) else None)))
         if kept_r and _path_present(dest) is True:
             rep['kept'].append({'item': item, 'reason': f'tab closed, folder kept: {kept_r}' if closed_tabs else kept_r})
             return 'kept'
