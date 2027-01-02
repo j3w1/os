@@ -1,7 +1,7 @@
 """Read-only finished-job cleanup list: report delivered, merged, clean task folders (#438 part 1)."""
 from __future__ import annotations
 
-import argparse, collections, datetime, json, os, pathlib, re, sqlite3, stat, subprocess, sys, time
+import argparse, collections, datetime, json, os, pathlib, re, sqlite3, stat, subprocess, sys, time, urllib.parse
 from typing import Any
 
 if __name__ == '__main__':
@@ -113,13 +113,13 @@ def _local_check(root: pathlib.Path, dest: pathlib.Path, sha: str, branch: str, 
         st, dg = dest.lstat(), (dest / '.git').lstat()
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode): return 'folder missing or symlink'
         if expected_id is not None and (st.st_dev, st.st_ino) != expected_id: return 'folder identity changed'
-        if out is not None: out['id'] = (st.st_dev, st.st_ino)
         txt = (dest / '.git').read_text(encoding='utf-8').strip() if not stat.S_ISLNK(dg.st_mode) and stat.S_ISREG(dg.st_mode) else ''
         if not txt.startswith('gitdir: '): raise ReadError(f'Malformed .git pointer in {dest.name}.')
         gd = pathlib.Path(txt[8:].strip())
         gd = (gd if gd.is_absolute() else (dest / gd)).resolve()
         wt_admin, common = (root / '.git' / 'worktrees').resolve(), (root / '.git').resolve()
         if not gd.is_dir() or wt_admin not in gd.parents: raise ReadError(f'Worktree gitdir outside repository in {dest.name}.')
+        if out is not None: out.update(id=(st.st_dev, st.st_ino), gd=gd)
         bl_raw, cdir_raw = pathlib.Path((gd / 'gitdir').read_text(encoding='utf-8').strip()), pathlib.Path((gd / 'commondir').read_text(encoding='utf-8').strip())
         backlink, cdir = (bl_raw if bl_raw.is_absolute() else (gd / bl_raw)).resolve(), (cdir_raw if cdir_raw.is_absolute() else (gd / cdir_raw)).resolve()
         if backlink != (dest / '.git').resolve() or cdir != common: raise ReadError(f'Worktree .git backlink or commondir mismatch in {dest.name}.')
@@ -212,7 +212,83 @@ def _snapshot(repo: str, root: pathlib.Path, wt_rows: list[dict[str, Any]]) -> d
     pr_rows = _gh(f'repos/{slug}/pulls?state=open&per_page=100', paginate=True)
     if any(not isinstance(p, dict) or type(p.get('number')) is not int or p.get('state') != 'open' or not isinstance(p.get('head'), dict) or not isinstance(p.get('base'), dict) or not isinstance(p['head'].get('ref'), str) or not p['head']['ref'] or not isinstance(p['base'].get('ref'), str) or not p['base']['ref'] for p in pr_rows):
         raise ReadError('Open PR list malformed.')
-    return {'slug': slug, 'default_br': default_br, 'alt_pod': alt_pod, 'roles': roles, 'pres': pres_d['records'], 'pod_logs': pod_logs, 'open_pod': open_pod, 'wt_rows': wt_rows, 'open_h': {p['head']['ref']: p['number'] for p in pr_rows}, 'open_b': {p['base']['ref']: p['number'] for p in pr_rows}}
+    open_h, open_b = {p['head']['ref']: p['number'] for p in pr_rows}, {p['base']['ref']: p['number'] for p in pr_rows}
+    integ_br = _canonical_target(root, repo, wt_rows, roles, default_br, open_h)
+    return {'slug': slug, 'default_br': default_br, 'integ_br': integ_br, 'alt_pod': alt_pod, 'roles': roles, 'pres': pres_d['records'], 'pod_logs': pod_logs, 'open_pod': open_pod, 'wt_rows': wt_rows, 'open_h': open_h, 'open_b': open_b}
+
+def _canonical_target(root: pathlib.Path, rn: str, wt_rows: list[dict[str, Any]], roles: dict[str, Any], default_br: str | None, open_h: dict[str, int]) -> str | None:
+    rc, out, err = _git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+    if rc != 0 or err.strip() or not (cur := out.strip()) or cur.startswith(('om/', *_PROTECTED)) or cur in roles['branches']: return None
+    (rc_r, rem, _), (rc_m, mrg, _) = _git(root, 'config', '--get', f'branch.{cur}.remote'), _git(root, 'config', '--get', f'branch.{cur}.merge')
+    if rc_r != 0 or rem.strip() != 'origin' or rc_m != 0 or not mrg.strip().startswith('refs/heads/'): return None
+    integ = mrg.strip().removeprefix('refs/heads/')
+    if not integ or integ == default_br or integ.startswith('om/') or _protected_branch(integ, roles, default_br) or integ in open_h or any(pathlib.Path(r['worktree']) != root and pathlib.Path(r['worktree']).parent == c.HOME / 'worktrees' / rn and str(r.get('branch', '')).removeprefix('refs/heads/') == integ for r in wt_rows): return None
+    return integ
+def _reflog_proves_own_commit(root: pathlib.Path, br: str, sha: str) -> str | None:
+    if not br or br.startswith('-') or '\0' in br or any(p in ('', '.', '..') for p in br.split('/')): return 'no Pod objective: invalid branch name'
+    lp = root / '.git/logs/refs/heads' / br
+    try:
+        if (dfd := pod_reads._open_dir_no_follow(lp.parent)) is None: return 'no Pod objective: branch reflog missing'
+        try: fd = os.open(lp.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
+        finally: os.close(dfd)
+        with os.fdopen(fd, 'rb') as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode): return 'no Pod objective: branch reflog unreadable'
+            raw = f.read(1024 * 1024 + 1)
+    except FileNotFoundError: return 'no Pod objective: branch reflog missing'
+    except (pod_reads.Problem, OSError): return 'no Pod objective: branch reflog unreadable'
+    if not raw or len(raw) > 1024 * 1024: return 'no Pod objective: branch reflog empty or too large'
+    try: raw_lines = [l for l in raw.decode('utf-8').splitlines() if l]
+    except UnicodeDecodeError: return 'no Pod objective: branch reflog unreadable'
+    entries = [(p[0], p[1], m) for l in raw_lines for h, sep, m in (l.partition('\t'),) for p in (h.split(),) if sep and len(p) >= 2 and OID_RE.fullmatch(p[0]) and OID_RE.fullmatch(p[1])]
+    if len(entries) != len(raw_lines): return 'no Pod objective: branch reflog malformed'
+    if not entries or entries[0][0] != '0' * len(sha) or not entries[0][2].startswith('branch: Created') or any(entries[i][0] != entries[i - 1][1] for i in range(1, len(entries))): return 'no Pod objective: branch reflog shortened or expired'
+    if entries[0][1] == sha: return 'no Pod objective: HEAD matches branch creation commit'
+    ln, lm = entries[-1][1], entries[-1][2]
+    return None if (ln == sha and (lm.startswith(('commit:', 'commit (amend):', 'commit (merge):', 'commit (initial):')) or (lm.startswith('merge ') and ': Merge made by ' in lm))) else 'no Pod objective: HEAD not reached by own commit'
+def _untouched_24h(dest: pathlib.Path, gd: pathlib.Path) -> str | None:
+    cutoff, stack, seen = time.time() - 86400.0, [dest], 0
+    try:
+        mtimes = [dest.lstat().st_mtime, (dest / '.git').lstat().st_mtime, gd.lstat().st_mtime, *((gd / rel).lstat().st_mtime for rel in ('HEAD', 'index', 'logs/HEAD') if os.path.lexists(gd / rel))]
+        while stack:
+            with os.scandir(stack.pop()) as it:
+                for de in it:
+                    if de.name == '.git': continue
+                    if (seen := seen + 1) > 20000: return 'unclear: worktree too large for 24h age check'
+                    st = de.stat(follow_symlinks=False); mtimes.append(st.st_mtime)
+                    if stat.S_ISDIR(st.st_mode): stack.append(pathlib.Path(de.path))
+    except OSError as exc: raise ReadError(f'Cannot inspect mtimes for {dest.name}: {exc}') from None
+    return 'no Pod objective: folder touched within 24 hours' if any(m > cutoff for m in mtimes) else None
+def _gh_opt(endpoint: str, *, allow_404: bool) -> dict[str, Any] | None:
+    rc, out, err = _run(['gh', 'api', '--hostname', 'github.com', endpoint])
+    try: data = pod_reads.loads(out) if out.strip() else None
+    except (ValueError, RecursionError): data = None
+    if rc != 0:
+        if allow_404 and ('HTTP 404' in err or '404 Not Found' in err or (isinstance(data, dict) and str(data.get('status')) == '404')): return None
+        raise ReadError(f'GitHub API {endpoint} failed (exit {rc}).')
+    if not isinstance(data, dict): raise ReadError(f'GitHub API {endpoint} malformed.')
+    return data
+def _evaluate_no_pod(root: pathlib.Path, dest: pathlib.Path, br: str, sha: str, wt_row: dict, snap: dict, entry: dict[str, Any], same_repo, meta: dict[str, Any] | None) -> tuple[dict[str, Any], str | None]:
+    stay = lambda m: ({**entry, 'reason': m}, None)
+    if meta is not None: return stay('no Pod objective (list-only before PR 2)')
+    if blk := (next((r.objective for r in snap['open_pod'] if _hit(r.worktree, dest) or (same_repo(r.repository) and br in (r.branch, r.target))), None) or next((l.get('objective') for l in snap['pod_logs'] if l.get('state') == 'open' and same_repo(l.get('repository')) and (br in (l.get('branch'), l.get('target')) or any(_hit(p, dest) for p in _claim_paths(l)))), None)): return stay(f'open Pod objective {blk}')
+    try:
+        if wt_row.get('locked'): return stay(f"Git worktree locked ({wt_row['locked'] if isinstance(wt_row['locked'], str) else 'locked'})")
+        if holder := _inspect_orca(dest, snap['pres']): return stay(holder)
+        lm: dict[str, Any] = {}
+        if reason := (_local_check(root, dest, sha, br, out=lm) or _reflog_proves_own_commit(root, br, sha) or _untouched_24h(dest, lm['gd'])): return stay(reason)
+        t_shas = snap.setdefault('target_shas', {})
+        if not t_shas:
+            for t_br, opt in ((snap['default_br'], False), *([(snap['integ_br'], True)] if snap.get('integ_br') else [])):
+                if (ref := _gh_opt(f"repos/{snap['slug']}/git/ref/heads/{urllib.parse.quote(t_br, safe='/')}", allow_404=opt)) is None: continue
+                t_sha = (ref.get('object') or {}).get('sha') if isinstance(ref.get('object'), dict) and ref['object'].get('type') == 'commit' else None
+                if not isinstance(t_sha, str) or not OID_RE.fullmatch(t_sha): raise ReadError(f'GitHub ref {t_br} malformed.')
+                t_shas[t_br] = t_sha
+        for t_br, t_sha in t_shas.items():
+            if (cmp_d := _gh_opt(f"repos/{snap['slug']}/compare/{t_sha}...{sha}", allow_404=True)) is None: continue
+            if not isinstance(cmp_d.get('status'), str): raise ReadError('GitHub compare response malformed.')
+            if cmp_d['status'] in ('identical', 'behind'): return {**entry, 'target': t_br, 'status': 'can_go'}, None
+        return stay('no Pod objective: HEAD not contained in live GitHub target branch')
+    except (ReadError, ValueError, OSError, subprocess.SubprocessError) as exc: return {**entry, 'reason': str(exc)}, f'worktree:{dest.name}: {exc}'
 
 def _evaluate(root: pathlib.Path, dest: pathlib.Path, wt_row: dict, snap: dict, *, allow_tabs: set[str] | None = None, expected_id: tuple[int, int] | None = None, meta: dict[str, Any] | None = None) -> tuple[dict[str, Any], str | None]:
     br, sha, slug_key = str(wt_row.get('branch', '')).removeprefix('refs/heads/') or None, wt_row['HEAD'], pod_reads.key(snap['slug']).lower()
@@ -228,9 +304,9 @@ def _evaluate(root: pathlib.Path, dest: pathlib.Path, wt_row: dict, snap: dict, 
     if snap['alt_pod']: return stay('unclear: alternate Pod state home is configured')
     if snap['default_br'] is None: return stay('unclear: repository default branch could not be verified')
     if not br: return stay('detached HEAD (no branch)')
-    if _protected_branch(br, snap['roles'], snap['default_br']): return stay(f'protected or default branch ({br})')
+    if _protected_branch(br, snap['roles'], snap['default_br'], snap.get('integ_br')): return stay(f'protected or default branch ({br})')
     if br in snap['open_h'] or br in snap['open_b']: return stay(f"open PR #{snap['open_h'].get(br) or snap['open_b'].get(br)} uses branch")
-    if not wt_logs: return stay('no Pod objective for folder')
+    if not wt_logs: return _evaluate_no_pod(root, dest, br, sha, wt_row, snap, entry, same_repo, meta)
     if any(l.get('state') == 'open' for l in wt_logs): return stay('Pod objective still open')
     if any(dt is None for _, dt in opened_map): return stay('unclear: missing or invalid Pod objective creation timestamp')
     if top is None: return stay('unclear: ambiguous Pod objective creation order')
@@ -266,7 +342,7 @@ def _evaluate(root: pathlib.Path, dest: pathlib.Path, wt_row: dict, snap: dict, 
         if holder := _inspect_orca(dest, snap['pres'], allow_tabs=allow_tabs, collect_tabs=tabs): return stay(holder)
         if reason := _local_check(root, dest, sha, br, expected_id=expected_id, out=meta): return stay(reason)
         if meta is not None: meta.update(tabs=tabs, target=target_br)
-        return {**entry, 'status': 'can_go'}, None
+        return {**entry, 'target': target_br, 'status': 'can_go'}, None
     except (ReadError, ValueError, OSError, subprocess.SubprocessError) as exc:
         return {**entry, 'reason': str(exc)}, f'worktree:{dest.name}: {exc}'
 
@@ -314,7 +390,8 @@ def _format_text(report: dict[str, Any]) -> str:
         lines.append(f'Finished-job cleanup (list): {repo}')
         for it in d['items']:
             job, mc = (f" job={it['job']}" if it['job'] else ''), (f" merge={it['merge_commit'][:12]}" if it['merge_commit'] else f" head={it['commit'][:12]}")
-            lines.append(f"  {it['folder']}{job}{mc} -> {'finished: can go' if it['status'] == 'can_go' else 'stays: ' + it['reason']}")
+            tgt = f" (target={it['target']})" if it['status'] == 'can_go' and it.get('target') else ''
+            lines.append(f"  {it['folder']}{job}{mc} -> {'finished: can go' + tgt if it['status'] == 'can_go' else 'stays: ' + it['reason']}")
         lines.extend(f'  error: {e}' for e in d['errors'])
         if not d['items'] and not d['errors']: lines.append('  no task folders.')
     return '\n'.join(lines)

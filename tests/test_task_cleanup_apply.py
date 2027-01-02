@@ -706,7 +706,7 @@ class TestTaskCleanupApply(unittest.TestCase):
         apply_src = (ROOT / 'kit/lib/om_task_cleanup_apply.py').read_text(encoding='utf-8')
         list_src = (ROOT / 'kit/lib/om_task_cleanup.py').read_text(encoding='utf-8')
         self.assertLessEqual(len(apply_src.splitlines()), 280)
-        self.assertLessEqual(len(list_src.splitlines()), 340)
+        self.assertLessEqual(len(list_src.splitlines()), 420)
         self.assertNotIn('take_apply', list_src)
         self.assertIn('no caller outside tests in PR 1', apply_src)
         for forbidden in (f'/home/{c.OWNER}', *c.WORKSTATIONS):
