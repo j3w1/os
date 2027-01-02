@@ -687,7 +687,7 @@ class AutoInstallOnCardTests(unittest.TestCase):
             for bad_now in (float('nan'), float('inf')):
                 with self.assertRaises(fam_dev.PlanError):
                     fam_dev.plan_auto_install_on({}, {'store': store, 'now': bad_now})
-            self.assertIsNone(d.confirm_row('dev.release.auto_install_on', {'extra': 1}))
+            self.assertEqual(d.confirm_row('dev.release.auto_install_on', {'extra': 1}), (d.DAY, None))
 
             # Real Admin admission & effect_binding refuse non-card peer, DIRECTOR_DUTY, and stale/invalidated queued cards.
             import om_admin as adm
