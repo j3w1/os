@@ -10,6 +10,7 @@ import sys
 import uuid
 
 import om_secrets as s
+import om_settings
 from om_core import DEV_HOST, require_host, run
 
 #: The sockets vault configure enables: the broker's, and the Telegram relay's confirmation socket (PES #149).
@@ -120,10 +121,25 @@ def transact(data,apply=False):
     return summary
 
 
+def _pm_binding_environments(with_dev=False):
+    """Read passwords.environment from settings.toml for a new Password Manager binding, or refuse."""
+    try:
+        primary = om_settings.core_snapshot()['passwords']['environment']
+    except (om_settings.SettingsError, KeyError, TypeError):
+        raise s.Refusal('Cannot read passwords.environment from settings.') from None
+    if primary == 'dev':
+        raise s.Refusal('Password Manager primary environment cannot be dev because dev is reserved for the development binding.')
+    environments = [primary, 'dev'] if with_dev else [primary]
+    if not isinstance(primary, str) or environments not in s.PM_ENVIRONMENTS:
+        raise s.Refusal('Password Manager environment in settings must be prod or staging.')
+    return environments
+
+
 def bind_password_manager(project_id,with_dev=False,apply=False):
     """Set or change the schema 4 Password Manager binding through the configure transaction, bootstrap unchanged."""
     if not isinstance(project_id,str) or not s.UUID.fullmatch(project_id):
         raise s.Refusal('PROJECT_ID is the Infisical project id, a lowercase UUID.')
+    environments=_pm_binding_environments(with_dev=with_dev)
     try:
         catalog=s.checked_catalog(s.protected_json(s.CONFIG))
         bootstrap=s.protected_json(s.BOOTSTRAP,private=True)
@@ -132,7 +148,7 @@ def bind_password_manager(project_id,with_dev=False,apply=False):
     before=catalog.get('password_manager')
     updated=copy.deepcopy(catalog)
     updated['schema_version']=max(4,catalog['schema_version'])
-    updated['password_manager']={'project_id':project_id,'environments':['prod','dev'] if with_dev else ['prod']}
+    updated['password_manager']={'project_id':project_id,'environments':environments}
     s.checked_catalog(updated)
     summary=transact({'catalog':updated,'bootstrap':bootstrap},apply)
     # A new binding is adopted into the local store at once; adoption is idempotent, so a binding that did not change
