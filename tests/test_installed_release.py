@@ -648,5 +648,90 @@ class UnattendedInstallerC1b1Tests(unittest.TestCase):
             self.assertEqual(seen_runner_timeouts, [auto_proof.TIMEOUT, auto_proof.TIMEOUT])
 
 
+class OrdinaryBlockedVersionsC1b2aTests(unittest.TestCase):
+    def test_reconcile_ordinary_and_started_reversed_and_settle_return_value(self):
+        import om_release_jobs as rj
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            p = root / 'release-blocked-versions.json'
+            uid = os.getuid()
+
+            # Missing record -> creates empty file and reports plain sentence naming the path.
+            msg = rj.reconcile_ordinary_blocked_versions('0.6.10', '0.6.11', path=p, expected_uid=uid)
+            self.assertIn(str(p), msg)
+            self.assertEqual(rj.read_blocked_versions(p, expected_uid=uid)['entries'], {})
+
+            # Downgrade records prior version as 'reversed'; record_blocked_version('started') refuses to overwrite it.
+            self.assertIsNone(rj.reconcile_ordinary_blocked_versions('0.6.11', '0.6.10', prior_commit='a' * 40, path=p, expected_uid=uid))
+            self.assertEqual(rj.read_blocked_versions(p, expected_uid=uid)['entries']['0.6.11']['status'], 'reversed')
+            with self.assertRaises(ValueError):
+                rj.record_blocked_version('0.6.11', status='started', commit='a' * 40, path=p, expected_uid=uid)
+
+            # Successful hand-started install frees any entry ('started', 'failed', 'reversed') for exact target only.
+            rj.record_blocked_version('0.6.12', status='failed', path=p, expected_uid=uid)
+            rj.record_blocked_version('0.6.13', status='started', path=p, expected_uid=uid)
+            rj.reconcile_ordinary_blocked_versions('0.6.10', '0.6.11', path=p, expected_uid=uid)
+            entries = rj.read_blocked_versions(p, expected_uid=uid)['entries']
+            self.assertNotIn('0.6.11', entries)
+            self.assertEqual(entries['0.6.12']['status'], 'failed')
+            self.assertEqual(entries['0.6.13']['status'], 'started')
+            rj.reconcile_ordinary_blocked_versions('0.6.11', '0.6.12', path=p, expected_uid=uid)
+            rj.reconcile_ordinary_blocked_versions('0.6.12', '0.6.13', path=p, expected_uid=uid)
+            self.assertEqual(rj.read_blocked_versions(p, expected_uid=uid)['entries'], {})
+
+            # Damaged or untrusted record: reconcile never raises, leaves file untouched, names file; settle returns False.
+            p.write_text('{corrupt', encoding='utf-8')
+            warn = rj.reconcile_ordinary_blocked_versions('0.6.13', '0.6.14', path=p, expected_uid=uid)
+            self.assertIn(str(p), warn)
+            self.assertEqual(p.read_text(encoding='utf-8'), '{corrupt')
+            self.assertFalse(rj.settle_blocked_version('0.6.14', succeeded=False, path=p, expected_uid=uid))
+
+    def test_real_ordinary_apply_creates_reconciles_and_never_fails_on_damaged_record(self):
+        import contextlib, io
+        import om_kit
+        import om_release
+        import om_release_jobs as rj
+        from test_release_transaction import Harness, SOURCE_CHANGE, a_plan
+
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = pathlib.Path(tmp) / 'release-blocked-versions.json'
+            uid = os.getuid()
+            # 1. Ordinary apply with missing record creates it and succeeds (also when prior Transaction exists).
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(om_kit, 'installed_release', return_value={'version': '2.17.0', 'commit': 'a' * 40}), \
+                    Harness(a_plan([SOURCE_CHANGE])) as harness:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = om_release.apply('dev')
+                self.assertEqual(rc, 0)
+                self.assertEqual(json.loads(harness.record.read_text())['status'], 'complete')
+                self.assertIn(str(blocked), buf.getvalue())
+            # Prior 2.17.0 > target 2.16.0 -> 2.17.0 recorded as 'reversed'.
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.17.0']['status'], 'reversed')
+
+            # 2. Successful hand-started apply frees the exact target version while leaving other entries intact.
+            rj.record_blocked_version('2.16.0', status='failed', path=blocked, expected_uid=uid)
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(om_kit, 'installed_release', return_value={'version': '2.15.0', 'commit': 'c' * 40}), \
+                    Harness(a_plan([SOURCE_CHANGE])):
+                self.assertEqual(om_release.apply('dev'), 0)
+            entries = rj.read_blocked_versions(blocked, expected_uid=uid)['entries']
+            self.assertNotIn('2.16.0', entries)
+            self.assertEqual(entries['2.17.0']['status'], 'reversed')
+
+            # 3. Damaged blocked-versions record never fails an ordinary hand-started apply.
+            blocked.write_text('{damaged', encoding='utf-8')
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(om_kit, 'installed_release', return_value={'version': '2.15.1', 'commit': 'b' * 40}), \
+                    Harness(a_plan([SOURCE_CHANGE])):
+                buf2 = io.StringIO()
+                with contextlib.redirect_stdout(buf2):
+                    rc2 = om_release.apply('dev')
+                self.assertEqual(rc2, 0)
+                self.assertIn(str(blocked), buf2.getvalue())
+            self.assertEqual(blocked.read_text(encoding='utf-8'), '{damaged')
+
+
 if __name__ == '__main__':
     unittest.main()

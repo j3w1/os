@@ -1119,19 +1119,21 @@ def record_blocked_version(version: str, *, status: str, commit: str = '', reaso
             raise ValueError('Blocked versions file is missing, damaged, or untrusted.')
     else:
         entries = dict(cur['entries'])
+    if status == 'started' and (entries.get(version) or {}).get('status') == 'reversed':
+        raise ValueError(f'Version {version} was reversed; only a hand-started install may free it.')
     entries[version] = {'status': status, 'commit': str(commit)[:40], 'reason': str(reason)[:200], 'at': int(time.time())}
     _atomic_json_write(path, entries)
 
 
 def settle_blocked_version(version: str, *, succeeded: bool, commit: str = '', reason: str = '',
-                           path: pathlib.Path = BLOCKED_VERSIONS_PATH, expected_uid: int = 0) -> None:
+                           path: pathlib.Path = BLOCKED_VERSIONS_PATH, expected_uid: int = 0) -> bool:
     import om_auto_install as ai
 
     if ai.parse_version(version) is None:
         raise ValueError(f'Invalid OS version: {version!r}')
     cur = read_blocked_versions(path, expected_uid=expected_uid)
     if cur is None:
-        return
+        return False
     entries = dict(cur['entries'])
     existing = (entries.get(version) or {}).get('status')
     if succeeded:
@@ -1141,6 +1143,47 @@ def settle_blocked_version(version: str, *, succeeded: bool, commit: str = '', r
     elif existing != 'reversed':
         entries[version] = {'status': 'failed', 'commit': str(commit)[:40], 'reason': str(reason)[:200], 'at': int(time.time())}
         _atomic_json_write(path, entries)
+    return True
+
+
+def reconcile_ordinary_blocked_versions(prior_version: str | None, target_version: str | None, *,
+                                        prior_commit: str = '', path: pathlib.Path = BLOCKED_VERSIONS_PATH,
+                                        expected_uid: int = 0) -> str | None:
+    """Update blocked-versions ledger after a successful hand-started install. Never raises."""
+    import om_auto_install as ai
+
+    try:
+        try:
+            os.lstat(path)
+            existed = True
+        except FileNotFoundError:
+            existed = False
+        created = False
+        if not existed:
+            created = True
+            entries = {}
+        else:
+            cur = read_blocked_versions(path, expected_uid=expected_uid)
+            if cur is None:
+                return f'Blocked-versions record {path} is damaged or untrusted; left untouched (automatic installs stay refused).'
+            entries = dict(cur['entries'])
+        changed = False
+        t_key = ai.parse_version(target_version) if isinstance(target_version, str) else None
+        p_key = ai.parse_version(prior_version) if isinstance(prior_version, str) else None
+        if t_key is not None and target_version in entries:
+            entries.pop(target_version, None)
+            changed = True
+        if t_key is not None and p_key is not None and t_key < p_key:
+            entries[prior_version] = {'status': 'reversed', 'commit': str(prior_commit)[:40],
+                                      'reason': 'returned_to_older_version', 'at': int(time.time())}
+            changed = True
+        if created or changed:
+            _atomic_json_write(path, entries)
+        if created:
+            return f'Created automatic-install blocked-versions record at {path}.'
+        return None
+    except OSError:
+        return f'Blocked-versions record {path} could not be updated; left untouched (automatic installs stay refused).'
 
 
 def record_auto_notice(version: str, code: str, message: str, *, path: pathlib.Path = AUTO_NOTICE_PATH) -> bool:
