@@ -205,10 +205,10 @@ omctl tasks remove example.com task-slug apply
   the checkout for inspection. See the [Sidebar rule](../agents/ORCA.md#sidebar).
 - An existing branch is a clash, never reset. `remove` (both plan and `apply`) refuses a dirty or
   uninspectable worktree, never deletes the branch, and refuses — naming the holder, with no override
-  flag — while the worktree is held by a queued or running release job (`focus`, `gate` or `install`),
-  an open Pod objective whose recorded worktree is that path (whatever the folder name), or a live
-  Orca terminal or chat-surface agent whose `cwd`, `worktreePath` or `worktreeId` is that path; an
-  unreadable job record, Pod record or Orca terminal/agent list fails closed. End the holder first.
+  flag — while the worktree is held by an open Pod objective whose recorded worktree is that path
+  (whatever the folder name), or a live Orca terminal or chat-surface agent whose `cwd`,
+  `worktreePath` or `worktreeId` is that path; an unreadable Pod record or Orca terminal/agent list
+  fails closed. End the holder first.
   When Orca lists one agent session more than once, the worktree all its rows name stays protected and
   other worktrees can still be removed. Rows that do not agree on one worktree refuse every removal.
 - Use `omctl tasks add` for project tasks so OS selects and verifies their parent.

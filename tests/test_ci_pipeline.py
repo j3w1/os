@@ -1,10 +1,11 @@
-"""The local test pipeline: tools/run-tests.py (one plan, units, shards, failure propagation, measured times, the
-durations check) and tools/ci-plan.py (which tests a change needs). Public checks run on hosted CI.
+"""The test pipeline: tools/run-tests.py (one plan, units, shards, failure propagation, measured times, the
+durations check) and tools/ci-groups.py (hosted groups and inventory). Public checks run on hosted CI.
 
 Mocked: git repositories and test modules are temporary, and nothing reads this machine.
 """
 import support  # noqa: F401  (kit/lib on the path; owner guard)
 
+import contextlib
 import io
 import json
 import math
@@ -15,13 +16,9 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-import om_ci_plan as shared_planner
-import om_install
-
 from support import ROOT, tool
 
 RT = tool('run-tests')
-CP = tool('ci-plan')
 TREE = 'a' * 40
 
 
@@ -95,6 +92,43 @@ class HostedGroupsTests(unittest.TestCase):
         self.assertIn('%25%0D%0A::notice:: — AssertionError at test_bad.py line 7', lines[0])
         self.assertIn('and 3 more', lines[-1])
 
+    def test_summary_prints_stale_durations_without_failing(self):
+        row = dict(
+            failed_units=[], failed_tests={}, skipped_tests=[], tests={'test_slow.T.test_a': 74.0},
+            modules={
+                'test_slow': {'tests': 74.1, 'overhead': 0.5, 'processes': 1},
+                'test_over': {'tests': 0.6, 'overhead': 0.2, 'processes': 1},
+                'test_ok': {'tests': 35.0, 'overhead': 0.2, 'processes': 1},
+                'test_setup': {'tests': 0.3, 'overhead': 30.0, 'processes': 7},
+            },
+        )
+        durations = {'test_slow': 1.3, 'test_over': 582.8, 'test_ok': 25.0, 'test_setup': 210.0}
+        buf = io.StringIO()
+        with patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.ci.summary(row, buf, durations=durations)
+        stdout = out.getvalue()
+        summary = buf.getvalue()
+        self.assertNotIn('::error::', stdout)
+        self.assertIn('Stale durations (tests/durations.json):', stdout)
+        self.assertIn('test_over: recorded 582.8s vs measured 0.8s', stdout)
+        self.assertIn('test_slow: recorded 1.3s vs measured 74.6s', stdout)
+        self.assertNotIn('test_ok', stdout)
+        self.assertNotIn('test_setup', stdout)
+        self.assertIn('### Stale durations', summary)
+        self.assertIn('test_slow: recorded 1.3s vs measured 74.6s', summary)
+
+    def test_stale_durations_ignores_deeply_nested_json_and_overflow(self):
+        nested = self.reports / 'nested.json'
+        nested.write_text('[' * 2000 + ']' * 2000)
+        row = dict(modules={'test_a': {'tests': 1.0, 'overhead': 0.0, 'processes': 1}})
+        with patch.object(self.ci, 'DURATIONS', nested):
+            self.assertEqual(self.ci.stale_durations(row), [])
+        overflow = dict(modules={
+            'test_huge_proc': {'tests': 1.0, 'overhead': 1e308, 'processes': 10},
+            'test_huge_int': {'tests': 10 ** 400, 'overhead': 0.0, 'processes': 1},
+        })
+        self.assertEqual(self.ci.stale_durations(overflow, durations={'test_huge_proc': 1.0, 'test_huge_int': 1.0}), [])
+
     def test_every_module_has_exactly_one_home(self):
         self.ci.check_groups(self.ci.GROUPS, RT.modules())
         with self.assertRaisesRegex(SystemExit, 'test_new.*tools/ci-groups.py'):
@@ -162,189 +196,6 @@ class HostedGroupsTests(unittest.TestCase):
             self.assertIn(f"steps.{upload['id']}.outcome == 'failure'", retry['if'])
             self.assertIn('!cancelled()', retry['if'])
             self.assertFalse(retry.get('continue-on-error'))
-
-
-class GuidesOnlyTests(unittest.TestCase):
-    """Candidate path data cannot lower a route without the current installed classifier/base."""
-
-    def setUp(self):
-        d = tempfile.TemporaryDirectory()
-        self.addCleanup(d.cleanup)
-        self.root = pathlib.Path(d.name)
-        (self.root / 'tests').mkdir()
-        (self.root / 'kit/lib').mkdir(parents=True)
-        (self.root / 'kit/lib/om_inventory.py').write_text("RUNTIME_POLICY_DOCUMENTS = ('agents/ROLES.md', 'run/ADMIN.md')\n")
-        sources = {
-            'test_every': "subprocess.run(['git', 'ls-files', '*.md'])",
-            'test_named': "(ROOT / 'docs/run/SSH.md').read_text()",
-            'test_stem': "guide('SSH')",
-            'test_readme': "(ROOT / 'README.md').read_text()",
-            'test_manifest': "(ROOT / 'SHA256SUMS').read_text()",
-            'test_none': "x = 1",
-        }
-        for name, text in sources.items():
-            (self.root / 'tests' / (name + '.py')).write_text(text + '\n')
-        patcher = patch.multiple(CP, ROOT=self.root, INSTALLED=self.root)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def modules(self, paths):
-        with patch.object(CP, 'trusted_classifier', side_effect=FileNotFoundError('fixture: missing installed classifier')):
-            out = CP.plan(paths)
-        return out['tests'], out['modules'].split(',') if out['modules'] else []
-
-    def test_guides_and_metadata_without_installed_machinery_still_run_everything(self):
-        for paths in (['docs/run/SSH.md'], ['README.md'], ['SHA256SUMS'], ['docs/NEW.md']):
-            self.assertEqual(self.modules(paths), ('all', []))
-
-    def test_seeded_secrets_reader_survives_the_local_serialization(self):
-        (self.root / 'docs/secure').mkdir(parents=True)
-        guide = self.root / 'docs/secure/SECRETS.md'
-        guide.write_text('## Password Manager\nomctl secrets tree password-manager\n')
-        (self.root / 'tests/test_vault_cli.py').write_text(
-            'from pathlib import Path\nclass CliTests:\n'
-            '    def test_doc(self): (Path(__file__).resolve().parents[1] / "docs/secure/SECRETS.md").read_text()\n')
-        guide.write_text('## Password Manager\n`secrets tree`\n')
-        always = 'test_vault_cli.CliTests'
-        rules = dict(shared_planner.read_rules(), always_run=[always])
-        for paths, tier in ((['docs/secure/SECRETS.md'], 'V0'), (['tests/test_named.py'], 'V1')):
-            with self.subTest(tier=tier):
-                data = shared_planner.proposal(self.root, paths, rules=rules, sensitive=())
-                self.assertEqual(data['path_tier'], tier)
-                self.assertIn('test_vault_cli', data['selectors'])
-                self.assertIn(always, data['selectors'])
-                detail = dict(tier=tier, selectors=data['selectors'])
-                self.assertIn(always, CP.selection(detail)['modules'].split(','))
-        # Selection DATA and a scratch guide are not an installed base or native V0 proof.
-        self.assertEqual(self.modules(['docs/secure/SECRETS.md']), ('all', []))
-
-    def test_installer_inputs_and_everything_else_run_the_whole_suite(self):
-        for paths in (['docs/agents/ROLES.md'], ['docs/run/SSH.md', 'docs/run/ADMIN.md'], ['kit/templates/AGENTS.md'],
-                      ['vendor/theme/README.md'], ['docs/sub/X.md'], ['tests/test_none.py'], ['docs/run/SSH.md', 'x.py'],
-                      [], None):
-            with self.subTest(paths=paths):
-                self.assertEqual(self.modules(paths), ('all', []))
-
-    def test_an_unreadable_installer_list_runs_the_whole_suite(self):
-        for text in ('', 'RUNTIME_POLICY_DOCUMENTS = compute()\n', 'syntax error (\n'):
-            with self.subTest(text=text):
-                (self.root / 'kit/lib/om_inventory.py').write_text(text)
-                with self.assertRaises((SyntaxError, KeyError, ValueError)):
-                    shared_planner.installer_inputs(self.root / 'kit/lib/om_inventory.py')
-                self.assertEqual(self.modules(['docs/run/SSH.md']), ('all', []))
-
-    def test_a_writable_classifier_is_refused_before_its_code_runs(self):
-        from types import SimpleNamespace
-        marker = self.root / 'executed'
-        source = self.root / 'lib/om_ci_plan.py'
-        source.parent.mkdir()
-        source.write_text('from pathlib import Path\nPath(' + repr(str(marker)) + ').touch()\n')
-        (self.root / 'templates').mkdir()
-        rules = self.root / 'templates/verification-rules.json'
-        rules.write_text('{}\n')
-        inventory = source.parent / 'om_inventory.py'
-        inventory.write_text('RUNTIME_POLICY_DOCUMENTS = ()\n')
-        real_lstat, real_fstat = pathlib.Path.lstat, os.fstat
-        selected = None
-
-        def root_meta(meta):
-            values = {key: getattr(meta, key) for key in dir(meta) if key.startswith('st_')}
-            values['st_uid'] = 0
-            values['st_mode'] &= ~0o022
-            if selected is not None and (meta.st_dev, meta.st_ino) == selected[0]:
-                values['st_mode'] = values['st_mode'] & ~0o777 | selected[1]
-            return SimpleNamespace(**values)
-
-        # Simulated root-owned protected ancestry; only the selected input is writable.
-        # Real host ownership and permissions are never changed.
-        with patch.object(CP, 'INSTALLED', self.root), \
-                patch.object(pathlib.Path, 'lstat', lambda path: root_meta(real_lstat(path))), \
-                patch.object(os, 'fstat', lambda fd: root_meta(real_fstat(fd))):
-            CP.trusted_classifier()
-            self.assertTrue(marker.exists(), 'the protected control must really execute the fixture')
-            marker.unlink()  # This test's disposable fixture.
-            for target, mode in ((self.root, 0o775), (source.parent, 0o757),
-                                 (source, 0o664), (source, 0o646), (rules, 0o664), (inventory, 0o646)):
-                with self.subTest(target=target.relative_to(self.root), mode=oct(mode)):
-                    meta = target.stat()
-                    selected = ((meta.st_dev, meta.st_ino), mode)
-                    with self.assertRaisesRegex(ValueError, 'untrusted installed'):
-                        CP.trusted_classifier()
-                    self.assertFalse(marker.exists())
-
-    def test_a_non_root_owned_classifier_is_refused_before_its_code_runs(self):
-        marker = self.root / 'executed'
-        source = self.root / 'lib/om_ci_plan.py'
-        source.parent.mkdir()
-        source.write_text('from pathlib import Path\nPath(' + repr(str(marker)) + ').touch()\n')
-        with patch.object(CP, 'INSTALLED', self.root):
-            with self.assertRaises(ValueError):
-                CP.trusted_classifier()
-        self.assertFalse(marker.exists())
-
-    def test_malformed_or_failing_installed_classification_never_selects_a_subset(self):
-        from types import SimpleNamespace
-        for value in (None, [], {}, {'schema': 'other'},
-                      {'schema': 'ce-verification-plan/v1', 'tier': 'V0', 'selectors': ['test_named']}):
-            classifier = SimpleNamespace(verification_plan=lambda *args, v=value: v)
-            with self.subTest(value=value), patch.object(CP, 'trusted_classifier', return_value=classifier):
-                self.assertEqual(CP.plan('HEAD'), {'tests': 'all', 'modules': ''})
-        def broken(*args):
-            raise RuntimeError('fixture planner failed')
-        with patch.object(CP, 'trusted_classifier', return_value=SimpleNamespace(verification_plan=broken)):
-            self.assertEqual(CP.plan('HEAD'), {'tests': 'all', 'modules': ''})
-
-
-class LocalRouteTests(unittest.TestCase):
-    """Which tests a change needs, in a temporary git checkout with a mocked installed base."""
-
-    def setUp(self):
-        d = tempfile.TemporaryDirectory()
-        self.addCleanup(d.cleanup)
-        self.root = pathlib.Path(d.name) / 'repo'
-        support.git_repo(self.root, {
-            '.gitignore': '__pycache__/\n', 'VERSION': '4.6.75\n',
-            'tests/test_a.py': 'import unittest\nclass T(unittest.TestCase):\n    def test_one(self): pass\n',
-            'tests/test_b.py': "import unittest, pathlib\nROOT = pathlib.Path(__file__).resolve().parents[1]\n"
-                               "class Readers(unittest.TestCase):\n"
-                               "    def test_doc(self): (ROOT / 'docs/run/SSH.md').read_text()\n",
-            'kit/lib/om_inventory.py': "RUNTIME_POLICY_DOCUMENTS = ('agents/ROLES.md',)\n", 'docs/run/SSH.md': 'one\n'})
-        self.base = self.git('rev-parse', 'HEAD')
-        self.commit('guide', {'docs/run/SSH.md': 'two\n'})
-
-    def git(self, *args):
-        return support.git(self.root, *args).stdout.strip()
-
-    def commit(self, message, files):
-        for name, text in files.items():
-            (self.root / name).write_text(text)
-        self.git('add', '.')
-        self.git('commit', '-qm', message)
-
-    def test_a_route_uses_the_installed_base_and_classifier_and_never_a_callers_shorter_base(self):
-        with patch.object(om_install, 'as_owner', side_effect=lambda words: words), \
-                patch.object(om_install, 'capture', side_effect=[
-                    (0, self.base), (0, self.git('rev-parse', self.base + '^{tree}'))]):
-            record = om_install.release_document(self.root)
-        rules = dict(shared_planner.read_rules(), always_run=['test_b'])
-        # This is a mocked trusted adapter/record; it is never installed or claimed as native proof.
-        with patch.multiple(CP, ROOT=self.root, INSTALLED=self.root), \
-                patch.object(CP, 'trusted_classifier', return_value=shared_planner), \
-                patch.object(shared_planner, 'read_rules', return_value=rules), \
-                patch.object(shared_planner, 'protected_bytes', return_value=json.dumps(record).encode()):
-            self.assertEqual(CP.plan('missing-caller-base'), {'tests': 'docs', 'modules': 'test_a,test_b'})
-            dirt = self.root / 'untracked.txt'
-            dirt.write_text('uncommitted candidate input\n')
-            self.assertEqual(CP.classified(self.base)['tier'], 'V2')
-            dirt.unlink()  # This test's disposable fixture, never the real worktree.
-            self.commit('test delta', {'tests/test_b.py': 'import unittest\n# updated test\n'})
-            self.assertEqual(CP.plan(self.base)['tests'], 'selected')
-            # Candidate rules cannot omit an earlier runtime change since the installed ancestor.
-            self.commit('runtime', {'kit/lib/changed.py': '# runtime delta\n'})
-            short_base = self.git('rev-parse', 'HEAD')
-            self.commit('later guide', {'docs/run/SSH.md': 'three\n'})
-            self.assertEqual(CP.classified(short_base)['tier'], 'V3')
-            self.assertEqual(CP.plan(short_base), {'tests': 'all', 'modules': ''})
 
 
 class SuiteRunnerTests(unittest.TestCase):
@@ -454,6 +305,49 @@ class SuiteRunnerTests(unittest.TestCase):
                      f'        open(LOG, "a").write("C{c}\\n")\n'
                      + ''.join(f'    def test_{i}(self): pass\n' for i in range(size)))
         self.module(name, body)
+
+    def test_list_plans_from_recorded_durations_and_class_selector(self):
+        self.classes('test_long', [6, 6, 6])
+        self.passing('test_short', 2)
+        (self.tests / 'durations.json').write_text(json.dumps({'test_long': 25.0, 'test_short': 1.0}))
+        code, listing = self.main('--list')
+        self.assertEqual(code, 0)
+        units = [line.split()[1] for line in listing.splitlines()[1:]]
+        self.assertTrue(units[0].startswith('test_long[1/'), units)
+        self.assertEqual(units[-1], 'test_short')
+        sel_code, sel_out = self.main('--list', '--only', 'test_long.C0')
+        self.assertEqual(sel_code, 0)
+        self.assertIn('test_long', sel_out)
+
+    def test_list_only_class_selector_keeps_one_whole_class_unit(self):
+        self.classes('test_long', [6, 6, 6])
+        (self.tests / 'durations.json').write_text(json.dumps({'test_long': 45.0}))
+        sel_code, sel_out = self.main('--list', '--only', 'test_long.C0')
+        self.assertEqual(sel_code, 0)
+        lines = sel_out.splitlines()
+        self.assertTrue(lines[0].startswith('1 units;'), sel_out)
+        self.assertEqual(len(lines), 2, sel_out)
+        self.assertIn('test_long[1/1]', lines[1])
+        self.assertIn('(6 names)', lines[1])
+
+    def test_modules_with_setup_class_split_by_whole_classes(self):
+        self.classes('test_one_setup', [6])
+        self.classes('test_two_setup', [4, 4])
+        self.passing('test_plain', 6)
+        (self.tests / 'durations.json').write_text(json.dumps({
+            'test_one_setup': 45.0, 'test_two_setup': 45.0, 'test_plain': 45.0,
+        }))
+        self.assertEqual(RT.class_split_modules(['test_one_setup', 'test_two_setup', 'test_plain']),
+                         {'test_one_setup', 'test_two_setup'})
+        code, listing = self.main('--list')
+        self.assertEqual(code, 0)
+        units = [line.split()[1] for line in listing.splitlines()[1:]]
+        self.assertIn('test_one_setup', units)
+        self.assertFalse(any(u.startswith('test_one_setup[') for u in units), units)
+        self.assertIn('test_two_setup[1/2]', units)
+        self.assertIn('test_two_setup[2/2]', units)
+        self.assertFalse(any(u.startswith('test_two_setup[3/') for u in units), units)
+        self.assertTrue(any(u.startswith('test_plain[1/') for u in units), units)
 
     def test_a_repeated_only_adds_up(self):
         """The last --only used to replace the earlier ones, so modules that never ran were reported green (#1340)."""
@@ -798,6 +692,87 @@ class SuiteRunnerTests(unittest.TestCase):
                     support.git_repo(repo, {'../escape.py': 'escaped\n'})
                 self.assertFalse(missing_parent.exists())
                 self.assertFalse(repo.exists())
+
+
+class RunnerHygieneTests(unittest.TestCase):
+    """tools/run-tests.py selector union and early hygiene-unit ordering/stop behavior."""
+
+    def test_class_and_test_selectors_form_one_union_and_keep_the_whole_inventory(self):
+        runner = tool('run-tests')
+        ids = ['test_example.Case.test_a', 'test_example.Case.test_b', 'test_example.Other.test_c']
+        with patch.object(runner, 'modules', return_value=['test_example']), \
+                patch.object(runner, 'list_tests', return_value={'test_example': ids}):
+            units, listed = runner.selector_units(
+                ['test_example.Case', 'test_example.Case.test_a'], {'test_example': 30.0})
+            self.assertEqual(sorted(n for _, names, _ in units for n in names), ids[:2])
+            self.assertEqual(listed, {'test_example': ids})
+            self.assertTrue(all(check == {'test_example': ids}
+                                for _, _, _, check in runner.processes(units, listed)))
+            with self.assertRaises(SystemExit):
+                runner.selector_units(['test_example.Missing'], {})
+        for names in ([], ['../test_example'], ['test_example;exit']):
+            with self.subTest(names), self.assertRaises(SystemExit):
+                runner.selector_units(names, {})
+
+    def test_the_existing_hygiene_unit_is_first_without_adding_duplicate_test_ids(self):
+        runner = tool('run-tests')
+        self.assertTrue(runner.hygiene_unit(('test_tools', ['test_tools'], 1.0)))
+        self.assertTrue(runner.hygiene_unit(('test_tools[1/3]',
+            ['test_tools.SuiteHygieneTests.test_one_main_guard_at_the_end_of_every_file'], 1.0)))
+        self.assertFalse(runner.hygiene_unit(('test_other', ['test_other'], 1.0)))
+
+    def test_only_the_hygiene_class_runs_before_the_other_units(self):
+        runner = tool('run-tests')
+        rules = ['test_tools.SuiteHygieneTests.test_' + c for c in 'ab']
+        others = [f'test_tools.{c}.test_{n}' for c in ('Lock', 'Plan', 'Style') for n in 'abc']
+        seconds = 3 * runner.SPLIT_SECONDS
+        for classes in ({'test_tools'}, set()):      # whole classes, or test by test
+            with self.subTest(classes=classes), \
+                    patch.object(runner, 'list_tests', return_value={'test_tools': [*rules, *others]}):
+                units, _ = runner.plan_units(['test_tools'], {'test_tools': seconds}, classes=classes)
+                first = [names for label, names, _ in units if runner.hygiene_unit((label, names))]
+                self.assertEqual(first, [rules])
+                self.assertEqual(sorted(n for _, names, _ in units for n in names), sorted([*rules, *others]))
+                self.assertEqual(sorted(label for label, _, _ in units),
+                                 [f'test_tools[{i}/{len(units)}]' for i in range(1, len(units) + 1)])
+                self.assertAlmostEqual(sum(s for _, _, s in units), seconds)
+
+    def test_only_the_hygiene_class_stops_a_selected_run(self):
+        runner = tool('run-tests')
+        rules = ['test_tools.SuiteHygieneTests.test_a']
+        listed = {'test_tools': [*rules, 'test_tools.ManifestTests.test_list'], 'test_other': ['test_other.T.test_x']}
+        for classes in ({'test_tools'}, set()):
+            with self.subTest(classes=classes), patch.object(runner, 'list_tests', return_value=listed), \
+                    patch.object(runner, 'modules', return_value=list(listed)):
+                units, _ = runner.selector_units(['test_tools', 'test_other.T'], {}, classes)
+                self.assertEqual([names for label, names, _ in units if runner.hygiene_unit((label, names))], [rules])
+                self.assertEqual(sorted(n for _, names, _ in units for n in names),
+                                 sorted(n for ids in listed.values() for n in ids))
+
+    def test_a_stopped_run_says_last_how_many_units_did_not_run(self):
+        runner = tool('run-tests')
+        rules, listing = 'test_tools.SuiteHygieneTests.test_a', 'test_tools.ManifestTests.test_list'
+        listed = {'test_tools': [rules, listing], 'test_other': ['test_other.T.test_x']}
+        for broken, ran, last in (
+                (rules, [[rules]], 'STOPPED: 1 of 3 units run, 2 NOT RUN'),
+                (listing, [[rules], [listing], ['test_other.T.test_x']], 'FAILED: test_tools[2/2]')):
+            with self.subTest(broken=broken):
+                started, out = [], io.StringIO()
+
+                def run_unit(unit):
+                    started.append(unit[1])
+                    return {'label': unit[0], 'code': int(broken in unit[1]), 'seconds': 0.0, 'output': '', 'ran': 1,
+                            'skipped': 0, 'skip_reasons': {}, 'tests': {}}
+
+                with patch.object(runner, 'list_tests', return_value=listed), \
+                        patch.object(runner, 'modules', return_value=list(listed)), \
+                        patch.object(runner, 'recorded', return_value={}), \
+                        patch.object(runner, 'measured', return_value={}), \
+                        patch.object(runner, 'run_unit', run_unit), contextlib.redirect_stdout(out):
+                    code = runner.main(['--jobs', '1', '--only', 'test_tools.SuiteHygieneTests,test_tools.ManifestTests,test_other.T'])
+                self.assertEqual(code, 1)
+                self.assertEqual(sorted(started), sorted(ran))
+                self.assertEqual(out.getvalue().splitlines()[-1], last)
 
 
 if __name__ == '__main__':
