@@ -1077,20 +1077,127 @@ class TestTaskCleanupApply(unittest.TestCase):
             self.fail_update_ref_branches.clear()
             self._cleanup_job('a-br-err', d_br1, br_br1)
 
-    def test_pr1_size_isolation_and_no_owner_host_literals(self):
+    def test_manual_cli_preview_apply_keep_list_requirement_json_and_full_commit_output(self):
+        kp = self.home / '.local/state/om/task-cleanup-keep.txt'
+        d_pod, br_pod, sha_pod = self._make_job('cli-pod', 250, with_tab=False)
+        d_np, br_np, sha_np = self._make_no_pod_wt('cli-np', with_tab=False)
+        d_keep, br_keep, _ = self._make_job('cli-keep', 251, with_tab=False)
+        self.gh_refs['main'] = sha_np
+        self.gh_compares[(sha_np, sha_np)] = 'identical'
+
+        with patch.object(c, 'require_host', lambda *a, **k: None), \
+             patch.object(c, 'require_owner', lambda *a, **k: None):
+            # Preview without apply succeeds even without keep list, prints exact plan + full commits, removes nothing
+            out_p, err_p = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_p), contextlib.redirect_stderr(err_p):
+                rc_p = self.tca.main(['demo'])
+            self.assertEqual(rc_p, 0, msg=err_p.getvalue())
+            self.assertIn('no keep list found', out_p.getvalue())
+            self.assertIn(sha_pod, out_p.getvalue())
+            self.assertIn(sha_np, out_p.getvalue())
+            self.assertIn('GitHub branch kept', out_p.getvalue())
+            self.assertTrue(d_pod.exists() and d_np.exists() and d_keep.exists())
+
+            # Preview --json returns pure JSON matching the same plan and removes nothing
+            out_pj, err_pj = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_pj), contextlib.redirect_stderr(err_pj):
+                rc_pj = self.tca.main(['demo', '--json'])
+            self.assertEqual(rc_pj, 0)
+            data_pj = json.loads(out_pj.getvalue())
+            self.assertEqual(data_pj['mode'], 'preview')
+            self.assertEqual(data_pj['projects']['demo']['keep_list'], 'no keep list found')
+            self.assertTrue(d_pod.exists() and d_np.exists())
+
+            # apply without PROJECT refused (exit 2)
+            out_noproj, err_noproj = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_noproj), contextlib.redirect_stderr(err_noproj):
+                rc_noproj = self.tca.main(['apply'])
+            self.assertEqual(rc_noproj, 2)
+            self.assertIn('PROJECT', err_noproj.getvalue())
+
+            # apply without keep list refused (exit 3) and prints exact path to create; nothing removed
+            for argv in (['demo', 'apply'], ['demo', '--json', 'apply'], ['demo', 'apply', '--json']):
+                out_nk, err_nk = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out_nk), contextlib.redirect_stderr(err_nk):
+                    rc_nk = self.tca.main(argv)
+                self.assertEqual(rc_nk, 3, msg=str(argv))
+                self.assertEqual(out_nk.getvalue(), '')
+                self.assertIn(str(kp), err_nk.getvalue())
+                self.assertTrue(d_pod.exists() and d_np.exists() and d_keep.exists())
+
+            # Create valid owner-only keep list keeping d_keep, then run apply in text mode
+            kp.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            kp.write_text(f'{d_keep}\n', encoding='utf-8')
+            os.chmod(kp, 0o600)
+            out_a, err_a = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_a), contextlib.redirect_stderr(err_a):
+                rc_a = self.tca.main(['demo', 'apply'])
+            self.assertEqual(rc_a, 0, msg=err_a.getvalue())
+            txt_a = out_a.getvalue()
+            self.assertIn(sha_pod, txt_a)
+            self.assertIn(sha_np, txt_a)
+            self.assertIn('target=main; GitHub branch kept', txt_a)
+            self.assertNotIn('no task folders.', txt_a)
+            self.assertFalse(d_pod.exists() or self._branch_exists(br_pod))
+            self.assertFalse(d_np.exists() or self._branch_exists(br_np))
+            self.assertTrue(d_keep.exists() and self._branch_exists(br_keep))
+
+            # apply --json writes preview to stderr and pure JSON on stdout with full 40-char commit
+            d_j, br_j, sha_j = self._make_job('cli-json', 252, with_tab=False)
+            out_aj, err_aj = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_aj), contextlib.redirect_stderr(err_aj):
+                rc_aj = self.tca.main(['demo', 'apply', '--json'])
+            self.assertEqual(rc_aj, 0, msg=err_aj.getvalue())
+            self.assertIn('would remove folder cli-json', err_aj.getvalue())
+            data_aj = json.loads(out_aj.getvalue())
+            self.assertEqual(data_aj['mode'], 'apply')
+            self.assertIn(sha_j, [r['commit'] for r in data_aj['projects']['demo']['removed']])
+            self.assertFalse(d_j.exists() or self._branch_exists(br_j))
+
+            # Keep list deleted between preview and removal under require_keep_list=True stops without removing
+            d_mid, br_mid, _ = self._make_job('cli-mid-unlink', 253, with_tab=False)
+            res_mid = self.tca.run_cleanup(projects=['demo'], apply=True, require_keep_list=True,
+                                           on_preview=lambda _p: kp.unlink())
+            self.assertTrue(res_mid['projects']['demo']['errors'])
+            self.assertEqual(res_mid['projects']['demo']['removed'], [])
+            self.assertTrue(d_mid.exists() and self._branch_exists(br_mid))
+            self._cleanup_job('cli-mid-unlink', d_mid, br_mid)
+
+            # CleanupBusy exits 3 on stderr
+            kp.write_text(f'{d_keep}\n', encoding='utf-8')
+            os.chmod(kp, 0o600)
+            busy_lock = self.tmp / 'cli-busy.lock'
+            out_b, err_b = io.StringIO(), io.StringIO()
+            with self.tca.cleanup_lock(busy_lock), contextlib.redirect_stdout(out_b), contextlib.redirect_stderr(err_b):
+                rc_b = self.tca.main(['demo', 'apply'], lock_path=busy_lock)
+            self.assertEqual(rc_b, 3)
+            self.assertIn('already active', err_b.getvalue())
+            self._cleanup_job('cli-keep', d_keep, br_keep)
+
+    def test_pr2_size_isolation_wiring_docs_and_no_owner_host_literals(self):
+        from omctl import cli, registry
         apply_src = (ROOT / 'kit/lib/om_task_cleanup_apply.py').read_text(encoding='utf-8')
         list_src = (ROOT / 'kit/lib/om_task_cleanup.py').read_text(encoding='utf-8')
         self.assertLessEqual(len(apply_src.splitlines()), 450)
         self.assertLessEqual(len(list_src.splitlines()), 420)
         self.assertNotIn('take_apply', list_src)
-        self.assertIn('no caller outside tests in PR 1', apply_src)
         for forbidden in (f'/home/{c.OWNER}', *c.WORKSTATIONS):
             self.assertNotIn(forbidden, apply_src)
             self.assertNotIn(forbidden, (ROOT / 'tests/test_task_cleanup_apply.py').read_text(encoding='utf-8'))
-        for path in (ROOT / 'kit').rglob('*.py'):
-            if path.name == 'om_task_cleanup_apply.py':
-                continue
-            self.assertNotIn('om_task_cleanup_apply', path.read_text(encoding='utf-8'), msg=str(path))
+        # Only omctl/handlers.py imports om_task_cleanup_apply (never om_root_hygiene.py or om_task_cleanup.py)
+        callers = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'kit').rglob('*.py')
+                         if p.name != 'om_task_cleanup_apply.py' and 'om_task_cleanup_apply' in p.read_text(encoding='utf-8'))
+        self.assertEqual(callers, ['kit/lib/omctl/handlers.py'])
+        spec = registry.by_path(('tasks', 'clean'))
+        self.assertTrue(spec.apply and spec.json)
+        self.assertLessEqual(len(spec.summary), 72)
+        self.assertIn(('tasks', 'clean'), cli._SAFE_PLANNERS)
+        for rel in ('docs/reference/COMMANDS.md', 'docs/agents/ROLES.md', 'docs/run/MAINTAIN.md', 'docs/secure/SECURITY.md'):
+            txt = (ROOT / rel).read_text(encoding='utf-8')
+            self.assertIn('tasks clean', txt, msg=rel)
+            self.assertIn('task-cleanup-keep.txt', txt, msg=rel)
+        for rel in ('docs/agents/ROLES.md', 'docs/run/MAINTAIN.md'):
+            self.assertIn('git branch <BRANCH> <COMMIT>', (ROOT / rel).read_text(encoding='utf-8'), msg=rel)
 
 
 if __name__ == '__main__':

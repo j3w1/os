@@ -1,11 +1,11 @@
-"""Finished-job removal core: close ended tab, remove folder, delete local branch (#438 part 2).
+"""Finished-job manual cleanup CLI and removal core: close ended tab, remove folder, delete local branch (#438 part 2).
 
-This module has no caller outside tests in PR 1 / PR 2a; manual CLI wiring lands in PR 2b,
-and automatic hourly execution stays off until a later release after the preview week.
+Only `omctl.handlers:tasks_clean` invokes `main`; hourly `om-root-hygiene` remains strictly read-only
+until a later release after the preview week.
 """
 from __future__ import annotations
 
-import collections, contextlib, fcntl, os, pathlib, sqlite3, stat, subprocess
+import argparse, collections, contextlib, fcntl, json, os, pathlib, sqlite3, stat, subprocess, sys
 from typing import Any
 
 import om_core as c, om_pod_reads as pod_reads, om_task_cleanup as tc, om_worktree as wt
@@ -33,7 +33,7 @@ def _valid_keep_branch(name: str) -> bool:
         return False
     return not any(not seg or seg.startswith('.') or seg.endswith('.lock') for seg in name.split('/'))
 
-def read_keep_list(keep_path: pathlib.Path | None = None) -> tuple[frozenset[str], frozenset[str], bool]:
+def read_keep_list(keep_path: pathlib.Path | None = None, *, require: bool = False) -> tuple[frozenset[str], frozenset[str], bool]:
     """Read optional owner-only keep list of exact folder paths and branch names; fail closed on any defect."""
     target = (c.HOME / KEEP_LIST_REL) if keep_path is None else pathlib.Path(keep_path)
     if not target.is_absolute() or any(p in ('', '.', '..') for p in target.parts[1:]):
@@ -41,13 +41,17 @@ def read_keep_list(keep_path: pathlib.Path | None = None) -> tuple[frozenset[str
     uid = c.uidgid()[0] if os.geteuid() == 0 else os.geteuid()
     try: dfd = pod_reads._open_dir_no_follow(target.parent)
     except (pod_reads.Problem, OSError) as exc: raise tc.ReadError(f'Keep list directory unreadable or symlink: {exc}') from None
-    if dfd is None: return frozenset(), frozenset(), False
+    if dfd is None:
+        if require: raise tc.ReadError(f'Keep list missing; create {target} before running apply.')
+        return frozenset(), frozenset(), False
     try:
         dst = os.fstat(dfd)
         if dst.st_uid not in (0, uid) or ((dst.st_mode & 0o002) and not (dst.st_mode & stat.S_ISVTX)):
             raise tc.ReadError('Unsafe or foreign-owned keep list directory.')
         fd = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
-    except FileNotFoundError: return frozenset(), frozenset(), False
+    except FileNotFoundError:
+        if require: raise tc.ReadError(f'Keep list missing; create {target} before running apply.') from None
+        return frozenset(), frozenset(), False
     except tc.ReadError: raise
     except OSError as exc: raise tc.ReadError(f'Keep list unreadable or symlink: {exc}') from None
     finally: os.close(dfd)
@@ -187,8 +191,8 @@ def _close_tab(dest: pathlib.Path, tab: dict[str, Any], pres: list[dict[str, Any
 
 def _delete_local_branch(rn: str, root: pathlib.Path, br: str, sha: str, target_br: str, pr_num: int | None,
                          rep: dict[str, Any], on_log, *, keep: set[str] | frozenset[str] = frozenset(),
-                         keep_path: pathlib.Path | None = None) -> None:
-    _, keep_branches, _ = read_keep_list(keep_path)
+                         keep_path: pathlib.Path | None = None, require_keep_list: bool = False) -> None:
+    _, keep_branches, _ = read_keep_list(keep_path, require=require_keep_list)
     wt_rows = tc._worktrees(root)
     snap = tc._snapshot(rn, root, wt_rows)
     slug_key = pod_reads.key(snap['slug']).lower()
@@ -217,9 +221,10 @@ def _delete_local_branch(rn: str, root: pathlib.Path, br: str, sha: str, target_
                     sha, None, on_log, target=target_br if pr_num is None else None, github_kept=(pr_num is None))
 
 def _refresh_plan(rn: str, root: pathlib.Path, p: dict[str, Any], keep: set[str] | frozenset[str],
-                  keep_path: pathlib.Path | None, *, allow_tabs: set[str], match_tabs: bool) -> tuple[dict[str, Any] | None, str | None, str | None]:
+                  keep_path: pathlib.Path | None, *, allow_tabs: set[str], match_tabs: bool,
+                  require_keep_list: bool = False) -> tuple[dict[str, Any] | None, str | None, str | None]:
     dest = p['dest']
-    keep_paths, keep_branches, _ = read_keep_list(keep_path)
+    keep_paths, keep_branches, _ = read_keep_list(keep_path, require=require_keep_list)
     wt_rows = tc._worktrees(root)
     snap = tc._snapshot(rn, root, wt_rows)
     if why := _is_excluded(rn, root, dest, p['branch'], snap['roles'], keep, keep_paths, keep_branches): return None, why, None
@@ -242,9 +247,9 @@ def _record_folder_error(dest: pathlib.Path, closed_tabs: list[str], exc: Except
     return outcome
 
 def _apply_one(rn: str, root: pathlib.Path, p: dict[str, Any], rep: dict[str, Any], keep: set[str] | frozenset[str],
-               keep_path: pathlib.Path | None, on_log) -> str:
+               keep_path: pathlib.Path | None, on_log, *, require_keep_list: bool = False) -> str:
     dest, item, tag, no_pod = p['dest'], f"worktree:{p['dest'].name}", _plan_tag(p), (p['pr'] is None)
-    s2, why, err = _refresh_plan(rn, root, p, keep, keep_path, allow_tabs={t['tabId'] for t in p['tabs']}, match_tabs=True)
+    s2, why, err = _refresh_plan(rn, root, p, keep, keep_path, allow_tabs={t['tabId'] for t in p['tabs']}, match_tabs=True, require_keep_list=require_keep_list)
     if err:
         rep['kept'].append({'item': item, 'reason': why or err}); rep['errors'].append(err); return 'system_error'
     if why or s2 is None:
@@ -257,14 +262,14 @@ def _apply_one(rn: str, root: pathlib.Path, p: dict[str, Any], rep: dict[str, An
         _record_removal(rep, 'tab', tab['handle'], f"removed tab {rn} {dest.name} {tab['handle']} commit={p['sha'][:12]} ({p['sha']}) {tag}",
                         p['sha'], p['pr'], on_log, target=p['target'] if no_pod else None, github_kept=no_pod)
     if closed_tabs:
-        s3, why3, err3 = _refresh_plan(rn, root, p, keep, keep_path, allow_tabs=set(), match_tabs=False)
+        s3, why3, err3 = _refresh_plan(rn, root, p, keep, keep_path, allow_tabs=set(), match_tabs=False, require_keep_list=require_keep_list)
         if err3:
             rep['kept'].append({'item': item, 'reason': f'tab closed, folder kept: {why3 or err3}'}); rep['errors'].append(err3); return 'system_error'
         if why3 or s3 is None:
             rep['kept'].append({'item': item, 'reason': f"tab closed, folder kept: {why3 or 'changed after tab close'}"}); return 'kept'
         s2 = s3
     def _final() -> None:
-        kp, kb, _ = read_keep_list(keep_path)
+        kp, kb, _ = read_keep_list(keep_path, require=require_keep_list)
         fresh_roles, fresh_pres = tc._state('role-reservations', rn), tc._state('presentation', rn).get('records')
         if not isinstance(fresh_roles.get('roles'), dict) or not isinstance(fresh_roles.get('branches'), dict) or not isinstance(fresh_pres, list): raise tc.ReadError('Role or presentation state malformed.')
         if why_ex := _is_excluded(rn, root, dest, p['branch'], fresh_roles, keep, kp, kb): raise ValueError('kept: ' + why_ex)
@@ -272,7 +277,7 @@ def _apply_one(rn: str, root: pathlib.Path, p: dict[str, Any], rep: dict[str, An
         if still_orca := tc._inspect_orca(dest, fresh_pres, allow_tabs=set()): raise ValueError('kept: ' + still_orca)
         if why_local := tc._local_check(root, dest, p['sha'], p['branch'], expected_id=p['id']): raise ValueError('kept: ' + why_local)
         if no_pod:
-            s_np, why_np, err_np = _refresh_plan(rn, root, p, keep, keep_path, allow_tabs=set(), match_tabs=False)
+            s_np, why_np, err_np = _refresh_plan(rn, root, p, keep, keep_path, allow_tabs=set(), match_tabs=False, require_keep_list=require_keep_list)
             if err_np: raise tc.ReadError(err_np)
             if why_np or s_np is None: raise ValueError('kept: ' + (why_np or 'changed before removal'))
     try:
@@ -300,7 +305,7 @@ def _apply_one(rn: str, root: pathlib.Path, p: dict[str, Any], rep: dict[str, An
     _record_removal(rep, 'folder', dest.name, f"removed folder {rn} {dest.name} commit={p['sha'][:12]} ({p['sha']}) {tag}",
                     p['sha'], p['pr'], on_log, target=p['target'] if no_pod else None, github_kept=no_pod)
     try:
-        _delete_local_branch(rn, root, p['branch'], p['sha'], p['target'], p['pr'], rep, on_log, keep=keep, keep_path=keep_path)
+        _delete_local_branch(rn, root, p['branch'], p['sha'], p['target'], p['pr'], rep, on_log, keep=keep, keep_path=keep_path, require_keep_list=require_keep_list)
     except _BranchDeleteError as exc:
         rep['errors'].append(f"{item}: folder removed, local branch {p['branch']} delete error: {exc}")
         return 'removed_with_error'
@@ -311,7 +316,7 @@ def _apply_one(rn: str, root: pathlib.Path, p: dict[str, Any], rep: dict[str, An
 
 def run_cleanup(*, projects: list[str] | None = None, apply: bool = False, max_folders: int = MAX_FOLDERS_PER_RUN,
                 lock_path: pathlib.Path | None = None, keep: set[str] | frozenset[str] = frozenset(),
-                keep_path: pathlib.Path | None = None, on_log=None, on_preview=None) -> dict[str, Any]:
+                keep_path: pathlib.Path | None = None, require_keep_list: bool = False, on_log=None, on_preview=None) -> dict[str, Any]:
     if apply and os.geteuid() == 0: raise ValueError('Finished-job cleanup apply runs only as the owner account, never as root.')
     repos = list(c.config()['repos']) if projects is None else list(projects)
     remaining, res = max_folders, {'mode': 'apply' if apply else 'preview', 'projects': {}}
@@ -330,10 +335,10 @@ def run_cleanup(*, projects: list[str] | None = None, apply: bool = False, max_f
                          for dest, br in ((pathlib.Path(row['worktree']), str(row.get('branch', '')).removeprefix('refs/heads/') or None),)
                          if not _is_excluded(rn, root, dest, br)]
             try:
-                keep_paths, keep_branches, keep_found = read_keep_list(keep_path)
+                keep_paths, keep_branches, keep_found = read_keep_list(keep_path, require=require_keep_list)
                 rep['keep_list'] = str((c.HOME / KEEP_LIST_REL) if keep_path is None else pathlib.Path(keep_path)) if keep_found else 'no keep list found'
             except (tc.ReadError, OSError, ValueError) as exc:
-                rep['keep_list'] = 'unreadable'
+                rep['keep_list'] = 'missing' if 'Keep list missing;' in str(exc) else 'unreadable'
                 rep['errors'].append(str(exc))
                 rep['kept'].extend({'item': f'worktree:{d.name}', 'reason': str(exc)} for d, _, _ in task_rows)
                 continue
@@ -368,7 +373,7 @@ def run_cleanup(*, projects: list[str] | None = None, apply: bool = False, max_f
                 if remaining <= 0:
                     rep['left_over'].extend(x['dest'].name for x in plans[idx:])
                     break
-                try: outcome = _apply_one(rn, root, p, rep, keep, keep_path, on_log)
+                try: outcome = _apply_one(rn, root, p, rep, keep, keep_path, on_log, require_keep_list=require_keep_list)
                 except tc.ReadError as exc:
                     rep['kept'].append({'item': f"worktree:{p['dest'].name}", 'reason': str(exc)})
                     rep['errors'].append(f"worktree:{p['dest'].name}: {exc}")
@@ -379,3 +384,59 @@ def run_cleanup(*, projects: list[str] | None = None, apply: bool = False, max_f
                 if outcome in ('removed', 'removed_with_error', 'removed_with_system_error'): remaining -= 1
                 if outcome in ('system_error', 'removed_with_system_error'): break
     return res
+
+def format_text(report: dict[str, Any], *, include_logs: bool = True, include_preview: bool = True) -> str:
+    lines: list[str] = []
+    for repo, d in report['projects'].items():
+        lines.append(f"Finished-job cleanup ({report['mode']}): {repo}")
+        if d.get('keep_list') is not None: lines.append(f"  keep list: {d['keep_list']}")
+        if include_preview:
+            for w in d['would_remove']:
+                tag = f" [pr#{w['pr']}]" if w.get('pr') is not None else (f" [target={w['target']}; GitHub branch kept]" if w.get('target') else '')
+                lines.append(f"  would remove {w['kind']} {w['name']} commit={w['commit'][:12]} ({w['commit']}){tag}")
+        if include_logs: lines.extend(f'  {l}' for l in d['logs'])
+        elif d['removed']: lines.append(f"  removed: {len(d['removed'])} item(s)")
+        lines.extend(f"  stays: {k['item']} — {k['reason']}" for k in d['kept'])
+        if d['left_over']: lines.append(f"  left over (cap {MAX_FOLDERS_PER_RUN}): " + ', '.join(d['left_over']))
+        lines.extend(f'  error: {e}' for e in d['errors'])
+        if not (d['would_remove'] or d['removed'] or d['logs'] or d['kept'] or d['left_over'] or d['errors']):
+            lines.append('  no task folders.')
+    return '\n'.join(lines)
+
+def main(argv: list[str] | None = None, *, keep_path: pathlib.Path | None = None, lock_path: pathlib.Path | None = None) -> int:
+    rest, applied = c.take_apply(argv)
+    if not applied and rest[-2:] == ['apply', '--json']: rest, applied = [*rest[:-2], '--json'], True
+    ap = argparse.ArgumentParser(prog='omctl tasks clean', description='Preview or clean finished delivered task folders.')
+    ap.add_argument('project', nargs='?', help='Registered repository (required for apply)')
+    ap.add_argument('--json', action='store_true', dest='as_json')
+    args = ap.parse_args(rest)
+    c.require_host(c.DEV_HOST, root=False)
+    c.require_owner('omctl tasks clean')
+    if applied and not args.project:
+        print('apply requires an explicit PROJECT name (for example: omctl tasks clean os apply).', file=sys.stderr)
+        return 2
+    projects = [wt.registered(args.project)] if args.project else None
+    if applied:
+        try: read_keep_list(keep_path, require=True)
+        except tc.ReadError as exc:
+            print(str(exc), file=sys.stderr)
+            return 3
+    on_preview = ((lambda prev: print(format_text(prev, include_logs=False), file=sys.stderr)) if args.as_json
+                  else (lambda prev: print(format_text(prev, include_logs=False)))) if applied else None
+    on_log = (lambda line: print(f'  {line}')) if (applied and not args.as_json) else None
+    try:
+        rep = run_cleanup(projects=projects, apply=applied, lock_path=lock_path, keep_path=keep_path,
+                          require_keep_list=applied, on_log=on_log, on_preview=on_preview)
+    except CleanupBusy as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
+    except (tc.ReadError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if args.as_json: print(json.dumps(rep, sort_keys=True))
+    elif applied: print(format_text(rep, include_logs=False, include_preview=False))
+    else: print(format_text(rep, include_logs=False))
+    return 1 if any(d['errors'] for d in rep['projects'].values()) else 0
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -123,14 +123,19 @@ class OsOnlyRefusalTests(unittest.TestCase):
         self.assertEqual(json.loads(gate.stdout)["error"]["code"], "install_incomplete")
 
         (skill / "installer.py").unlink()
-        missing = subprocess.run(
-            [sys.executable, "-I", str(skill / "scripts/pod.py"), "doctor", "--json"],
-            cwd=self.home, env=self.env, capture_output=True, text=True, timeout=15,
-        )
-        self.assertEqual(missing.returncode, 2)
-        self.assertNotIn("Traceback", missing.stderr)
-        self.assertEqual(json.loads(missing.stdout)["error"]["code"], "bundle_incomplete")
-        self.assertIn("incomplete (missing installer.py)", missing.stdout)
+        for args in (("doctor", "--json"), ("doctor",)):
+            missing = subprocess.run(
+                [sys.executable, "-I", str(skill / "scripts/pod.py"), *args],
+                cwd=self.home, env=self.env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(missing.returncode, 2)
+            self.assertNotIn("Traceback", missing.stderr)
+            shown = missing.stdout if "--json" in args else missing.stderr
+            self.assertIn("incomplete (missing installer.py)", shown)
+            self.assertIn("sudo omctl host update apply", shown)
+            self.assertNotIn("install.sh", shown)
+            if "--json" in args:
+                self.assertEqual(json.loads(missing.stdout)["error"]["code"], "bundle_incomplete")
 
 
 class InstallerHelperTests(unittest.TestCase):
