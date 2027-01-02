@@ -356,9 +356,11 @@ class PodReturnContinuityTests(unittest.TestCase):
 
     def _base_record(self, tx_id: str) -> dict:
         return {
-            'schema_version': lane.SCHEMA, 'transaction_id': tx_id, 'status': 'ACCEPT',
-            'phase': 'ACCEPT', 'reason': '', 'prior': {}, 'candidate': {}, 'snapshot_path': None,
-            'previous_path': None, 'updated_at': lane.iso_now().isoformat(), 'restore': {},
+            'schema': 1, 'transaction_id': tx_id, 'status': 'ACCEPT', 'phase': 'ACCEPT',
+            'prior': None, 'candidate': None, 'highest_attempted_version': NEW_VER,
+            'interrupted': False, 'snapshot': None, 'restorable': False,
+            'prior_runner_sha256': None, 'prior_recover_capable': False,
+            'checks': {}, 'reason': '', 'restore': None,
         }
 
     def upgrade_to_new(self, tx_id: str) -> dict:
@@ -471,7 +473,7 @@ class PodReturnContinuityTests(unittest.TestCase):
         # Action 1: interrupt AFTER remote success (lost reply from Orca worker-start).
         self.set_orca(lose_reply=True)
         err1 = self.pod('dispatch', '-o', 'issue-5', '--role', 'investigate', '--title', 'act-1', '--spec', 'First.', code=2)
-        self.assertEqual(err1['code'], 'start_unknown')
+        self.assertEqual(err1['code'], 'orca_unknown')
         self.assertEqual(self.orca()['starts'], 1)
         orig_req_keys = list(self.orca()['requests'].keys())
         self.assertEqual(len(orig_req_keys), 1)
@@ -479,7 +481,7 @@ class PodReturnContinuityTests(unittest.TestCase):
         # Action 2: interrupt BEFORE send (worker-start failed before creating a worker) + recorded wait.
         self.set_orca(fail='worker-start')
         err2 = self.pod('dispatch', '-o', 'issue-5', '--role', 'implement', '--title', 'act-2', '--spec', 'Second.', code=2)
-        self.assertEqual(err2['code'], 'start_unknown')
+        self.assertEqual(err2['code'], 'orca_unknown')
         self.assertEqual(self.orca()['starts'], 1)  # nothing created remotely for a2
         self.pod('record', '-o', 'issue-5', '--wait', 'parked:pending-check', '--note', 'two actions pending')
 
@@ -543,7 +545,7 @@ class PodReturnContinuityTests(unittest.TestCase):
         self.pod('open', '--objective', 'reqid', '--text', 'Dispatch once', '--criterion', 'one worker')
         self.set_orca(lose_reply=True)
         err = self.pod('dispatch', '-o', 'reqid', '--role', 'investigate', '--title', 'w1', '--spec', 'Build.', code=2)
-        self.assertEqual(err['code'], 'start_unknown')
+        self.assertEqual(err['code'], 'orca_unknown')
         self.assertEqual(self.orca()['starts'], 1)
         orig_req = next(iter(self.orca()['requests']))
 
@@ -562,7 +564,7 @@ class PodReturnContinuityTests(unittest.TestCase):
         # after a lost reply -> re-dispatching immediately spawns a DUPLICATE worker (starts 2 -> 3)!
         self.set_orca(lose_reply=True)
         err2 = self.pod('dispatch', '-o', 'reqid', '--role', 'investigate', '--title', 'w2', '--spec', 'Build 2.', code=2)
-        self.assertEqual(err2['code'], 'start_unknown')
+        self.assertEqual(err2['code'], 'orca_unknown')
         self.assertEqual(self.orca()['starts'], 2)
         lp = self.log_path('reqid')
         rows_without_a2 = [row for row in self.entries('reqid') if row.get('id') != 'a2']
