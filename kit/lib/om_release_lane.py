@@ -476,7 +476,7 @@ def _finish(record, status, reason):
     if status in ('FAILED_RESTORED', 'FAILED'):
         cand = record.get('candidate') if isinstance(record, dict) else None
         ver = cand.get('version') if isinstance(cand, dict) else None
-        commit = (cand.get('source_commit') or '') if isinstance(cand, dict) else ''
+        commit = (cand.get('commit') or '') if isinstance(cand, dict) else ''
         if isinstance(ver, str) and ver:
             try:
                 import om_release_jobs as rj

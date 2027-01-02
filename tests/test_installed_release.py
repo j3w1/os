@@ -874,7 +874,7 @@ class DetachedAndLaneBlockedVersionsC1b2b1Tests(unittest.TestCase):
         }
         lane_rec = {
             'transaction_id': 'tx-1', 'status': 'ACCEPT',
-            'candidate': {'version': '2.16.0', 'source_commit': 'b' * 40},
+            'candidate': {'version': '2.16.0', 'commit': 'b' * 40},
         }
         stack = contextlib.ExitStack()
         stack.enter_context(patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked))
@@ -955,8 +955,8 @@ class DetachedAndLaneBlockedVersionsC1b2b1Tests(unittest.TestCase):
             # 1. Manual lane.recover() settling FAILED_RESTORED marks candidate failed.
             rec1 = {
                 'transaction_id': 'tx-rec', 'status': 'RESTORE',
-                'prior': {'version': '2.15.1', 'source_commit': '1' * 40, 'manifest_sha256': '2' * 64},
-                'candidate': {'version': '2.16.0', 'source_commit': 'c' * 40, 'manifest_sha256': '3' * 64},
+                'prior': {'version': '2.15.1', 'commit': '1' * 40, 'manifest_sha256': '2' * 64},
+                'candidate': {'version': '2.16.0', 'commit': 'c' * 40, 'manifest_sha256': '3' * 64},
                 'restore': {'state': 'restored_unaccepted', 'step': 'aliases', 'runner_sha256': runner_sha},
             }
             with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
@@ -984,8 +984,8 @@ class DetachedAndLaneBlockedVersionsC1b2b1Tests(unittest.TestCase):
             # 2. lane.boot_resume() settling FAILED_RESTORED via pod_restore resume marks candidate failed.
             rec2 = {
                 'transaction_id': 'tx-boot', 'status': 'RESTORE',
-                'prior': {'version': '2.16.0', 'source_commit': 'c' * 40},
-                'candidate': {'version': '2.17.0', 'source_commit': 'd' * 40},
+                'prior': {'version': '2.16.0', 'commit': 'c' * 40},
+                'candidate': {'version': '2.17.0', 'commit': 'd' * 40},
                 'restore': {'state': 'restored_unaccepted', 'step': 'pod_restore'},
                 'pod': {'state': 'waiting_restore', 'phase': 'restore'},
             }
@@ -1009,10 +1009,22 @@ class DetachedAndLaneBlockedVersionsC1b2b1Tests(unittest.TestCase):
             self.assertEqual(e2['commit'], 'd' * 40)
             self.assertEqual(e2['reason'], 'lane_return')
 
-            # 3. Damaged blocked-versions ledger never fails lane._finish.
+            # 3. FAILED settles with reason='lane_failed'; damaged ledger never fails lane._finish.
+            rec_f = {'transaction_id': 'tx-fail', 'status': 'RESTORE',
+                     'candidate': {'version': '2.18.0', 'commit': 'e' * 40}}
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'ROOT_UID', uid), \
+                    patch.object(lane, 'save'):
+                res_f = lane._finish(rec_f, 'FAILED', 'restore_failed')
+            self.assertEqual(res_f['status'], 'FAILED')
+            ef = rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.18.0']
+            self.assertEqual(ef['status'], 'failed')
+            self.assertEqual(ef['commit'], 'e' * 40)
+            self.assertEqual(ef['reason'], 'lane_failed')
+
             blocked.write_text('{corrupt', encoding='utf-8')
             rec3 = {'transaction_id': 'tx-dmg', 'status': 'RESTORE',
-                    'candidate': {'version': '2.18.0', 'source_commit': 'e' * 40}}
+                    'candidate': {'version': '2.19.0', 'commit': 'f' * 40}}
             with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
                     patch.object(lane, 'ROOT_UID', uid), \
                     patch.object(lane, 'save'):
