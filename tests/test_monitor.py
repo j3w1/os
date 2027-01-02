@@ -5118,6 +5118,181 @@ class WatchStandstillTests(WatchCase):
         self.watch(1)
         self.assertIn('recovered', self.notices('run_director')[1].lower())
 
+    def test_retired_lead_gives_no_alarm_and_clears_keys_and_waiting_rows(self):
+        self.watch(0)
+        mon.watch_change(self.store, lambda w: (
+            w['seen'].update({
+                'standstill:fixture:since': self.clock() - 7200,
+                'standstill:fixture:director:failure': self.clock() - 3600,
+                'standstill:fixture:item:list:issue:1': self.clock() - 3600,
+            }),
+            w['rows'].__setitem__('standstill:fixture:director', {
+                'state': 'sending', 'to': 'run:run_director', 'epoch': self.store.state()['epoch'],
+                'ref': 'abcdef123456', 'subject': 'OS Watch: Standstill · fixture · abcdef',
+                'body': 'Check failed — missing lead unknown.', 'mark': 'standstill:fixture:director',
+                'standstill_marks': ['standstill:fixture:director:failure'], 'wake': True,
+            }),
+            w.setdefault('standstill_search', {}).__setitem__('fixture', {
+                'kind': 'timeout', 'seconds': 10.0, 'tries': 1, 'at': self.clock() - 60,
+            }),
+        ))
+        self.roles[1]['state'] = 'retired'
+        self.roles[1]['exit_proof'] = {'kind': 'exited'}
+        self.logs.clear()
+        self.orca.objectives.clear()
+        self.watch(3600)
+        self.assertFalse(self.notices() or self.notices('run_director'))
+        rec = self.record()
+        self.assertFalse([k for k in rec['seen'] if k.startswith('standstill:fixture:')])
+        self.assertFalse([k for k in rec['rows'] if k.startswith('standstill:fixture:')])
+        self.assertNotIn('fixture', rec.get('standstill_search', {}))
+        # Starting the lead again later begins fresh with no stale recovery notice.
+        self.roles[1]['state'] = 'running'
+        self.roles[1].pop('exit_proof', None)
+        self.watch(1)
+        self.assertEqual(self.record()['seen'].get('standstill:fixture:complete'), self.clock())
+        self.assertFalse(self.notices() or self.notices('run_director'))
+
+    def test_unfinished_retirement_still_raises_alarm(self):
+        for field, value in (
+            ('pending', {'action': 'retire'}),
+            ('retire_close', {'attempt': 'close-1'}),
+            ('session_conflict', {'code': 'conflict'}),
+        ):
+            with self.subTest(field=field):
+                self.outcome.reset_mock()
+                mon.watch_change(self.store, lambda w: (w['seen'].clear(), w['rows'].clear()))
+                self.roles[1] = dict(self.roles[1], state='running')
+                for k in ('pending', 'retire_close', 'session_conflict'):
+                    self.roles[1].pop(k, None)
+                self.watch(0)
+                self.roles[1]['state'] = 'retired'
+                self.roles[1][field] = value
+                self.logs.clear()
+                self.orca.objectives.clear()
+                self.watch(3600)
+                self.assertFalse(self.notices())
+                notices = self.notices('run_director')
+                self.assertEqual(len(notices), 1, notices)
+                self.assertIn('missing lead', notices[0].lower())
+                self.assertIn('standstill:fixture:complete', self.record()['seen'])
+
+    def test_unreadable_lead_record_with_retired_row_still_raises_alarm(self):
+        self.watch(0)
+        self.roles[1]['state'] = 'retired'
+        self.logs.clear()
+        self.orca.objectives.clear()
+        with patch.object(RoleRecords, 'inspect_rows', return_value={
+            'ok': False,
+            'errors': [{'project': 'fixture', 'code': 'role_record_unreadable', 'detail': 'unreadable'}],
+            'rows': list(self.roles),
+        }):
+            self.watch(3600)
+        self.assertFalse(self.notices())
+        notices = self.notices('run_director')
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn('missing lead', notices[0].lower())
+
+    def test_retired_lead_with_open_pod_job_still_raises_alarm(self):
+        self.watch(0)
+        self.roles[1]['state'] = 'retired'
+        self.roles[1]['exit_proof'] = {'kind': 'exited'}
+        self.watch(3600)
+        self.assertFalse(self.notices())
+        notices = self.notices('run_director')
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn('missing lead', notices[0].lower())
+        self.assertIn('standstill:fixture:complete', self.record()['seen'])
+
+    def test_retired_lead_with_unreadable_pod_clears_nothing_and_keeps_alarm(self):
+        self.watch(0)
+        self.roles[1]['state'] = 'retired'
+        self.roles[1]['exit_proof'] = {'kind': 'exited'}
+        with patch.object(self.orca, 'pod_objectives', side_effect=OSError('pod unreadable')):
+            self.watch(3600)
+        self.assertFalse(self.notices())
+        notices = self.notices('run_director')
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn('pod unknown', notices[0].lower())
+        self.assertIn('standstill:fixture:complete', self.record()['seen'])
+
+    def test_retired_lead_stays_cleared_when_other_running_lead_fails_after_pod_read(self):
+        self.roles.append(dict(role='lead', project='other', terminal='term_other', run='run_other',
+                               state='running', worktree=str(c.HOME / 'worktrees/other/lead')))
+        self.orca.run('run_other', 'term_other')
+        self.add_idle_pane(self.roles[-1])
+        self.watch(0)
+        self.roles[1]['state'] = 'retired'
+        self.roles[1]['exit_proof'] = {'kind': 'exited'}
+        self.logs.clear()
+        self.orca.objectives.clear()
+        with patch.object(mon, '_watch_standstill_logs', return_value={'ok': False, 'code': 'watch_read_budget_exhausted'}):
+            self.watch(60)
+        seen = self.record()['seen']
+        self.assertFalse([k for k in seen if k.startswith('standstill:fixture:')])
+        self.assertIn('standstill:other:complete', seen)
+
+    def test_retired_lead_starting_before_reread_does_not_wake_unproved_lead(self):
+        self.watch(0)
+        mon.watch_change(self.store, lambda w: w['rows'].__setitem__('standstill:fixture:director', {
+            'state': 'sending', 'to': 'run:run_director', 'epoch': self.store.state()['epoch'],
+            'ref': 'abcdef123456', 'subject': 'OS Watch: Standstill · fixture · abcdef',
+            'body': 'Check failed — missing lead unknown.', 'mark': 'standstill:fixture:director',
+            'standstill_marks': ['standstill:fixture:director:failure'], 'wake': True,
+        }))
+        self.roles[1]['state'] = 'retired'
+        self.roles[1]['exit_proof'] = {'kind': 'exited'}
+        self.logs.clear()
+        self.orca.objectives.clear()
+        self.item(45)
+        read = self.monitor._standstill_read
+
+        def restart_before_reread(*args, **kwargs):
+            if kwargs.get('only'):
+                self.roles[1]['state'] = 'running'
+                self.roles[1].pop('exit_proof', None)
+            return read(*args, **kwargs)
+
+        with patch.object(self.monitor, '_standstill_read', side_effect=restart_before_reread):
+            self.watch(60)
+        self.assertFalse(self.notices())
+        self.assertEqual(self.record()['seen'].get('standstill:fixture:complete'), self.clock())
+
+    def test_issue_part_objective_name_counts_as_somebody_on_that_issue(self):
+        for name in ('issue-21-part1', 'issue-21'):
+            with self.subTest(name=name):
+                self.outcome.reset_mock()
+                mon.watch_change(self.store, lambda w: (w['seen'].clear(), w['rows'].clear()))
+                self.search['nodes'].clear()
+                self.search['issueCount'] = 0
+                self.orca.objectives = [dataclasses.replace(self.job, objective=name, pr=None)]
+                self.logs[:] = [dict(self.logs[0], objective=name, closed=False, state='open',
+                                     source=dict(kind='text', text='Part 1 of #21'))]
+                self.item(21)
+                self.watch(0)
+                self.assertFalse(self.notices())
+
+    def test_closed_issue_part_objective_never_covers_issue(self):
+        self.orca.objectives.clear()
+        self.logs[0] = dict(self.logs[0], objective='issue-21-part1', closed=True, state='closed',
+                            source=dict(kind='text', text='Part 1 of #21'))
+        self.item(21)
+        self.watch(0)
+        notices = self.notices()
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn('Nobody on it — issue #21', notices[0])
+
+    def test_issue_prefix_objective_never_covers_longer_issue_number(self):
+        self.orca.objectives[0] = dataclasses.replace(self.job, objective='issue-4', pr=None)
+        self.logs[0] = dict(self.logs[0], objective='issue-4',
+                            source=dict(kind='text', text='Issue 4'))
+        self.add_job('issue-4-part1', None)
+        self.item(43)
+        self.watch(0)
+        notices = self.notices()
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn('Nobody on it — issue #43', notices[0])
+
     def test_many_results_do_not_starve_another_repository(self):
         self.roles.append(dict(role='lead', project='other', terminal='term_other', run='run_other',
                                state='running', worktree=str(c.HOME / 'worktrees/other/lead')))

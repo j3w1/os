@@ -1502,10 +1502,11 @@ POD_RECORD = HOME / '.local/share/pod/install.json'
 
 
 def pod_installed() -> dict | None:
-    """What Pod's own installer recorded: its version and bundle digest, or None."""
+    """What Pod's installer or OS placement recorded: its version and bundle digest, or None."""
     try:
-        data = json.loads(POD_RECORD.read_text())
-        return data.get('target') if data.get('status') == 'installed' else None
+        import om_pod_install
+        data = om_pod_install.read_receipt(POD_RECORD)
+        return data.get('target') if data and data.get('status') == 'installed' else None
     except (OSError, ValueError, AttributeError):
         return None
 
@@ -1513,7 +1514,9 @@ def pod_installed() -> dict | None:
 def install_pod(pin):
     """Pod at the pinned commit: a local archive of that commit, installed by that commit's own
     installer, and accepted only when the actual authored bytes match the pinned bundle."""
-    import shutil, tempfile
+    import om_pod_install, shutil, tempfile
+    if om_pod_install.is_os_managed(HOME, env={}):
+        raise ValueError('Pod is managed by OS; repair or update it via OS: ' + om_pod_install.OS_REPAIR)
     p = pin['pod']
     stage = pathlib.Path(tempfile.mkdtemp(prefix='om-pod-'))
     try:
