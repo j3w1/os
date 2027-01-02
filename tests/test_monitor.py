@@ -6397,7 +6397,7 @@ class WatchWaitingIssuesTests(WatchCase):
         super().setUp()
         self.monitor._watch_pane_checks = True
         self.issues, self.exit = [], 0
-        self.gh = []
+        self.gh, self.views, self.view_calls = [], {}, []
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         for other in ('standstill_watch', 'refusal_and_blocked_seat_watch'):
@@ -6409,6 +6409,16 @@ class WatchWaitingIssuesTests(WatchCase):
         self.outcome.return_value = {'state': 'verified', 'message': 'msg-receipt'}
 
     def call(self, argv, **kwargs):
+        if argv[:3] == ['gh', 'issue', 'view'] and '--repo' in argv:
+            repo = argv[argv.index('--repo') + 1]
+            num = int(argv[3])
+            self.view_calls.append((repo, num))
+            reply = self.views.get((repo, num))
+            if reply is None:
+                return 1, b'', b''
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
         if argv[:3] != ['gh', 'issue', 'list'] or '--jq' not in argv:
             return 1, b'', b''
         self.gh.append(argv)
@@ -6428,24 +6438,27 @@ class WatchWaitingIssuesTests(WatchCase):
         self.issue(12, (old, 'Waits on: the next login'), title='Undated')
         self.issue(13, (old, 'Waits on: #14 (Open work).\nRecheck: Mon, Jan 18'), title='Fine')
         self.issue(14, labels=('ready',), title='Open work')
-        self.assertEqual(self.at(self.DAY - 60)['mailed'], 0)
-        self.assertEqual(self.gh, [])
+        self.assertEqual(self.at(self.DAY - 60)['mailed'], 1)
+        self.assertEqual(len(self.gh), 1)
+        self.assertIn('- #11 (Unblocked): closed: #5', self.outcome.call_args.args[3])
         self.assertEqual(self.at(self.DAY)['mailed'], 1)
         self.assertEqual(self.at(self.DAY + 3600)['mailed'], 0)
-        self.assertEqual(len(self.gh), 1)
+        self.assertEqual(len(self.gh), 3)
         args = self.outcome.call_args.args
         self.assertEqual(args[1], 'run:run_lead')
         lines = [line for line in args[3].splitlines() if line.startswith('- ')]
-        self.assertEqual(lines, ['- #10 (Passed): recheck date passed: Mon, Jan 4', '- #11 (Unblocked): closed: #5',
+        self.assertEqual(lines, ['- #10 (Passed): recheck date passed: Mon, Jan 4',
                                  '- #12 (Undated): no recheck date'])
         self.assertEqual(self.at(self.DAY + 86400)['mailed'], 1)
 
     def test_an_empty_list_sends_nothing_and_is_read_once(self):
         self.issue(14, labels=('ready',))
         self.at(self.DAY)
+        self.at(self.DAY + 1800)
+        self.assertEqual(len(self.gh), 1)
         self.at(self.DAY + 3600)
         self.outcome.assert_not_called()
-        self.assertEqual(len(self.gh), 1)
+        self.assertEqual(len(self.gh), 2)
 
     def test_an_unreadable_answer_says_so_once(self):
         for label, broken in (('exit', lambda: setattr(self, 'exit', 1)),
@@ -6469,10 +6482,10 @@ class WatchWaitingIssuesTests(WatchCase):
     def test_recheck_dates_as_the_leads_write_them(self):
         from om_priority import waiting_issue_findings
 
-        def listed(body, now, *, written='2026-12-24T04:00:00Z', number=12, others=(400,)):
+        def listed(body, now, *, written='2026-12-24T04:00:00Z', number=12, others=(400,), external=None):
             rows = [{'number': number, 'title': 'T', 'labels': ['wait:date'], 'texts': [{'at': written, 'body': body}]}]
             rows += [{'number': n, 'title': 'O', 'labels': [], 'texts': []} for n in others]
-            return waiting_issue_findings(rows, now)
+            return waiting_issue_findings(rows, now, external=external)
 
         def china(*when):
             return dt.datetime(*when, tzinfo=mon.CHINA_TZ).timestamp()
@@ -6488,9 +6501,16 @@ class WatchWaitingIssuesTests(WatchCase):
                 self.assertEqual(listed(body, before), [])
                 self.assertEqual(len(listed(body, after)), 1)
         self.assertIn('no recheck date', listed('Recheck: at every Orca update.', self.DAY)[0])
-        # Another repository's issue is not a closed blocker here.
-        for blocker in ('Orca #62600', 'stablyai/orca#79', 'Orca PR #45', '#5 and #400'):
-            self.assertEqual(listed(f'Waits on: {blocker}\nRecheck: Jan 18', self.DAY), [], blocker)
+        # Another repository's bare issue number is never read as this repository's; owner/repo#N is open here.
+        for blocker in ('Orca #62600', 'stablyai/orca#79', 'Orca PR #45'):
+            self.assertEqual(
+                listed(f'Waits on: {blocker}\nRecheck: Jan 18', self.DAY, external={('stablyai/orca', 79): 'open'}),
+                [], blocker,
+            )
+        self.assertEqual(
+            listed('Waits on: #5 and #400\nRecheck: Jan 18', self.DAY),
+            ['- #12 (T): closed: #5; still open: #400'],
+        )
         self.assertIn('closed: #5', listed('Waits on: #5\nRecheck: Jan 18', self.DAY)[0])
 
     def test_the_newest_note_decides(self):
@@ -6498,6 +6518,134 @@ class WatchWaitingIssuesTests(WatchCase):
                    ('2026-12-24T00:00:00Z', 'Waits on: a login\nRecheck: Jan 18'))
         self.at(self.DAY)
         self.outcome.assert_not_called()
+
+    def test_hourly_blocker_dedup_survives_restart_and_reopen_reclose(self):
+        old = '2026-12-24T04:00:00Z'
+        night = self.DAY - 7 * 3600
+        self.issue(11, (old, 'Waits on: #14.\nRecheck: Mon, Jan 18'), title='Waiter')
+        self.issue(14, labels=('ready',), title='Blocker')
+        self.assertEqual(self.at(night)['mailed'], 0)
+        # Blocker closes -> reported within next hourly round, once.
+        self.issues = [row for row in self.issues if row['number'] != 14]
+        self.issue(20, labels=('ready',), title='Higher')
+        self.assertEqual(self.at(night + 3600)['mailed'], 1)
+        self.assertIn('- #11 (Waiter): closed: #14', self.outcome.call_args.args[3])
+        # Later hourly round and after a Watch restart -> not repeated.
+        self.assertEqual(self.at(night + 7200)['mailed'], 0)
+        restarted = self.make()
+        restarted._watch_pane_checks = True
+        with (patch.object(restarted, 'standstill_watch', return_value={}),
+              patch.object(restarted, 'refusal_and_blocked_seat_watch', return_value={}),
+              patch.object(restarted, '_project_lead_run', return_value='run_lead')):
+            self.clock.advance(3600)
+            self.assertEqual(restarted.watch(self.clock())['mailed'], 0)
+        # Blocker reopens, then closes again -> reported again.
+        self.issue(14, labels=('ready',), title='Blocker')
+        self.assertEqual(self.at(night + 4 * 3600)['mailed'], 0)
+        self.issues = [row for row in self.issues if row['number'] != 14]
+        self.assertEqual(self.at(night + 5 * 3600)['mailed'], 1)
+        self.assertIn('- #11 (Waiter): closed: #14', self.outcome.call_args.args[3])
+
+    def test_partial_closed_blocker_names_open_ones_and_groups_first_round(self):
+        old = '2026-12-24T04:00:00Z'
+        night = self.DAY - 6 * 3600
+        self.issue(11, (old, 'Waits on: #5 and #14.\nRecheck: Mon, Jan 18'), title='Partial')
+        self.issue(12, (old, 'Waits on: #6.\nRecheck: Mon, Jan 18'), title='Done')
+        self.issue(14, labels=('ready',), title='Still open')
+        self.assertEqual(self.at(night)['mailed'], 1)
+        lines = [line for line in self.outcome.call_args.args[3].splitlines() if line.startswith('- ')]
+        self.assertEqual(lines, ['- #11 (Partial): closed: #5; still open: #14', '- #12 (Done): closed: #6'])
+        self.assertEqual(self.at(night + 3600)['mailed'], 0)
+        # Remaining blocker closes -> reported without still-open list.
+        self.issues = [row for row in self.issues if row['number'] != 14]
+        self.issue(20, labels=('ready',), title='Higher')
+        self.assertEqual(self.at(night + 7200)['mailed'], 1)
+        self.assertIn('- #11 (Partial): closed: #14', self.outcome.call_args.args[3])
+        self.assertNotIn('still open:', self.outcome.call_args.args[3])
+
+    def test_cross_repo_blocker_open_closed_unreadable_and_limit(self):
+        from om_priority import WAITING_CROSS_REPO_LIMIT
+        old = '2026-12-24T04:00:00Z'
+        night = self.DAY - 5 * 3600
+        self.issue(11, (old, 'Waits on: stablyai/orca#79 and #14.\nRecheck: Mon, Jan 18'), title='Cross')
+        self.issue(12, (old, 'Waits on: stablyai/orca#80.\nRecheck: Mon, Jan 18'), title='Broken')
+        self.issue(14, labels=('ready',), title='Open')
+        self.views[('stablyai/orca', 79)] = (0, json.dumps({'number': 79, 'state': 'OPEN'}).encode(), b'')
+        self.views[('stablyai/orca', 80)] = (1, b'', b'err')
+        # First round: #79 open (silent), #80 unreadable (said once, never taken as closed).
+        self.assertEqual(self.at(night)['mailed'], 1)
+        body = self.outcome.call_args.args[3]
+        self.assertIn('- #12 (Broken): unreadable blocker: stablyai/orca#80', body)
+        self.assertNotIn('closed:', body)
+        # Next round same day: unreadable not repeated.
+        self.assertEqual(self.at(night + 3600)['mailed'], 0)
+        # Cross-repo blocker closes -> reported with still-open #14; not repeated; new closedAt reports again.
+        self.views[('stablyai/orca', 79)] = (
+            0, json.dumps({'number': 79, 'state': 'CLOSED', 'closedAt': '2027-01-05T00:00:00Z'}).encode(), b'')
+        self.assertEqual(self.at(night + 2 * 3600)['mailed'], 1)
+        self.assertIn('- #11 (Cross): closed: stablyai/orca#79; still open: #14', self.outcome.call_args.args[3])
+        self.assertEqual(self.at(night + 3 * 3600)['mailed'], 0)
+        self.views[('stablyai/orca', 79)] = (
+            0, json.dumps({'number': 79, 'state': 'CLOSED', 'closedAt': '2027-01-05T01:00:00Z'}).encode(), b'')
+        self.assertEqual(self.at(night + 4 * 3600)['mailed'], 1)
+        self.assertIn('- #11 (Cross): closed: stablyai/orca#79; still open: #14', self.outcome.call_args.args[3])
+        # Next day: unreadable #80 is reported once again.
+        self.assertEqual(self.at(self.DAY + 86400)['mailed'], 1)
+        self.assertIn('unreadable blocker: stablyai/orca#80', self.outcome.call_args.args[3])
+        # Fixed limit per round: only WAITING_CROSS_REPO_LIMIT cross-repo views are called.
+        refs = ' and '.join(f'other/repo#{n}' for n in range(1, WAITING_CROSS_REPO_LIMIT + 4))
+        self.issues = [{'number': 30, 'title': 'Many', 'labels': ['wait:upstream'],
+                        'texts': [{'at': old, 'body': f'Waits on: {refs}\nRecheck: Mon, Jan 18'}]}]
+        for n in range(1, WAITING_CROSS_REPO_LIMIT + 4):
+            self.views[('other/repo', n)] = (0, json.dumps({'number': n, 'state': 'OPEN'}).encode(), b'')
+        self.view_calls.clear()
+        self.assertEqual(self.at(self.DAY + 86400 + 3600)['mailed'], 0)
+        self.assertEqual(len(self.view_calls), WAITING_CROSS_REPO_LIMIT)
+
+    def test_presend_reread_suppresses_ended_wait(self):
+        old = '2026-12-24T04:00:00Z'
+        night = self.DAY - 4 * 3600
+        self.issue(11, (old, 'Waits on: #5.\nRecheck: Mon, Jan 18'), title='Ended')
+        self.issue(14, labels=('ready',), title='Open')
+        # Re-read shows the wait label was removed 30 seconds ago -> say nothing.
+        self.views[('j3w1/fixture', 11)] = (0, json.dumps({
+            'number': 11, 'state': 'OPEN', 'labels': [{'name': 'ready'}],
+            'body': 'Waits on: #5.\nRecheck: Mon, Jan 18', 'createdAt': old, 'comments': [],
+        }).encode(), b'')
+        self.assertEqual(self.at(night)['mailed'], 0)
+        # Re-read shows the newest comment replaced Waits on -> say nothing.
+        self.views[('j3w1/fixture', 11)] = (0, json.dumps({
+            'number': 11, 'state': 'OPEN', 'labels': [{'name': 'wait:event'}],
+            'body': 'Waits on: #5.\nRecheck: Mon, Jan 18', 'createdAt': old,
+            'comments': [{'createdAt': '2027-01-04T00:00:00Z', 'body': 'Waits on: manual check.\nRecheck: Mon, Jan 18'}],
+        }).encode(), b'')
+        self.assertEqual(self.at(night + 3600)['mailed'], 0)
+
+    def test_failed_or_late_read_delays_no_other_watch_mail(self):
+        from om_peer import Refusal
+        old = '2026-12-24T04:00:00Z'
+        night = self.DAY - 3 * 3600
+        self.issue(11, (old, 'Waits on: stablyai/orca#99.\nRecheck: Mon, Jan 18'), title='Late')
+        self.views[('stablyai/orca', 99)] = Refusal('timeout')
+        # Queue an unrelated Watch wake due now; a failing cross-repo read must not delay it.
+        mon.watch_change(self.store, lambda w: w['rows'].update({
+            'wake:other': {'state': 'waiting', 'run': 'run_lead', 'due': night, 'epoch': self.store.state()['epoch']}
+        }), night)
+        res = self.at(night)
+        self.assertEqual(res['mailed'], 2)
+        subjects = [call.args[2] for call in self.outcome.call_args_list]
+        self.assertTrue(any('your wake' in s for s in subjects), subjects)
+        # Tight deadline skips gh reads completely while still delivering other Watch mail.
+        self.gh.clear()
+        self.outcome.reset_mock()
+        mon.watch_change(self.store, lambda w: w['rows'].update({
+            'wake:tight': {'state': 'waiting', 'run': 'run_lead', 'due': night + 3600, 'epoch': self.epoch}
+        }), night + 3600)
+        with (patch.object(st, 'admission_deadline', return_value=155.0),
+              patch.object(mon.time, 'monotonic', return_value=100.0)):
+            res = self.at(night + 3600)
+        self.assertEqual(res['mailed'], 1)
+        self.assertEqual(self.gh, [])
 
 
 class WatchUnreadRequestsTests(WatchCase):
