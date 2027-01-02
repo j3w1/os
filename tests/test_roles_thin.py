@@ -13548,7 +13548,7 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
                     release_run_holder(self.run, handle)
                     if self.run.get('coordinator_handle') is None:
                         self.run['coordinator_pane_key'] = None
-                    return self._reply(closed=True, ptyKilled=True, handle=handle)
+                    return self._reply(close={'handle': handle, 'ptyKilled': True, 'ptyStopVerdict': None, 'closeMode': 'pane'})
                 if words[:2] == ('terminal', 'create'):
                     cmd = words[words.index('--command') + 1]
                     self.created_commands.append(cmd)
@@ -13558,7 +13558,8 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
                 if words[:2] == ('orchestration', 'run-show'):
                     return self._reply(run=dict(self.run))
                 if words[:2] == ('orchestration', 'run-use'):
-                    handle = words[words.index('--terminal') + 1]
+                    flag = '--from' if '--from' in words else '--terminal'
+                    handle = words[words.index(flag) + 1]
                     pane = self.panes[handle]
                     self.run['coordinator_handle'] = handle
                     self.run['coordinator_pane_key'] = pane['paneKey']
@@ -13588,8 +13589,8 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
             return 'live_provider', dict(self.old_proc)
 
         def fake_brought_back(adapter, _runtime, _existing, _draft, _route, **_kw):
-            pane = dict(adapter.panes[self.NEW_HANDLE])
-            return pane, 'inst-new', dict(self.new_proc)
+            pane = adapter.panes[self.NEW_HANDLE]
+            return {key: pane[key] for key in rt._REBIND_PANE_KEYS}, 'inst-new', dict(self.new_proc)
 
         with (
             patch.object(rt, 'placement', return_value=dict(self.place)),
