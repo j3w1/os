@@ -46,10 +46,10 @@ else:
     from om_core import (BINDIR, INSTALLED, MANIFEST_FILE, RELEASE_FILE, ROLLBACK, VAR,
                          atomic, fsync_directory, iso_now, os_version_key)
 
-INSTALL_LANE_ENABLED = False
+INSTALL_LANE_ENABLED = True
 AUTO_RETURN_ENABLED = False
 BOOT_RESUME_ENABLED = False
-POD_PLACE_ENABLED = False
+POD_PLACE_ENABLED = True
 POD_WAIT_REPORT_SECONDS = 300
 POD_STATUS_WAITING_PLACE = 'Pod not placed yet'
 POD_STATUS_WAITING_RESTORE = 'OS is back, Pod not yet'

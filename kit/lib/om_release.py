@@ -2481,7 +2481,7 @@ def reconcile_orca_lock():
     return None
 
 
-def reconcile_pod_lock():
+def reconcile_pod_lock(pod_state=None):
     """Record OS-supplied Pod in the machine lock only when installed bytes match the installed OS release."""
     import om_kit, om_machine_update, om_pod_install, om_toolchain
     try:
@@ -2490,8 +2490,22 @@ def reconcile_pod_lock():
             return None
         expected = om_pod_install.verify_release_source(om_kit.INSTALLED)
         material = om_toolchain.pod_material()
-        if (material.get('managed_by') != 'os'
-                or material.get('version') != expected['version']
+        if material.get('managed_by') != 'os':
+            state = pod_state
+            if state is None and lane.POD_PLACE_ENABLED:
+                lstate, live = lane.read_record()
+                if lstate == 'good' and isinstance(live.get('pod'), dict):
+                    state = live['pod'].get('state')
+            if not lane.POD_PLACE_ENABLED or state in ('waiting_place', 'unfinished'):
+                ver = str(material.get('version') or 'unknown')
+                why = ('waiting for placement' if state == 'waiting_place'
+                       else 'placement unfinished' if state == 'unfinished'
+                       else 'placement is off')
+                echo(f'Pod machine lock left unchanged: standalone Pod {ver} is still in use ({why}).')
+                return None
+            echo('⚠ Pod machine lock not reconciled: installed Pod does not match the installed OS release.')
+            return None
+        if (material.get('version') != expected['version']
                 or material.get('bundle_digest') != expected['bundle_digest']
                 or material.get('os_release') != expected['os_release']):
             echo('⚠ Pod machine lock not reconciled: installed Pod does not match the installed OS release.')
@@ -3833,10 +3847,11 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                 om_machine_update.release_pending(clear=True)
                 om_machine_update.note_release()
                 if role == 'dev':
+                    pod_place_res = None
                     if lane_prepared is not None and lane.POD_PLACE_ENABLED:
-                        _place_pod_in_apply(lane_prepared)
+                        pod_place_res = _place_pod_in_apply(lane_prepared)
                     reconcile_orca_lock()
-                    reconcile_pod_lock()
+                    reconcile_pod_lock(pod_state=((pod_place_res or {}).get('pod') or {}).get('state'))
                     _check_release_seats(tx)
                 tx.pending_activation, tx.pending_activation_unknown = activation_pending(role)
                 tx.status = 'complete'; tx.completed_at = iso_now().isoformat()

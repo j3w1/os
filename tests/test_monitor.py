@@ -23599,11 +23599,12 @@ class PendingPodWatchTests(MonitorCase):
         import om_release
         import om_release_lane as lane
 
-        self.assertFalse(lane.INSTALL_LANE_ENABLED)
+        self.assertTrue(lane.INSTALL_LANE_ENABLED)
         self.assertFalse(lane.AUTO_RETURN_ENABLED)
         self.assertFalse(lane.BOOT_RESUME_ENABLED)
-        self.assertFalse(lane.POD_PLACE_ENABLED)
-        with (patch.object(lane, 'resume_pod', side_effect=AssertionError('must not retry when switch is off')),
+        self.assertTrue(lane.POD_PLACE_ENABLED)
+        with (patch.object(lane, 'POD_PLACE_ENABLED', False),
+              patch.object(lane, 'resume_pod', side_effect=AssertionError('must not retry when switch is off')),
               patch.object(lane, 'read_record', side_effect=AssertionError('must not read when switch is off')),
               patch.object(om_release, 'transaction_lock', side_effect=AssertionError('must not lock when switch is off'))):
             self.sweep()

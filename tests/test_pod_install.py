@@ -1012,7 +1012,7 @@ class PodSnapshotAndRestoreA1aTests(unittest.TestCase):
 
     def test_a1b_pod_install_helpers_and_cli_have_no_os_callers_yet(self):
         import om_release_lane
-        self.assertFalse(om_release_lane.POD_PLACE_ENABLED, 'POD_PLACE_ENABLED must stay False until explicit activation')
+        self.assertTrue(om_release_lane.POD_PLACE_ENABLED, 'POD_PLACE_ENABLED is active for #530 switch')
         pod_dir = (ROOT / 'kit/lib/pod').resolve()
         allowed = {
             (ROOT / 'kit/lib/om_pod_install.py').resolve(),

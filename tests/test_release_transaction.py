@@ -298,11 +298,49 @@ class PodLockReconcileTests(unittest.TestCase):
                 with patch.object(om_machine_update, 'LOCK', lock), \
                         patch.object(om_pod_install, 'verify_release_source', return_value=expected), \
                         patch.object(om_toolchain, 'pod_material', **answer), \
+                        patch.object(rel.lane, 'POD_PLACE_ENABLED', True), \
+                        patch.object(rel.lane, 'read_record', return_value=('missing', None)), \
                         contextlib.redirect_stdout(io.StringIO()) as out:
                     self.assertIsNone(rel.reconcile_pod_lock())
                 self.assertEqual(lock.read_bytes(), before)
                 self.assertIn('Pod machine lock not reconciled', out.getvalue())
                 self.assertNotIn('bundle bytes verified', out.getvalue())
+
+    def test_standalone_pod_plain_message_only_when_placement_off_or_waiting_or_unfinished(self):
+        import om_pod_install, om_toolchain
+        expected = {'version': '0.6.720', 'bundle_digest': 'a' * 64, 'os_release': dict(self._OS_REL)}
+        standalone = {'version': '0.23.115', 'bundle_digest': '9' * 64}
+        os_mismatch = {'version': '0.6.719', 'bundle_digest': 'b' * 64, 'managed_by': 'os', 'os_release': dict(self._OS_REL)}
+        cases = (
+            ('placement_off', False, None, ('missing', None), standalone, False, 'placement is off'),
+            ('waiting_place_arg', True, 'waiting_place', ('missing', None), standalone, False, 'waiting for placement'),
+            ('waiting_place_record', True, None, ('good', {'pod': {'state': 'waiting_place'}}), standalone, False, 'waiting for placement'),
+            ('unfinished_arg', True, 'unfinished', ('missing', None), standalone, False, 'placement unfinished'),
+            ('unfinished_record', True, None, ('good', {'pod': {'state': 'unfinished'}}), standalone, False, 'placement unfinished'),
+            ('placed_but_standalone_still_present', True, 'placed', ('good', {'pod': {'state': 'placed'}}), standalone, True, 'Pod machine lock not reconciled'),
+            ('already_current_but_standalone_still_present', True, 'already_current', ('good', {'pod': {'state': 'already_current'}}), standalone, True, 'Pod machine lock not reconciled'),
+            ('os_managed_real_mismatch', True, 'placed', ('good', {'pod': {'state': 'placed'}}), os_mismatch, True, 'Pod machine lock not reconciled'),
+        )
+        for label, enabled, pod_state, rec_res, material, want_warn, phrase in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as d:
+                lock = pathlib.Path(d) / 'lock.json'
+                lock.write_text(json.dumps({'schema_version': 1, 'versions': {'pod': '0.23.115'}}))
+                before = lock.read_bytes()
+                with (patch.object(om_machine_update, 'LOCK', lock),
+                      patch.object(om_pod_install, 'verify_release_source', return_value=expected),
+                      patch.object(om_toolchain, 'pod_material', return_value=material),
+                      patch.object(rel.lane, 'POD_PLACE_ENABLED', enabled),
+                      patch.object(rel.lane, 'read_record', return_value=rec_res),
+                      contextlib.redirect_stdout(io.StringIO()) as out):
+                    self.assertIsNone(rel.reconcile_pod_lock(pod_state=pod_state))
+                self.assertEqual(lock.read_bytes(), before)
+                text = out.getvalue()
+                self.assertIn(phrase, text)
+                if want_warn:
+                    self.assertIn('⚠', text)
+                else:
+                    self.assertNotIn('⚠', text)
+                    self.assertIn('standalone Pod 0.23.115 is still in use', text)
 
     def test_absent_snapshot_or_missing_pod_entry_never_creates_acceptance(self):
         import om_pod_install, om_toolchain
@@ -4665,8 +4703,8 @@ class PodReleaseLaneApplyTests(unittest.TestCase):
 
     def test_switches_stay_off_on_disk(self):
         import om_release_lane as lane
-        self.assertFalse(lane.INSTALL_LANE_ENABLED)
-        self.assertFalse(lane.POD_PLACE_ENABLED)
+        self.assertTrue(lane.INSTALL_LANE_ENABLED)
+        self.assertTrue(lane.POD_PLACE_ENABLED)
         self.assertFalse(lane.AUTO_RETURN_ENABLED)
         self.assertFalse(lane.BOOT_RESUME_ENABLED)
 

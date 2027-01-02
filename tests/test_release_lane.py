@@ -1670,7 +1670,7 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 self.assertEqual(str(ctx.exception), 'previous_lane_unsettled')
 
     def test_auto_return_switch_off_by_default_holds_and_records_highest(self):
-        self.assertFalse(lane.INSTALL_LANE_ENABLED)
+        self.assertTrue(lane.INSTALL_LANE_ENABLED)
         self.assertFalse(lane.AUTO_RETURN_ENABLED)
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -2595,7 +2595,7 @@ class ReleaseLanePodReturnA2Tests(unittest.TestCase):
     def test_defaults_168_constants_context_refusal_and_rollback_protection(self):
         import importlib.util
         from test_pod_install import _place_standalone_v1, _scrubbed_env
-        self.assertFalse(lane.POD_PLACE_ENABLED)
+        self.assertTrue(lane.POD_PLACE_ENABLED)
         self.assertEqual(lane.POD_WAIT_REPORT_SECONDS, 300)
         # #168 carry-over fallback constants must match source-manifest.json and release.json.
         src = (support.ROOT / 'kit/lib/om_release_lane.py').read_text(encoding='utf-8')
@@ -2948,11 +2948,11 @@ class ReleaseLanePodReturnA2Tests(unittest.TestCase):
             self.assertEqual(lane.read_record()[0], 'unreadable')
 
     def test_519_switches_all_off_and_resume_pod_cheap_prelock_read(self):
-        # All activation switches remain False by default.
-        self.assertFalse(lane.INSTALL_LANE_ENABLED)
+        # Install lane and Pod placement are active; automatic return and boot resume stay False.
+        self.assertTrue(lane.INSTALL_LANE_ENABLED)
         self.assertFalse(lane.AUTO_RETURN_ENABLED)
         self.assertFalse(lane.BOOT_RESUME_ENABLED)
-        self.assertFalse(lane.POD_PLACE_ENABLED)
+        self.assertTrue(lane.POD_PLACE_ENABLED)
 
         # With POD_PLACE_ENABLED on and nothing waiting (missing or settled record),
         # resume_pod returns after one cheap read without taking transaction_lock.
@@ -3666,10 +3666,10 @@ class ReleaseLanePodReturnA2Tests(unittest.TestCase):
         import om_admin_store
         import om_auto_install
 
-        self.assertFalse(lane.INSTALL_LANE_ENABLED)
+        self.assertTrue(lane.INSTALL_LANE_ENABLED)
         self.assertFalse(lane.AUTO_RETURN_ENABLED)
         self.assertFalse(lane.BOOT_RESUME_ENABLED)
-        self.assertFalse(lane.POD_PLACE_ENABLED)
+        self.assertTrue(lane.POD_PLACE_ENABLED)
         default_state = om_admin_store.Store.default_state()
         self.assertFalse(om_admin_store.installs_on(default_state))
         decision = om_auto_install.decide(om_auto_install.InstallInputs(
