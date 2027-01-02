@@ -662,6 +662,7 @@ If work is running, let it finish. For an unclear answer or no reply within 15 s
 the controller, its version and the socket listed in `restart_socket`. Request a fresh window
 once the cause is clear. A late refusal releases the seats and leaves installed updates in place.
 With no neighbour list, the window works as before. Orca-only updates skip the question.
+A plain reboot by card (`dev.reboot`, including `/os_recover` Reboot) asks the listed neighbour twice too: a clear running answer always stops it, and no clear answer stops it unless j3w1 taps a fresh card carrying the exact risk sentence in `consequence` (never chosen in away mode; `/os_recover` refuses plainly).
 Manual restarts from a terminal or the power controls have no such guard. Check by hand first.
 
 1. Ask for the window (`dev.system.maintain` with `reboot: true`). The card lists seats with no running agent separately, including parked and retired leads. A live seat that cannot restart, a live duplicate, uncertain evidence or an active maintenance hold still blocks the card. Clear the blocker first. Keep Orca screens on a plain shell until recovery repair is proved live.
@@ -855,7 +856,7 @@ an audit or a separate approval. A measurement or probe that registers an Orca f
   - and removes the task worktree (`omctl tasks remove PROJECT TASK apply`), its local branch (`git branch -d`), its
     GitHub branch (`git push origin --delete BRANCH`), its scratch folder (`~/.cache/om/tasks/PROJECT/TASK`) and
     its completed evidence and archive, without backups or archives.
-- `tasks remove` refuses and names what holds a folder: an open objective, a release job, a live tab or agent, unsaved
+- `tasks remove` refuses and names what holds a folder: an open objective, a live tab or agent, unsaved
   work, a role or a lock. Python's `__pycache__` folders are not unsaved work. A review folder goes when its review is
   finished.
 - For the release notice, count what is finished but still there: folders (`git worktree list`), their tabs

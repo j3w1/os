@@ -3751,9 +3751,11 @@ PHONE_CLOCK_JS = r"""
 function controlMonotonicClock(mock) {
   const realNow = performance.now.bind(performance);
   const setTimer = window.setTimeout.bind(window), clearTimer = window.clearTimeout.bind(window);
-  let now = 0, nextId = 0, resumedAt = null;
+  let now = 0, nextId = 0, resumedAt = null, frozenAt = null;
   const timers = new Map();
-  Object.defineProperty(performance, 'now', { value: () => now + (resumedAt === null ? 0 : realNow() - resumedAt) });
+  Object.defineProperty(performance, 'now', {
+    value: () => now + (resumedAt === null ? 0 : (frozenAt ?? realNow()) - resumedAt),
+  });
   window.setTimeout = (callback, delay = 0, ...args) => {
     // Playwright can capture this function before resumeClock and keep using it for polling.
     if (resumedAt !== null) { return setTimer(callback, delay, ...args); }
@@ -3774,9 +3776,21 @@ function controlMonotonicClock(mock) {
   };
   mock.resumeClock = () => {
     // Keep the existing timer handles and their remaining delays when handing back to real time.
+    frozenAt = null;
     resumedAt = realNow();
     for (const [id, timer] of timers) {
       timer.realId = setTimer(() => { timers.delete(id); timer.callback(); }, Math.max(0, timer.at - now));
+    }
+  };
+  mock.freezeNow = () => {
+    if (resumedAt !== null && frozenAt === null) {
+      frozenAt = realNow();
+    }
+  };
+  mock.thawNow = () => {
+    if (frozenAt !== null) {
+      resumedAt += realNow() - frozenAt;
+      frozenAt = null;
     }
   };
 }
@@ -4253,10 +4267,17 @@ const out = {};
     out.linkStats = await page.locator('.lat-stats dd').allTextContents();
     out.linkShort = await page.locator('[data-link-history]').innerText();
     out.linkThreshold = await page.locator('.lat-warn').innerText();
-    await setLink([23], 60000);
-    await until(page, () => document.querySelector('.lat-head [data-lat-now] b').textContent === 'last 23');
-    out.linkStaleEnd = await graphEnd();
-    out.linkStaleAnimating = await page.locator('.lat [data-lat-svg]').evaluate(svg => svg.getAnimations().length);
+    // Freeze monotonic time while measuring the 60 s stale x-coordinate so a runner stall cannot let
+    // om-phone-link's 2 s render timer age snapshot.received past 1 s before graphEnd() reads the SVG.
+    await mock(page, () => window.__mock.freezeNow());
+    try {
+      await setLink([23], 60000);
+      await until(page, () => document.querySelector('.lat-head [data-lat-now] b').textContent === 'last 23');
+      out.linkStaleEnd = await graphEnd();
+      out.linkStaleAnimating = await page.locator('.lat [data-lat-svg]').evaluate(svg => svg.getAnimations().length);
+    } finally {
+      await mock(page, () => window.__mock.thawNow());
+    }
     await setLink([31, 43]);
     await meterState('live');
     await setLink([31, 43, 39]);

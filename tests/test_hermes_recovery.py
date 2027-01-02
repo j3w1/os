@@ -16,6 +16,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -1111,6 +1112,7 @@ class StagedLiveRestoreTests(ImportFixtureCase):
         self.ctl_hook = None
         self.pause_hook = None
         self._real_pr_run = pr.run
+        self._real_confirm = om_manage.confirm
         e = self.stack.enter_context
         e(patch.object(hp, 'HOME', self.live_parent))
         e(patch.object(hp, 'HERMES_HOME', self.live_home))
@@ -1199,19 +1201,24 @@ class StagedLiveRestoreTests(ImportFixtureCase):
         self.assertEqual(len(self.pause_calls), 1)
         state = json.loads(pr.live_restore_state_path().read_text())
         self.assertEqual(state['stage'], 'done')
+        self.assertTrue(state.get('completed_at'))
         prev = pathlib.Path(state['previous_path'])
         self.assertTrue(prev.is_dir())
         self.assertEqual(self.tree(prev), self.live_snapshot, 'previous Hermes kept complete beside live')
         with self.assertRaisesRegex(pr.Refused, 'No transport key'):
             pr.transport()
 
-        # Rollback preview changes nothing; rollback apply restores the exact previous Hermes.
+        # Rollback preview changes nothing and warns with the restore time; rollback apply asks ROLLBACK-HERMES and restores exact previous Hermes.
         with contextlib.redirect_stdout(io.StringIO()) as rb_plan:
             self.assertEqual(pr.restore_rollback(False), 0)
+        expected_warn = ('Rolling back deletes the restored Hermes and everything written since the restore at '
+                         + pr.local_time(state['completed_at']) + '.')
+        self.assertIn(expected_warn, rb_plan.getvalue())
         self.assertIn('No changes made', rb_plan.getvalue())
         self.assertEqual((self.live_home / 'SOUL.md').read_text(), 'You are OM Hermes.\n')
         with contextlib.redirect_stdout(io.StringIO()) as rb_out:
             self.assertEqual(pr.restore_rollback(True), 0)
+        self.assertEqual(self.confirms, ['RESTORE-HERMES', 'ROLLBACK-HERMES'])
         self.assertIn('Rolled back live restore', rb_out.getvalue())
         self.assertEqual(self.tree(self.live_home), self.live_snapshot)
         self.assertFalse(prev.exists())
@@ -1846,13 +1853,121 @@ class StagedLiveRestoreTests(ImportFixtureCase):
                 # --continue MUST refuse while rollback is in progress.
                 with self.assertRaisesRegex(pr.Refused, 'rollback is already in progress'):
                     pr.restore_continue(True)
-                # Retrying --rollback apply completes cleanly from every boundary!
+                # Retrying --rollback apply completes cleanly from every boundary without re-prompting!
+                confirms_before_retry = len(self.confirms)
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(pr.restore_rollback(True), 0)
+                self.assertEqual(len(self.confirms), confirms_before_retry)
                 self.assertEqual(self.tree(self.live_home), self.live_snapshot)
                 self.assertTrue(self.service_active)
                 self.assertTrue(self.service_enabled)
                 self.assertEqual(json.loads(pr.live_restore_state_path().read_text())['stage'], 'rolled_back')
+
+    def test_rollback_from_done_warns_with_restore_time_and_requires_typed_confirmation(self):
+        import om_manage
+        folder = self.workstation_probe(self.prepare())
+        code, _ = self.run_import(folder, target='live', apply=True)
+        self.assertEqual(code, 0)
+        # Simulate new data written after the restore completed.
+        (self.live_home / 'memories/post-restore.md').write_text('Written after restore.\n')
+        state = json.loads(pr.live_restore_state_path().read_text())
+        self.assertEqual(state['stage'], 'done')
+        completed_at = state['completed_at']
+        self.assertTrue(completed_at)
+
+        # 1. Plan output states in one plain line (with restore time) that rolling back deletes the restored Hermes and everything written since.
+        with contextlib.redirect_stdout(io.StringIO()) as plan_out:
+            self.assertEqual(pr.restore_rollback(False), 0)
+        warn_lines = [line for line in plan_out.getvalue().splitlines() if 'deletes the restored Hermes' in line]
+        self.assertEqual(len(warn_lines), 1)
+        self.assertIn('everything written since the restore at ' + pr.local_time(completed_at) + '.', warn_lines[0])
+
+        # Fallback when an older state file has stage 'done' without completed_at.
+        without_ts = dict(state)
+        without_ts.pop('completed_at', None)
+        pr._write_live_state(without_ts)
+        with contextlib.redirect_stdout(io.StringIO()) as fallback_out:
+            self.assertEqual(pr.restore_rollback(False), 0)
+        self.assertIn('everything written since the restore (time unknown).', fallback_out.getvalue())
+        pr._write_live_state(state)
+
+        # 2. Apply from stage 'done' enforces real typed confirmation (ROLLBACK-HERMES); refusal mutates nothing.
+        self.ctl_calls.clear()
+        epoch_calls = []
+
+        def fake_stdin(tty: bool):
+            return type('Tty', (io.StringIO,), {'isatty': lambda _s: tty})()
+
+        with patch.object(om_manage, 'AUTO', set()), \
+                patch.object(om_manage, 'confirm', side_effect=self._real_confirm), \
+                patch.object(pr, 'bump_admin_epoch', side_effect=lambda *a: epoch_calls.append(a) or 9):
+            # Non-TTY refuses cleanly without mutating live Hermes, service, or epoch.
+            with patch.object(sys, 'stdin', fake_stdin(False)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(om_manage.ConfirmationRequired) as err:
+                    pr.restore_rollback(True)
+            self.assertEqual(err.exception.phrase, 'ROLLBACK-HERMES')
+            self.assertEqual(self.ctl_calls, [])
+            self.assertEqual(epoch_calls, [])
+            self.assertTrue((self.live_home / 'memories/post-restore.md').is_file())
+            self.assertEqual(json.loads(pr.live_restore_state_path().read_text())['stage'], 'done')
+
+            # TTY with wrong typed phrase refuses cleanly without mutating anything.
+            with patch.object(sys, 'stdin', fake_stdin(True)), \
+                    patch('builtins.input', return_value='WRONG-PHRASE'), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(om_manage.ConfirmationRequired) as err:
+                    pr.restore_rollback(True)
+            self.assertEqual(err.exception.phrase, 'ROLLBACK-HERMES')
+            self.assertEqual(self.ctl_calls, [])
+            self.assertEqual(epoch_calls, [])
+            self.assertTrue((self.live_home / 'memories/post-restore.md').is_file())
+            self.assertEqual(json.loads(pr.live_restore_state_path().read_text())['stage'], 'done')
+
+            # TOCTOU: if a newer restore completes while waiting at the prompt, rollback refuses cleanly.
+            def mutate_id_during_prompt(_msg, _phrase):
+                changed = json.loads(pr.live_restore_state_path().read_text())
+                changed['id'] = '000000000000' if changed['id'] != '000000000000' else '111111111111'
+                pr._write_live_state(changed)
+
+            with patch.object(om_manage, 'confirm', side_effect=mutate_id_during_prompt), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(pr.Refused, 'changed while waiting for confirmation'):
+                    pr.restore_rollback(True)
+            self.assertEqual(self.ctl_calls, [])
+            self.assertEqual(epoch_calls, [])
+            pr._write_live_state(state)
+
+            # TTY with exact 'ROLLBACK-HERMES' completes rollback and restores the previous Hermes.
+            with patch.object(sys, 'stdin', fake_stdin(True)), \
+                    patch('builtins.input', return_value='ROLLBACK-HERMES'), \
+                    contextlib.redirect_stdout(io.StringIO()) as ok_out:
+                self.assertEqual(pr.restore_rollback(True), 0)
+            self.assertIn('Rolled back live restore', ok_out.getvalue())
+            self.assertEqual(self.tree(self.live_home), self.live_snapshot)
+            self.assertFalse((self.live_home / 'memories/post-restore.md').exists())
+            self.assertEqual(json.loads(pr.live_restore_state_path().read_text())['stage'], 'rolled_back')
+
+        # 3. Interrupted restore stage (not 'done') rolls back without asking for ROLLBACK-HERMES.
+        folder2 = self.workstation_probe(self.prepare())
+        real_ws = pr._write_live_state
+
+        def stop_at_swapped(doc):
+            real_ws(doc)
+            if doc.get('stage') == 'swapped':
+                raise OSError('simulated stop at swapped')
+
+        with patch.object(pr, '_write_live_state', side_effect=stop_at_swapped):
+            with self.assertRaises(pr.Refused):
+                self.run_import(folder2, target='live', apply=True)
+        self.confirms.clear()
+        with contextlib.redirect_stdout(io.StringIO()) as int_plan:
+            self.assertEqual(pr.restore_rollback(False), 0)
+        self.assertNotIn('deletes the restored Hermes', int_plan.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(pr.restore_rollback(True), 0)
+        self.assertEqual(self.confirms, [])
+        self.assertEqual(self.tree(self.live_home), self.live_snapshot)
 
 
 class ParserTests(unittest.TestCase):

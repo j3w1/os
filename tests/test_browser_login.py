@@ -4037,6 +4037,15 @@ class SharedExistingPMTests(Case):
                                         passwords=(PASSWORD,), partition='dev')
         self.store_case.seed(self.dev_existing, partition='dev')
         self.requests = []
+        # Serialize broker calls across worker threads (#512): StoreCase uses a 0.3 s lock limit (vs 20 s in
+        # production) and patches s.protected_json / s.Client per call (not thread-safe), so a background
+        # pm.login_result write overlapping the next workstation's guarded pm.fill can hit vault_busy or race mocks.
+        self._store_lock = threading.RLock()
+        raw_call = self.store_case.call
+        def locked_call(*args, **kwargs):
+            with self._store_lock:
+                return raw_call(*args, **kwargs)
+        self.store_case.call = locked_call
 
     @contextlib.asynccontextmanager
     async def workstations(self):
@@ -4065,8 +4074,9 @@ class SharedExistingPMTests(Case):
                     initial={'mode': mode, 'cgroup': cgroup}, check=lambda: None)
 
                 def call(request, peer=peer, name=label):
-                    self.requests.append((name, dict(request)))
-                    return self.store_case.call('controller', request, peer_obj=peer)
+                    with self._store_lock:
+                        self.requests.append((name, dict(request)))
+                        return self.store_case.call('controller', request, peer_obj=peer)
 
                 w.vault.call = call
                 await w.start()
