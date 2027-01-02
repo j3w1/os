@@ -1390,8 +1390,9 @@ class PodImportTests(unittest.TestCase):
             fixture_installer = importlib.util.module_from_spec(installer_spec)
             installer_spec.loader.exec_module(fixture_installer)
             self.assertNotIn('pod', sys.modules)
-            launcher_bytes = fixture_installer._launcher_template(fixture_installer._python(), installed_root)
-            self.assertIn(b'# pod-launcher/v1\n', launcher_bytes)
+            import om_pod_install
+            launcher_bytes = om_pod_install.launcher_template(fixture_installer._python(), installed_root)
+            self.assertIn(b'# os-pod-launcher/v1\n', launcher_bytes)
             launcher.write_bytes(launcher_bytes)
             os.chmod(launcher, 0o755)
 
