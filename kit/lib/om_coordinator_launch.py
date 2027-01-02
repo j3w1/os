@@ -9177,7 +9177,26 @@ def _merge_coordinator_quota_refresh(cached, live):
     """Keep live quota evidence while filling unreadable fallback pools from cache."""
     import om_orca_quota as oq
 
-    return oq.merge_quota_refresh(cached, live)
+    codex = live['pools']['codex']
+    failure = None
+    if not codex['available']:
+        failure = codex['code'] or live['code'] or 'window_unreadable'
+    if not live['ok']:
+        return dict(cached, codex_refresh_failure=failure)
+
+    providers = dict(live['providers'])
+    pools = dict(live['pools'])
+    for name in ('claude-max', *oq.AGY_POOLS):
+        pool = pools[name]
+        provider = pool['provider']
+        session = pool['session']
+        if (providers[provider]['status'] == 'rate_limited' or pool['available']
+                or (not pool['stale'] and session and not session['expired'])):
+            continue
+        pools[name] = cached['pools'][name]
+        if not providers[provider]['available']:
+            providers[provider] = cached['providers'][provider]
+    return dict(live, providers=providers, pools=pools, codex_refresh_failure=failure)
 
 
 def _read_coordinator_quota(*, quota_reader=None, now=None, timeout=COORDINATOR_QUOTA_TIMEOUT,
@@ -9185,12 +9204,40 @@ def _read_coordinator_quota(*, quota_reader=None, now=None, timeout=COORDINATOR_
     """Read shared quota, with an optional one-shot refresh for route selection."""
     import om_orca_quota as oq
 
-    return oq.read_shared_quota(
-        quota_reader=quota_reader,
-        now=now,
-        timeout=timeout,
-        refresh_expired_codex=refresh_expired_codex,
-    )
+    if callable(quota_reader):
+        return quota_reader()
+    cached = oq.read_cached_quota(now=now)
+    cached_ok = isinstance(cached, dict) and cached.get('ok') is True
+    cached_weekly = cached['pools']['codex'].get('weekly') if cached_ok else None
+    refresh_expired = refresh_expired_codex and cached_weekly and cached_weekly['expired']
+    if cached_ok and cached.get('stale') is not True and not refresh_expired:
+        return cached
+    try:
+        if os.geteuid() != 0:
+            deadline = time.monotonic() + float(timeout)
+
+            def _rem():
+                return max(oq.AGY_TIMEOUT_MIN_S, min(oq.AGY_TIMEOUT_MAX_S, deadline - time.monotonic()))
+
+            live = oq.fetch_rate_limits(
+                now=now,
+                timeout=timeout,
+                runner=lambda: oq.local_orca_account_list(timeout=_rem()),
+                agy_runner=lambda: oq.local_agy_usage(timeout=_rem()),
+                state_dir=oq.STATE_DIR,
+            )
+        else:
+            live = oq.fetch_rate_limits(now=now, timeout=timeout, state_dir=oq.STATE_DIR)
+    except Exception:
+        if not refresh_expired:
+            return cached
+        return dict(cached, codex_refresh_failure='read_failed')
+
+    if refresh_expired:
+        return _merge_coordinator_quota_refresh(cached, live)
+    if refresh_expired_codex and live['pools']['codex']['code'] == 'window_expired':
+        return dict(live, codex_refresh_failure='window_expired')
+    return live
 
 
 def _local_claude_usage_runner(argv, timeout):
