@@ -1357,6 +1357,8 @@ def _snapshot_exact_pair(installed: pathlib.Path, home: pathlib.Path, uid: int, 
         ['setpriv', f'--reuid={uid}', f'--regid={gid}', '--init-groups', '--', str(home / '.local/bin/pod'), 'doctor', '--json'],
         cwd=str(home), env=env, capture_output=True, text=True, timeout=20,
     )
+    doc_json = json.loads(doc_p.stdout) if doc_p.stdout.strip().startswith('{') else {}
+    inst = doc_json.get('installation') if isinstance(doc_json.get('installation'), dict) else {}
     receipt = json.loads((home / '.local/share/pod/install.json').read_text(encoding='utf-8'))
     return {
         'os_version': (installed / 'VERSION').read_text(encoding='ascii').strip(),
@@ -1368,7 +1370,10 @@ def _snapshot_exact_pair(installed: pathlib.Path, home: pathlib.Path, uid: int, 
         'pod_version': ver_p.stdout.strip(),
         'pod_version_rc': ver_p.returncode,
         'pod_doctor_rc': doc_p.returncode,
-        'pod_doctor_ok': json.loads(doc_p.stdout).get('ok') if doc_p.stdout.strip().startswith('{') else False,
+        'pod_doctor_healthy': inst.get('healthy'),
+        'pod_doctor_status': inst.get('status'),
+        'pod_doctor_managed_by': inst.get('managed_by'),
+        'pod_doctor_runtime_lock': inst.get('runtime_lock'),
         'pod_receipt_schema': receipt.get('schema'),
         'pod_managed_by': receipt.get('managed_by'),
         'pod_bundle_digest': (receipt.get('target') or {}).get('digest'),
@@ -1602,7 +1607,8 @@ def _run_one_exact_pair_round(
         assert after_switch['os_version'] == meta['candidate_version'], after_switch
         assert after_switch['os_commit'] == meta['candidate_commit'], after_switch
         assert after_switch['pod_version'] == meta['candidate_version'] and after_switch['pod_version_rc'] == 0, after_switch
-        assert after_switch['pod_doctor_rc'] == 0 and after_switch['pod_doctor_ok'] is True, after_switch
+        assert after_switch['pod_doctor_rc'] == 0 and after_switch['pod_doctor_healthy'] is True, after_switch
+        assert after_switch['pod_doctor_managed_by'] == 'os' and after_switch['pod_doctor_runtime_lock'] is True, after_switch
         assert after_switch['pod_receipt_schema'] == 'os-pod-install/v1' and after_switch['pod_managed_by'] == 'os', after_switch
         assert '# owner-rehearsal-keep' in cfg.read_text(encoding='utf-8')
         assert '{"event":"before-switch"}' in jlog.read_text(encoding='utf-8')
