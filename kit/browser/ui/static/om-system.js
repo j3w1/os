@@ -347,6 +347,7 @@
       it.level !== 'PASS'
       && it.level !== 'DEFERRED'
       && (it.key !== 'dev/pressure:memory' || it.sustained !== false)
+      && (Boolean(edge) || !it.key.startsWith('edge/'))
     );
     const lookItems = items.filter(isActionableFinding);
     const diskLookItems = lookItems.filter(it => it.key.startsWith('dev/disk:') || it.key.startsWith('dev/disk-forecast:'));
@@ -1369,7 +1370,7 @@
 
   // ---- Topology SVG (exact v3.2.4 geometry, D2 both release versions with no lag count) ----
   const topoSvgMarkup = (tw, m, selectedNode, drawerOpen, latency = null) => {
-    const OK = '#82d9a0', BAD = '#f07178', WARN = '#e5c07b', INFO = '#82b4ff', NEU = '#d4868b';
+    const OK = '#82d9a0', BAD = '#f07178', WARN = '#e5c07b', NEU = '#d4868b';
     const col = info => (info.state === 'offline' ? BAD : info.state === 'unchecked' ? NEU : OK);
     const mark = info => (info.state === 'offline' ? '✕' : info.state === 'unchecked' ? '?' : '✓');
     const S = k => m.nodesInfo[k] || nodeStatusInfo(null, k);
@@ -1378,6 +1379,7 @@
 
     const edgeMonFail = m.mon.complete && m.mon.items.some(it => it.key.startsWith('edge/') && it.level === 'FAIL');
     const eCol = S('edge').state === 'offline' || edgeMonFail ? BAD : col(S('edge'));
+    const edgeMark = S('edge').state === 'offline' || edgeMonFail ? '✕' : mark(S('edge'));
 
     const T0 = (x, y, s, cls, fill, anchor) =>
       `<text x="${x}" y="${y}" class="${cls}"${fill ? ` fill="${fill}"` : ''}${anchor ? ` text-anchor="${anchor}"` : ''}>${C.esc(s)}</text>`;
@@ -1395,7 +1397,7 @@
         ? ` role="button" tabindex="0" data-node-pick="${C.esc(o.pick)}" aria-label="${C.esc(o.label || `${NODE_LABELS[o.pick] || title}: open detail`)}" aria-pressed="${drawerOpen && selectedNode === o.pick ? 'true' : 'false'}"`
         : '';
       const topoAttr = o.topoNode ? ` data-topo-node="${C.esc(o.topoNode)}"` : '';
-      const g = `<g transform="translate(${x},${y})"${pickAttr}${topoAttr}><rect class="n${o.hub ? ' hub' : ''}" width="${w}" height="${h}"${o.dash ? ' stroke-dasharray="3 3"' : ''}/><rect width="3" height="${h}" fill="${o.col || '#986f72'}"/>${T(14, 21, title, 'nt')}${lines.map(([s, f], i) => T(14, 39 + i * 16, s, f ? 'ns' : 'nm', f, null)).join('')}</g>`;
+      const g = `<g transform="translate(${x},${y})"${pickAttr}${topoAttr}><rect class="n${o.hub ? ' hub' : ''}" width="${w}" height="${h}"${o.dash ? ' stroke-dasharray="3 3"' : ''}/>${T(14, 21, title, 'nt')}${lines.map(([s, f], i) => T(14, 39 + i * 16, s, f ? 'ns' : 'nm', f, null)).join('')}</g>`;
       return o.href ? `<a href="${C.url(o.href)}" aria-label="${C.esc(o.label || title)}">${g}</a>` : g;
     };
     const link = (d, c, o = {}) =>
@@ -1431,11 +1433,13 @@
     const edgeVersionText = m.edgeRelease
       ? (m.edgeAgeText ? `${m.edgeRelease} · ${m.edgeAgeText}` : m.edgeRelease)
       : '';
-    const edgeRelWide = edgeVersionText ? `✓ ${edgeVersionText}` : '? not collected';
+    const edgeRelWide = edgeVersionText
+      ? `${edgeMonFail ? '✕' : '✓'} ${edgeVersionText}`
+      : (edgeMonFail ? '✕ not collected' : '? not collected');
     const edgeOffline = S('edge').state === 'offline';
     const edgeRelNarrow = edgeVersionText
-      ? `${mark(S('edge'))} ${S('edge').word} · ${edgeVersionText}`
-      : `${mark(S('edge'))} ${S('edge').word} · not collected`;
+      ? `${edgeMark} ${S('edge').word} · ${edgeVersionText}`
+      : `${edgeMark} ${S('edge').word} · not collected`;
     const lineWidth = (value, fs = TFS.ns) => 28 + Math.ceil(String(value).length * fs * 0.6);
 
     // Below 936 px the columns would touch: the map stands upright instead.
@@ -1463,7 +1467,7 @@
       const edgeY = 340;
       const edgeH = edgeOffline ? 72 : 52;
       const edgeBottom = edgeY + edgeH;
-      let edgeLines = [[edgeRelNarrow, col(S('edge'))]];
+      let edgeLines = [[edgeRelNarrow, eCol]];
       if (edgeOffline) {
         const edgeVersionLine = edgeVersionText || 'not collected';
         edgeW = Math.min(W - 16, Math.max(220, lineWidth(`✕ ${S('edge').word}`), lineWidth(edgeVersionLine, TFS.nm)));
@@ -1495,15 +1499,15 @@
           return link(path, col(S(key)), { dash: S(key).state !== 'online' });
         }).join('')}
         ${slots.map(({ key, x, y }) => node(x, y, nw, 62, NODE_LABELS[key], devLines(key),
-          { col: col(S(key)), dash: S(key).state !== 'online', ...devPick(key) })).join('')}
+          { dash: S(key).state !== 'online', ...devPick(key) })).join('')}
         <g transform="translate(0,${extra})">
         ${edge ? `<rect class="z" data-topo-zone="public" aria-hidden="true" x="0" y="${pubY}" width="${W}" height="${pubH}"/>${T(10, pubY + 18, 'PUBLIC INTERNET', 'zl')}` : ''}
         ${link(`M${cx} 222 V${viewerY}`, certCol, { topoLink: 'dev-viewer' })}
         ${edge ? link(`M${cx - 130} 186 H10 V302 H${cx} V${edgeY}`, eCol, { w: 2, topoLink: 'dev-edge' }) + link(`M${cx} ${edgeBottom} V${pubY + 30}`, OK, { topoLink: 'edge-previews' }) : ''}
-        ${node(cx - 130, 150, 260, 72, dev + ' · hub', [[devLine1, col(S('dev'))], [devLine2, null]], { hub: true, col: col(S('dev')), ...devPick('dev') })}
-        ${node(viewerX, viewerY, viewerW, viewerH, viewerTitle, [certLine], { col: certCol, topoNode: 'viewer' })}
-        ${edge ? node(cx - edgeW / 2, edgeY, edgeW, edgeH, edge, edgeLines, { col: eCol, ...devPick('edge') }) : ''}
-        ${edge ? node(8, pubY + 30, W - 16, 52, prevTitle, [['public addresses under *.' + preview, null]], { col: INFO, href: '/previews', label: prevAria, topoNode: 'previews' }) : ''}
+        ${node(cx - 130, 150, 260, 72, dev + ' · hub', [[devLine1, col(S('dev'))], [devLine2, null]], { hub: true, ...devPick('dev') })}
+        ${node(viewerX, viewerY, viewerW, viewerH, viewerTitle, [certLine], { topoNode: 'viewer' })}
+        ${edge ? node(cx - edgeW / 2, edgeY, edgeW, edgeH, edge, edgeLines, { ...devPick('edge') }) : ''}
+        ${edge ? node(8, pubY + 30, W - 16, 52, prevTitle, [['public addresses under *.' + preview, null]], { href: '/previews', label: prevAria, topoNode: 'previews' }) : ''}
         </g>
       </svg>${narrowChips}`;
     }
@@ -1571,11 +1575,11 @@
       ${link(`M${xh + hw / 2} ${hy + hh} V${vy}`, certCol, { topoLink: 'dev-viewer' })}
       ${edge ? link(`M${xh + hw} 102 H${xe}`, eCol, { w: 2, topoLink: 'dev-edge' }) + link(`M${xe + ew} 102 H${xp}`, OK, { topoLink: 'edge-previews' }) : ''}
       ${devices.map((key, i) => node(xd, deviceY(i) - 28, dw, 56, NODE_LABELS[key], [devLine(key)],
-        { col: col(S(key)), dash: S(key).state !== 'online', ...devPick(key) })).join('')}
-      ${node(xh, hy, hw, hh, dev + ' · hub', [[devLine1, col(S('dev'))], [ramLine, null], [agentsLine, null]], { hub: true, col: col(S('dev')), ...devPick('dev') })}
-      ${node(xh, vy, hw, vh, viewerTitle, [certLine], { col: certCol, topoNode: 'viewer' })}
-      ${edge ? node(xe, 64, ew, 76, edge, [[edgeRelWide, eCol], devLine('edge')], { col: eCol, ...devPick('edge') }) : ''}
-      ${edge ? node(xp, 72, pw, 60, prevTitle, [['under *.' + preview, null]], { col: INFO, href: '/previews', label: prevAria, topoNode: 'previews' }) : ''}
+        { dash: S(key).state !== 'online', ...devPick(key) })).join('')}
+      ${node(xh, hy, hw, hh, dev + ' · hub', [[devLine1, col(S('dev'))], [ramLine, null], [agentsLine, null]], { hub: true, ...devPick('dev') })}
+      ${node(xh, vy, hw, vh, viewerTitle, [certLine], { topoNode: 'viewer' })}
+      ${edge ? node(xe, 64, ew, 76, edge, [[edgeRelWide, eCol], devLine('edge')], { ...devPick('edge') }) : ''}
+      ${edge ? node(xp, 72, pw, 60, prevTitle, [['under *.' + preview, null]], { href: '/previews', label: prevAria, topoNode: 'previews' }) : ''}
     </svg>${wideChips}`;
   };
 

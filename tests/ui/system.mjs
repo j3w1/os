@@ -1857,6 +1857,7 @@ async function runTopology() {
       devText: devG?.textContent.replace(/\s+/g, ' ').trim() || '',
       anyOverlap,
       textFits,
+      sideBars: svg?.querySelectorAll('rect[width="3"]').length || 0,
       overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
     };
   });
@@ -1898,8 +1899,12 @@ async function runTopology() {
               if (!wantAge && /\bago\b/.test(info.edgeText)) {
                 faults.push(`${tag}: unexpected age on non-old reading: ${info.edgeText}`);
               }
-              if (info.anyOverlap || !info.textFits || info.overflowX) {
-                faults.push(`${tag}: overlap/clip/overflow: ${JSON.stringify(info)}`);
+              if (info.anyOverlap || !info.textFits || info.overflowX || info.sideBars !== 0) {
+                faults.push(`${tag}: overlap/clip/overflow/sideBars: ${JSON.stringify(info)}`);
+              }
+              if (caseName === 'fresh' && vpName === 'wide') {
+                const hasEdgeFinding = await page.locator('[data-finding="edge/reboot-pending"]').count();
+                if (hasEdgeFinding !== 1) faults.push(`${tag}: expected edge/reboot-pending finding with gateway`);
               }
               if (!info.aria.includes(orient) || !info.aria.includes('Private tailnet') || !info.aria.includes('private viewer')
                   || !info.aria.includes('gateway') || !info.aria.includes('Public internet: previews through the gateway')) {
@@ -1917,6 +1922,34 @@ async function runTopology() {
                 }
               }
               for (const d of diag.all().filter(x => !isExpectedSseAbort(x))) faults.push(`${tag}: ${d}`);
+            } finally {
+              await ctx.close();
+            }
+          }
+        }
+        // Point B: online gateway with an edge/ FAIL finding must show cross + red in both narrow and wide layouts.
+        {
+          const failDoc = makePayload(true, '0.1.4', epoch1618 - 300);
+          const nginx = failDoc.monitor_findings.items.find(it => it.key === 'edge/nginx');
+          if (nginx) Object.assign(nginx, { level: 'FAIL', detail: 'inactive', words: 'nginx service · inactive' });
+          srv.setPayload(failDoc);
+          for (const [vpName, screen] of [['narrow', [390, 844]], ['wide', [1440, 900]]]) {
+            const { ctx, page, diag } = await openPage(browser, srv.baseUrl, screen, '/system' + q);
+            try {
+              const failCheck = await page.evaluate(() => {
+                const edgeG = document.querySelector('[data-node-pick="edge"]');
+                const cross = edgeG?.querySelector('use[data-sg="danger"]');
+                const redText = [...(edgeG?.querySelectorAll('text.ns') || [])].find(t => t.getAttribute('fill') === '#f07178');
+                return {
+                  hasRedCross: Boolean(cross && cross.getAttribute('fill') === '#f07178'),
+                  redText: redText?.textContent || '',
+                  sideBars: document.querySelectorAll('.topo-svg rect[width="3"]').length,
+                };
+              });
+              if (!failCheck.hasRedCross || !failCheck.redText.includes('0.1.4') || failCheck.sideBars !== 0) {
+                faults.push(`edge-fail/${vpName}: expected red cross + red version line without side bars, got ${JSON.stringify(failCheck)}`);
+              }
+              for (const d of diag.all().filter(x => !isExpectedSseAbort(x))) faults.push(`edge-fail/${vpName}: ${d}`);
             } finally {
               await ctx.close();
             }
@@ -1977,11 +2010,18 @@ async function runTopology() {
       }
     }
 
-    // 2. Without gateway: no public zone, no empty hole, no loose line, viewer stays in private zone attached to dev.
+    // 2. Without gateway: no public zone, no empty hole, no loose line, viewer stays in private zone attached to dev,
+    // and edge/* monitor findings are omitted from Needs a look (count, status, empty state).
     {
       const srv = await startServer({ env: trusted, deployment: { ...baseDeployment, edge: '' } });
       try {
-        srv.setPayload(makePayload(false, null, null));
+        const noGwDoc = makePayload(false, null, null);
+        noGwDoc.monitor_findings.items.push({
+          key: 'edge/reachable', level: 'UNKNOWN', detail: 'not observed: gateway not configured',
+          words: 'gateway reachability · not observed: gateway not configured',
+          judged_at: noGwDoc.monitor_findings.sweep_at,
+        });
+        srv.setPayload(noGwDoc);
         for (const [vpName, screen, orient] of viewports) {
           const { ctx, page, diag } = await openPage(browser, srv.baseUrl, screen, '/system' + q);
           try {
@@ -1996,17 +2036,52 @@ async function runTopology() {
             if (!info.viewerText.includes('https://viewer.example.test') || !info.viewerText.includes('wildcard certificate')) {
               faults.push(`${tag}: viewer box missing address or certificate line: ${info.viewerText}`);
             }
-            if (info.anyOverlap || !info.textFits || info.overflowX) {
-              faults.push(`${tag}: overlap/clip/overflow: ${JSON.stringify(info)}`);
+            if (info.anyOverlap || !info.textFits || info.overflowX || info.sideBars !== 0) {
+              faults.push(`${tag}: overlap/clip/overflow/sideBars: ${JSON.stringify(info)}`);
             }
             if (!info.aria.includes(orient) || !info.aria.includes('Private tailnet') || !info.aria.includes('private viewer')
                 || /gateway|Public internet|previews/i.test(info.aria)) {
               faults.push(`${tag}: aria-label mismatch without gateway: ${info.aria}`);
             }
+            const needsCheck = await page.evaluate(() => ({
+              edgeCards: document.querySelectorAll('[data-finding^="edge/"]').length,
+              totalCards: document.querySelectorAll('[data-finding]').length,
+              needsAttr: document.querySelector('[data-sys-needs]')?.dataset.needsLook || '',
+              barStatus: document.querySelector('.utb-status')?.textContent.trim() || '',
+            }));
+            if (needsCheck.edgeCards !== 0 || needsCheck.totalCards !== 2 || needsCheck.needsAttr !== '2'
+                || !needsCheck.barStatus.includes('2 need a look')) {
+              faults.push(`${tag}: edge/* findings leaked into Needs a look: ${JSON.stringify(needsCheck)}`);
+            }
             for (const d of diag.all().filter(x => !isExpectedSseAbort(x))) faults.push(`${tag}: ${d}`);
           } finally {
             await ctx.close();
           }
+        }
+        // Without a gateway and with only edge/* actionable findings, Needs a look must say nothing needs a look.
+        const noGwClear = makePayload(false, null, null);
+        noGwClear.monitor_findings.items = [
+          { key: 'dev/disk:/', level: 'PASS', detail: '45.0% used', words: 'disk space on / · 45.0% used', judged_at: noGwClear.monitor_findings.sweep_at },
+          { key: 'edge/reachable', level: 'UNKNOWN', detail: 'not observed', words: 'gateway reachability · not observed', judged_at: noGwClear.monitor_findings.sweep_at },
+          { key: 'edge/reboot-pending', level: 'INFO', detail: 'reboot when convenient', words: 'reboot for a new kernel · reboot when convenient', judged_at: noGwClear.monitor_findings.sweep_at },
+        ];
+        srv.setPayload(noGwClear);
+        const { ctx, page, diag } = await openPage(browser, srv.baseUrl, [1440, 900], '/system' + q);
+        try {
+          const clearCheck = await page.evaluate(() => ({
+            edgeCards: document.querySelectorAll('[data-finding^="edge/"]').length,
+            needsAttr: document.querySelector('[data-sys-needs]')?.dataset.needsLook || '',
+            needsText: document.querySelector('[data-sys-needs]')?.textContent.replace(/\s+/g, ' ') || '',
+            barStatus: document.querySelector('.utb-status')?.textContent.trim() || '',
+          }));
+          if (clearCheck.edgeCards !== 0 || clearCheck.needsAttr !== 'clear'
+              || !clearCheck.needsText.includes('Nothing needs a look')
+              || !clearCheck.barStatus.includes('nothing needs a look')) {
+            faults.push(`no-gw/clear: expected Nothing needs a look, got ${JSON.stringify(clearCheck)}`);
+          }
+          for (const d of diag.all().filter(x => !isExpectedSseAbort(x))) faults.push(`no-gw/clear: ${d}`);
+        } finally {
+          await ctx.close();
         }
       } finally {
         await srv.close();
