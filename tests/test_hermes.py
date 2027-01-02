@@ -2463,8 +2463,15 @@ class SeedTests(unittest.TestCase):
         scripts.mkdir(parents=True)
         legacy = scripts / 'ce-om-digest.py'
         legacy.write_text(st.DIGEST_SHIM_TEXT)
+        legacy_ino = legacy.stat().st_ino
+        real_read = os.read
 
-        with patch.object(st.os, 'read', side_effect=OSError(errno.EIO, 'read failed')):
+        def fail_legacy_read(fd, n):
+            if os.fstat(fd).st_ino == legacy_ino:
+                raise OSError(errno.EIO, 'read failed')
+            return real_read(fd, n)
+
+        with patch.object(st.os, 'read', side_effect=fail_legacy_read):
             res = st.seed(self.templates, self.release)
         self.assertIn('scripts/ce-om-digest.py', res['kept'])
         self.assertNotIn('scripts/ce-om-digest.py', res['removed'])
