@@ -586,6 +586,8 @@ def run_edge_release_install(args: dict, transport, *, allowed_addresses=None,
         raise StepError(error.code, str(error), definite=True) from None
     before_version, _ = _probe_version(transport)
     try:
+        pre = transport.preflight(release['version'], release['commit'], attempt_id, live_version=before_version)
+    except TypeError:
         pre = transport.preflight(release['version'], release['commit'], attempt_id)
     except (OSError, TimeoutError, subprocess.TimeoutExpired, ValueError):
         raise StepError('gateway', 'Gateway preflight failed before copy.', definite=True) from None
@@ -791,13 +793,15 @@ if rc != 0:
     else:
         write_status('unknown', 'install_failed', True, error_code='pending_owner_unclear')
     sys.exit(0)
-write_status('running', 'check', True)
+if not write_status('running', 'check', True):
+    sys.exit(1)
 rc_chk = run_script('scripts/check.py')[0]
 if rc_chk == 124:
     write_status('unknown', 'check', True, error_code='step_timeout'); sys.exit(0)
 if rc_chk != 0:
     do_undo('check_failed'); sys.exit(0)
-write_status('running', 'switch-on', True)
+if not write_status('running', 'switch-on', True):
+    sys.exit(1)
 rc_sw = run_script('scripts/switch-on.py', test_host, test_target)[0]
 if rc_sw == 124:
     write_status('unknown', 'switch-on', True, error_code='step_timeout'); sys.exit(0)
@@ -841,25 +845,14 @@ def lock_busy(p):
         os.close(fd)
 if cmd == 'status':
     pending_exists = (state_dir / 'pending.json').exists()
-    if rel_id == '_undo_':
-        active_any = False
-        if releases_root.is_dir():
-            for entry in sorted(releases_root.iterdir()):
-                sf = entry / 'status.json'
-                if sf.is_file():
-                    try:
-                        st_e = json.loads(sf.read_text('utf-8'))
-                    except (OSError, ValueError):
-                        active_any = True; break
-                    if st_e.get('state') == 'running' and unit_state(f'ce-edge-release-{entry.name}.service') != 'stopped':
-                        active_any = True; break
-        emit({'state': 'undo_check', 'pending_exists': pending_exists, 'active_units': active_any})
     sf = releases_root / rel_id / 'status.json'
     if not sf.is_file():
         emit({'state': 'missing', 'pending_exists': pending_exists})
     try:
         st = json.loads(sf.read_text('utf-8'))
     except (OSError, ValueError):
+        emit({'state': 'unreadable', 'pending_exists': pending_exists})
+    if not isinstance(st, dict):
         emit({'state': 'unreadable', 'pending_exists': pending_exists})
     if st.get('state') == 'running':
         ust = unit_state(unit)
@@ -874,16 +867,20 @@ if cmd == 'undo':
     python_bin = os.environ.get('OM_EDGE_PYTHON', '/usr/bin/python3')
     if releases_root.is_dir():
         for entry in sorted(releases_root.iterdir()):
-            sf = entry / 'status.json'
-            if not sf.is_file():
+            if not entry.is_dir():
                 continue
-            try:
-                st_e = json.loads(sf.read_text('utf-8'))
-            except (OSError, ValueError):
+            if unit_state(f'ce-edge-release-{entry.name}.service') != 'stopped':
                 emit({'ok': False, 'code': 'busy', 'changed': False})
-            if st_e.get('state') == 'running' and unit_state(f'ce-edge-release-{entry.name}.service') != 'stopped':
-                emit({'ok': False, 'code': 'busy', 'changed': False})
-    if (state_dir / 'pending.json').exists() or lock_busy(route_lock) or unit_state('gateway-wildcard.service') != 'stopped':
+            sf = entry / 'status.json'
+            if sf.is_file():
+                try:
+                    st_e = json.loads(sf.read_text('utf-8'))
+                except (OSError, ValueError):
+                    emit({'ok': False, 'code': 'busy', 'changed': False})
+                if not isinstance(st_e, dict):
+                    emit({'ok': False, 'code': 'busy', 'changed': False})
+    if ((state_dir / 'pending.json').exists() or (state_dir.parent / 'rollback.json').exists()
+            or lock_busy(route_lock) or unit_state('gateway-wildcard.service') != 'stopped'):
         emit({'ok': False, 'code': 'busy', 'changed': False})
     pf = config_dir / 'paths.json'
     if pf.exists():
@@ -903,7 +900,8 @@ if cmd == 'undo':
                     st_ok = False
                     if (entry / 'status.json').is_file():
                         try:
-                            st_ok = json.loads((entry / 'status.json').read_text('utf-8')).get('state') == 'succeeded'
+                            doc_s = json.loads((entry / 'status.json').read_text('utf-8'))
+                            st_ok = isinstance(doc_s, dict) and doc_s.get('state') == 'succeeded'
                         except (OSError, ValueError):
                             pass
                     candidates.append((0 if st_ok else 1, pkg))
@@ -911,8 +909,12 @@ if cmd == 'undo':
         emit({'ok': False, 'code': 'missing_package', 'changed': False})
     candidates.sort(key=lambda item: item[0])
     pkg = candidates[0][1]
-    if (not (pkg / 'VERSION').is_file() or (pkg / 'VERSION').read_text('utf-8').strip() != version
-            or not (pkg / 'COMMIT').is_file() or (pkg / 'COMMIT').read_text('utf-8').strip() != commit):
+    try:
+        ver_txt = (pkg / 'VERSION').read_text('utf-8').strip()
+        com_txt = (pkg / 'COMMIT').read_text('utf-8').strip()
+    except (OSError, UnicodeDecodeError):
+        emit({'ok': False, 'code': 'identity_mismatch', 'changed': False})
+    if ver_txt != version or com_txt != commit:
         emit({'ok': False, 'code': 'identity_mismatch', 'changed': False})
     if subprocess.run(['sha256sum', '--check', '--strict', 'SHA256SUMS'], cwd=str(pkg),
                       stdin=subprocess.DEVNULL, capture_output=True).returncode != 0:
@@ -931,6 +933,8 @@ if cmd == 'undo':
             after_ver = line.split(':', 1)[1].strip()
     emit({'ok': done.returncode == 0, 'version': after_ver, 'code': None if done.returncode == 0 else 'undo_failed', 'changed': True})
 if cmd == 'preflight':
+    live_ver = sys.argv[4] if len(sys.argv) > 4 else ''
+    no_pending = not (state_dir / 'pending.json').exists() and not (state_dir.parent / 'rollback.json').exists()
     if releases_root.is_dir():
         for entry in sorted(releases_root.iterdir()):
             sf = entry / 'status.json'
@@ -940,9 +944,13 @@ if cmd == 'preflight':
                 st = json.loads(sf.read_text('utf-8'))
             except (OSError, ValueError):
                 emit({'state': 'unknown', 'message': 'Unreadable gateway release status.'})
+            if not isinstance(st, dict):
+                emit({'state': 'unknown', 'message': 'Unreadable gateway release status.'})
             if st.get('state') == 'running':
                 ust = unit_state(f'ce-edge-release-{entry.name}.service')
                 if ust == 'stopped':
+                    if st.get('changed') is False and no_pending and live_ver and st.get('before_version') == live_ver:
+                        continue
                     st['state'] = 'interrupted'; emit({'state': 'interrupted', 'status': st})
                 if ust == 'active':
                     emit({'state': 'busy', 'message': 'A gateway release install is running.'})
@@ -1021,7 +1029,7 @@ if cmd == 'install':
                 doc = json.loads(sf.read_text('utf-8'))
             except (OSError, ValueError):
                 doc = {}
-            if doc.get('state') in ('succeeded', 'rolled_back', 'busy', 'failed', 'undo_failed'):
+            if doc.get('state') in ('succeeded', 'rolled_back', 'busy', 'failed', 'undo_failed', 'unknown'):
                 emit(doc)
             if ust in ('stopped', 'unknown'):
                 doc['state'] = 'interrupted' if ust == 'stopped' else 'unknown'; emit(doc)
@@ -1064,8 +1072,11 @@ class SshReleaseTransport:
         with Session(self.edge_target, self.gateway_key) as ssh:
             return c.edge_summary(ssh)
 
-    def preflight(self, version: str, commit: str, attempt_id: str | None = None) -> dict:
-        return self._ssh_sudo_python(['preflight', *_remote_ids(version, commit, attempt_id)], timeout=30)
+    def preflight(self, version: str, commit: str, attempt_id: str | None = None, *, live_version: str = '') -> dict:
+        args = ['preflight', *_remote_ids(version, commit, attempt_id)]
+        if live_version:
+            args.append(live_version)
+        return self._ssh_sudo_python(args, timeout=30)
 
     def install_release(self, release: dict, test_hostname: str, test_target: str,
                         before_version: str, attempt_id: str | None = None) -> dict:
@@ -1081,9 +1092,6 @@ class SshReleaseTransport:
 
     def undo_release(self, version: str, commit: str, expected_previous: str) -> dict:
         return self._ssh_sudo_python(['undo', '_undo_', '_undo_', version, commit], timeout=360)
-
-    def read_undo_state(self) -> dict:
-        return self._ssh_sudo_python(['status', '_undo_', '_undo_'], timeout=30)
 
 
 def run_edge_release_undo(args: dict, transport, *, dispatch=None) -> dict:
@@ -1118,6 +1126,10 @@ def run_edge_release_undo(args: dict, transport, *, dispatch=None) -> dict:
                           commit=parsed['commit'], expected_previous=parsed['expected_previous'])
             return dict(verdict=f'Gateway rolled back from {live_before} to {after_ver}.',
                         native=native, data=dict(native, health=after_health))
+        raise StepError('rollback_incomplete',
+                        f'Gateway undo reported {parsed["expected_previous"]} but edge.health reported {after_ver!r}; '
+                        'outcome is unknown. Follow manual recovery in docs/run/ADMIN.md.',
+                        definite=False)
     raise StepError('rollback_incomplete',
                     f'Gateway undo did not confirm {parsed["expected_previous"]} (reported {res.get("version")!r}, code={res.get("code")!r}); '
                     'outcome is unknown. Follow manual recovery in docs/run/ADMIN.md.',
@@ -1125,13 +1137,14 @@ def run_edge_release_undo(args: dict, transport, *, dispatch=None) -> dict:
 
 
 def readback_edge_release(op: dict, *, credential=None, transport=None) -> str | None:
-    """Read-only reconciliation for unknown edge.release.install (incl. pre-activation restart) and edge.release.undo."""
+    """Read-only reconciliation for unknown edge.release.install (incl. pre-activation restart).
+    An unknown edge.release.undo stays unknown for manual inspection and admin.resolve."""
     plan = op.get('plan') if isinstance(op, dict) else None
     facts = plan.get('facts') if isinstance(plan, dict) else None
     cap_id = ((op.get('capability') if isinstance(op, dict) else None)
               or (plan.get('capability') if isinstance(plan, dict) else None)
               or (facts.get('capability') if isinstance(facts, dict) else None))
-    if cap_id not in ('edge.release.install', 'edge.release.undo') or not isinstance(facts, dict):
+    if cap_id != 'edge.release.install' or not isinstance(facts, dict):
         return None
     if transport is None:
         if credential is None or not isinstance(facts.get('edge'), dict) or not isinstance(facts.get('edge_release'), dict):
@@ -1140,19 +1153,6 @@ def readback_edge_release(op: dict, *, credential=None, transport=None) -> str |
             transport = SshReleaseTransport(facts['edge'], facts['edge_release'], credential(CREDENTIAL), credential(OWNER_CREDENTIAL))
         except Exception:
             return None
-    if cap_id == 'edge.release.undo':
-        expected_prev = facts.get('expected_previous')
-        if not isinstance(expected_prev, str):
-            return None
-        try:
-            undo_st, health = transport.read_undo_state(), transport.probe_health()
-        except (OSError, TimeoutError, subprocess.TimeoutExpired, ValueError, Refused):
-            return None
-        if (isinstance(undo_st, dict) and isinstance(health, dict)
-                and undo_st.get('pending_exists') is False and undo_st.get('active_units') is False
-                and health.get('version') == expected_prev):
-            return 'succeeded'
-        return None
     attempt_id = op.get('id') if isinstance(op, dict) else None
     version, commit = facts.get('version'), facts.get('commit')
     if (not isinstance(version, str) or not isinstance(commit, str)

@@ -3193,11 +3193,11 @@ See [public previews](PREVIEWS.md) and [gateway access](SSH.md#create-dev--edge-
 
 ### Governed gateway release install (`edge.release.install`)
 
-`edge.release.install` is disabled until the owner adds `edge_release: {"user": "<owner-login>"}`
-to `/etc/om/admin.json` (reusing the pinned `edge.address` and `edge.host_key`) and registers
-`gateway-owner-key` in the secrets catalog. `omctl host admin setup` does not provision
-`gateway-owner-key`. Without `edge_release`, `edge.release.install` refuses cleanly and the three
-restricted gateway operations continue unchanged.
+`edge.release.install` and `edge.release.undo` are disabled until the owner adds
+`edge_release: {"user": "<owner-login>"}` to `/etc/om/admin.json` (reusing the pinned `edge.address`
+and `edge.host_key`) and registers `gateway-owner-key` in the secrets catalog. `omctl host admin setup`
+does not provision `gateway-owner-key`. Without `edge_release`, both release operations refuse cleanly
+and the three restricted gateway operations continue unchanged.
 
 Every install requires a fresh owner confirmation card (1-hour expiry) bound to `tag`, `commit`,
 `archive_sha256`, `test_hostname`, and `test_target`. The Telegram card states in plain words what
@@ -3212,7 +3212,10 @@ gateway connection.
 Rolling back a live release uses `edge.release.undo` with its own fresh 1-hour owner confirmation
 card binding **both** versions: the release that must be live now (`tag`) and the directly
 preceding version it returns to (`expected_previous`). If the live gateway version does not match
-`tag`, `edge.release.undo` refuses immediately with no change.
+`tag`, `edge.release.undo` refuses immediately with no change. If `edge.release.undo` times out,
+loses SSH, or ends without confirming `expected_previous`, it stays `unknown` for manual
+verification (verify live `edge.health`, nginx health, and absence of `pending.json` /
+`rollback.json` on the gateway, then lift the blocked operation with `admin.resolve`).
 
 Each install attempt uses an attempt-specific directory and unit name on the gateway
 (`/var/lib/ce-edge/releases/<version>-<commit[:12]>-<op_id>/` and
