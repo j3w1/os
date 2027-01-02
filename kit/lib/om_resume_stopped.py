@@ -615,6 +615,7 @@ def classify_objectives(*, env: ResumeStoppedEnv | None = None, repair_issue=Non
                 'priority': 'later',
                 'number': None,
                 'created_at': None,
+                'opened_at': priority.epoch(row.opened),
                 'position': None,
                 'status': 'held',
                 'reason': 'reserved_role_worktree',
@@ -667,6 +668,7 @@ def classify_objectives(*, env: ResumeStoppedEnv | None = None, repair_issue=Non
             'priority': level,
             'number': issue_num,
             'created_at': priority.epoch(info.get('createdAt')) if info else None,
+            'opened_at': priority.epoch(row.opened),
             'position': None,
         }
         if seat.get('refused_reason'):
@@ -1300,6 +1302,14 @@ def _resolve_absent_refusal_route(
     }
 
 
+def _never_started_reportable(item: dict[str, Any], *, now: float) -> bool:
+    """Report a job without a Run only once 30 minutes have passed since it opened; unreadable times report at once."""
+    opened_at = item.get('opened_at')
+    if not isinstance(opened_at, (int, float)) or isinstance(opened_at, bool) or not math.isfinite(opened_at):
+        return True
+    return now - opened_at >= WATCH_NEVER_STARTED_GRACE_SECONDS
+
+
 def _proved_there_before(item, worktree, record) -> bool:
     """Watch restarts only a coordinator that was there: the job's Run or a launch record in its folder says so (#1304).
 
@@ -1356,7 +1366,7 @@ def watch_restart_candidates(
         if path is None:
             continue
         if not _proved_there_before(item, path, prior_rec):     # No candidate: it takes no try and holds no slot.
-            if never_started is not None and obj not in never_started:
+            if never_started is not None and _never_started_reportable(item, now=now) and obj not in never_started:
                 never_started.append(obj)
             continue
         try:
@@ -1552,13 +1562,15 @@ PASSED_RESTART_REFUSALS = frozenset({
 })
 WATCH_RESTART_TRIES = 3
 WATCH_NEVER_STARTED_ROWS = 12       # the owner unit's answer has 4096 bytes
+WATCH_NEVER_STARTED_GRACE_SECONDS = 30 * 60
 WATCH_RESTART_RETRY_SECONDS = 25    # one try can take about 90 of the 120 seconds that Watch's owner unit has
 
 
 def prepare_watch_restart(lead_run: str, *, skip=(), **options: Any) -> tuple[int, dict[str, Any]]:
     """Prepare at most one Watch restart; a candidate refused without any effect does not stop the next one.
 
-    `never_started` in the result names jobs without a Run that Watch leaves alone (#1304). `unseen` names the one job
+    `never_started` in the result names jobs without a Run that Watch leaves alone (#1304, once 30 minutes have passed
+    since they opened, or at once when their opening time cannot be read). `unseen` names the one job
     whose worktree has a tab that Watch has not looked at: it looks, then calls again with those tabs in `seen`, or with
     the job in `skip` when an old tab there stays open.
     Every try looks afresh. `passed` in the result names each refused candidate. When the last try finds nothing to
