@@ -637,11 +637,10 @@ def list_agent_units() -> tuple[int, str, list[str]]:
     units=[line.split()[0] for line in out.splitlines() if line.strip() and line.split()[0].endswith('.service')] if rc==0 else []
     return rc,out,units
 
-# ---------- the Orca CLI's orchestration records (#358) ----------
-#: Orca 1.4.251 (stablyai/orca#36498) prints a concise view of every `orchestration` answer, without
+# ---------- the Orca CLI's orchestration records (#358, #439) ----------
+#: Orca 1.4.251+ (stablyai/orca#36498) prints a concise view of every `orchestration` answer, without
 #: the record CE checks (`run.coordinator_handle`, message `from_handle`, the `_meta.runtimeId`
-#: envelope ...). `--full` prints that record. Orca 1.4.230 and older print it by default and refuse
-#: `--full` (except on `inbox`) while parsing arguments, before any runtime is contacted.
+#: envelope ...). `--full` prints that record. The legacy Orca <= 1.4.230 non-`--full` retry is retired.
 ORCA_FULL_FLAG = '--full'
 
 
@@ -651,22 +650,11 @@ def orca_argv(binary: str, words, *, full: bool = True) -> list[str]:
     return [binary, *words, *([ORCA_FULL_FLAG] if full and words[:1] == ['orchestration'] else []), '--json']
 
 
-def orca_full_refused(words, rc, out) -> bool:
+def orca_full_refusal(words, value) -> bool:
     """True only for an older Orca's exact parse-time refusal of `--full` on this orchestration command.
 
-    That refusal happens before Orca contacts its runtime, so running the command once more without
-    `--full` repeats nothing. Any other answer, including any other refusal, is returned as it is."""
-    if type(rc) is not int or rc == 0 or not isinstance(out, (bytes, str)) or len(out) > 65536:
-        return False
-    try:
-        value = json.loads(out.decode(errors='strict') if isinstance(out, bytes) else out)
-    except (ValueError, RecursionError):
-        return False
-    return orca_full_refusal(words, value)
-
-
-def orca_full_refusal(words, value) -> bool:
-    """orca_full_refused for an answer already parsed from JSON (its exit status is not known here)."""
+    That refusal happens while parsing arguments, before Orca contacts its runtime, so nothing was
+    executed or sent and a later retry cannot send twice. Any other `invalid_argument` returns False."""
     words = [str(word) for word in words]
     if words[:1] != ['orchestration'] or len(words) < 2 or not words[1] or words[1].startswith('-'):
         return False
@@ -740,21 +728,10 @@ def orca_worker_page_problem(result, seen=0) -> str | None:
 
 
 def orca_run(run, binary: str, words):
-    """run(argv) -> (rc, out, err, ...) for orca_argv(binary, WORDS), once more without `--full` only when
-    an older Orca refused that flag exactly (orca_full_refused).
+    """run(argv) -> (rc, out, err, ...) for orca_argv(binary, WORDS).
 
-    That re-run is safe for write commands too (send, run-use, run-create, dispatch) only because Orca 1.4.230
-    validates flags before it dispatches anything: the refused attempt never reached the runtime. Any other
-    error, refusal, timeout or exception is returned or raised as it is and never re-run. The re-run's answer
-    is Orca 1.4.230's default output, the same record `--full` prints, and goes through the caller's same
-    strict parse."""
-    words = [str(word) for word in words]
-    full, legacy = orca_argv(binary, words), orca_argv(binary, words, full=False)
-    result = run(full)
-    if (full != legacy and isinstance(result, tuple) and len(result) >= 2
-            and orca_full_refused(words, result[0], result[1])):
-        return run(legacy)
-    return result
+    Orca 1.4.251+ accepts `--full` on every orchestration command; the legacy non-`--full` retry is retired (#439)."""
+    return run(orca_argv(binary, words))
 
 
 def as_owner(cmd: list[str]) -> list[str]:

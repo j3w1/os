@@ -160,7 +160,7 @@ def uncertain(code, detail, **fields) -> dict:
 
 # ---------- the native CLIs, each call its own owner-confined unit ----------
 
-def parse_orca(rc, out, err, *, orchestration=False) -> dict:
+def parse_orca(rc, out, err, *, orchestration=False, words=None) -> dict:
     """Orca's JSON envelope as {'ok', 'result'} or {'ok': False, 'code', 'outage', 'message'}.
     No envelope at all is an outage: Orca did not answer. A successful orchestration answer must
     carry its request id and runtime (om_core.orca_envelope_problem), or it is orca_contract (#358)."""
@@ -179,6 +179,15 @@ def parse_orca(rc, out, err, *, orchestration=False) -> dict:
         return {'ok': True, 'result': value['result'], **({'_meta': {'runtimeId': runtime}} if isinstance(runtime, str)
                 and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,119}', runtime) else {})}
     if isinstance(value, dict) and value.get('ok') is False and isinstance(value.get('error'), dict):
+        if orchestration and words is not None and type(rc) is int and rc != 0:
+            import om_core
+            if om_core.orca_full_refusal(words, value):
+                # Exact parse-time refusal of `--full` happens before Orca contacts its runtime, so
+                # nothing was executed or sent and a later retry with the same request id cannot send twice.
+                # Classify only this exact refusal as `orca_contract` with `outage=True` so no reader treats
+                # it as "no Run", "terminal gone", or a final "mail not delivered" (#439).
+                return {'ok': False, 'code': 'orca_contract', 'outage': True,
+                        'message': clean(value['error'].get('message'))}
         code = clean(value['error'].get('code') or 'runtime_error', 64)
         result = {'ok': False, 'code': code, 'outage': code in OUTAGE, 'message': clean(value['error'].get('message'))}
         raw_code = value['error'].get('code')
@@ -296,15 +305,11 @@ class Native:
         if deadline is None:
             if min_timeout is not None:
                 raise ValueError('A minimum read budget floor requires a deadline.')
-
-            def read(argv):
-                return self.call(
-                    argv, write=write, timeout=timeout, bounded_read=bounded_read,
-                    **({'task_deadline_ns': task_deadline_ns} if task_deadline_ns is not None else {}),
-                )
-
-            result = read(c.orca_argv(ORCA, words)) if full_only else c.orca_run(read, ORCA, words)
-            return parse_orca(*result, orchestration=words[:1] == ('orchestration',))
+            result = self.call(
+                c.orca_argv(ORCA, words), write=write, timeout=timeout, bounded_read=bounded_read,
+                **({'task_deadline_ns': task_deadline_ns} if task_deadline_ns is not None else {}),
+            )
+            return parse_orca(*result, orchestration=words[:1] == ('orchestration',), words=words)
 
         if type(deadline) not in (int, float) or not math.isfinite(deadline):
             raise ValueError('A read deadline must be a finite numeric monotonic timestamp.')
@@ -323,15 +328,10 @@ class Native:
         if not (call_timeout > 0 and call_timeout >= effective_floor):
             result = (None, b'', b'ReadBudgetExhausted')
         else:
-            # Under an Agents phase budget, make only the initial bounded full read and treat a
-            # legacy --full refusal as unavailable for this pass rather than launching a second unit.
             result = self.call(c.orca_argv(ORCA, words), write=write, timeout=call_timeout, bounded_read=bounded_read)
             if time.monotonic() >= deadline:
                 result = (None, b'', b'ReadDeadlineExceeded')
-            elif (isinstance(result, tuple) and len(result) >= 2
-                  and c.orca_full_refused(words, result[0], result[1])):
-                result = (None, b'', b'OrcaFullFlagUnavailable')
-        return parse_orca(*result, orchestration=words[:1] == ('orchestration',))
+        return parse_orca(*result, orchestration=words[:1] == ('orchestration',), words=words)
 
     def agy_usage(self, *, timeout=20.0) -> dict:
         """Run one fixed bounded ``agy usage --json`` observation as j3w1 (no shell, no prompt)."""
@@ -1357,7 +1357,8 @@ def send_to_run(native, to_run: str, subject: str, body: str, *, retry_request: 
         return verified(to=target, message=msg_id, read=False)
     code = reply.get('code') or 'send_failed'
     detail = reply.get('message') or 'Orca refused direct Run message send.'
-    return failed(str(code), clean(str(detail), 300))
+    outage = {'outage': True} if reply.get('outage') is True else {}
+    return failed(str(code), clean(str(detail), 300), **outage)
 
 
 # ---------- provider processes (PES #216) ----------
