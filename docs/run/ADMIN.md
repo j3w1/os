@@ -2174,7 +2174,8 @@ open in another worktree although its agent has exited, Watch mails that tab to 
 is still open; it never closes the tab.
 Watch restarts only a coordinator that was there: the objective has a Run, or a launch record in its worktree names it.
 An objective without a Run may be held by a coordinator in another worktree, so without that record Watch starts nothing
-(`restart_never_started`) and mails the lead once in eight days; the seat report lists it too, with `reason=missing_run`.
+(`restart_never_started`) and mails the lead once in eight days once 30 minutes have passed since the objective opened
+(or at once if its opening time cannot be read); the seat report lists it too, with `reason=missing_run`.
 With the record Watch starts at most one; if that one ends and the objective still has no Run, Watch mails the same way.
 One sweep names at most 12 such objectives and says how many more there are.
 Restarts select only open objectives whose seat is proved dead—or absent with a current, provider-verified Pod

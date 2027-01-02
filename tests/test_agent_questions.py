@@ -143,20 +143,24 @@ class QuestionHookTests(unittest.TestCase):
                 self.assertIn('final result to your caller', self.reason(output))
                 run.assert_not_called()
 
-    def test_legacy_agent_markers_still_guard_and_legacy_owner_session_never_bypasses(self):
+    def test_agent_markers_guard_and_legacy_owner_session_never_bypasses(self):
         for env in (
-            {'CE_CONTEXT': 'coding'},
-            {'CE_AGENT_UNIT': 'legacy-agent-fixture'},
+            {'OM_CONTEXT': 'coding'},
+            {'OM_AGENT_UNIT': 'om-agent-fixture'},
+            {**ORCA},
             {'OM_CONTEXT': 'coding', 'CE_DEV_OWNER_SESSION': '1'},
-            {'CE_CONTEXT': 'coding', 'CE_DEV_OWNER_SESSION': '1'},
+            {'OM_AGENT_UNIT': 'om-agent-fixture', 'CE_DEV_OWNER_SESSION': '1'},
             {**ORCA, 'CE_DEV_OWNER_SESSION': '1'},
         ):
             with self.subTest(env=env):
                 self.assertTrue(hook.managed(env))
-        self.assertIn('CE_CONTEXT', hook.CURRENT_COMMAND)
-        self.assertIn('CE_AGENT_UNIT', hook.CURRENT_COMMAND)
+        for env in ({'CE_CONTEXT': 'coding'}, {'CE_AGENT_UNIT': 'legacy-agent-fixture'}):
+            with self.subTest(removed_legacy=env):
+                self.assertFalse(hook.managed(env))
+        self.assertNotIn('CE_CONTEXT', hook.CURRENT_COMMAND)
+        self.assertNotIn('CE_AGENT_UNIT', hook.CURRENT_COMMAND)
         self.assertNotIn('CE_DEV_OWNER_SESSION', hook.CURRENT_COMMAND)
-        _, output, run = self.invoke(env={'CE_CONTEXT': 'coding', 'CE_DEV_OWNER_SESSION': '1'})
+        _, output, run = self.invoke(env={'OM_CONTEXT': 'coding', 'CE_DEV_OWNER_SESSION': '1'})
         self.assertIn('final result to your caller', self.reason(output))
         run.assert_not_called()
 
@@ -354,15 +358,13 @@ class QuestionHookInstallTests(unittest.TestCase):
             commands = [*keep, hook.LEGACY_COMMAND, ': ce-dev-managed-question-hook; old',
                         ': ce-devbox-managed-question-hook; old']
             group = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': c} for c in commands]}
-            path.write_text(json.dumps({'hooks': {'PreToolUse': [group]},
-                                        'env': {'CLAUDE_CODE_TMPDIR': str(home / '.cache/ce-dev/claude')}}))
+            path.write_text(json.dumps({'hooks': {'PreToolUse': [group]}}))
             self.configure(home)
             changed = json.loads(path.read_bytes())
             mail = (': ce-dev-managed-question-hook; : mail-check; '
                     'if [ "${OM_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
                     'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ "${OM_CONTEXT:-}" = coding ] '
-                    '|| [ "${CE_CONTEXT:-}" = coding ] || [ -n "${OM_AGENT_UNIT:-}" ] '
-                    '|| [ -n "${CE_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
+                    '|| [ -n "${OM_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
                     '/usr/local/lib/om/bin/om-agent-question-hook --mail-check; fi')
             self.assertEqual([h['command'] for row in changed['hooks']['PreToolUse'] for h in row['hooks']],
                              [*keep, mail, mail.replace(': mail-check; ', '').replace(' --mail-check', '')])
