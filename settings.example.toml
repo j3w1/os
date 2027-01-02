@@ -89,7 +89,7 @@ age_recipient = ""
 [passwords]
 # Enable the password manager broker. No effect yet. Existing /etc/om/*.json files remain authoritative in this version. [bool: true or false]
 enabled = false
-# Password manager environment. No effect yet. Existing /etc/om/*.json files remain authoritative in this version. [choice: prod, staging or dev]
+# Password manager environment used when a new binding is made (sudo omctl secrets password-manager); an existing binding keeps its own. dev is refused as the primary one. [choice: prod, staging or dev]
 environment = "prod"
 
 [secrets]

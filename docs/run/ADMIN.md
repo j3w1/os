@@ -1482,6 +1482,10 @@ at most 64 KiB; never refreshed, copied, logged or printed) and makes one TLS-ve
 five-hour, weekly and model weekly windows (`seven_day_opus`, `seven_day_sonnet`) and the receipt time; root
 checks them with the status-line window checks. Only windows actually present and applicable to the model
 are judged; no particular window is required. A plan without a five-hour limit shows no five-hour gauge.
+In `omctl agents quota` (text and `--json`), a fresh `ok` pool reading with a valid weekly window and an explicit
+absence of an active 5-hour window (`session: null` present for `claude-max`/`codex`, or a readable bucket list
+holding that pool with no active 5-hour bucket for `agy-gemini`/`agy-claude`) reports `no limit running`;
+`UNKNOWN` is reserved strictly for missing keys, unreadable lists, missing pools, malformed, expired or stale values.
 A reading counts for 10 minutes after receipt; a status-line
 time is never a fetch time. A rejected or expired login, a
 rate-limited request, a timeout and a
@@ -2174,7 +2178,8 @@ open in another worktree although its agent has exited, Watch mails that tab to 
 is still open; it never closes the tab.
 Watch restarts only a coordinator that was there: the objective has a Run, or a launch record in its worktree names it.
 An objective without a Run may be held by a coordinator in another worktree, so without that record Watch starts nothing
-(`restart_never_started`) and mails the lead once in eight days; the seat report lists it too, with `reason=missing_run`.
+(`restart_never_started`) and mails the lead once in eight days once 30 minutes have passed since the objective opened
+(or at once if its opening time cannot be read); the seat report lists it too, with `reason=missing_run`.
 With the record Watch starts at most one; if that one ends and the objective still has no Run, Watch mails the same way.
 One sweep names at most 12 such objectives and says how many more there are.
 Restarts select only open objectives whose seat is proved dead—or absent with a current, provider-verified Pod
@@ -3546,6 +3551,7 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   follows and the os lead gets one mail (the Director, when it is the lead's own tab). While the limit is
   healthy, the automatic provider switch leaves such a coordinator alone, also after its menu was closed. After "continue automatically" was
   chosen the screen is another one: that seat waits for the date in the menu, also after a reset.
+- **Waiting issues.** Once a day from 09:00 China, Watch mails each running lead its waiting issues with passed or missing recheck dates; once an hour, day and night, it also mails each newly closed blocker (including `owner/repo#N`, naming any still-open blockers) without editing issues or starting work.
 
 The unread mail notice requires unread mail. An event whose recipient is parked, stopped,
 retired, done or cancelled, or that predates an administration Stop, is dropped: never held, never

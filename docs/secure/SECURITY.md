@@ -164,12 +164,15 @@ section is the boundary of its own account. [The role contract](../agents/ROLES.
 OM Hermes record reads and handovers; native operation callers have the separate
 [administrator boundary](#the-governed-administrator).
 
-**Cleanup authority.** OS has no cleanup engine. Each repository's lead removes its finished worktrees,
+**Cleanup authority.** OS has no automatic task-removal engine. Each repository's lead removes finished worktrees,
 branches, tabs and scratch by hand ([the role contract](../agents/ROLES.md#completion-and-evidence-led-cleanup)),
-with the access its own session has and nothing more. The one root helper left, `om_cleanup_state.py`, only
-reads: `role-reservations` answers which role worktrees the ordinary worktree commands must never remove,
-`presentation` answers the display bindings, and `terminal-cwds` answers local Orca pane process cwds for
-worktree-removal checks. It changes nothing.
+with the access its own session has and nothing more. `omctl tasks clean [PROJECT] [--json]` and the hourly
+`om-root-hygiene` round (`om_task_cleanup.hourly_round`) are strictly read-only lists (dropping to the owner via
+`as_owner` for Git, GitHub, Pod and Orca queries); the hourly round writes `/var/lib/om/task-cleanup-round.json` with
+private mode `0600` (skipped on `--dry-run`). The read-only root helper `om_cleanup_state.py` only reads:
+`role-reservations` answers which role worktrees ordinary worktree commands must never remove, `presentation` answers
+display bindings, `terminal-cwds` answers local Orca pane process cwds, and `folder-procs` checks registered task
+worktrees against `/proc` for live processes or bound Unix sockets. It changes nothing.
 
 **Fresh package metadata.** A fixed installed root reader refreshes only a disposable package
 database in `/var/cache/om/package-metadata`, retaining content-bound protected snapshots.

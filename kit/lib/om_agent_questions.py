@@ -27,8 +27,7 @@ LEGACY_COMMAND = ('if [ "${CE_DEV_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
 PREVIOUS_MARKER = ': ce-devbox-managed-question-hook; '
 CURRENT_COMMAND = ('if [ "${OM_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
                   'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ "${OM_CONTEXT:-}" = coding ] '
-                  '|| [ "${CE_CONTEXT:-}" = coding ] || [ -n "${OM_AGENT_UNIT:-}" ] '
-                  '|| [ -n "${CE_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
+                  '|| [ -n "${OM_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
                   '/usr/local/lib/om/bin/om-agent-question-hook; fi')
 COMMAND = COMMAND_MARKER + CURRENT_COMMAND
 CODEX_MARKER = 'OS managed questions (#450): '
@@ -129,8 +128,7 @@ def unique(pairs):
 
 def managed(env):
     return env.get(OPT_OUT) != '1' and bool(env.get('ORCA_TERMINAL_HANDLE')
-        or env.get('OM_CONTEXT') == 'coding' or env.get('CE_CONTEXT') == 'coding'
-        or env.get('OM_AGENT_UNIT') or env.get('CE_AGENT_UNIT'))
+        or env.get('OM_CONTEXT') == 'coding' or env.get('OM_AGENT_UNIT'))
 
 
 def _literal_card_text(value):

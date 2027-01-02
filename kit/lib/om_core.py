@@ -919,6 +919,7 @@ def records(folder: pathlib.Path) -> list[dict]:
 # Claude Code's temporary base on dev (its user setting CLAUDE_CODE_TMPDIR): on disk, because /tmp is memory (#1281).
 CLAUDE_TMP_BASE=HOME/'.cache/om/claude'
 SCRATCH_ROUND = pathlib.Path('/var/lib/om/scratch-round.json')     # the last hourly clean-up round, for Watch (#1281)
+TASK_CLEANUP_ROUND = pathlib.Path('/var/lib/om/task-cleanup-round.json')  # last hourly finished-job cleanup round (#438)
 
 
 def env_values() -> dict[str,str]:
