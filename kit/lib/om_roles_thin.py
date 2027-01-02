@@ -6355,7 +6355,8 @@ def reconcile_preview(role, project, *, store=None, native=None, proc=pathlib.Pa
     if role == 'lead' and callable(getattr(adapter, 'preview_lead_parent', None)):
         try:
             move = adapter.preview_lead_parent(record, allow_director_move=True)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            out['sidebar_parent_unread'] = str(error)[:300]
             move = None
         if move is not None:
             out['sidebar_parent'] = move
@@ -10195,11 +10196,13 @@ def main(argv=None) -> int:
         if action == 'reconcile' and not args.json:
             for row in plan['changes'] or ():
                 print(f"  {row['field']}: {row['old']} -> {row['new']}")
-            if not plan['changes'] and not plan.get('sidebar_parent'):
+            if not plan['changes'] and not plan.get('sidebar_parent') and not plan.get('sidebar_parent_unread'):
                 print('  ' + (plan.get('changes_unread') or 'No field would change.'))
             if plan.get('sidebar_parent'):
                 move = plan['sidebar_parent']
                 print(f"  Sidebar parent: move {move['lead']} under {move['parent']}.")
+            elif plan.get('sidebar_parent_unread'):
+                print(f"  Sidebar parent: could not be read: {plan['sidebar_parent_unread']}")
             if plan.get('run_returned'):
                 print('  The Run is not held by this tab. Apply also tries to give it back.')
         return 0

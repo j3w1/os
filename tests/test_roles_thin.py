@@ -12933,6 +12933,19 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                 # Follow-up preview reports no sidebar parent move.
                 after = json.loads(run_reconcile('--json'))
                 self.assertNotIn('sidebar_parent', after)
+                self.assertNotIn('sidebar_parent_unread', after)
+
+                # Unreadable sidebar parent is reported explicitly, never as "No field would change."
+                with patch.object(native, 'preview_lead_parent',
+                                  side_effect=ValueError('Orca did not prove whether acme Director exists.')):
+                    unread_plan = json.loads(run_reconcile('--json'))
+                    unread_text = run_reconcile()
+                self.assertNotIn('sidebar_parent', unread_plan)
+                self.assertEqual(unread_plan['sidebar_parent_unread'],
+                                 'Orca did not prove whether acme Director exists.')
+                self.assertIn('Sidebar parent: could not be read: Orca did not prove whether acme Director exists.',
+                              unread_text)
+                self.assertNotIn('No field would change.', unread_text)
 
     def test_dead_parent_counts_as_missing_and_unapplied_placement_warns_in_reconcile(self):
         import om_admin_fam_pod as fam
