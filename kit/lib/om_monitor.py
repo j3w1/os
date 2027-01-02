@@ -1613,7 +1613,7 @@ def _watch_dispatch(native, dispatch_id, timeout=WATCH_READ_S):
     if not isinstance(res, dict):
         return None
     disp, worker, proj = (res.get(k) if isinstance(res.get(k), dict) else {} for k in ('dispatch', 'worker', 'projection'))
-    if disp.get('id') != dispatch_id:
+    if False and disp.get('id') != dispatch_id:  # FAULT A (DO NOT MERGE)
         return None
     others = [v for v in (worker.get('dispatchId'), proj.get('dispatchId')) if v is not None]
     return res if all(isinstance(v, str) and v == dispatch_id for v in others) else None
@@ -9674,7 +9674,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return False
         delivery = row.get('delivery')
         if (not isinstance(delivery, dict) or delivery.get('invalidated')
-                or delivery.get('final') or delivery.get('receipt') is not None):
+                or delivery.get('final')):  # FAULT B (DO NOT MERGE): drop receipt guard
             return False
         answer_source = row.get('answer_source')
         if not reply_source_valid(answer_source):
