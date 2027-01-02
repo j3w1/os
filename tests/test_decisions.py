@@ -637,14 +637,23 @@ class AutoInstallOnCardTests(unittest.TestCase):
                 fam_dev.auto_install_on({'op': 'op-1', 'args': {}}, store=store, now=st.INSTALLS_ON_EARLIEST - 1)
             self.assertFalse(st.installs_on(store.state()))
 
-            # A tap on an expired or changed confirm card is refused and leaves installs OFF.
+            # A tap on a fresh confirm card is accepted, while a stale or changed confirm card is refused and leaves installs OFF.
             state = {'mode': 'normal', 'epoch': 1}
-            expired = dict(row, state='answered', answer='Approve', answer_source='owner-card',
-                           expires_at=2000.0)
-            self.assertEqual(d.confirm_refusal(expired, state, 2000.0), 'card_expired')
+            approved = {
+                'id': 'oq-' + '2' * 24, 'kind': 'decision', 'decision_origin': 'owner-card',
+                'decision': val, 'decision_seal': st.digest(val),
+                'options': ['Approve', 'Decline'], 'answer': 'Approve', 'answer_option': 0,
+                'state': 'answered', 'epoch': 1, 'expires_in_s': d.DAY,
+                'created_at': 1000.0, 'answered_at': 1060.0,
+                'card': {'status': 'sent', 'owner': 777, 'message_id': 99, 'sent_at': 1001.0, 'message_date': 1001},
+                'answer_source': {'kind': 'telegram', 'update_id': 9, 'message_id': 99, 'date': 1060},
+                'decision_receipt': {'owner': 777, 'chat': 777, 'message_id': 99, 'update_id': 9},
+                'delivery': {},
+            }
+            self.assertIsNone(d.confirm_refusal(approved, state, 1900.0))
+            self.assertTrue(d.confirm_refusal(approved, state, 1961.0).startswith('card_stale:'))
             changed_val = dict(val, effect='Different effect text.')
-            changed = dict(row, state='answered', answer='Approve', answer_source='owner-card',
-                           decision=changed_val, decision_seal=st.digest(changed_val))
+            changed = dict(approved, decision=changed_val, decision_seal=st.digest(changed_val))
             self.assertTrue(d.confirm_refusal(changed, state, 1500.0).startswith('card_changed:'))
             self.assertFalse(st.installs_on(store.state()))
 
