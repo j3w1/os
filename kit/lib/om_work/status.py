@@ -2226,10 +2226,9 @@ _QUOTA_TAIL_BYTES = 256 * 1024
 
 
 def _weekly_quota(percent, reset, read_at, now):
-    if (type(percent) in (int, float) and 0 <= percent <= 100 and _dated(reset)
-            and now < reset < read_at + 8 * 86400):
-        return {'used_percent': percent, 'resets_at': reset}
-    return None
+    from om_orca_quota import validate_weekly_window
+
+    return validate_weekly_window(percent, reset, read_at, now)
 
 
 def _claude_weekly(quota, now):
@@ -2294,13 +2293,15 @@ def _codex_weekly_file(path, owner, registered, now):
                 or not at or not 0 <= now - at.timestamp() <= 7 * 86400):
             continue
         stamp = at.timestamp()
+        from om_orca_quota import FRESH_WINDOW_S, WEEKLY_WINDOW_MINUTES
+
         windows = [_dict(limits.get(name)) for name in ('primary', 'secondary')]
-        weekly = [window for window in windows if type(window.get('window_minutes')) is int and window['window_minutes'] == 10080]
+        weekly = [window for window in windows if type(window.get('window_minutes')) is int and window['window_minutes'] == WEEKLY_WINDOW_MINUTES]
         if len(weekly) == 1:
             fact = _weekly_quota(weekly[0].get('used_percent'), weekly[0].get('resets_at'), stamp, now)
             if fact and (not latest or stamp > latest['quota_observed_at']):
                 latest = {'project': place.parent.name, 'observed_at': stamp, 'quota_observed_at': stamp,
-                          'quota_stale': now - stamp > 600, 'windows': {'seven_day': fact}}
+                          'quota_stale': now - stamp > FRESH_WINDOW_S, 'windows': {'seven_day': fact}}
     return latest
 
 
@@ -2390,9 +2391,9 @@ def read_soft_drained_agents(config_path=None):
 
 def _pool_routability(config, at):
     """Project the pool facts that can be proved by one Pod config observation."""
+    from om_orca_quota import AGY_POOLS, POOLS, pool_of
     from om_pod_reads import routes
     from om_quota_handoff import parse_pod_config_holds
-    from om_work.projection import AGY_POOLS, POOLS, pool_of
 
     preferences = routes(config)
     holds = parse_pod_config_holds(config, now=at)

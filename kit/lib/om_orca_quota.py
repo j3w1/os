@@ -109,6 +109,32 @@ _CANONICAL_WINDOW_NAMES = {
 }
 
 
+def pool_of(agent: str | None, model: str | None = '') -> str:
+    """Resolve the explicit quota pool id from ``(agent, model)`` (FB-4, FB-19)."""
+    import om_agents
+
+    norm = om_agents.normalize(agent)
+    m = str(model or '').strip().lower()
+    if norm == 'claude':
+        return 'claude-max'
+    if norm == 'codex':
+        return 'codex'
+    if norm == 'antigravity':
+        if 'claude' in m or m.startswith(('opus', 'sonnet', 'haiku', 'fable')):
+            return 'agy-claude'
+        return 'agy-gemini'
+    return ''
+
+
+def validate_weekly_window(percent, reset, read_at, now) -> dict | None:
+    """Validate one weekly quota reading against ``0..100`` and ``MAX_RESET_HORIZON_S``."""
+    if (type(percent) in (int, float) and 0 <= percent <= 100
+            and type(reset) in (int, float) and reset > 1_000_000_000
+            and now < reset < read_at + MAX_RESET_HORIZON_S):
+        return {'used_percent': percent, 'resets_at': reset}
+    return None
+
+
 def _finite_number(value) -> bool:
     return type(value) is int or (type(value) is float and math.isfinite(value))
 
@@ -1329,6 +1355,70 @@ def _read_cache_doc(cache_path: pathlib.Path, *, observed_tokens: dict | None = 
             or not isinstance(doc.get('snapshot'), dict)):
         return None
     return doc
+
+
+def merge_quota_refresh(cached: dict, live: dict) -> dict:
+    """Keep live quota evidence while filling unreadable fallback pools from cache."""
+    codex = live['pools']['codex']
+    failure = None
+    if not codex['available']:
+        failure = codex['code'] or live['code'] or 'window_unreadable'
+    if not live['ok']:
+        return dict(cached, codex_refresh_failure=failure)
+
+    providers = dict(live['providers'])
+    pools = dict(live['pools'])
+    for name in ('claude-max', *AGY_POOLS):
+        pool = pools[name]
+        provider = pool['provider']
+        session = pool['session']
+        if (providers[provider]['status'] == 'rate_limited' or pool['available']
+                or (not pool['stale'] and session and not session['expired'])):
+            continue
+        pools[name] = cached['pools'][name]
+        if not providers[provider]['available']:
+            providers[provider] = cached['providers'][provider]
+    return dict(live, providers=providers, pools=pools, codex_refresh_failure=failure)
+
+
+def read_shared_quota(*, quota_reader=None, now: float | None = None,
+                      timeout: float = DEFAULT_TIMEOUT_S,
+                      refresh_expired_codex: bool = False):
+    """Read shared cached quota, with an optional one-shot live refresh for route selection."""
+    if callable(quota_reader):
+        return quota_reader()
+    cached = read_cached_quota(now=now)
+    cached_ok = isinstance(cached, dict) and cached.get('ok') is True
+    cached_weekly = cached['pools']['codex'].get('weekly') if cached_ok else None
+    refresh_expired = refresh_expired_codex and cached_weekly and cached_weekly['expired']
+    if cached_ok and cached.get('stale') is not True and not refresh_expired:
+        return cached
+    try:
+        if os.geteuid() != 0:
+            deadline = time.monotonic() + float(timeout)
+
+            def _rem():
+                return max(AGY_TIMEOUT_MIN_S, min(AGY_TIMEOUT_MAX_S, deadline - time.monotonic()))
+
+            live = fetch_rate_limits(
+                now=now,
+                timeout=timeout,
+                runner=lambda: local_orca_account_list(timeout=_rem()),
+                agy_runner=lambda: local_agy_usage(timeout=_rem()),
+                state_dir=STATE_DIR,
+            )
+        else:
+            live = fetch_rate_limits(now=now, timeout=timeout, state_dir=STATE_DIR)
+    except Exception:
+        if not refresh_expired:
+            return cached
+        return dict(cached, codex_refresh_failure='read_failed')
+
+    if refresh_expired:
+        return merge_quota_refresh(cached, live)
+    if refresh_expired_codex and live['pools']['codex']['code'] == 'window_expired':
+        return dict(live, codex_refresh_failure='window_expired')
+    return live
 
 
 def read_cached_quota(*, now: float | None = None, state_dir: pathlib.Path | str | None = None,
