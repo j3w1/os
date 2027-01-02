@@ -1487,6 +1487,15 @@ In `omctl agents quota` (text and `--json`), a fresh `ok` pool reading with a va
 absence of an active 5-hour window (`session: null` present for `claude-max`/`codex`, or a readable bucket list
 holding that pool with no active 5-hour bucket for `agy-gemini`/`agy-claude`) reports `no limit running`;
 `UNKNOWN` is reserved strictly for missing keys, unreadable lists, missing pools, malformed, expired or stale values.
+
+A Pod pause can carry an automatic end condition as its entire `--reason` text in the exact form
+`until <pool> at <N>% left` (for example `pod models --pause codex --reason "until agy-gemini at 10% left"`), where
+`<pool>` is one of `claude-max`, `codex`, `agy-gemini` or `agy-claude` and `<N>` is a whole number `1` to `99`
+representing the **weekly** remaining percent (never the 5-hour window). Any other reason text—or a reason that merely
+contains those words—is a plain pause and ends only by hand. The monitor ends a conditional pause on one of the four
+pools only on a fresh, `ok` weekly reading strictly newer than the pause itself, through the owner-confined Pod unit
+after re-reading Pod immediately before and after the unpause; `omctl agents quota` displays either the weekly end
+condition or `plain pause, ends only by hand`.
 A reading counts for 10 minutes after receipt; a status-line
 time is never a fetch time. A rejected or expired login, a
 rate-limited request, a timeout and a
@@ -3552,6 +3561,7 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   follows and the os lead gets one mail (the Director, when it is the lead's own tab). While the limit is
   healthy, the automatic provider switch leaves such a coordinator alone, also after its menu was closed. After "continue automatically" was
   chosen the screen is another one: that seat waits for the date in the menu, also after a reset.
+- **Waiting issues.** Once a day from 09:00 China, Watch mails each running lead its waiting issues with passed or missing recheck dates; once an hour, day and night, it also mails each newly closed blocker (including `owner/repo#N`, naming any still-open blockers) without editing issues or starting work.
 
 The unread mail notice requires unread mail. An event whose recipient is parked, stopped,
 retired, done or cancelled, or that predates an administration Stop, is dropped: never held, never

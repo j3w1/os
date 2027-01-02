@@ -353,6 +353,97 @@ class AfkUnitTests(unittest.TestCase):
         }
         self.assertEqual(len(distinct_groups), 7)
 
+    def test_afk_select_and_claim_refuse_standing_seat_on_wrong_run_with_reason_and_command(self):
+        """#405 c2: a standing seat on another Run gets a refusal naming run_current_mismatch and run-use."""
+        import om_roles_thin as rt
+
+        self.store.init()
+        self.service.admin.ready = lambda: True
+        self.service.admin.registered = {'os'}
+        self.service.native = mock.Mock()
+        records = rt.RoleRecords(self.store)
+        boot = '12345678-1234-4234-8234-123456789abc'
+        session = '11111111-2222-4333-8444-555555555555'
+        lead_route = rt.default_route('lead', 'os')
+        dir_route = rt.default_route('director')
+        lead_place = rt.placement('lead', 'os')
+        dir_place = rt.placement('director')
+        records.change('lead', 'os', lambda _row: None, create=dict(
+            lead_place, schema=rt.SCHEMA, state='running', host='local', boot_id=boot,
+            requested_route=lead_route, effective_route=lead_route, terminal='term_lead',
+            incarnation='inc-lead', pane_key='tab1:leaf1', run='run_lead-standing', run_generation=2,
+            orca_runtime='rt-1', provider_session=session, requested_provider_session=session,
+            status_nonce='a' * 32, pending=None,
+        ))
+        records.change('director', None, lambda _row: None, create=dict(
+            dir_place, schema=rt.SCHEMA, state='running', host='local', boot_id=boot,
+            requested_route=dir_route, effective_route=dir_route, terminal='term_dir',
+            incarnation='inc-dir', pane_key='tab2:leaf1', run='run_dir-standing', run_generation=2,
+            orca_runtime='rt-1', provider_session=session, requested_provider_session=session,
+            status_nonce='b' * 32, pending=None,
+        ))
+        lead_sender = {'handle': 'term_lead', 'incarnationId': 'inc-lead',
+                       'worktreePath': lead_place['worktree'], 'executionHostId': 'local'}
+        dir_sender = {'handle': 'term_dir', 'incarnationId': 'inc-dir',
+                      'worktreePath': dir_place['worktree'], 'executionHostId': 'local'}
+        select_req = {'v': 1, 'op': 'owner.afk.select', 'id': 'oq-' + 'a' * 24,
+                      'sender': self.sender, 'revision': '1', 'window': 'win-1'}
+        claim_req = {'v': 1, 'op': 'owner.afk.delegate', 'id': 'oq-' + 'a' * 24,
+                     'sender': self.sender, 'repository': 'j3w1/os', 'objective': 'issue-405',
+                     'kind': 'scope', 'scope': 'small'}
+        who = {'kind': 'orca-question'}
+
+        cases = (
+            ('lead_on_other_run_select', select_req, lead_sender, 'run_obj-405',
+             'run_lead-standing', 'Run run_obj-405'),
+            ('director_on_other_run_select', select_req, dir_sender, 'run_obj-dir',
+             'run_dir-standing', 'Run run_obj-dir'),
+            ('lead_on_no_run_select', select_req, lead_sender, None,
+             'run_lead-standing', 'no Run'),
+            ('lead_on_other_run_claim', claim_req, lead_sender, 'run_obj-405',
+             'run_lead-standing', 'Run run_obj-405'),
+        )
+        with (mock.patch.object(self.store, 'foreign', return_value=False),
+              mock.patch('om_hermes_broker.canonical_origin_repository', return_value='j3w1/os')):
+            self.service.native.orca.return_value = {'ok': True, 'result': {'run': None}}
+            for name, payload, sender, current_run, standing_run, held_text in cases:
+                with (self.subTest(case=name),
+                      mock.patch.object(oq, 'verify_sender', return_value=sender),
+                      mock.patch.object(oq, 'answer_run', return_value=current_run)):
+                    with self.assertRaises(oq.Refused) as cm:
+                        self.service.internal(payload, who, self.peer)
+                    msg = str(cm.exception)
+                    self.assertIn('run_current_mismatch', msg)
+                    self.assertIn(held_text, msg)
+                    self.assertIn(f'orca orchestration run-use --id {standing_run}', msg)
+
+            # An unverified incarnation does not leak the standing Run command.
+            wrong_inc = dict(lead_sender, incarnationId='inc-other')
+            with (mock.patch.object(oq, 'verify_sender', return_value=wrong_inc),
+                  mock.patch.object(oq, 'answer_run', return_value='run_obj-405')):
+                with self.assertRaises(oq.Refused) as cm:
+                    self.service.internal(select_req, who, self.peer)
+                msg = str(cm.exception)
+                self.assertIn('requires a verified live standing lead or Director seat', msg)
+                self.assertNotIn('run_lead-standing', msg)
+
+            # Regression for a1.1: unread/outage or mismatched-holder run-current is not misclassified as no Run.
+            for bad_name, bad_reply in (
+                ('outage', {'ok': False, 'code': 'runtime_unavailable'}),
+                ('mismatched_holder', {'ok': True, 'result': {'run': {
+                    'id': 'run_lead-standing', 'coordinator_handle': 'term_other'}}}),
+            ):
+                self.service.native.orca.return_value = bad_reply
+                with (self.subTest(bad_run_current=bad_name),
+                      mock.patch.object(oq, 'verify_sender', return_value=lead_sender)):
+                    with self.assertRaises(oq.Unavailable) as cm_u:
+                        self.service.internal(claim_req, who, self.peer)
+                    self.assertNotIn('run_current_mismatch', str(cm_u.exception))
+                    with self.assertRaises(oq.Refused) as cm_r:
+                        self.service.internal(select_req, who, self.peer)
+                    self.assertIn('requires a verified lead or Director seat', str(cm_r.exception))
+                    self.assertNotIn('run_current_mismatch', str(cm_r.exception))
+
     def test_afk_select_cli_validates_arguments_and_sends_request(self):
         sent = []
 
