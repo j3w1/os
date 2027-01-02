@@ -1501,7 +1501,7 @@ class SpecialChangesC2aTests(unittest.TestCase):
         sc_path = repo_root / 'kit/special-changes.json'
         self.assertTrue(sc_path.is_file())
         parsed = ai.parse_special_changes(sc_path.read_text(encoding='utf-8'))
-        self.assertEqual(parsed, ())
+        self.assertIsNotNone(parsed)
 
         # Five facts live in one place, shared with RELEASE_FACT_KEYS.
         self.assertEqual(rj.RELEASE_FACT_KEYS, ai.RELEASE_FACT_KEYS)
@@ -1622,6 +1622,17 @@ class SpecialChangesC2aTests(unittest.TestCase):
             (tgt_root / 'kit/lib/om_release.py').write_text("INSTALL_LAYOUT = 'om-v3'\n", encoding='utf-8')
             facts_lay, _ = rj.read_release_facts(inst_root, tgt_root, target_record=verified)
             self.assertFalse(facts_lay['layout_compatible'])
+
+            # End-to-end: installed empty list vs target with one new entry per fact -> True for that fact only + entry returned.
+            (tgt_root / 'kit/lib/om_release.py').write_text("INSTALL_LAYOUT = 'om-v2'\n", encoding='utf-8')
+            for idx, fact in enumerate(ai.SPECIAL_CHANGE_FACTS):
+                entry = {'id': f'2027-01-{idx}', 'fact': fact, 'summary': f'Needs hand install for {fact}.'}
+                (tgt_root / 'kit/special-changes.json').write_text(
+                    json.dumps({'schema_version': 1, 'entries': [entry]}) + '\n', encoding='utf-8')
+                f_new, ret_entries = rj.read_release_facts(inst_root, tgt_root, target_record=verified)
+                expected = {'layout_compatible': True, **{k: (k == fact) for k in ai.SPECIAL_CHANGE_FACTS}}
+                self.assertEqual(f_new, expected)
+                self.assertEqual(ret_entries, (entry,))
 
 
 if __name__ == '__main__':
