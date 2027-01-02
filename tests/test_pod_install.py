@@ -766,7 +766,9 @@ class PodInstallPoD4Tests(unittest.TestCase):
             home.mkdir()
             env = _scrubbed_env(home)
             rel = _build_verified_installed_release(root / 'rel', version='0.6.670')
-            om_pod_install.place(rel, home=home, env=env)
+            fake_proc = root / 'proc'
+            fake_proc.mkdir()
+            om_pod_install.place(rel, home=home, env=env, proc_root=fake_proc)
             rt_lock = home / '.local/share/pod/.runtime.lock'
 
             # Case A: Exclusive lock held briefly -> launcher and direct-import drill wait, then see post-swap bytes.

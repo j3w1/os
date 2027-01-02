@@ -926,11 +926,16 @@ def _seed_standalone_pod(home: pathlib.Path, src_pod: pathlib.Path, uid: int, gi
     clink.parent.mkdir(parents=True, exist_ok=True)
     os.symlink(os.path.relpath(canon, clink.parent), clink, target_is_directory=True)
     launcher.parent.mkdir(parents=True, exist_ok=True)
-    launcher.write_text(f'#!/bin/sh\n# pod-launcher\nexec /usr/bin/python3 -I -B "{canon}/scripts/pod.py" "$@"\n', encoding='utf-8')
+    lbytes = f'#!/bin/sh\n# pod-launcher\nexec /usr/bin/python3 -I -B "{canon}/scripts/pod.py" "$@"\n'.encode('utf-8')
+    launcher.write_bytes(lbytes)
     launcher.chmod(0o755)
     raw = {rel: data for rel, (data, _) in pi._walk_pod_tree(canon, strict_modes=False).items()}
     receipt.parent.mkdir(parents=True, exist_ok=True)
-    receipt.write_text(json.dumps({'schema': 'pod-install/v1', 'status': 'installed', 'target': {'version': version, 'digest': pi.bundle_digest_from_map(raw)}}, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    receipt.write_text(json.dumps({
+        'schema': 'pod-install/v1', 'status': 'installed', 'previous': None,
+        'target': {'version': version, 'digest': pi.bundle_digest_from_map(raw)},
+        'launcher': str(launcher), 'launcher_digest': hashlib.sha256(lbytes).hexdigest(),
+    }, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     receipt.chmod(0o600)
     for cur, dirs, files in os.walk(home):
         os.chown(cur, uid, gid)
@@ -976,7 +981,8 @@ def run_case_pod_return(work_root: pathlib.Path) -> None:
         assert pod_snap['snapshot_path'] in lane.rollback_dependencies(rollback)
         rec1 = lane.load()
         placed1 = lane.place_pod(rec1, installed)
-        assert placed1['pod']['state'] == 'placed' and _run_as_user([str(home / '.local/bin/pod'), '--version']).stdout.strip() == '0.6.901'
+        ver1 = _run_as_user([str(home / '.local/bin/pod'), '--version'])
+        assert placed1['pod']['state'] == 'placed' and ver1.stdout.strip() == '0.6.901', f'place_pod failed: {placed1} / ver={ver1.returncode}:{ver1.stdout!r}:{ver1.stderr!r}'
         stale_att = {'transaction_id': tx1_id, 'attempt_id': rec1['pod']['attempt_id'], 'phase': 'place', 'current_release_root': str(installed)}
         cfg.write_text('schema: pod/v2\n# owner-v2-edit\n', encoding='utf-8'); os.chown(cfg, uid, gid)
         jlog.write_text('{"n":0}\n{"n":1}\n', encoding='utf-8'); os.chown(jlog, uid, gid)
