@@ -6972,8 +6972,14 @@ class Monitor:
             for p in list(retired_projects & affected):
                 if p not in fresh_retired:
                     retired_projects.discard(p)
+                    if p in fresh_failures:
+                        search_failures[p] = dict(fresh_failures[p])
+                        search_ok.discard(p)
+                    elif p in fresh_ok:
+                        search_failures.pop(p, None)
+                        search_ok.add(p)
                     if p in fresh:
-                        readings[p] = fresh[p]
+                        readings[p] = None, {}, fresh[p][2]
         for project in sorted(retired_projects):
             prefix = 'standstill:' + project + ':'
             for key in [k for k in watch['seen'] if k.startswith(prefix)]:

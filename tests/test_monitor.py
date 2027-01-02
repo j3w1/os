@@ -5232,6 +5232,32 @@ class WatchStandstillTests(WatchCase):
         self.assertFalse([k for k in seen if k.startswith('standstill:fixture:')])
         self.assertIn('standstill:other:complete', seen)
 
+    def test_retired_lead_starting_before_reread_does_not_wake_unproved_lead(self):
+        self.watch(0)
+        mon.watch_change(self.store, lambda w: w['rows'].__setitem__('standstill:fixture:director', {
+            'state': 'sending', 'to': 'run:run_director', 'epoch': self.store.state()['epoch'],
+            'ref': 'abcdef123456', 'subject': 'OS Watch: Standstill · fixture · abcdef',
+            'body': 'Check failed — missing lead unknown.', 'mark': 'standstill:fixture:director',
+            'standstill_marks': ['standstill:fixture:director:failure'], 'wake': True,
+        }))
+        self.roles[1]['state'] = 'retired'
+        self.roles[1]['exit_proof'] = {'kind': 'exited'}
+        self.logs.clear()
+        self.orca.objectives.clear()
+        self.item(45)
+        read = self.monitor._standstill_read
+
+        def restart_before_reread(*args, **kwargs):
+            if kwargs.get('only'):
+                self.roles[1]['state'] = 'running'
+                self.roles[1].pop('exit_proof', None)
+            return read(*args, **kwargs)
+
+        with patch.object(self.monitor, '_standstill_read', side_effect=restart_before_reread):
+            self.watch(60)
+        self.assertFalse(self.notices())
+        self.assertEqual(self.record()['seen'].get('standstill:fixture:complete'), self.clock())
+
     def test_issue_part_objective_name_counts_as_somebody_on_that_issue(self):
         for name in ('issue-21-part1', 'issue-21'):
             with self.subTest(name=name):
