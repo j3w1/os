@@ -97,14 +97,15 @@ class DefaultChannelGuidanceTests(unittest.TestCase):
         section = (ROOT / 'docs/run/ADMIN.md').read_text().split('**Watch**', 1)[1].split('`om-monitor.timer`', 1)[0]
         section = ' '.join(section.split())
         for phrase in ('tasks wake --at', 'tasks wake --ci-run', 'own bound Orca Run', 'no list and no cancel',
-                       'watch.json', 'monitor/watch', 'orca orchestration send', 'service:ce-dev', 'any conclusion'):
+                       'watch.json', 'monitor/watch', 'orca orchestration send', 'service:om',
+                       'pre-update `service:ce-dev` mails, which stay readable', 'any conclusion'):
             self.assertIn(phrase, section)
         orca = ' '.join((ROOT / 'docs/agents/ORCA.md').read_text().split())
         for phrase in ('omctl tasks wake --at TIME', 'omctl tasks wake --ci-run ID', 'watch.json',
-                       'orca orchestration send', 'service:ce-dev'):
+                       'orca orchestration send', 'service:om', 'service:ce-dev` mails stay readable'):
             self.assertIn(phrase, orca)
         commands = ' '.join((ROOT / 'docs/reference/COMMANDS.md').read_text().split())
-        for phrase in ('service:ce-dev', 'watch.json', 'any conclusion'):
+        for phrase in ('service:om', 'watch.json', 'any conclusion'):
             self.assertIn(phrase, commands)
         for role in ('coordinator', 'lead', 'director'):     # agents learn the command where they start
             self.assertIn('`omctl tasks wake --at TIME` or `--ci-run ID`',

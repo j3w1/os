@@ -186,7 +186,8 @@ pane, bound Run and (for `--ci-run`) registered repository under the caller's ad
 peer-liveness fence (including the store lock and pre-replace write check), and records the waiting
 row in `watch.json`. When the time arrives or the GitHub Actions run completes with any conclusion
 (success or otherwise), Watch sends one direct Orca orchestration mail (`orca orchestration send
---to run:<RUN> --from service:ce-dev --retry-request <id>`) to the asking seat's own Run. For a CI
+--to run:<RUN> --from service:om --retry-request <id>`) to the asking seat's own Run (pre-update
+`service:ce-dev` mails stay readable). For a CI
 completion wake, transient Orca outages and receiptless replies retry under the same retry id within
 Watch's bounded sweeps. A nonempty mailbox message id or exact `request-show` readback confirms
 delivery and marks the attempt `fired`. If Watch drops the wake while delivery remains uncertain,

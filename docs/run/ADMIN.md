@@ -3462,7 +3462,7 @@ message.
 
 **Watch** is the model-free continuation step of this sweep. It runs no AI model, starts and restarts
 nothing and types nothing into any terminal: each event is one direct Orca orchestration mail to a Run
-(`orca orchestration send --to run:<RUN> --from service:ce-dev --retry-request <id>`), with no PTY
+(`orca orchestration send --to run:<RUN> --from service:om --retry-request <id>`), with no PTY
 courier. Orca owns the wake pointer of its own mail, so OS never types a wake itself. Orca once typed
 that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/issues/41840), fixed since 1.4.282).
 
@@ -3483,7 +3483,7 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   from creation, an unread question, handoff, dispatch, decision gate, worker result or escalation
   gets one notice to its sender. If the sender has gone, the project lead or Director gets it.
   The lead reminder keeps its own schedule for the questions it covers. Watch sends no extra wake
-  to the reader. Service mail from `service:ce-dev`, including CI handoffs, is excluded.
+  to the reader. Service mail from `service:om` (and pre-update `service:ce-dev` mails, which stay readable), including CI handoffs, is excluded.
   A partial read leaves delivery unknown.
   For an open job without a reader, even a status message counts. Watch groups these by Run and
   sender within each sweep. New messages from the same sender can trigger a new notice. Watch
@@ -3560,7 +3560,7 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   `end unknown, look at it` at seven days) submits `work.wake` over the authenticated native Orca admission socket into `watch.json`. When
   the time has come or the CI run has completed with any conclusion (success, failure, cancelled, or
   otherwise), Watch mails the caller's own bound Orca Run once via direct Orca orchestration mail
-  (`service:ce-dev`); CI completion wakes send `--type handoff` with run id, SHA (read in the status call),
+  (`service:om`); CI completion wakes send `--type handoff` with run id, SHA (read in the status call),
   conclusion, and failing jobs (or `Failing jobs: unavailable.` when the best-effort job lookup is skipped or
   unreadable); a CI wake that sees no completed result in seven days mails "expired" once. Only
   an agent with its own bound Orca Run can set one (a Pod worker, non-Orca caller, or a coordinator before its Run
@@ -3615,7 +3615,7 @@ mailed later; Watch reads this again immediately before each send, so a Stop or 
 that lands during a sweep still counts. While administration is stopped Watch does nothing.
 
 Waiting wakes and unfinished mail live in one small record, `watch.json` in the administrator store.
-The send intent (including its stable `--retry-request` id and `service:ce-dev` sender) is saved before
+The send intent (including its stable `--retry-request` id and `service:om` sender) is saved before
 Watch calls `orca orchestration send`. An unproved ordinary mail retries under the same retry id so at most one
 message lands; after three sweeps without proof the mail
 is dropped (unread-request notices keep their own reconciliation rule above); every sweep counts, also one that fails before the send. A malformed row is dropped
