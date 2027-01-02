@@ -18,13 +18,9 @@ OPT_OUT = 'OM_OWNER_SESSION'
 ENTRYPOINT = '/usr/local/lib/om/bin/om-agent-question-hook'
 # The shell checks scope before starting Python: even a missing adapter leaves owner sessions alone.
 # No tool input is ever interpolated into this fixed command.
-COMMAND_MARKER = ': ce-dev-managed-question-hook; '
-# Exact unmarked command shipped in 4.6.196. Keep this spelling for migration.
-LEGACY_COMMAND = ('if [ "${CE_DEV_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
-                  'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ "${CE_CONTEXT:-}" = coding ] '
-                  '|| [ -n "${CE_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
-                  '/usr/local/lib/ce-dev/bin/ce-agent-question-hook; fi')
-PREVIOUS_MARKER = ': ce-devbox-managed-question-hook; '
+COMMAND_MARKER = ': om-managed-question-hook; '
+LEGACY_COMMAND_MARKER = ': ce-dev-managed-question-hook; '
+COMMAND_MARKERS = (COMMAND_MARKER, LEGACY_COMMAND_MARKER)
 CURRENT_COMMAND = ('if [ "${OM_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
                   'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ "${OM_CONTEXT:-}" = coding ] '
                   '|| [ -n "${OM_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '

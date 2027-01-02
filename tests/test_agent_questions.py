@@ -354,21 +354,67 @@ class QuestionHookInstallTests(unittest.TestCase):
             home = pathlib.Path(tmp)
             path = home / '.local/state/claude/settings.json'
             path.parent.mkdir(parents=True)
-            keep = ['owner command', ': ce-devbox-managed-question-hook-extra; leave this']
-            commands = [*keep, hook.LEGACY_COMMAND, ': ce-dev-managed-question-hook; old',
-                        ': ce-devbox-managed-question-hook; old']
+            keep = [
+                'owner command',
+                ': om-managed-question-hook-extra; leave this',
+                ': ce-dev-managed-question-hook-extra; leave this',
+            ]
+            commands = [
+                *keep,
+                ': ce-dev-managed-question-hook; : mail-check; old',
+                ': ce-dev-managed-question-hook; old',
+            ]
             group = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': c} for c in commands]}
             path.write_text(json.dumps({'hooks': {'PreToolUse': [group]}}))
             self.configure(home)
-            changed = json.loads(path.read_bytes())
-            mail = (': ce-dev-managed-question-hook; : mail-check; '
+            changed_bytes = path.read_bytes()
+            changed = json.loads(changed_bytes)
+            mail = (': om-managed-question-hook; : mail-check; '
                     'if [ "${OM_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
                     'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ "${OM_CONTEXT:-}" = coding ] '
                     '|| [ -n "${OM_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
                     '/usr/local/lib/om/bin/om-agent-question-hook --mail-check; fi')
+            expected_commands = [*keep, mail, mail.replace(': mail-check; ', '').replace(' --mail-check', '')]
             self.assertEqual([h['command'] for row in changed['hooks']['PreToolUse'] for h in row['hooks']],
-                             [*keep, mail, mail.replace(': mail-check; ', '').replace(' --mail-check', '')])
+                             expected_commands)
             self.assertEqual(changed['env']['CLAUDE_CODE_TMPDIR'], str(home / '.cache/om/claude'))
+            # Second installation is a no-op (no double hooks, exact bytes unchanged).
+            stamp = path.stat().st_mtime_ns
+            self.configure(home)
+            self.assertEqual(path.read_bytes(), changed_bytes)
+            self.assertEqual(path.stat().st_mtime_ns, stamp)
+
+    def test_rollback_duplicate_om_and_ce_dev_hooks_collapse_to_one_each_on_forward_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            path = home / '.local/state/claude/settings.json'
+            path.parent.mkdir(parents=True)
+            keep = ['owner command', ': om-managed-question-hook-extra; leave this']
+            om_mail = hook.mail_settings()
+            om_ask = hook.settings()
+            ce_mail = {
+                'matcher': '^Bash$',
+                'hooks': [{'type': 'command',
+                           'command': om_mail['hooks'][0]['command'].replace(
+                               hook.COMMAND_MARKER, hook.LEGACY_COMMAND_MARKER, 1),
+                           'timeout': 5}],
+            }
+            ce_ask = {
+                'matcher': '^AskUserQuestion$',
+                'hooks': [{'type': 'command',
+                           'command': om_ask['hooks'][0]['command'].replace(
+                               hook.COMMAND_MARKER, hook.LEGACY_COMMAND_MARKER, 1),
+                           'timeout': 45, 'onFailure': 'block'}],
+            }
+            owner_group = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': c} for c in keep]}
+            # State left after rolling back to the older OS version (which kept om hooks and added ce-dev hooks).
+            path.write_text(json.dumps({'hooks': {'PreToolUse': [owner_group, om_mail, om_ask, ce_mail, ce_ask]}}))
+            self.configure(home)
+            changed = json.loads(path.read_bytes())
+            self.assertEqual(
+                [h['command'] for row in changed['hooks']['PreToolUse'] for h in row['hooks']],
+                [*keep, om_mail['hooks'][0]['command'], om_ask['hooks'][0]['command']],
+            )
 
     def configure(self, home):
         with patch.object(inst, 'HOME', home), patch.object(inst, 'DEST', ROOT / 'kit'), \
