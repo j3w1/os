@@ -850,5 +850,175 @@ class OrdinaryBlockedVersionsC1b2aTests(unittest.TestCase):
                 self.assertIn('could not be updated', buf2.getvalue())
 
 
+class DetachedAndLaneBlockedVersionsC1b2b1Tests(unittest.TestCase):
+    def _cap_job_context(self, blocked, *, settled, run_recover=None):
+        import contextlib, types
+        import om_release
+        import om_release_jobs as rj
+        import om_release_lane as lane
+
+        tx = types.SimpleNamespace(
+            id='tx-1', from_version='2.17.0', to_version='2.16.0',
+            source_commit='b' * 40, seat_admission_peer=None,
+            rollback_retention=None, installed_release_changed=False,
+            completed_at='2027-01-01T00:00:00+08:00', install_receipt_at=None,
+        )
+        tx_raw = {
+            'id': 'tx-1', 'to_version': '2.16.0', 'source_commit': 'b' * 40,
+            'completed_at': '2027-01-01T00:00:00+08:00',
+        }
+        job = {
+            'id': 'job-1', 'kind': 'install', 'commit': 'b' * 40, 'run': 'run_test',
+            'transaction': 'tx-1', 'step': 'check',
+            'prior_version': '2.17.0', 'prior_commit': 'a' * 40,
+        }
+        lane_rec = {
+            'transaction_id': 'tx-1', 'status': 'ACCEPT',
+            'candidate': {'version': '2.16.0', 'source_commit': 'b' * 40},
+        }
+        stack = contextlib.ExitStack()
+        stack.enter_context(patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked))
+        stack.enter_context(patch.object(rj, '_save'))
+        stack.enter_context(patch.object(rj, 'management_lock', contextlib.nullcontext))
+        stack.enter_context(patch.object(rj, '_completed_transaction', return_value={'id': 'tx-1'}))
+        stack.enter_context(patch.object(rj.core, 'atomic'))
+        stack.enter_context(patch.object(om_release, 'read_release_receipt', return_value=tx_raw))
+        stack.enter_context(patch.object(om_release, '_seat_admission_peer', return_value={'pid': 1}))
+        stack.enter_context(patch.object(om_release.Transaction, 'load', return_value=tx))
+        stack.enter_context(patch.object(om_release, 'record_rollback_retention'))
+        stack.enter_context(patch.object(om_release, 'write_sweep_ready'))
+        stack.enter_context(patch.object(lane, 'INSTALL_LANE_ENABLED', True))
+        stack.enter_context(patch.object(lane, 'load', return_value=lane_rec))
+        stack.enter_context(patch.object(lane, 'evaluate_and_settle', return_value=settled))
+        if run_recover is not None:
+            stack.enter_context(patch.object(lane, 'run_pending_recover', return_value=run_recover))
+        return stack, job
+
+    def test_detached_job_verdict_success_reconciles_with_lane_on(self):
+        import om_release_jobs as rj
+
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = pathlib.Path(tmp) / 'release-blocked-versions.json'
+            uid = os.getuid()
+            rj.ensure_blocked_versions_file(blocked)
+            rj.record_blocked_version('2.16.0', status='failed', path=blocked, expected_uid=uid)
+            stack, job = self._cap_job_context(blocked, settled={'status': 'COMPLETE', 'reason': '', 'record': {}})
+            with stack:
+                self.assertEqual(rj._check_capabilities(job), 0)
+            entries = rj.read_blocked_versions(blocked, expected_uid=uid)['entries']
+            self.assertNotIn('2.16.0', entries)
+            self.assertEqual(entries['2.17.0']['status'], 'reversed')
+            self.assertEqual(entries['2.17.0']['commit'], 'a' * 40)
+
+            # reconcile_ordinary_blocked_versions catches ValueError/TypeError and never raises.
+            msg = rj.reconcile_ordinary_blocked_versions('2.17.0', '2.16.0', path=123, expected_uid=uid)
+            self.assertIn('could not be updated', msg)
+
+    def test_detached_job_verdict_automatic_return_marks_failed_with_lane_on(self):
+        import om_release_jobs as rj
+
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = pathlib.Path(tmp) / 'release-blocked-versions.json'
+            uid = os.getuid()
+            rj.ensure_blocked_versions_file(blocked)
+            stack, job = self._cap_job_context(
+                blocked,
+                settled={'status': 'RESTORE', 'recovery': 'restore_intent_recorded',
+                         'record': {'candidate': {'version': '2.16.0'}}},
+                run_recover={'status': 'FAILED_RESTORED', 'reason': ''},
+            )
+            with stack:
+                self.assertEqual(rj._check_capabilities(job), 1)
+            entry = rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.16.0']
+            self.assertEqual(entry['status'], 'failed')
+            self.assertEqual(entry['commit'], 'b' * 40)
+            self.assertEqual(entry['reason'], 'automatic_return')
+
+    def test_lane_recover_and_boot_resume_mark_failed_with_lane_on(self):
+        import contextlib
+        import om_core
+        import om_kit
+        import om_release
+        import om_release_jobs as rj
+        import om_release_lane as lane
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            blocked = root / 'release-blocked-versions.json'
+            uid = os.getuid()
+            rj.ensure_blocked_versions_file(blocked)
+            kit_dir = root / 'kit'
+            (kit_dir / 'lib').mkdir(parents=True)
+            (kit_dir / 'lib/om_release_lane.py').write_bytes(b'# runner')
+            runner_sha = lane.digest(b'# runner')
+
+            # 1. Manual lane.recover() settling FAILED_RESTORED marks candidate failed.
+            rec1 = {
+                'transaction_id': 'tx-rec', 'status': 'RESTORE',
+                'prior': {'version': '2.15.1', 'source_commit': '1' * 40, 'manifest_sha256': '2' * 64},
+                'candidate': {'version': '2.16.0', 'source_commit': 'c' * 40, 'manifest_sha256': '3' * 64},
+                'restore': {'state': 'restored_unaccepted', 'step': 'aliases', 'runner_sha256': runner_sha},
+            }
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', True), \
+                    patch.object(lane, 'ROOT_UID', uid), \
+                    patch.object(os, 'geteuid', return_value=0), \
+                    patch.object(lane, '_runner_record', return_value=(rec1, '', None)), \
+                    patch.object(lane, '_require_live_settings', return_value=True), \
+                    patch.object(lane, 'recovery_step', return_value='restored_unaccepted'), \
+                    patch.object(lane, 'identity', return_value=rec1['prior']), \
+                    patch.object(lane, '_checkpoint'), \
+                    patch.object(lane, '_aliases'), \
+                    patch.object(lane, '_restart_units'), \
+                    patch.object(lane, 'save'), \
+                    patch.object(om_kit, 'integrity', return_value=([], False)), \
+                    patch.object(om_core, 'require_host'), \
+                    patch.object(om_release, 'transaction_lock', lambda role: contextlib.nullcontext()):
+                res1 = lane.recover('tx-rec', kit=kit_dir)
+            self.assertEqual(res1['status'], 'FAILED_RESTORED')
+            e1 = rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.16.0']
+            self.assertEqual(e1['status'], 'failed')
+            self.assertEqual(e1['commit'], 'c' * 40)
+            self.assertEqual(e1['reason'], 'lane_return')
+
+            # 2. lane.boot_resume() settling FAILED_RESTORED via pod_restore resume marks candidate failed.
+            rec2 = {
+                'transaction_id': 'tx-boot', 'status': 'RESTORE',
+                'prior': {'version': '2.16.0', 'source_commit': 'c' * 40},
+                'candidate': {'version': '2.17.0', 'source_commit': 'd' * 40},
+                'restore': {'state': 'restored_unaccepted', 'step': 'pod_restore'},
+                'pod': {'state': 'waiting_restore', 'phase': 'restore'},
+            }
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', True), \
+                    patch.object(lane, 'BOOT_RESUME_ENABLED', True), \
+                    patch.object(lane, 'POD_PLACE_ENABLED', True), \
+                    patch.object(lane, 'ROOT_UID', uid), \
+                    patch.object(os, 'geteuid', return_value=0), \
+                    patch.object(lane, 'read_record', return_value=('good', rec2)), \
+                    patch.object(lane, '_require_live_settings', return_value=True), \
+                    patch.object(lane, 'restore_pod', return_value={'pod': {'state': 'restored'}, 'pod_result': {}}), \
+                    patch.object(lane, 'pod_status', return_value={}), \
+                    patch.object(lane, 'save'), \
+                    patch.object(om_core, 'require_host'), \
+                    patch.object(om_release, 'transaction_lock', lambda role: contextlib.nullcontext()):
+                res2 = lane.boot_resume()
+            self.assertEqual(res2['status'], 'FAILED_RESTORED')
+            e2 = rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.17.0']
+            self.assertEqual(e2['status'], 'failed')
+            self.assertEqual(e2['commit'], 'd' * 40)
+            self.assertEqual(e2['reason'], 'lane_return')
+
+            # 3. Damaged blocked-versions ledger never fails lane._finish.
+            blocked.write_text('{corrupt', encoding='utf-8')
+            rec3 = {'transaction_id': 'tx-dmg', 'status': 'RESTORE',
+                    'candidate': {'version': '2.18.0', 'source_commit': 'e' * 40}}
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'ROOT_UID', uid), \
+                    patch.object(lane, 'save'):
+                res3 = lane._finish(rec3, 'FAILED_RESTORED', '')
+            self.assertEqual(res3['status'], 'FAILED_RESTORED')
+
+
 if __name__ == '__main__':
     unittest.main()
