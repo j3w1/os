@@ -1200,6 +1200,7 @@ def _stage_protected_release_from_archive(
     expected_commit: str,
     expected_version: str,
     state: str = 'verified',
+    base_release: dict | None = None,
 ) -> tuple[str, pathlib.Path, dict]:
     actual_sha = _sha256_file(archive)
     assert actual_sha == expected_sha256, f'Archive sha256 mismatch: {actual_sha} != {expected_sha256}'
@@ -1237,6 +1238,7 @@ def _stage_protected_release_from_archive(
         'checkout': None,
         'state': state,
         'reason': None,
+        **({'base': base_release} if base_release is not None else {}),
     }
     (folder / 'source.json').write_text(json.dumps(record, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     os.chmod(folder / 'source.json', 0o644)
@@ -1411,7 +1413,7 @@ def _setup_exact_pair_host(work_root: pathlib.Path, meta: dict) -> tuple[str, pa
     uid, gid = pw.pw_uid, pw.pw_gid
     os.chown(home, uid, gid)
 
-    # Stage BOTH verified prior release AND verified candidate release under /var/lib/om/release-src
+    # Stage verified prior release under /var/lib/om/release-src and install via its own install.sh dev recovery --yes
     prior_folder, prior_tree, _ = _stage_protected_release_from_archive(
         rehearsal_dir / meta['prior_archive'],
         expected_sha256=meta['prior_archive_sha256'],
@@ -1419,15 +1421,6 @@ def _setup_exact_pair_host(work_root: pathlib.Path, meta: dict) -> tuple[str, pa
         expected_version=meta['prior_version'],
         state='installed',
     )
-    cand_folder, cand_tree, _ = _stage_protected_release_from_archive(
-        rehearsal_dir / meta['candidate_archive'],
-        expected_sha256=meta['candidate_archive_sha256'],
-        expected_commit=meta['candidate_commit'],
-        expected_version=meta['candidate_version'],
-        state='verified',
-    )
-
-    # Install real published prior release via its own install.sh dev recovery --yes
     prev_install = subprocess.run(
         ['bash', str(prior_tree / 'install.sh'), 'dev', 'recovery', '--yes'],
         capture_output=True, text=True, timeout=180,
@@ -1437,6 +1430,23 @@ def _setup_exact_pair_host(work_root: pathlib.Path, meta: dict) -> tuple[str, pa
     # Verify prior integrity cleanly
     prior_int = subprocess.run(['/usr/local/bin/omctl', 'host', 'update', 'integrity'], capture_output=True, text=True, timeout=60)
     assert prior_int.returncode == 0, f'Prior integrity failed: {prior_int.stdout}\n{prior_int.stderr}'
+
+    # Read exact installed prior release identity as `base` for candidate source.json (matches om_kit.verified_release)
+    base_json = subprocess.run(
+        ['/usr/bin/python3', '-I', '-B', '-c',
+         'import json, sys; sys.path.insert(0, "/usr/local/lib/om/lib"); '
+         'import om_kit; print(json.dumps(om_kit.installed_release()))'],
+        capture_output=True, text=True, check=True, timeout=30,
+    ).stdout.strip()
+    base_release = json.loads(base_json)
+    cand_folder, cand_tree, _ = _stage_protected_release_from_archive(
+        rehearsal_dir / meta['candidate_archive'],
+        expected_sha256=meta['candidate_archive_sha256'],
+        expected_commit=meta['candidate_commit'],
+        expected_version=meta['candidate_version'],
+        state='verified',
+        base_release=base_release,
+    )
 
     # Seed exact standalone Pod 0.23.115 + machine lock + owner Pod config/objective journal
     _seed_exact_standalone_pod_from_tarball(
