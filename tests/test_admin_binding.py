@@ -828,7 +828,8 @@ class PlanProseTests(AdminCase):
         self.assertFalse(adm.same_plan({'plan': legacy_label_delete, 'plan_digest': adm.plan_digest(legacy_label_delete)},
                                       label_plan))
         self.assertEqual({k: v for k, v in (live | retired).items() if k not in (
-            'dev.roles.switch', 'dev.config.replace', 'github.labels.delete', 'edge.release.install')},
+            'dev.roles.switch', 'dev.config.replace', 'github.labels.delete',
+            'edge.release.install', 'edge.release.undo')},
             adm.RELEASED_FAMILY)
         with patch.object(families, 'planner', return_value=None):
             for item in caps.CAPABILITIES:
@@ -900,6 +901,7 @@ PLAN_BOUND = {
     'edge.preview.list': '14418816e7f8568c',
     'edge.preview.remove': 'eb3559ab9e458265',
     'edge.release.install': '41868feaf46990c2',
+    'edge.release.undo': 'a0d110cc5437fc91',
     'git.push': '88dbac72c872885a',
     'github.actions.rerun_failed': 'cfd1175300de9c34',
     'github.attribution': 'd1ca9304244a7b6a',

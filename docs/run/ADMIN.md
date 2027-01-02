@@ -249,7 +249,7 @@ This does not authorize additional rows for the Director. The Director uses thes
 | Typed record read (`director-record-read`) | `admin.capabilities` and `work.overview` with empty arguments, and `dev.roles.status` with `{"role":"director"}`. `work.decisions` refuses (`director_scope_refused`): the Director reads decisions where they live, in Pod and GitHub. |
 | Typed standing delegation (`director-standing-delegation`) | Enumerated host operations outside the confirmation list. |
 | Typed operation under j3w1's delivered request (WorkRecords handover, retired in R3) | Generic delivered WorkRecords handover requests currently refuse (`om_admin_callers._request`), including for listed host rows such as `dev.reboot`, `dev.system.maintain`, and `dev.release.install`. Use standing duties for unlisted rows, ordinary confirmation cards for other listed host rows, and the sealed `oq-…` ship confirmation card (`authority.request`) for post-merge `dev.release.install`. |
-| By card: j3w1 confirms, OS runs it | `dev.reboot`; `dev.system.maintain`; `dev.release.install` (ship card: full candidate SHA -> `Ship it`/`Decline` -> post-merge install with exact merged SHA and `authority.request`); `dev.config.replace` (REPLACE card with exact diff attached via `owner.file.send`); `dev.orca.maintain` (`restart`, or `restart`/`update` with `drain:true` as a DRAINED card); `dev.roles.start`; `dev.roles.retire`; `dev.roles.switch`; `dev.roles.resume` or `dev.roles.reestablish` with `model`, `effort` or `agent`; `edge.release.install` (Telegram card omits `test_hostname` and `test_target`, pointing to `/var/lib/om/admin/owner-requests/` for private inspection); `github.labels.delete` for a registered repository without a lead; `omctl projects add\|unregister SLUG apply`; `admin.resolve` when the preview selects `resolve_without_role` |
+| By card: j3w1 confirms, OS runs it | `dev.reboot`; `dev.system.maintain`; `dev.release.install` (ship card: full candidate SHA -> `Ship it`/`Decline` -> post-merge install with exact merged SHA and `authority.request`); `dev.config.replace` (REPLACE card with exact diff attached via `owner.file.send`); `dev.orca.maintain` (`restart`, or `restart`/`update` with `drain:true` as a DRAINED card); `dev.roles.start`; `dev.roles.retire`; `dev.roles.switch`; `dev.roles.resume` or `dev.roles.reestablish` with `model`, `effort` or `agent`; `edge.release.install` (Telegram card omits `test_hostname` and `test_target`); `edge.release.undo` (binds both live version and target rollback version); `github.labels.delete` for a registered repository without a lead; `omctl projects add\|unregister SLUG apply`; `admin.resolve` when the preview selects `resolve_without_role` |
 | CLI with sudo | Only for unlisted host work permitted by the same delegation. |
 
 Although a trusted-owner Orca agent has working sudo, the governed typed enforcement of `dev.release.install`
@@ -287,7 +287,7 @@ Expires 19:02.
 
 | Class | On the card list (`om_decisions.CONFIRM`, the one table) | Card expires |
 |---|---|---|
-| 1 | `dev.reboot`; `dev.orca.maintain` with action `restart` or `drain:true` (`restart`/`update`); `dev.system.maintain`; `dev.config.replace`; `edge.release.install` (operation line omits `test_hostname` and `test_target` on Telegram) | 1 hour |
+| 1 | `dev.reboot`; `dev.orca.maintain` with action `restart` or `drain:true` (`restart`/`update`); `dev.system.maintain`; `dev.config.replace`; `edge.release.install` (operation line omits `test_hostname` and `test_target` on Telegram); `edge.release.undo` | 1 hour |
 | Ship | `dev.release.install` with exact `{"sha":"<40-hex candidate>"}` (no overrides or implicit latest); creates one `kind=question` `oq-…` card with `Ship it` / `Decline` | 24 hours |
 | 2 | `dev.roles.start`; `dev.roles.retire`; `dev.roles.switch`; `dev.roles.resume` or `dev.roles.reestablish` only with `model`, `effort` or `agent` | 24 hours |
 | 3 | `owner.exec` with exactly `{"argv":["omctl","projects","add" or "unregister",SLUG,"apply"],"as":"root"}`; no other `owner.exec` shape | 24 hours |
@@ -636,6 +636,7 @@ Steps that j3w1 runs without `sudo`, with redirected output or outside `omctl` a
 | `sudo omctl host admin setup apply` | Binds the owner, the edge and the native placements, and brings the administrator up once |
 | `sudo omctl host admin stop apply` | [Current control entry](../agents/ROLES.md#stop-pause-and-resume) |
 | `sudo omctl host admin resume apply` | [Owner-shell compatibility entry](../agents/ROLES.md#stop-pause-and-resume) |
+| `sudo omctl host admin installs off apply` | Turns automatic OS installs off at once without a card (stays off by default; turning on requires j3w1's own card, not before Jan 11) |
 | `sudo omctl host admin resolve op-… succeeded\|failed apply` | Settles an `unknown` operation from what you checked, frees its locks and runs nothing. When the preview selects `resolve_without_role`, your tap on a [confirmation card](#confirmation-cards) can also settle it. |
 | `sudo omctl host admin reconcile apply` | Retries deferred settlement, reads native outcomes and starts admitted waiters whose blockers have cleared |
 | `sudo omctl host admin monitor` | The monitor's last sweep, one line per area; `--json` adds incidents, what it held back and the outbox |
@@ -1486,6 +1487,15 @@ In `omctl agents quota` (text and `--json`), a fresh `ok` pool reading with a va
 absence of an active 5-hour window (`session: null` present for `claude-max`/`codex`, or a readable bucket list
 holding that pool with no active 5-hour bucket for `agy-gemini`/`agy-claude`) reports `no limit running`;
 `UNKNOWN` is reserved strictly for missing keys, unreadable lists, missing pools, malformed, expired or stale values.
+
+A Pod pause can carry an automatic end condition as its entire `--reason` text in the exact form
+`until <pool> at <N>% left` (for example `pod models --pause codex --reason "until agy-gemini at 10% left"`), where
+`<pool>` is one of `claude-max`, `codex`, `agy-gemini` or `agy-claude` and `<N>` is a whole number `1` to `99`
+representing the **weekly** remaining percent (never the 5-hour window). Any other reason text—or a reason that merely
+contains those words—is a plain pause and ends only by hand. The monitor ends a conditional pause on one of the four
+pools only on a fresh, `ok` weekly reading strictly newer than the pause itself, through the owner-confined Pod unit
+after re-reading Pod immediately before and after the unpause; `omctl agents quota` displays either the weekly end
+condition or `plain pause, ends only by hand`.
 A reading counts for 10 minutes after receipt; a status-line
 time is never a fetch time. A rejected or expired login, a
 rate-limited request, a timeout and a
@@ -3189,6 +3199,7 @@ caller sends no remote command. The host key and address come from the accepted 
 | `edge.preview.list` | Registered previews keyed by full hostname. An entry alone does not establish reachability. |
 | `edge.preview.remove` | A check verifies the owner's grant and route kind. After closure the caller verifies absence with a new listing. |
 | `edge.release.install` | Verifies a `j3w1/ce-edge` GitHub release locally (tag-to-commit ref, archive SHA-256, public build attestation bundle), installs it on the gateway inside a detached runner with automatic self-undo on step failure, and verifies the live `edge.health` version. |
+| `edge.release.undo` | Rolls back a live `j3w1/ce-edge` release to the directly preceding version (`expected_previous`) after verifying live version and unit quiescence, then confirms `edge.health` matches `expected_previous`. |
 
 Exact reservations override zone grants. Only a preview with a verified binding may be closed.
 If a connection fails during a change, inspect the list and the live route before retrying.
@@ -3197,33 +3208,44 @@ See [public previews](PREVIEWS.md) and [gateway access](SSH.md#create-dev--edge-
 
 ### Governed gateway release install (`edge.release.install`)
 
-`edge.release.install` is disabled until the owner adds `edge_release: {"user": "<owner-login>"}`
-to `/etc/om/admin.json` (reusing the pinned `edge.address` and `edge.host_key`) and registers
-`gateway-owner-key` in the secrets catalog. `omctl host admin setup` does not provision
-`gateway-owner-key`. Without `edge_release`, `edge.release.install` refuses cleanly and the three
-restricted gateway operations continue unchanged.
+`edge.release.install` and `edge.release.undo` are disabled until the owner adds
+`edge_release: {"user": "<owner-login>"}` to `/etc/om/admin.json` (reusing the pinned `edge.address`
+and `edge.host_key`) and registers `gateway-owner-key` in the secrets catalog. `omctl host admin setup`
+does not provision `gateway-owner-key`. Without `edge_release`, both release operations refuse cleanly
+and the three restricted gateway operations continue unchanged.
 
 Every install requires a fresh owner confirmation card (1-hour expiry) bound to `tag`, `commit`,
-`archive_sha256`, `test_hostname`, and `test_target`. The Telegram card shows only `tag`, `commit`,
-and `archive_sha256`, omitting `test_hostname` and `test_target` (and refusing reasons that repeat
-them), with one plain line noting that the live test checks one reserved preview address on this
-machine and where to inspect the full `decision.args` privately before tapping
-(`/var/lib/om/admin/owner-requests/`). Before tapping the card, start a disposable local HTTP test
-server on this machine matching `test_target` (a non-loopback IPv4 address of this machine and
-port) for `test_hostname`, and stop it once the install settles. Host interface membership for
-`test_target` is enforced in the host-network launcher before any download or gateway connection.
+`archive_sha256`, `test_hostname`, and `test_target`. The Telegram card states in plain words what
+gets updated, the target release, and what happens on failure, omitting `test_hostname` and
+`test_target` (and refusing reasons that repeat them). The agent preparing the confirmation card
+starts a disposable local HTTP test server on this machine matching `test_target` (a non-loopback
+IPv4 address of this machine and port) for `test_hostname` before proposing the card, and stops it
+once the install settles; j3w1 is never asked to start or stop a test server. Host interface
+membership for `test_target` is enforced in the host-network launcher before any download or
+gateway connection.
+
+Rolling back a live release uses `edge.release.undo` with its own fresh 1-hour owner confirmation
+card binding **both** versions: the release that must be live now (`tag`) and the directly
+preceding version it returns to (`expected_previous`). If the live gateway version does not match
+`tag`, `edge.release.undo` refuses immediately with no change. If `edge.release.undo` times out,
+loses SSH, or ends without confirming `expected_previous`, it stays `unknown` for manual
+verification (verify live `edge.health`, nginx health, and absence of `pending.json` /
+`rollback.json` on the gateway, then lift the blocked operation with `admin.resolve`).
 
 Each install attempt uses an attempt-specific directory and unit name on the gateway
 (`/var/lib/ce-edge/releases/<version>-<commit[:12]>-<op_id>/` and
 `ce-edge-release-<version>-<commit[:12]>-<op_id>.service`), persisting `attempt_id`, `commit`, and
 `target_version` in `status.json`. The detached runner runs `scripts/install.py`,
 `scripts/check.py`, and `scripts/switch-on.py`. It invokes `scripts/undo.py` automatically **only**
-when the runner itself observes a release step failure (and for `install.py`, only when
-`pending.json` positively belongs to this release). Bookkeeping errors, lost connections, gateway
-restarts, or unclear unit states never trigger automatic undo: the operation stays `unknown` and
-blocks the next `edge.release.install`. Readback reconciles `unknown` operations automatically only
-when `status.json` matches the exact `attempt_id`, `commit`, and `target_version` and agrees with
-`edge.health`.
+when the runner itself observes a non-timeout release step failure (and for `install.py`, only when
+`pending.json` positively belongs to this attempt). Timeouts, bookkeeping errors, lost connections,
+gateway restarts, or unclear unit states never trigger automatic undo: the operation stays `unknown`
+and blocks the next `edge.release.install`. Readback reconciles `unknown` installs automatically
+only when `status.json` matches the exact `attempt_id`, `commit`, and `target_version` and agrees
+with `edge.health`. After a gateway restart, readback settles an interrupted install as not
+installed (`failed`) **only** when it provably never switched anything on (own attempt, unit
+affirmatively stopped, `changed=false`, no `pending.json`, and live `edge.health` equals
+`before_version`); everything else stays `unknown` for manual inspection with no automatic undo.
 
 **Manual recovery and lifting a blocked `unknown` install:**
 
@@ -3233,14 +3255,17 @@ when `status.json` matches the exact `attempt_id`, `commit`, and `target_version
    finish — never run manual undo while the runner is live. If `systemctl show` fails or returns an
    unclear state, stop and leave the operation unresolved until the unit state is clear.
 2. Only after confirming the unit is affirmatively stopped (`LoadState=not-found` or
-   `ActiveState=inactive` / `failed`), inspect
+   `ActiveState=inactive` / `failed`), check the live `edge.health` version and inspect
    `/var/lib/ce-edge/releases/<version>-<commit[:12]>-<op_id>/status.json` and
-   `/var/lib/ce-edge/release-state/pending.json`.
+   `/var/lib/ce-edge/release-state/pending.json`. A stale `running` status alone does not prove a
+   failed switch (for example, writing the final status can fail after `switch-on.py` succeeded);
+   if the live version and status disagree, stop and leave the operation unresolved until reconciled.
 3. If `status.json` reports `pending_owner_unclear`, or if `/var/lib/ce-edge/release-state/pending.json`
    belongs to another attempt or its owner is unclear, **do not run manual undo** — another attempt
    may own the shared state even when this unit has stopped; inspect all active units and leave the
-   operation unresolved until clear. Otherwise, if this release did not finish cleanly, run
-   `scripts/undo.py` as root on the gateway using `/usr/bin/python3 -I` from
+   operation unresolved until clear. Otherwise, if this release did not finish cleanly and live
+   `edge.health` does not show the completed target release, run `scripts/undo.py` as root on the
+   gateway using `/usr/bin/python3 -I` from
    `/var/lib/ce-edge/releases/<version>-<commit[:12]>-<op_id>/ce-edge-<version>`, and verify
    `edge.health` reports the previous version.
 4. If the interrupted attempt left a stale `running` `status.json` in
@@ -3706,7 +3731,7 @@ installed code and protected copies; `om-admin-…` units run as you, with sudo,
 
 _Generated by `tools/render-capabilities.py` from `kit/lib/om_admin_capabilities.py`. Edit the table, not this block._
 
-88 typed operations: 87 built, 1 deferred. They are what OS runs reliably and natively; work they do not describe runs through `owner.exec`. Nothing waits for approval; a D row first tells the owner its consequence (Notice).
+89 typed operations: 88 built, 1 deferred. They are what OS runs reliably and natively; work they do not describe runs through `owner.exec`. Nothing waits for approval; a D row first tells the owner its consequence (Notice).
 
 #### Observations (`O`)
 
@@ -3772,6 +3797,7 @@ _Generated by `tools/render-capabilities.py` from `kit/lib/om_admin_capabilities
 | `edge.preview.list` | Edge preview routes. | O | govx | `gateway-key` | — | required, built |
 | `edge.preview.remove` | Remove one edge preview route. | M | govx | `gateway-key` | — | required, built |
 | `edge.release.install` | Verify a j3w1/ce-edge GitHub release locally and install it on the gateway with automatic self-undo on step failure. | M | govx | `gateway-owner-key`, `gateway-key` | — | required, built |
+| `edge.release.undo` | Roll back a j3w1/ce-edge release on the gateway to the directly preceding version. | M | govx | `gateway-owner-key`, `gateway-key` | — | required, built |
 
 #### The administrator's own controls (`A`)
 

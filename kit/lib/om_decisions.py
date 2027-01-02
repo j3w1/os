@@ -173,8 +173,12 @@ CONFIRM = {
     'dev.system.maintain': (lambda args: True, HOUR, _system_effect),
     'dev.release.install': (lambda args: True, DAY, _release_install_effect),
     'edge.release.install': (lambda args: True, HOUR, lambda args: (
-        'Update the gateway to j3w1/ce-edge ' + args['tag']
-        + ' (commit ' + args['commit'][:12] + ', archive SHA-256 ' + args['archive_sha256'][:12] + '...).')),
+        'Update the gateway (ce-edge) from its current release to ' + args['tag']
+        + ' (commit ' + args['commit'][:12] + '). If an install step fails, the gateway rolls back automatically; '
+        'if the connection drops, manual check is required.')),
+    'edge.release.undo': (lambda args: True, HOUR, lambda args: (
+        'Roll back the gateway (ce-edge) from ' + args['tag'][1:] + ' to ' + args['expected_previous']
+        + ' (commit ' + args['commit'][:12] + '). Refuses with no change if ' + args['tag'][1:] + ' is not currently live.')),
     # Class 2: starting or retiring a role, and j3w1's per-session route choices. One day.
     'dev.roles.start': (lambda args: True, DAY, lambda args: (
         'Start ' + _role_words(args) + _route_words(args)
@@ -551,12 +555,19 @@ def confirm_text(value):
                 + '\nBinding generations (target order): ' + generations
                 + "\nWhy (the agent's words): “" + value['reason'] + '”')
     if value['capability'] == 'edge.release.install':
-        safe_args = {k: value['args'][k] for k in ('tag', 'commit', 'archive_sha256') if k in value['args']}
+        args = value['args']
+        safe_args = {k: args[k] for k in ('tag', 'commit', 'archive_sha256') if k in args}
         return (proposer_words(value['proposer']) + ' asks: ' + value['effect']
-                + '\nLive test: checks one reserved preview address on this machine '
-                  '(inspect full decision.args privately in /var/lib/om/admin/owner-requests/).'
+                + '\nLive test: checks one reserved preview address on this machine before switching on.'
                 + plan_line
                 + '\nOperation: ' + operation_line(value['capability'], safe_args)
+                + why_label + json.dumps(value['reason'], ensure_ascii=True))
+    if value['capability'] == 'edge.release.undo':
+        args = value['args']
+        return (proposer_words(value['proposer']) + ' asks: ' + value['effect']
+                + '\nIf it fails: stops and leaves the operation unknown for manual check.'
+                + plan_line
+                + '\nOperation: ' + operation_line(value['capability'], args)
                 + why_label + json.dumps(value['reason'], ensure_ascii=True))
     return (proposer_words(value['proposer']) + ' asks: ' + value['effect']
             + ('\nIt settles: ' + settled['capability'] + ', whose outcome is unknown.' if settled else '')
