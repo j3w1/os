@@ -970,10 +970,10 @@ def run_case_pod_return(work_root: pathlib.Path) -> None:
         prep1 = lane.prepare(tx1)
         pod_snap = lane.snapshot_pod_prior(prep1[0], home=home, current_release_root=installed, env={}, owner_uid=uid, owner_gid=gid, machine_lock_version='0.23.115')
         assert os.lstat(pod_snap['snapshot_path']).st_gid == gid and (os.lstat(pod_snap['snapshot_path']).st_mode & 0o777) == 0o750
-        assert pod_snap['snapshot_path'] in lane.rollback_dependencies(rollback)
         shutil.copytree(installed, snap1, symlinks=False)
         install_kit_tree(src_kit, installed, version='0.6.901', commit='b' * 40, tree='3' * 40, manifest_digest='4' * 64, pod_version='0.6.901', break_omctl=True)
         lane.record_candidate(prep1, installed); lane.bind(prep1)
+        assert pod_snap['snapshot_path'] in lane.rollback_dependencies(rollback)
         rec1 = lane.load()
         placed1 = lane.place_pod(rec1, installed)
         assert placed1['pod']['state'] == 'placed' and _run_as_user([str(home / '.local/bin/pod'), '--version']).stdout.strip() == '0.6.901'
