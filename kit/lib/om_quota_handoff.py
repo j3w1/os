@@ -1540,8 +1540,9 @@ def _default_conditional_unpause_runner(target: str, *, reason: str, owner: str 
 
 def _weekly_pool_readings(assessments: dict | None, snap, now: float) -> dict[str, tuple[float, float]]:
     def _num(v, lo: float, hi: float, *, strict_lo: bool = False):
-        ok = lo < v <= hi if strict_lo else lo <= v <= hi
-        return float(v) if type(v) in (int, float) and math.isfinite(v) and ok else None
+        if type(v) not in (int, float) or not math.isfinite(v):
+            return None
+        return float(v) if (lo < v <= hi if strict_lo else lo <= v <= hi) else None
     out: dict[str, tuple[float, float]] = {}
     pools = snap.get('pools') if isinstance(snap, dict) and snap.get('schema') == 'ce-orca-quota/v1' and snap.get('ok') is True else None
     if isinstance(pools, dict):
