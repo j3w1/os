@@ -507,8 +507,14 @@ REOFFER_BACKOFF = (60, 300, 900, 1800)
 CUSTODY_UNKNOWN_NOTICE = 600
 CUTOVER_HOLD_S = 3600
 QUOTA_FALLBACK_WAIT = 1800
-from om_quota_handoff import QUOTA_LIMIT_RE, QUOTA_RESET_RE, _QUOTA_UNIT_RE, detect_quota_limit
 ALREADY_ADMITTED_REPLY = 'Hermes already received a different message under this message id'
+
+
+def detect_quota_limit(text) -> tuple[bool, int | None]:
+    """Detect Hermes's quota-exhausted reply and parse any relative reset window in seconds."""
+    import om_quota_handoff as qh
+
+    return qh.detect_quota_limit(text)
 
 
 def is_already_admitted_reply(text) -> bool:

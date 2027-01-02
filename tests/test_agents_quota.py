@@ -911,12 +911,15 @@ class TestAgentsQuotaCommand(unittest.TestCase):
             self.assertEqual(status._weekly_quota(pct, reset, NOW, NOW), expected)
 
         # 3) detect_quota_limit shared from om_quota_handoff into om_telegram_relay.
-        self.assertIs(relay.detect_quota_limit, qh.detect_quota_limit)
-        self.assertEqual(qh.detect_quota_limit(None), (False, None))
-        self.assertEqual(qh.detect_quota_limit('normal reply'), (False, None))
-        self.assertEqual(qh.detect_quota_limit('usage limit is reached'), (True, None))
-        self.assertEqual(qh.detect_quota_limit('usage limit has been reached; resets in 2h 30m'), (True, 9000))
-        self.assertEqual(qh.detect_quota_limit('usage limit has been reached; resets in 0s'), (True, None))
+        for sample, expected in (
+            (None, (False, None)),
+            ('normal reply', (False, None)),
+            ('usage limit is reached', (True, None)),
+            ('usage limit has been reached; resets in 2h 30m', (True, 9000)),
+            ('usage limit has been reached; resets in 0s', (True, None)),
+        ):
+            self.assertEqual(qh.detect_quota_limit(sample), expected)
+            self.assertEqual(relay.detect_quota_limit(sample), expected)
 
     def test_agents_main_guide_directs_quota_reads_to_omctl_agents_quota(self):
         guide = (ROOT / 'kit/templates/AGENTS.md').read_text(encoding='utf-8')
