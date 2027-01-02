@@ -177,20 +177,19 @@ def run_install_pty(env: dict[str, str], *, timeout: float = 60) -> tuple[int, b
                 if not data:
                     break
                 output.extend(data)
-            done, observed = os.waitpid(pid, os.WNOHANG)
-            if done:
-                status = observed
-                if not ready:
-                    break
+            if status is None:
+                done, observed = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    status = observed
+            if status is not None and not ready:
+                break
         else:
-            os.killpg(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
+            if status is None:
+                os.killpg(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
             raise TimeoutError("Installer PTY timed out")
         if status is None:
-            try:
-                _, status = os.waitpid(pid, 0)
-            except ChildProcessError:
-                status = 0
+            _, status = os.waitpid(pid, 0)
         return os.waitstatus_to_exitcode(status), bytes(output)
     finally:
         os.close(master)
