@@ -705,26 +705,29 @@ class AutoInstallOnCardTests(unittest.TestCase):
                 admin._admit(cap, {}, 'owner', {'kind': 'owner'}, 'ref-nocard', {})
             self.assertEqual(ctx.exception.code, 'confirm_card')
 
+            epoch = store.state()['epoch']
             with self.assertRaises(adm.Refusal) as ctx:
-                admin.effect_binding(cap, {'id': 'op-5', 'capability': cap.id, 'args': {}, 'actor': 'owner', 'epoch': 1})
+                admin.effect_binding({'id': 'op-5', 'capability': cap.id, 'args': {}, 'state': 'planned',
+                                      'initiator': {'kind': 'owner'}, 'epoch': epoch}, cap)
             self.assertEqual(ctx.exception.code, 'confirm_card')
 
             reqs = q.Requests(store, clock=lambda: clock_now[0])
-            card_row = dict(approved, epoch=store.state()['epoch'], created_at=clock_now[0] - 60.0, answered_at=clock_now[0])
+            card_row = dict(approved, epoch=epoch, created_at=clock_now[0] - 60.0, answered_at=clock_now[0])
             reqs._save(card_row)
-            queued_op = {'id': 'op-6', 'capability': cap.id, 'args': {}, 'actor': 'owner-card',
-                         'epoch': store.state()['epoch'], 'source': {'id': card_row['id']}, 'steps': []}
-            admin.effect_binding(cap, queued_op)
+            queued_op = {'id': 'op-6', 'capability': cap.id, 'args': {}, 'state': 'planned',
+                         'initiator': {'kind': 'owner-card'}, 'epoch': epoch,
+                         'source': {'id': card_row['id']}, 'steps': []}
+            admin.effect_binding(queued_op, cap)
             # Stale queued card (past CONFIRM_TAP_SECONDS) is refused before effect starts.
             clock_now[0] += d.CONFIRM_TAP_SECONDS + 1.0
             with self.assertRaises(adm.Refusal) as ctx:
-                admin.effect_binding(cap, queued_op)
+                admin.effect_binding(queued_op, cap)
             self.assertEqual(ctx.exception.code, 'card_stale')
             # Invalidated/refused queued card is refused before effect starts.
             clock_now[0] = st.INSTALLS_ON_EARLIEST
             reqs._save(dict(card_row, confirm_refused='withdrawn'))
             with self.assertRaises(adm.Refusal) as ctx:
-                admin.effect_binding(cap, queued_op)
+                admin.effect_binding(queued_op, cap)
             self.assertEqual(ctx.exception.code, 'card_changed')
 
 if __name__ == '__main__':
