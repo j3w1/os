@@ -869,7 +869,7 @@ if cmd == 'status':
     st['pending_exists'] = pending_exists
     emit(st)
 if cmd == 'undo':
-    version, commit = sys.argv[4:6]
+    version, commit, expected_previous = sys.argv[4:7]
     python_bin = os.environ.get('OM_EDGE_PYTHON', '/usr/bin/python3')
     if releases_root.is_dir():
         for entry in sorted(releases_root.iterdir()):
@@ -926,6 +926,16 @@ if cmd == 'undo':
     if subprocess.run(['sha256sum', '--check', '--strict', 'SHA256SUMS'], cwd=str(pkg),
                       stdin=subprocess.DEVNULL, capture_output=True).returncode != 0:
         emit({'ok': False, 'code': 'checksum_mismatch', 'changed': False})
+    try:
+        vrec = json.loads((state_dir / 'verified.json').read_text('utf-8'))
+    except (OSError, ValueError):
+        emit({'ok': False, 'code': 'previous_mismatch', 'changed': False})
+    before_files = vrec.get('before', {}).get('files') if isinstance(vrec, dict) and isinstance(vrec.get('before'), dict) else None
+    ver_entry = before_files.get('VERSION') if isinstance(before_files, dict) else None
+    if (not isinstance(vrec, dict) or vrec.get('id') != [version, commit]
+            or not isinstance(ver_entry, list) or len(ver_entry) < 2
+            or not isinstance(ver_entry[1], str) or ver_entry[1].strip() != expected_previous):
+        emit({'ok': False, 'code': 'previous_mismatch', 'changed': False})
     if releases_root.is_dir():
         for entry in sorted(releases_root.iterdir()):
             sf = entry / 'status.json'
@@ -1123,7 +1133,7 @@ class SshReleaseTransport:
         return self._ssh_sudo_python(['status', *_remote_ids(version, commit, attempt_id)], timeout=30)
 
     def undo_release(self, version: str, commit: str, expected_previous: str) -> dict:
-        return self._ssh_sudo_python(['undo', '_undo_', '_undo_', version, commit], timeout=360)
+        return self._ssh_sudo_python(['undo', '_undo_', '_undo_', version, commit, expected_previous], timeout=360)
 
 
 def run_edge_release_undo(args: dict, transport, *, dispatch=None) -> dict:
@@ -1149,7 +1159,7 @@ def run_edge_release_undo(args: dict, transport, *, dispatch=None) -> dict:
         raise StepError('rollback_incomplete', 'Connection lost during gateway undo; outcome is unknown.', definite=False) from None
     if not isinstance(res, dict):
         raise StepError('rollback_incomplete', 'Unreadable gateway undo response; outcome is unknown.', definite=False)
-    if res.get('changed') is False and res.get('code') in ('busy', 'missing_package', 'identity_mismatch', 'checksum_mismatch'):
+    if res.get('changed') is False and res.get('code') in ('busy', 'missing_package', 'identity_mismatch', 'checksum_mismatch', 'previous_mismatch'):
         raise StepError(res['code'], f'Gateway undo refused before running undo.py ({res["code"]}); nothing changed.', definite=True)
     if res.get('ok') is True and res.get('version') == parsed['expected_previous']:
         after_ver, after_health = _probe_version(transport)
