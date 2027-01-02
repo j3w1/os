@@ -1523,7 +1523,7 @@ def _run_one_exact_pair_round(
             f'om_kit.reexec_to_checkout(["host", "update", "apply", "--no-pull", "--yes"], '
             f'pathlib.Path({str(cand_tree / "kit/bin/omctl")!r}))'
         )
-        run_env = dict(os.environ, PYTHONPATH=str(stub_dir), NO_COLOR='1')
+        run_env = dict(os.environ, PYTHONPATH=str(stub_dir), NO_COLOR='1', PYTHONDONTWRITEBYTECODE='1')
         t_fwd = time.monotonic()
         fwd = subprocess.run(
             ['/usr/bin/python3', '-B', '-c', driver],

@@ -3851,7 +3851,11 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                     if lane_prepared is not None and lane.POD_PLACE_ENABLED:
                         pod_place_res = _place_pod_in_apply(lane_prepared)
                     reconcile_orca_lock()
-                    reconcile_pod_lock(pod_state=((pod_place_res or {}).get('pod') or {}).get('state'))
+                    pod_state = ((pod_place_res or {}).get('pod') or {}).get('state')
+                    if pod_state is not None:
+                        reconcile_pod_lock(pod_state=pod_state)
+                    else:
+                        reconcile_pod_lock()
                     _check_release_seats(tx)
                 tx.pending_activation, tx.pending_activation_unknown = activation_pending(role)
                 tx.status = 'complete'; tx.completed_at = iso_now().isoformat()

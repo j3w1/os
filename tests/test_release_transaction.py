@@ -145,7 +145,7 @@ class Harness:
         e(patch.object(rel, 'retired_preflight'))      # reads root-owned files: RetiredKeyPreflightTests
         e(patch.object(rel, 'RECORD', self.record))
         import om_release_lane as _lane
-        if _lane.RECORD == pathlib.Path('/var/lib/om/release-lane.json'):
+        if _lane.RECORD == pathlib.Path('/var/lib/om/release-lane.json') and not isinstance(_lane.prepare, MagicMock):
             e(patch.object(_lane, 'INSTALL_LANE_ENABLED', False))
         if rel.HOME == om_core.HOME:
             e(patch.object(_lane, 'POD_PLACE_ENABLED', False))
