@@ -4310,7 +4310,8 @@ class WatchStandstillTests(WatchCase):
             'id': suite_id or f'cut-{run_id}-{status}', 'app': {'id': 'actions', 'name': 'GitHub Actions'},
             'workflowRun': {
                 'url': f'https://github.com/j3w1/fixture/actions/runs/{run_id}' if url is None else url,
-                'workflow': {'id': 'wf-cut', 'name': name, 'path': path},
+                'file': {'path': path},
+                'workflow': {'id': 'wf-cut', 'name': name},
             },
             'checkRuns': {'totalCount': 1}, 'conclusion': conclusion,
             'updatedAt': self.stamp(self.clock() - age),
@@ -4321,7 +4322,8 @@ class WatchStandstillTests(WatchCase):
         node = self.default_ref['target']['checkSuites']['nodes'][0]
         node['workflowRun'] = {
             'url': 'https://github.com/j3w1/fixture/actions/runs/53242143296',
-            'workflow': {'id': 'wf-ci', 'name': 'CI\x00\n  Main\t' + 'x' * 100, 'path': '.github/workflows/ci.yml'},
+            'file': {'path': '.github/workflows/ci.yml'},
+            'workflow': {'id': 'wf-ci', 'name': 'CI\x00\n  Main\t' + 'x' * 100},
         }
         self.watch(0)
         body, = self.notices()
@@ -4333,7 +4335,8 @@ class WatchStandstillTests(WatchCase):
         bad = self.default_ref['target']['checkSuites']['nodes'][0]
         bad['workflowRun'] = {
             'url': 'https://github.com/evil/other/actions/runs/999',
-            'workflow': {'id': 'wf-ci', 'name': 'CI', 'path': '.github/workflows/ci.yml'},
+            'file': {'path': '.github/workflows/ci.yml'},
+            'workflow': {'id': 'wf-ci', 'name': 'CI'},
         }
         self.watch(1)
         self.assertNotIn('evil/other', self.notices()[1])
@@ -4345,18 +4348,26 @@ class WatchStandstillTests(WatchCase):
         rerunning = self._cut_suite(None, age=10, run_id='53242143296', status='IN_PROGRESS', suite_id='s-run')
         self.branch_check('FAILURE')
         self.default_ref['target']['checkSuites'] = {'totalCount': 2, 'nodes': [failed, rerunning]}
+        # Include history with truncated head entry to prove HEAD's checkSuites(first:100) is preferred over history.nodes[0].
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': 'a' * 40, 'checkSuites': {'totalCount': 25, 'nodes': []}}]}
         self.watch(0)
         body, = self.notices()
         self.assertIn('Cut release (https://github.com/j3w1/fixture/actions/runs/53242143296) (being repeated)', body)
-        # Same commit stays one alert (no second alert while rerun continues).
-        self.watch(120)
+        self.assertEqual(st.read_json(self.store.root / 'watch.json')['cut_release_red']['fixture']['oid'], 'a' * 40)
+        # In-place rerun (single CheckSuite IN_PROGRESS, conclusion=None) suppresses 1h escalation and keeps open alert.
+        in_place = self._cut_suite(None, age=5, run_id='53242143296', status='IN_PROGRESS', suite_id='s-fail')
+        self.default_ref['target']['checkSuites'] = {'totalCount': 1, 'nodes': [in_place]}
+        self.default_ref['target']['history'] = {'nodes': [{'oid': 'a' * 40, 'checkSuites': {'totalCount': 1, 'nodes': [in_place]}}]}
+        self.watch(3700)
         self.assertEqual(len(self.notices()), 1)
+        self.assertEqual(st.read_json(self.store.root / 'watch.json')['cut_release_red']['fixture']['oid'], 'a' * 40)
         # Rerun passes: no new alert and open cut-release state clears.
         passed = self._cut_suite('SUCCESS', age=5, run_id='53242143296', suite_id='s-pass')
         self.default_ref['target']['checkSuites'] = {'totalCount': 2, 'nodes': [failed, passed]}
         self.default_ref['target']['history'] = {'nodes': [
             {'oid': 'a' * 40, 'checkSuites': {'totalCount': 2, 'nodes': [failed, passed]}}]}
-        self.watch(240)
+        self.watch(3800)
         self.assertEqual(len(self.notices()), 1)
         self.assertNotIn('cut_release_red', st.read_json(self.store.root / 'watch.json'))
 
@@ -4379,7 +4390,8 @@ class WatchStandstillTests(WatchCase):
         self.watch(300)
         self.assertEqual(st.read_json(self.store.root / 'watch.json')['cut_release_red']['fixture']['oid'], old_oid)
         self.default_ref['target']['history'] = {'nodes': [
-            {'oid': head_oid, 'checkSuites': {'totalCount': 5, 'nodes': []}}]}
+            {'oid': head_oid, 'checkSuites': {'totalCount': 5, 'nodes': []}},
+            {'oid': 'd' * 40, 'checkSuites': {'totalCount': 5, 'nodes': []}}]}
         self.watch(600)
         self.assertEqual(st.read_json(self.store.root / 'watch.json')['cut_release_red']['fixture']['oid'], old_oid)
 
@@ -4403,10 +4415,18 @@ class WatchStandstillTests(WatchCase):
         other_fail = self._cut_suite('FAILURE', age=60, run_id='53242143296',
                                      path='.github/workflows/ci.yml', name='CI')
         self.default_ref['target']['history'] = {'nodes': [
-            {'oid': 'b' * 40, 'checkSuites': {'totalCount': 5, 'nodes': []}},
             {'oid': 'a' * 40, 'checkSuites': {'totalCount': 1, 'nodes': [other_fail]}},
         ]}
         self.watch(0)
+        self.assertFalse(self.notices())
+        self.assertNotIn('cut_release_red', st.read_json(self.store.root / 'watch.json'))
+        # An actual cut-release.yml failure behind a truncated newer commit does not open from incomplete data.
+        cut_fail = self._cut_suite('FAILURE', age=60, run_id='53242143296')
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': 'd' * 40, 'checkSuites': {'totalCount': 25, 'nodes': []}},
+            {'oid': 'a' * 40, 'checkSuites': {'totalCount': 1, 'nodes': [cut_fail]}},
+        ]}
+        self.watch(1)
         self.assertFalse(self.notices())
         self.assertNotIn('cut_release_red', st.read_json(self.store.root / 'watch.json'))
 

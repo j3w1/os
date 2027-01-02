@@ -1167,43 +1167,51 @@ def _clean_standstill_search(raw):
 
 
 def _clean_cut_release_red(raw):
-    if not isinstance(raw, dict):
-        return {}
-    return {p: {'oid': e['oid'], 'at': e['at'], 'text': e['text']}
-            for p, e in raw.items()
-            if isinstance(p, str) and p and isinstance(e, dict)
-            and isinstance(e.get('oid'), str) and re.fullmatch(r'[0-9a-f]{40}', e['oid'])
-            and type(e.get('at')) in (int, float) and math.isfinite(float(e['at']))
-            and isinstance(e.get('text'), str) and 0 < len(e['text']) <= 512}
+    cleaned = {}
+    for p, e in (raw.items() if isinstance(raw, dict) else ()):
+        if (isinstance(p, str) and p and isinstance(e, dict)
+                and isinstance(e.get('oid'), str) and re.fullmatch(r'[0-9a-f]{40}', e['oid'])
+                and type(e.get('at')) in (int, float)
+                and isinstance(e.get('text'), str) and 0 < len(e['text']) <= 512):
+            try:
+                if math.isfinite(float(e['at'])):
+                    cleaned[p] = {'oid': e['oid'], 'at': e['at'], 'text': e['text']}
+            except OverflowError:
+                pass
+    return cleaned
 
 
 def _is_cut_release_workflow(suite) -> bool:
-    path = ((suite.get('workflowRun') or {}).get('workflow') or {}).get('path')
+    path = ((suite.get('workflowRun') or {}).get('file') or {}).get('path')
     return isinstance(path, str) and (path == 'cut-release.yml' or path.endswith('/cut-release.yml'))
 
 
 def _clean_workflow_name(suite) -> str:
-    wf = (suite.get('workflowRun') or {}).get('workflow') or {}
-    path = wf.get('path')
-    raw = wf.get('name') or (path.rsplit('/', 1)[-1] if isinstance(path, str) and path else '') or (suite.get('app') or {}).get('name') or ''
-    if not isinstance(raw, str):
-        return ''
-    return ' '.join(''.join(' ' if ord(ch) < 32 or ord(ch) == 127 else ch for ch in raw).split())[:80]
+    wrun = suite.get('workflowRun') or {}
+    path = (wrun.get('file') or {}).get('path')
+    for raw in ((wrun.get('workflow') or {}).get('name'),
+                path.rsplit('/', 1)[-1] if isinstance(path, str) and path else '',
+                (suite.get('app') or {}).get('name')):
+        if isinstance(raw, str):
+            clean = ' '.join(''.join(' ' if ord(ch) < 32 or ord(ch) == 127 else ch for ch in raw).split())[:80]
+            if clean:
+                return clean
+    return ''
 
 
-def _clean_run_url(suite, repo_names) -> str:
+def _clean_run_url(suite, repo) -> str:
     url = (suite.get('workflowRun') or {}).get('url')
-    if not isinstance(url, str) or len(url) > 200 or any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+    if not (isinstance(url, str) and isinstance(repo, str) and '/' in repo and len(url) <= 200 and url.startswith('https://github.com/')):
         return ''
-    return url if any('/' in r and re.fullmatch(rf'https://github\.com/{re.escape(r)}/actions/runs/[0-9]+', url, re.IGNORECASE)
-                      for r in repo_names) else ''
+    tail, prefix = url[19:], repo + '/actions/runs/'
+    return url if tail[:len(prefix)].lower() == prefix.lower() and re.fullmatch(r'[0-9]+', tail[len(prefix):]) else ''
 
 
-def _format_failure_details(failures, running_keys, repo_names) -> str:
+def _format_failure_details(failures, running_keys, repo) -> str:
     parts = []
     for s in sorted(failures, key=lambda x: (_clean_workflow_name(x), _ci_updated_at(x))):
         wf_id = ((s.get('workflowRun') or {}).get('workflow') or s.get('app') or s).get('id')
-        name, url = _clean_workflow_name(s), _clean_run_url(s, repo_names)
+        name, url = _clean_workflow_name(s), _clean_run_url(s, repo)
         part = f'{name} ({url})' if name and url else (name or url)
         if wf_id in running_keys:
             part = f'{part} (being repeated)' if part else 'being repeated'
@@ -1212,19 +1220,20 @@ def _format_failure_details(failures, running_keys, repo_names) -> str:
     return '; '.join(parts)
 
 
-def _eval_cut_release_history(target, branch_name, repo_names, now, open_cut_red, *, head_red_text=None):
+def _eval_cut_release_history(target, branch_name, repo, now, open_cut_red, *, head_red_text=None):
     from om_telegram_relay import format_china_time
-
-    def freeze():
-        return (open_cut_red, ('red:' + open_cut_red['oid'], open_cut_red['text']), now - open_cut_red['at'] >= 3600) if open_cut_red else (None, None, False)
-
+    freeze = lambda repeating=False: (
+        (open_cut_red, ('red:' + open_cut_red['oid'], open_cut_red['text']), (now - open_cut_red['at'] >= 3600) and not repeating)
+        if open_cut_red else (None, None, False))
     history = target.get('history')
     if not isinstance(history, dict) or not isinstance(history.get('nodes'), list):
         return freeze()
-    nodes = [n for n in history['nodes'] if isinstance(n, dict) and isinstance(n.get('oid'), str)]
-    if not nodes or nodes[0].get('oid') != target['oid']:
-        nodes = [target, *nodes]
-    open_oid, saw_incomplete = (open_cut_red['oid'] if open_cut_red else None), False
+    open_oid, saw_incomplete, nodes = (open_cut_red['oid'] if open_cut_red else None), False, [target]
+    for n in history['nodes']:
+        if not isinstance(n, dict) or not isinstance(n.get('oid'), str):
+            saw_incomplete = True
+        elif n['oid'] != target['oid']:
+            nodes.append(n)
     for cm in nodes:
         oid, cs = cm['oid'], cm.get('checkSuites')
         if not isinstance(cs, dict) or not isinstance(cs.get('nodes'), list) or len(cs['nodes']) != cs.get('totalCount'):
@@ -1235,9 +1244,10 @@ def _eval_cut_release_history(target, branch_name, repo_names, now, open_cut_red
         cut_runs = [r for r in cs['nodes'] if (r.get('branch') or {}).get('name') == branch_name
                     and (r.get('checkRuns') or {}).get('totalCount', 0) > 0 and _is_cut_release_workflow(r)]
         cut_finished = [r for r in cut_runs if r.get('status') == 'COMPLETED']
+        cut_running = any(r.get('status') != 'COMPLETED' for r in cut_runs)
         if not cut_finished:
             if open_oid and oid == open_oid:
-                return freeze()
+                return freeze(cut_running)
             continue
         latest_cut = max(cut_finished, key=_ci_updated_at)
         conclusion = latest_cut.get('conclusion')
@@ -1246,16 +1256,16 @@ def _eval_cut_release_history(target, branch_name, repo_names, now, open_cut_red
         if conclusion in ('FAILURE', 'TIMED_OUT'):
             if saw_incomplete and (not open_oid or oid != open_oid):
                 return freeze()
-            at, cut_running = _ci_updated_at(latest_cut), any(r.get('status') != 'COMPLETED' for r in cut_runs)
+            at = _ci_updated_at(latest_cut)
             wf_id = ((latest_cut.get('workflowRun') or {}).get('workflow') or latest_cut.get('app') or latest_cut).get('id')
-            details = _format_failure_details([latest_cut], {wf_id} if cut_running else set(), repo_names)
+            details = _format_failure_details([latest_cut], {wf_id} if cut_running else set(), repo)
             if oid == target['oid']:
                 text = head_red_text or (f'{branch_name} is red since {format_china_time(at, now)}' + (f' — {details}' if details else ''))
                 return {'oid': oid, 'at': at, 'text': text[:512]}, None, False
             text = f'{branch_name} cut-release.yml failed on {oid[:12]} since {format_china_time(at, now)}' + (f' — {details}' if details else '')
             return {'oid': oid, 'at': at, 'text': text[:512]}, ('red:' + oid, text), now - at >= 3600 and not cut_running
         if open_oid and oid == open_oid:
-            return freeze()
+            return freeze(cut_running)
     return freeze()
 
 
@@ -1437,10 +1447,10 @@ def _open_work(native, repo, heads, *, owned_prs=(), owned_branches=(), aliases=
       repository(owner:$owner,name:$name) { HEADS defaultBranchRef { name target { ... on Commit {
         oid associatedPullRequests(first:5) { nodes { number mergeCommit { oid } } }
         checkSuites(first:100) { totalCount nodes { id branch { name } status conclusion updatedAt
-          workflowRun { url workflow { id name path } } app { id name } checkRuns(first:1) { totalCount } } }
+          workflowRun { url file { path } workflow { id name } } app { id name } checkRuns(first:1) { totalCount } } }
         history(first:20) { nodes { oid
           checkSuites(first:20) { totalCount nodes { id branch { name } status conclusion updatedAt
-            workflowRun { url workflow { id name path } } app { id name } checkRuns(first:1) { totalCount } } } } }
+            workflowRun { url file { path } workflow { id name } } app { id name } checkRuns(first:1) { totalCount } } } } }
       } } } }
     }""" + checks_fragment).replace('HEADS', objects)
 
@@ -6690,7 +6700,6 @@ class Monitor:
             if branch:
                 target, name = branch['target'], branch['name']
                 suites = target['checkSuites']
-                repo_names = tuple(r for r in (repo, f'{c.OWNER}/{project}') if '/' in r)
                 if len(suites['nodes']) != suites['totalCount']:
                     errors.add('GitHub default branch')
                     if open_cut_red:
@@ -6712,7 +6721,7 @@ class Monitor:
                         key, at = 'red:' + target['oid'], min(map(_ci_updated_at, failures))
                         pr = next((p['number'] for p in target['associatedPullRequests']['nodes']
                                    if (p['mergeCommit'] or {}).get('oid') == target['oid']), None)
-                        details = _format_failure_details(failures, running_keys, repo_names)
+                        details = _format_failure_details(failures, running_keys, repo)
                         text = (f'{name} is red since {format_china_time(at, now)}'
                                 + (f', after PR {pr} was merged' if pr else '')
                                 + (f' — {details}' if details else ''))
@@ -6720,7 +6729,7 @@ class Monitor:
                         if now - at >= 3600 and len(runs) == len(finished):
                             items['list:' + key] = text
                     new_cut, cut_item, cut_escalate = _eval_cut_release_history(
-                        target, name, repo_names, now, open_cut_red,
+                        target, name, repo, now, open_cut_red,
                         head_red_text=items.get('red:' + target['oid']))
                     if cut_release_updates is not None:
                         cut_release_updates[project] = new_cut
@@ -7141,10 +7150,9 @@ class Monitor:
                 save('standstill_search', project)
             if project in cut_release_updates:
                 updated_cut = cut_release_updates[project]
-                if updated_cut is None:
-                    if project in watch.get('cut_release_red', {}):
-                        save('cut_release_red', project)
-                elif updated_cut != watch.get('cut_release_red', {}).get(project):
+                if updated_cut is None and project in watch.get('cut_release_red', {}):
+                    save('cut_release_red', project)
+                elif updated_cut is not None and updated_cut != watch.get('cut_release_red', {}).get(project):
                     save('cut_release_red', project, updated_cut)
         desired = {k: v for p, r in readings.items() for k, v in notices(p, r)}
         for key in sorted(set(pending) | desired.keys(), reverse=True):
