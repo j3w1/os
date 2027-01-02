@@ -77,6 +77,16 @@ PARTS = ('databases', 'personal', 'sessions', 'supporting')
 PERSONAL = ('SOUL.md', 'memories/', 'skills/', 'hooks/', 'scripts/', 'cron/jobs.json')
 #: The home's symlinks, as one file inside `supporting`. The name is reserved: a home that uses it is refused.
 LINKS = '.ce-links.json'
+#: Where the reading copy checks whether a file under skills/ is an unmodified shipped skill:
+#: the running Hermes release's bundled skills and OS's installed seed.
+SKILL_SOURCES = {'hermes': pathlib.Path('/opt/om-hermes/current/src/skills'),
+                 # Official optional skills install at the same relative path they have here.
+                 'hermes-optional': pathlib.Path('/opt/om-hermes/current/src/optional-skills'),
+                 'ce': pathlib.Path('/usr/local/lib/om/templates/hermes-seed/skills')}
+GIT_NAMES = ('.git', '.gitattributes', '.gitmodules', '.gitignore', '.lfsconfig')
+SECRETISH = ('key', 'token', 'secret', 'password', 'passwd', 'auth', 'cookie', 'credential', 'env', 'header')
+READABLE_FILE_LIMIT = 1024 * 1024
+READABLE_TOTAL_LIMIT = 16 * 1024 * 1024
 SIDE_FILES = ('.db-wal', '.db-shm', '.db-journal')
 
 
@@ -111,6 +121,152 @@ def classify(rel: str) -> tuple[str, str]:
 def _sha256(path: pathlib.Path) -> str:
     with open(path, 'rb') as f:
         return hashlib.sha256(f.read()).hexdigest()
+
+
+def source_file(source: str, rel: str) -> pathlib.Path | None:
+    """The regular file a source holds for `rel` (a path under skills/), or None. Never a link,
+    and never outside the source tree."""
+    root = SKILL_SOURCES.get(source)
+    sub = rel[len('skills/'):] if rel.startswith('skills/') else ''
+    parts = pathlib.PurePosixPath(sub).parts
+    if root is None or not parts or sub.startswith('/') or '..' in parts or str(pathlib.PurePosixPath(sub)) != sub:
+        return None
+    path = root / sub
+    try:
+        real, top = os.path.realpath(path), os.path.realpath(root)
+        if not real.startswith(top + os.sep) or not stat.S_ISREG(path.lstat().st_mode):
+            return None
+    except OSError:
+        return None
+    return path
+
+
+def provenance(rel: str, digest: str) -> str | None:
+    """Installed source holding `rel` at `digest` ('hermes', 'hermes-optional' or 'ce'), or None."""
+    for source in SKILL_SOURCES:
+        path = source_file(source, rel)
+        try:
+            if path is not None and _sha256(path) == digest:
+                return source
+        except OSError:
+            continue
+    return None
+
+
+def is_readable_path(rel: str) -> bool:
+    """Whether `rel` belongs to the reading copy (version 2's readable tree scope)."""
+    if (not clean(rel) or under(rel, EXCLUDED) is not None or rel.endswith(SIDE_FILES)
+            or rel.endswith(('.lock', '.pid', '.sock', '.db')) or rel.startswith('sessions/')):
+        return False
+    return (not any(p.lower() in GIT_NAMES or p.lower().startswith('.git') for p in rel.split('/'))
+            and under(rel, PERSONAL) is not None)
+
+
+def sanitize_config(text: str) -> str:
+    """Non-secret preferences only: any key that could carry a credential is dropped."""
+    doc = yaml_load(text)
+    if doc is None:
+        doc = {}
+    elif not isinstance(doc, dict):
+        raise ValueError('config.yaml is not a mapping')
+
+    def scrub(v):
+        if isinstance(v, dict):
+            return {k: scrub(x) for k, x in v.items() if not any(s in str(k).lower() for s in SECRETISH)}
+        return [scrub(x) for x in v] if isinstance(v, list) else v
+    try:
+        import yaml
+    except ModuleNotFoundError as error:
+        if error.name != 'yaml':
+            raise
+        from ruamel.yaml import YAML
+        parser = YAML(typ='safe', pure=True)
+        parser.version, parser.default_flow_style, parser.sort_base_mapping_type_on_output = (1, 1), False, True
+        out = io.StringIO()
+        parser.dump(scrub(doc), out)
+        sanitized = out.getvalue()
+    else:
+        sanitized = yaml.safe_dump(scrub(doc), sort_keys=True)
+    return '# Sanitized copy of config.yaml; keys that could carry credentials were removed.\n' + sanitized
+
+
+def _read_rel_regular(root_fd: int, rel: str, limit: int) -> tuple[bytes, bool] | None:
+    """Open `rel` from `root_fd` with O_NOFOLLOW at every component; (bytes, executable) or None."""
+    parts = pathlib.PurePosixPath(rel).parts
+    if not parts:
+        return None
+    cur, opened = root_fd, []
+    try:
+        for part in parts[:-1]:
+            cur = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=cur)
+            opened.append(cur)
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=cur)
+        opened.append(fd)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            return None
+        with os.fdopen(fd, 'rb', closefd=False) as f:
+            data = f.read(limit + 1)
+        return None if len(data) > limit else (data, bool(info.st_mode & 0o100))
+    except OSError:
+        return None
+    finally:
+        for fd in reversed(opened):
+            os.close(fd)
+
+
+def readable_export(dest: pathlib.Path, root: pathlib.Path | None = None) -> dict:
+    """Export readable personal notes and config.yaml.sanitized into `dest`/files as om-hermes.
+    Unmodified shipped skill files are skipped and counted; failures clean up `dest`/files."""
+    root = HERMES_HOME if root is None else root
+    out_dir = dest / 'files'
+    out_dir.mkdir(mode=0o700, parents=True)
+    files, shipped, skipped, total = [], 0, 0, 0
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        for p, rel in walk(root, lambda _e: None):
+            if p.is_symlink() or not is_readable_path(rel):
+                continue
+            got = _read_rel_regular(root_fd, rel, READABLE_FILE_LIMIT)
+            if got is None:
+                skipped += 1
+                continue
+            data, executable = got
+            if rel.startswith('skills/') and provenance(rel, hashlib.sha256(data).hexdigest()) is not None:
+                shipped += 1
+                continue
+            if total + len(data) > READABLE_TOTAL_LIMIT:
+                skipped += 1
+                continue
+            target = out_dir / rel
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                         0o700 if executable else 0o600)
+            with os.fdopen(fd, 'wb') as f:
+                f.write(data)
+            total += len(data)
+            files.append({'path': rel, 'executable': executable})
+        cfg = root / 'config.yaml'
+        if os.path.lexists(cfg) and not cfg.is_symlink():
+            got = _read_rel_regular(root_fd, 'config.yaml', READABLE_FILE_LIMIT)
+            try:
+                sanitized = sanitize_config(got[0].decode('utf-8')).encode('utf-8') if got else None
+            except Exception:  # noqa: BLE001 - fail closed: never publish raw config.yaml
+                sanitized = None
+            if sanitized is not None and len(sanitized) <= READABLE_FILE_LIMIT and total + len(sanitized) <= READABLE_TOTAL_LIMIT:
+                fd = os.open(out_dir / 'config.yaml.sanitized',
+                             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                with os.fdopen(fd, 'wb') as f:
+                    f.write(sanitized)
+                files.append({'path': 'config.yaml.sanitized', 'executable': False})
+            else:
+                skipped += 1
+    except BaseException:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        raise
+    finally:
+        os.close(root_fd)
+    return {'files': files, 'shipped': shipped, 'skipped': skipped}
 
 
 class Said(ValueError):
@@ -2227,6 +2383,8 @@ def main(argv=None) -> int:
             result = backup(pathlib.Path(args[0]))
         elif cmd == 'inventory':
             result = inventory()
+        elif cmd == 'readable-export':
+            result = readable_export(pathlib.Path(args[0]))
         elif cmd == 'migrate-env':
             result = migrate_env()
         elif cmd == 'retire-delivery':
@@ -2255,14 +2413,14 @@ def main(argv=None) -> int:
                 live = pathlib.Path(args[2]) if len(args) > 2 else None
                 result = stage_live_copy(pathlib.Path(args[0]), identity, pathlib.Path(args[1]), live)
         else:
-            print('usage: om-assist-state seed|compat|backup|inventory|capture|restore-copy|live-preflight|stage-live|'
+            print('usage: om-assist-state seed|compat|backup|inventory|readable-export|capture|restore-copy|live-preflight|stage-live|'
                   'verify-live-stage|effective|guarded|messaging-skips|telegram-ready|migrate-env|retire-delivery|'
                   'protect-paths|render-env',
                   file=sys.stderr)
             return 2
     except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.CalledProcessError, tarfile.TarError) as e:
         result = {'error': type(e).__name__ + ': ' + str(e)[:400]}
-        if cmd in ('inventory', 'capture', 'restore-copy', 'live-preflight', 'stage-live', 'verify-live-stage'):
+        if cmd in ('inventory', 'readable-export', 'capture', 'restore-copy', 'live-preflight', 'stage-live', 'verify-live-stage'):
             names = list(getattr(e, 'names', ())) if cmd in ('inventory', 'capture') else []
             result = {'error': safe_error(e), 'names': names}
         if cmd == 'retire-delivery' and isinstance(e, DeliveryRetirementRefused):
