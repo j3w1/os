@@ -778,7 +778,8 @@ class TestAgentsQuotaCommand(unittest.TestCase):
         )
         self.assertEqual(rep_stale['pools']['claude-max']['five_hour']['status'], 'UNKNOWN')
 
-        # 6) Cache clock refresh preserves explicit session: null vs omitted session key.
+        # 6) Cache clock refresh preserves explicit session: null vs omitted session key,
+        # and a1.1: a corrupted non-None malformed session in cache stays UNKNOWN (never coerced to no limit running).
         mixed = _fresh_orca_payload()
         mixed['result']['rateLimits']['claude']['session'] = None
         del mixed['result']['rateLimits']['codex']['session']
@@ -787,6 +788,12 @@ class TestAgentsQuotaCommand(unittest.TestCase):
         rep_refreshed = oq.build_quota_report(refreshed, _pod_config_payload(), now=NOW + 5)
         self.assertEqual(rep_refreshed['pools']['claude-max']['five_hour']['status'], 'no limit running')
         self.assertEqual(rep_refreshed['pools']['codex']['five_hour']['status'], 'UNKNOWN')
+
+        corrupted = oq.parse_rate_limits(_fresh_orca_payload(), now=NOW)
+        corrupted['providers']['claude']['session'] = {'used_percent': 'corrupt'}
+        corrupted_refreshed = oq._refresh_snapshot_clock(corrupted, now=NOW + 5, fresh_window_s=oq.FRESH_WINDOW_S)
+        rep_corrupted = oq.build_quota_report(corrupted_refreshed, _pod_config_payload(), now=NOW + 5)
+        self.assertEqual(rep_corrupted['pools']['claude-max']['five_hour']['status'], 'UNKNOWN')
 
     def test_conditional_and_plain_pauses_show_explicit_status_in_text_and_json(self):
         # Today's plain Codex pause (no paused_meta entry), a conditional pause on agy-claude,

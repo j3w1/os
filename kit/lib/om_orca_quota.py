@@ -816,7 +816,9 @@ def _cache_provider(name: str, provider: dict) -> dict | None:
         'weekly': _cache_window(provider.get('weekly'), antigravity=name == 'antigravity'),
     }
     if provider.get('session') is not None:
-        raw['session'] = _cache_window(provider.get('session'), antigravity=name == 'antigravity')
+        cached_session = _cache_window(provider.get('session'), antigravity=name == 'antigravity')
+        if cached_session is not None:
+            raw['session'] = cached_session
     elif provider.get('session_absent') is True:
         raw['session'] = None
     if name == 'claude':
