@@ -4344,6 +4344,8 @@ class WatchStandstillTests(WatchCase):
 
     def test_rerun_in_progress_shows_being_repeated_and_clears_when_green(self):
         # Modeled on main run 53242143296: failed at 11:32, rerun in progress, then rerun passed.
+        self.logs[0].update(closed=True, state='closed')
+        self.orca.objectives.clear()
         failed = self._cut_suite('FAILURE', age=60, run_id='53242143296', suite_id='s-fail')
         rerunning = self._cut_suite(None, age=10, run_id='53242143296', status='IN_PROGRESS', suite_id='s-run')
         self.branch_check('FAILURE')
