@@ -1429,10 +1429,69 @@ def _first_decision_reason(decision):
     return decision.reasons[0] if decision.reasons else None
 
 
-RELEASE_FACT_KEYS = (
-    'layout_compatible', 'requires_reboot', 'irreversible_layout_change',
-    'requires_spending', 'changes_passwords', 'risks_data_loss',
-)
+from om_auto_install import RELEASE_FACT_KEYS, SPECIAL_CHANGE_FACTS  # single source of truth
+
+
+def _read_regular_file_nofollow(path: pathlib.Path, *, limit: int = 262144) -> bytes | None:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return None
+        with os.fdopen(fd, 'rb') as f:
+            data = f.read(limit + 1)
+        return None if len(data) > limit else data
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return None
+
+
+def read_release_facts(installed_root: pathlib.Path, target_archive_root: pathlib.Path, *,
+                       target_record: dict | None) -> tuple[dict[str, object], tuple[dict, ...]]:
+    """Read release-property facts from installed release vs VERIFIED target archive (never a checkout)."""
+    import om_auto_install as ai
+
+    all_unknown = {k: ai.UNKNOWN for k in RELEASE_FACT_KEYS}
+    if (not isinstance(target_record, dict)
+            or target_record.get('origin') != 'github-release'
+            or target_record.get('state') != 'verified'):
+        return all_unknown, ()
+    rec_path = target_record.get('path')
+    if not isinstance(rec_path, str) or not rec_path or not os.path.isabs(rec_path):
+        return all_unknown, ()
+    inst_root, tgt_root = pathlib.Path(installed_root), pathlib.Path(target_archive_root)
+    try:
+        rec_st = os.lstat(rec_path)
+        tgt_st = os.lstat(tgt_root)
+        if not (stat.S_ISDIR(rec_st.st_mode) and stat.S_ISDIR(tgt_st.st_mode)):
+            return all_unknown, ()
+        if os.path.realpath(rec_path) != os.path.realpath(tgt_root):
+            return all_unknown, ()
+    except OSError:
+        return all_unknown, ()
+
+    inst_sc_raw = _read_regular_file_nofollow(inst_root / 'special-changes.json')
+    tgt_sc_raw = _read_regular_file_nofollow(tgt_root / 'kit/special-changes.json')
+    try:
+        inst_entries = ai.parse_special_changes(inst_sc_raw.decode('utf-8')) if inst_sc_raw is not None else None
+        tgt_entries = ai.parse_special_changes(tgt_sc_raw.decode('utf-8')) if tgt_sc_raw is not None else None
+    except UnicodeDecodeError:
+        inst_entries = tgt_entries = None
+    sc_facts, new_entries = ai.compare_special_changes(inst_entries, tgt_entries)
+
+    inst_rel = _read_regular_file_nofollow(inst_root / 'lib/om_release.py', limit=1024 * 1024)
+    tgt_rel = _read_regular_file_nofollow(tgt_root / 'kit/lib/om_release.py', limit=1024 * 1024)
+    inst_layout = ai.parse_install_layout(inst_rel) if inst_rel is not None else None
+    tgt_layout = ai.parse_install_layout(tgt_rel) if tgt_rel is not None else None
+    layout_ok: object = (inst_layout == tgt_layout) if (inst_layout is not None and tgt_layout is not None) else ai.UNKNOWN
+    return {'layout_compatible': layout_ok, **sc_facts}, new_entries
 
 
 def _extract_release_facts(facts) -> dict:

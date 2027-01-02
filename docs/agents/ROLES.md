@@ -1215,12 +1215,15 @@ kit/lib/om_firewall.py
 kit/lib/om_polkit.py
 kit/lib/om_policy.py
 kit/lib/om_review_risk.py
+kit/special-changes.json
 kit/lib/om_browser_ctl/policy.py
 kit/browser/engine/lib/policy.js
 kit/bin/om-admin*
 kit/templates/om-gov*
 docs/agents/ROLES.md
 ```
+
+`kit/special-changes.json` is an append-only list of special release changes (`requires_reboot`, `irreversible_layout_change`, `requires_spending`, `changes_passwords`, `risks_data_loss`); PR authors and `review-deep` check whether a change requires a new entry and never remove or edit an existing one.
 
 Every change needs the deep review, except one of fewer than ten files that are all texts, tests or pictures on the
 short list in `om_review_risk.py`. With `--pod` it answers for Pod by the list of the target base, so a change never

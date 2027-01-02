@@ -7,12 +7,27 @@ no I/O, subprocess, clock, or environment reads.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import re
 
 import om_admin_store as admin_store
 import om_core
 
 UNKNOWN = object()
+
+SPECIAL_CHANGE_FACTS = (
+    'requires_reboot',
+    'irreversible_layout_change',
+    'requires_spending',
+    'changes_passwords',
+    'risks_data_loss',
+)
+RELEASE_FACT_KEYS = ('layout_compatible', *SPECIAL_CHANGE_FACTS)
+_SPECIAL_CHANGE_ID_RE = re.compile(r'\A[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
+_SPECIAL_CHANGE_MAX_BYTES = 262144
+_SPECIAL_CHANGE_SUMMARY_MAX = 200
+_SPECIAL_CHANGE_KEYS = frozenset({'id', 'fact', 'summary'})
+_SPECIAL_CHANGE_DOC_KEYS = frozenset({'schema_version', 'entries'})
 
 _VERSION_RE = re.compile(r'\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z')
 _VALID_STAGES = frozenset({'pre_download', 'in_lock', 'after_exchange'})
@@ -72,6 +87,77 @@ class InstallInputs:
     neighbour_blocker: object = UNKNOWN
     browser_busy: object = UNKNOWN
     hermes_restart_needed: object = UNKNOWN
+
+
+def _no_duplicate_keys(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError('duplicate key')
+        out[k] = v
+    return out
+
+
+def parse_special_changes(raw_text: str) -> tuple[dict, ...] | None:
+    """Strictly parse kit/special-changes.json. Any syntax, schema, duplicate, or control-char error -> None."""
+    if not isinstance(raw_text, str) or len(raw_text.encode('utf-8', errors='surrogatepass')) > _SPECIAL_CHANGE_MAX_BYTES:
+        return None
+    try:
+        doc = json.loads(raw_text, object_pairs_hook=_no_duplicate_keys)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(doc, dict) or set(doc) != _SPECIAL_CHANGE_DOC_KEYS:
+        return None
+    if type(doc['schema_version']) is not int or doc['schema_version'] != 1:
+        return None
+    entries = doc['entries']
+    if not isinstance(entries, list):
+        return None
+    seen_ids: set[str] = set()
+    parsed: list[dict] = []
+    for item in entries:
+        if not isinstance(item, dict) or set(item) != _SPECIAL_CHANGE_KEYS:
+            return None
+        ident, fact, summary = item['id'], item['fact'], item['summary']
+        if not isinstance(ident, str) or not _SPECIAL_CHANGE_ID_RE.fullmatch(ident) or ident in seen_ids:
+            return None
+        if fact not in SPECIAL_CHANGE_FACTS:
+            return None
+        if (not isinstance(summary, str) or not (1 <= len(summary) <= _SPECIAL_CHANGE_SUMMARY_MAX)
+                or summary != summary.strip()
+                or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in summary)):
+            return None
+        seen_ids.add(ident)
+        parsed.append({'id': ident, 'fact': fact, 'summary': summary})
+    return tuple(parsed)
+
+
+def compare_special_changes(installed_entries, target_entries) -> tuple[dict[str, object], tuple[dict, ...]]:
+    """Compare installed vs target special-change entries. Missing, malformed, removed, or altered -> UNKNOWN."""
+    unknown_facts = {f: UNKNOWN for f in SPECIAL_CHANGE_FACTS}
+    if installed_entries is None or target_entries is None:
+        return unknown_facts, ()
+    target_by_id = {e['id']: e for e in target_entries}
+    installed_ids: set[str] = set()
+    for entry in installed_entries:
+        t_entry = target_by_id.get(entry['id'])
+        if t_entry != entry:
+            return unknown_facts, ()
+        installed_ids.add(entry['id'])
+    new_entries = tuple(e for e in target_entries if e['id'] not in installed_ids)
+    facts = {f: any(e['fact'] == f for e in new_entries) for f in SPECIAL_CHANGE_FACTS}
+    return facts, new_entries
+
+
+def parse_install_layout(release_py_bytes: bytes) -> str | None:
+    """Extract the unique unindented ASCII INSTALL_LAYOUT constant from om_release.py bytes, or None."""
+    if not isinstance(release_py_bytes, (bytes, bytearray)):
+        return None
+    matches = [line for line in release_py_bytes.splitlines() if line.lstrip().startswith(b'INSTALL_LAYOUT')]
+    if len(matches) != 1:
+        return None
+    m = re.fullmatch(rb"INSTALL_LAYOUT = '([\x21-\x26\x28-\x7e]+)'", matches[0])
+    return m.group(1).decode('ascii') if m else None
 
 
 def parse_version(value) -> tuple[int, ...] | None:
