@@ -4653,6 +4653,7 @@ class PodReleaseLaneApplyTests(unittest.TestCase):
             e(patch.object(lane, name, value))
         e(patch.object(inst, 'DEST', dest))
         e(patch.object(om_kit, 'INSTALLED', dest))
+        e(patch.object(om_kit, 'protected_identity', return_value={'origin': 'checkout', 'commit': '4' * 40, 'tree': '5' * 40}))
         e(patch.object(rel, 'HOME', home))
         e(patch.object(om_toolchain, 'HOME', home))
         e(patch.object(rel, '_read_control_stop', return_value=('normal', 0)))

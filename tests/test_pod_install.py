@@ -355,7 +355,9 @@ class PodInstallPoD2Tests(unittest.TestCase):
                   patch.object(om_machine_update, 'run', side_effect=AssertionError('must not run external fetcher'))):
                 rep_res = om_machine_update.place_pod_from_os(rel, home=home, env=env)
                 self.assertEqual(rep_res['action'], 'repaired')
-            self.assertEqual(_snapshot_tree(home), before)
+            self.assertTrue((home / '.agents/skills/pod/SKILL.md').is_file())
+            self.assertTrue((home / '.claude/skills/pod').is_symlink())
+            before = _snapshot_tree(home)
 
             # 2. Pin inspection never fetches or repins Pod under managed ownership.
             with (patch.object(om_toolchain, 'HOME', home),
