@@ -673,9 +673,10 @@ class CopyCase(ApplyCase):
 
 class CopyFormatTests(CopyCase):
     def test_legacy_v2_live_restore_code_is_removed_and_v2_manifest_is_refused(self):
+        # SKILL_SOURCES and source_file are used solely by the #321 reading copy to omit unmodified shipped skills (never by restore).
         for removed in ('validate_readable', 'validate_plain', 'restore_check', 'verify_restored',
                         'rebuild_entries', 'skill_folder', 'rebuild_plan', 'rebuild', 'restore_apply',
-                        'SKILL_SOURCES', 'STOCK_EARLIER', 'source_file'):
+                        'STOCK_EARLIER'):
             self.assertFalse(hasattr(st, removed), removed + ' must be removed with legacy v2 live restore')
         for removed in ('LEAD_ONLY', 'check_lines', 'restored_lines', 'rebuild_lines', 'restore_apply',
                         '_restore_apply', 'SKILL_SOURCE_NAMES'):
