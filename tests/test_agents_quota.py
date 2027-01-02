@@ -969,6 +969,11 @@ class TestAgentsQuotaCommand(unittest.TestCase):
         js_providers = tuple(re.findall(r"'([^']+)'", m_prov.group(1)))
         self.assertEqual(js_providers, oq.PROVIDERS)
 
+        # 5) a1.1 regression: om_release tracks lib/om_orca_quota.py in both OM_COMMS_AFFECTING and OM_COMMS_CODE.
+        import om_release
+        self.assertIn('lib/om_orca_quota.py', om_release.OM_COMMS_AFFECTING)
+        self.assertIn(om_release.inst.DEST / 'lib/om_orca_quota.py', om_release.OM_COMMS_CODE)
+
     def test_agents_main_guide_directs_quota_reads_to_omctl_agents_quota(self):
         guide = (ROOT / 'kit/templates/AGENTS.md').read_text(encoding='utf-8')
         self.assertIn('Read AI quotas only with `omctl agents quota`', guide)

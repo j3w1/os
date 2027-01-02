@@ -98,6 +98,7 @@ OM_COMMS_CODE = (
     inst.DEST / 'lib/om_work/link_latency.py',
     inst.DEST / 'lib/om_work/live_feed.py',
     inst.DEST / 'lib/om_work/projection.py',
+    inst.DEST / 'lib/om_orca_quota.py',
     inst.DEST / 'lib/om_browser_ui/system_view.py',
     inst.DEST / 'lib/om_roles_thin.py',
     inst.DEST / 'lib/om_admin_store.py',
