@@ -5843,10 +5843,9 @@ def _require_no_background_work(proc_info: dict, route: dict, session: str, *,
     from om_admin_fam_pod import LauncherScan
     from om_coordinator_launch import _identity
 
-    ident = _identity(proc_info)
-    if ident is None or ident['pid'] <= 1:
+    if not _identity(proc_info) or proc_info['pid'] <= 1:
         raise RoleProblem('held', 'background_work_unverified', 'Provider process identity unavailable for background-work check.')
-    pid, start_ticks = ident['pid'], ident['start_ticks']
+    pid, start_ticks = proc_info['pid'], proc_info['start_ticks']
     budget = LauncherScan()
     read = budget.call
 
@@ -5902,12 +5901,13 @@ def _verify_idle_seat_for_restart(adapter, runtime: str, existing: dict, route: 
     pane_state, pane_proc = _inspect_live_role_pane(adapter, runtime, pane, existing, route)
     if pane_state != 'live_provider':
         raise RoleProblem('held', 'restart_seat_unverified', 'The recorded role pane does not hold the live provider process.')
-    ident = _identity(pane_proc)
-    if ident is None or ident['pid'] <= 1:
+    if not _identity(pane_proc) or pane_proc['pid'] <= 1:
         raise RoleProblem('held', 'provider_process_unverified', 'The recorded provider process identity could not be verified.')
-    if expected_provider is not None and _identity(expected_provider) != ident:
+    if expected_provider is not None and (
+            not _identity(expected_provider)
+            or (pane_proc['pid'], pane_proc['start_ticks']) != (expected_provider['pid'], expected_provider['start_ticks'])):
         raise RoleProblem('held', 'role_pane_changed', 'The recorded provider process changed before restart.')
-    _require_no_background_work(ident, route, existing['provider_session'])
+    _require_no_background_work(pane_proc, route, existing['provider_session'])
     waiting = pane.get('agentWait')
     if isinstance(waiting, dict) and str(waiting.get('state') or '').lower() in ('running', 'working', 'busy'):
         raise RoleProblem('held', 'seat_mid_turn', 'The seat is busy mid-turn; nothing was restarted.')
