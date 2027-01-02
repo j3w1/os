@@ -36,6 +36,8 @@ KIT_INPUTS = (
     'lib/om_afk.py',                # AFK card and reply texts
     'lib/om_shared_fmt.py',         # loaded by om_afk
     'lib/om_neighbour_restart.py',  # second-card reboot risk sentence
+    'lib/om_quota_handoff.py',      # quota-limit reply and reset parser (detect_quota_limit)
+    'lib/om_orca_quota.py',         # loaded by om_quota_handoff
 )
 
 

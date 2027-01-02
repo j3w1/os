@@ -507,32 +507,14 @@ REOFFER_BACKOFF = (60, 300, 900, 1800)
 CUSTODY_UNKNOWN_NOTICE = 600
 CUTOVER_HOLD_S = 3600
 QUOTA_FALLBACK_WAIT = 1800
-QUOTA_LIMIT_RE = re.compile(r'usage limit (?:is|has been) reached', re.IGNORECASE)
-QUOTA_RESET_RE = re.compile(
-    r'resets?\s+in\s+~?\s*((?:\d+\s*(?:d(?:ays?)?|h(?:rs?|ours?)?|m(?:ins?|inutes?)?|s(?:ecs?|econds?)?)\s*)+)',
-    re.IGNORECASE)
-_QUOTA_UNIT_RE = re.compile(
-    r'(\d+)\s*(d(?:ays?)?|h(?:rs?|ours?)?|m(?:ins?|inutes?)?|s(?:ecs?|econds?)?)',
-    re.IGNORECASE)
 ALREADY_ADMITTED_REPLY = 'Hermes already received a different message under this message id'
 
 
 def detect_quota_limit(text) -> tuple[bool, int | None]:
-    """Detect Hermes's quota-exhausted reply and parse any relative reset window in seconds.
+    """Detect Hermes's quota-exhausted reply and parse any relative reset window in seconds."""
+    import om_quota_handoff as qh
 
-    Returns (is_quota_limit, reset_seconds_or_None). When is_quota_limit is True and no
-    positive reset window is present in text, reset_seconds is None (caller uses QUOTA_FALLBACK_WAIT).
-    """
-    if not isinstance(text, str) or not QUOTA_LIMIT_RE.search(text):
-        return False, None
-    match = QUOTA_RESET_RE.search(text)
-    if not match:
-        return True, None
-    total = 0
-    for amount, unit in _QUOTA_UNIT_RE.findall(match.group(1)):
-        mult = {'d': 86400, 'h': 3600, 'm': 60, 's': 1}[unit[0].lower()]
-        total += int(amount) * mult
-    return True, (total if total > 0 else None)
+    return qh.detect_quota_limit(text)
 
 
 def is_already_admitted_reply(text) -> bool:
