@@ -1433,15 +1433,23 @@ from om_auto_install import RELEASE_FACT_KEYS, SPECIAL_CHANGE_FACTS  # single so
 
 
 def _read_regular_file_nofollow(path: pathlib.Path, *, limit: int = 262144) -> bytes | None:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0)
     try:
-        st_info = os.lstat(path)
-        if not stat.S_ISREG(st_info.st_mode):
+        fd = os.open(str(path), flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
             return None
-        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
         with os.fdopen(fd, 'rb') as f:
             data = f.read(limit + 1)
         return None if len(data) > limit else data
     except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
         return None
 
 
@@ -1455,7 +1463,19 @@ def read_release_facts(installed_root: pathlib.Path, target_archive_root: pathli
             or target_record.get('origin') != 'github-release'
             or target_record.get('state') != 'verified'):
         return all_unknown, ()
+    rec_path = target_record.get('path')
+    if not isinstance(rec_path, str) or not rec_path or not os.path.isabs(rec_path):
+        return all_unknown, ()
     inst_root, tgt_root = pathlib.Path(installed_root), pathlib.Path(target_archive_root)
+    try:
+        rec_st = os.lstat(rec_path)
+        tgt_st = os.lstat(tgt_root)
+        if not (stat.S_ISDIR(rec_st.st_mode) and stat.S_ISDIR(tgt_st.st_mode)):
+            return all_unknown, ()
+        if os.path.realpath(rec_path) != os.path.realpath(tgt_root):
+            return all_unknown, ()
+    except OSError:
+        return all_unknown, ()
 
     inst_sc_raw = _read_regular_file_nofollow(inst_root / 'special-changes.json')
     tgt_sc_raw = _read_regular_file_nofollow(tgt_root / 'kit/special-changes.json')

@@ -150,13 +150,13 @@ def compare_special_changes(installed_entries, target_entries) -> tuple[dict[str
 
 
 def parse_install_layout(release_py_bytes: bytes) -> str | None:
-    """Extract the unique INSTALL_LAYOUT constant from om_release.py bytes, or None if missing/ambiguous."""
+    """Extract the unique unindented ASCII INSTALL_LAYOUT constant from om_release.py bytes, or None."""
     if not isinstance(release_py_bytes, (bytes, bytearray)):
         return None
-    matches = [line.strip() for line in release_py_bytes.splitlines() if line.lstrip().startswith(b'INSTALL_LAYOUT')]
+    matches = [line for line in release_py_bytes.splitlines() if line.lstrip().startswith(b'INSTALL_LAYOUT')]
     if len(matches) != 1:
         return None
-    m = re.fullmatch(rb"INSTALL_LAYOUT\s*=\s*'([^']+)'", matches[0])
+    m = re.fullmatch(rb"INSTALL_LAYOUT = '([\x21-\x26\x28-\x7e]+)'", matches[0])
     return m.group(1).decode('ascii') if m else None
 
 

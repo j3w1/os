@@ -1571,16 +1571,18 @@ class SpecialChangesC2aTests(unittest.TestCase):
         import om_auto_install as ai
         import om_release_jobs as rj
 
-        verified = {'origin': 'github-release', 'state': 'verified', 'commit': 'a' * 40}
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             inst_root = root / 'installed'
             tgt_root = root / 'archive'
+            other_root = root / 'checkout'
             (inst_root / 'lib').mkdir(parents=True)
             (tgt_root / 'kit/lib').mkdir(parents=True)
+            (other_root / 'kit/lib').mkdir(parents=True)
             (inst_root / 'lib/om_release.py').write_text("INSTALL_LAYOUT = 'om-v2'\n", encoding='utf-8')
             (tgt_root / 'kit/lib/om_release.py').write_text("INSTALL_LAYOUT = 'om-v2'\n", encoding='utf-8')
             (tgt_root / 'kit/special-changes.json').write_text('{"schema_version": 1, "entries": []}\n', encoding='utf-8')
+            verified = {'origin': 'github-release', 'state': 'verified', 'commit': 'a' * 40, 'path': str(tgt_root)}
 
             # Installed release without special-changes.json -> 5 special facts UNKNOWN (first one installed by hand).
             facts_missing, _ = rj.read_release_facts(inst_root, tgt_root, target_record=verified)
@@ -1597,12 +1599,26 @@ class SpecialChangesC2aTests(unittest.TestCase):
             })
             self.assertEqual(new_e, ())
 
-            # Checkout / unverified target_record -> all 6 facts UNKNOWN (never compares a checkout).
-            for bad_rec in (None, {'origin': 'checkout', 'state': 'verified'}, {'origin': 'github-release', 'state': 'unverified'}):
+            # Checkout, unverified, missing path, relative path, mismatched path, or symlink target -> all 6 facts UNKNOWN.
+            link_tgt = root / 'archive-link'
+            link_tgt.symlink_to(tgt_root)
+            for bad_rec in (
+                None,
+                {'origin': 'checkout', 'state': 'verified', 'path': str(tgt_root)},
+                {'origin': 'github-release', 'state': 'unverified', 'path': str(tgt_root)},
+                {'origin': 'github-release', 'state': 'verified'},
+                {'origin': 'github-release', 'state': 'verified', 'path': 'relative/archive'},
+                {'origin': 'github-release', 'state': 'verified', 'path': str(other_root)},
+                {'origin': 'github-release', 'state': 'verified', 'path': str(link_tgt)},
+            ):
                 f_unv, _ = rj.read_release_facts(inst_root, tgt_root, target_record=bad_rec)
-                self.assertTrue(all(v is ai.UNKNOWN for v in f_unv.values()))
+                self.assertTrue(all(v is ai.UNKNOWN for v in f_unv.values()), bad_rec)
+            f_link, _ = rj.read_release_facts(inst_root, link_tgt, target_record=verified)
+            self.assertTrue(all(v is ai.UNKNOWN for v in f_link.values()))
 
-            # Layout mismatch measured directly -> layout_compatible=False.
+            # Layout mismatch measured directly -> layout_compatible=False; non-ASCII or indented -> None / UNKNOWN.
+            self.assertIsNone(ai.parse_install_layout(b"INSTALL_LAYOUT = '\xff'\n"))
+            self.assertIsNone(ai.parse_install_layout(b"  INSTALL_LAYOUT = 'om-v2'\n"))
             (tgt_root / 'kit/lib/om_release.py').write_text("INSTALL_LAYOUT = 'om-v3'\n", encoding='utf-8')
             facts_lay, _ = rj.read_release_facts(inst_root, tgt_root, target_record=verified)
             self.assertFalse(facts_lay['layout_compatible'])
