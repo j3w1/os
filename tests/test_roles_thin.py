@@ -13571,7 +13571,7 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
         state = {'mode': 'normal', 'epoch': 1}
         if switch_on:
             state['single_seat_restart'] = {'state': 'on', 'since': 1_700_000_000.0, 'by': 'owner-card'}
-        admin = types.SimpleNamespace(state=lambda: state)
+        admin = types.SimpleNamespace(state=lambda: state, store=self.store)
         cap = caps.get('dev.roles.switch')
         proof = {
             'caller': {'role': 'director', 'target': {'role': 'director', 'project': 'os'}},
@@ -13579,7 +13579,7 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
         }
         callers._scope(admin, cap, args, proof)
 
-    def _run_restart(self, native, *, inspect_side_effect=None):
+    def _run_restart(self, native, *, inspect_side_effect=None, bg_side_effect=None):
         def default_inspect(_adapter, _runtime, pane, _record, _route, **_kw):
             return 'live_provider', dict(self.old_proc)
 
@@ -13592,6 +13592,7 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
             patch.object(st, 'boot_id', return_value=self.BOOT_ID),
             patch.object(rt, '_retained_session_file', return_value=self.root / 'session.jsonl'),
             patch.object(rt, '_inspect_live_role_pane', side_effect=inspect_side_effect or default_inspect),
+            patch.object(rt, '_require_no_background_work', side_effect=bg_side_effect or (lambda *_a, **_kw: None)),
             patch.object(rt, '_prove_session_absent', side_effect=lambda *_a, **_kw: native.old_closed),
             patch.object(rt, '_rebind_prior_exited', side_effect=lambda *_a, **_kw: native.old_closed),
             patch.object(rt, '_brought_back_provider', side_effect=fake_brought_back),
@@ -13612,6 +13613,7 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
         result = self._run_restart(native)
         self.assertTrue(result['ok'], result)
         self.assertEqual(result['code'], 'started')
+        self.assertIn('Session-only wakes cannot be read from outside', result['message'])
         self.assertEqual(native.closed, [self.OLD_HANDLE])
         self.assertEqual(len(native.created_commands), 1)
         cmd = native.created_commands[0]
@@ -13634,8 +13636,122 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
         args = {'targets': [{'role': 'lead', 'project': 'pod', 'action': 'restart'}]}
         with self.assertRaises(callers.Refused) as err:
             self._scope_check(args, switch_on=False)
+        self.assertEqual(
+            str(err.exception),
+            'That enumerated standing duty does not authorize this caller, operation and exact scope. '
+            "This operation needs j3w1's approval: request a confirmation card with authority.card.",
+        )
+        listed = decisions.confirm_row('dev.roles.switch', args)
+        self.assertEqual(
+            listed,
+            (decisions.DAY,
+             'Replace each listed role on its chosen or retained route after verifying the old session '
+             'and shell have exited. A role with uncertain proof stays held.'),
+        )
+
+    def test_c2_director_restart_stays_on_card(self):
+        import om_admin_callers as callers
+        import om_decisions as decisions
+
+        args = {'targets': [{'role': 'director', 'action': 'restart'}]}
+        self.assertFalse(decisions.is_single_seat_restart('dev.roles.switch', args))
+        with self.assertRaises(callers.Refused) as err:
+            self._scope_check(args, switch_on=True)
         self.assertIn('confirmation card', str(err.exception))
         self.assertIsNotNone(decisions.confirm_row('dev.roles.switch', args))
+
+    def test_c2_background_work_and_unreadable_children_refuse_and_restart_nothing(self):
+        proc = self.root / 'proc'
+        pdir = proc / str(self.old_proc['pid']) / 'task' / str(self.old_proc['pid'])
+        pdir.mkdir(parents=True)
+        children_file = pdir / 'children'
+        children_file.write_bytes(b'')
+        stats = {
+            self.old_proc['pid']: {'pid': self.old_proc['pid'], 'start_ticks': self.old_proc['start_ticks']},
+            4150: {'pid': 4150, 'start_ticks': 55555, 'parent': self.old_proc['pid']},
+        }
+        (proc / '4150' / 'task' / '4150').mkdir(parents=True)
+        (proc / '4150' / 'task' / '4150' / 'children').write_bytes(b'')
+
+        with patch.object(rt, 'process_stat', side_effect=lambda pid, **_kw: stats[pid]):
+            # 1) Zero children -> passes.
+            rt._require_no_background_work(self.old_proc, self.ROUTE, self.SESSION, proc=proc)
+
+            # 2) Running background child (non-idle) -> holds with seat_background_work and closes nothing.
+            children_file.write_bytes(b'4150')
+            native_bg = self._make_native()
+            with patch.object(rt, '_idle_claude_service', return_value=False):
+                res_bg = self._run_restart(
+                    native_bg,
+                    bg_side_effect=lambda p, r, s: rt._require_no_background_work(p, r, s, proc=proc),
+                )
+            self.assertFalse(res_bg['ok'])
+            self.assertEqual(res_bg['outcome'], 'held')
+            self.assertEqual(res_bg['code'], 'seat_background_work')
+            self.assertEqual(native_bg.closed, [])
+
+            # 3) Normal idle Claude service child -> allowed for Claude, refused for Codex.
+            with patch.object(rt, '_idle_claude_service', return_value=True):
+                rt._require_no_background_work(self.old_proc, self.ROUTE, self.SESSION, proc=proc)
+                with self.assertRaises(rt.RoleProblem) as codex_err:
+                    rt._require_no_background_work(
+                        self.old_proc, {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
+                        self.SESSION, proc=proc,
+                    )
+                self.assertEqual(codex_err.exception.code, 'seat_background_work')
+
+            # 4) Unreadable /proc task dir -> holds with background_work_unverified and closes nothing.
+            shutil.rmtree(proc / str(self.old_proc['pid']))
+            native_unr = self._make_native()
+            res_unr = self._run_restart(
+                native_unr,
+                bg_side_effect=lambda p, r, s: rt._require_no_background_work(p, r, s, proc=proc),
+            )
+            self.assertFalse(res_unr['ok'])
+            self.assertEqual(res_unr['outcome'], 'held')
+            self.assertEqual(res_unr['code'], 'background_work_unverified')
+            self.assertEqual(native_unr.closed, [])
+
+    def test_c2_pending_restart_and_10min_cooldown_route_to_card(self):
+        import om_admin_callers as callers
+
+        pod_args = {'targets': [{'role': 'lead', 'project': 'pod', 'action': 'restart'}]}
+        os_args = {'targets': [{'role': 'lead', 'project': 'os', 'action': 'restart'}]}
+
+        # 1) A second restart (even for another seat) while one is pending goes to the card.
+        pending_op = self.store.create_unique({
+            'capability': 'dev.roles.switch', 'args': os_args,
+            'initiator': {'kind': 'typed-caller'}, 'client_ref': 'restart-os-1',
+        })[0]
+        self.assertEqual(pending_op['state'], 'planned')
+        with self.assertRaises(callers.Refused) as err_pending:
+            self._scope_check(pod_args, switch_on=True)
+        self.assertIn('confirmation card', str(err_pending.exception))
+
+        # Mark the other seat's op succeeded -> pod is now allowed (different seat).
+        self.store.update(pending_op['id'], lambda row: row.update(state='succeeded'))
+        self._scope_check(pod_args, switch_on=True)
+
+        # 2) Same seat restarted again within 10 minutes goes to the card.
+        recent_op = self.store.create_unique({
+            'capability': 'dev.roles.switch', 'args': pod_args,
+            'initiator': {'kind': 'typed-caller'}, 'client_ref': 'restart-pod-1',
+        })[0]
+        self.store.update(recent_op['id'], lambda row: row.update(state='succeeded'))
+        with self.assertRaises(callers.Refused) as err_cool:
+            self._scope_check(pod_args, switch_on=True)
+        self.assertIn('confirmation card', str(err_cool.exception))
+
+        # 3) After >10 minutes have passed, same seat is allowed again.
+        old_iso = '2020-01-01T00:00:00+00:00'
+        self.store.update(recent_op['id'], lambda row: row.update(created_at=old_iso, updated_at=old_iso))
+        self._scope_check(pod_args, switch_on=True)
+        # Runtime history restart within 10 minutes also triggers cooldown.
+        self.records.change('lead', 'pod', lambda row: row.update(
+            runtime_history=[{'kind': 'restart', 'observed_at': time.time() - 60}]))
+        with self.assertRaises(callers.Refused) as err_hist:
+            self._scope_check(pod_args, switch_on=True)
+        self.assertIn('confirmation card', str(err_hist.exception))
 
     def test_c2_unreadable_idle_state_refuses_and_restarts_nothing(self):
         native = self._make_native(wait_reply={'ok': False, 'code': 'outage', '_meta': {'runtimeId': self.RUNTIME}})
@@ -13751,6 +13867,21 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
         self.assertFalse(res_toctou['ok'])
         self.assertEqual(res_toctou['code'], 'unsent_composer_text')
         self.assertEqual(native_toctou.closed, [])
+        self.assertIsNone(self.records.get('lead', 'pod').get('pending'))
+
+        # 4) TOCTOU: provider PID/start_ticks changes right before close -> held with role_pane_changed.
+        inspect_calls = []
+
+        def changed_provider(*_a, **_kw):
+            inspect_calls.append(1)
+            return 'live_provider', (dict(self.old_proc) if len(inspect_calls) == 1
+                                     else {'pid': self.old_proc['pid'], 'start_ticks': self.old_proc['start_ticks'] + 99})
+
+        native_pid = self._make_native()
+        res_pid = self._run_restart(native_pid, inspect_side_effect=changed_provider)
+        self.assertFalse(res_pid['ok'])
+        self.assertEqual(res_pid['code'], 'role_pane_changed')
+        self.assertEqual(native_pid.closed, [])
         self.assertIsNone(self.records.get('lead', 'pod').get('pending'))
 
 

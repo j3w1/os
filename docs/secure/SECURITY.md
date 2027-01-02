@@ -624,10 +624,15 @@ The active authorities that admit a Director row are:
   `dev.roles.reestablish` that carries `model`, `effort` or `agent`.
   As the one switch-gated exception on `dev.roles.switch`, when the owner's `single_seat_restart` switch
   (`om_admin_store.single_seat_restart_on`, default off and off under Stop, switched on only by owner card)
-  is on, `director-standing-delegation` may run a single-target `dev.roles.switch` with `"action":"restart"`
-  and no route overrides; OS proves the seat is live, exact, unique in its reserved workspace, idle, and has
-  an empty input line before closing it and resuming the exact retained conversation and settings. Multi-seat
-  batches, model/effort changes, fresh sessions, and `bring-back` still require a confirmation card.
+  is on, `director-standing-delegation` may run a single-lead `dev.roles.switch` with `"action":"restart"`
+  and no route overrides, one at a time (a second restart while one is pending, or restarting the same lead
+  within 10 minutes, goes to a confirmation card). Restarting the Director itself stays on the confirmation
+  card. OS proves the lead is live, exact (matching PID and start time), unique in its reserved workspace,
+  has no running background child work (`seat_background_work`; only Claude's `_idle_claude_service`
+  children are normal; Codex and Antigravity have none), is idle, and has an empty input line before closing
+  it and resuming the exact retained conversation and settings (wakes living only inside a session cannot be
+  read from outside). Multi-seat batches, model/effort changes, fresh sessions, and `bring-back` still
+  require a confirmation card.
   `dev.roles.reconcile` and typed idle Orca updates remain available to the duty. The Orca busy gate
   rechecks for working sessions before the stop. Outside `dev.release.install`, a listed
   operation needs j3w1's tap on an ordinary confirmation card (the `owner-card` principal, below; generic delivered

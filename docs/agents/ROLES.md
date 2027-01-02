@@ -272,11 +272,15 @@ Director, which runs one `dev.roles.switch` operation for the named roles. From 
 OS proves the old provider and pane exited and keeps the worktree and Run. A lead can switch to a
 fresh session on its retained route or choose a Claude model and effort. Bring-back resumes the exact
 retained session. To restart one live, idle seat keeping its exact model, effort, settings and conversation,
-use `"action":"restart"` without route overrides: OS proves the seat is exact, unique, idle and has an empty
-input line before closing and resuming it (refusing on unreadable state, non-empty input or a busy turn).
-Once j3w1 turns on the `single_seat_restart` switch by card (default off; not before Jan 11), a single-seat
-same-conversation restart runs without a confirmation card; any model/effort change, fresh session or multi-seat
-restart still asks by card. See
+use `"action":"restart"` without route overrides: OS proves the seat is exact (PID and start time), unique,
+has no running background child work (`seat_background_work`; only Claude's idle background service children
+are normal; Codex and Antigravity have none), is idle and has an empty input line before closing and resuming
+it (refusing on unreadable state, background work, non-empty input or a busy turn). Wakes that live only
+inside a session cannot be read from outside and are not preserved across a restart.
+Once j3w1 turns on the `single_seat_restart` switch by card (default off; not before Jan 11), the Director
+may run a single-lead same-conversation restart without a confirmation card, one at a time and at most once
+per 10 minutes per lead; restarting the Director itself, any model/effort change, fresh session, pending
+overlap, cooldown repeat, or multi-seat restart still asks by card. See
 [switching roles](../run/ADMIN.md#switch-or-bring-back-roles) for the SSH commands and how to inspect a held result.
 
 Closing a lead or the Director uses `dev.roles.park`. OS verifies the terminal close and records its

@@ -5837,36 +5837,79 @@ def require_empty_composer(adapter, pane, runtime) -> None:
                                         'text); nothing was typed.')
 
 
+def _require_no_background_work(proc_info: dict, route: dict, session: str, *,
+                                proc: pathlib.Path = pathlib.Path('/proc')) -> None:
+    """Hold unless the exact provider process has no running child work (normal idle Claude services excepted)."""
+    from om_admin_fam_pod import LauncherScan
+
+    pid = proc_info.get('pid') if isinstance(proc_info, dict) else None
+    start_ticks = proc_info.get('start_ticks') if isinstance(proc_info, dict) else None
+    if type(pid) is not int or pid <= 1 or type(start_ticks) is not int:
+        raise RoleProblem('held', 'background_work_unverified', 'Provider process identity unavailable for background-work check.')
+    budget = LauncherScan()
+    read = budget.call
+
+    def direct_children(parent_pid: int) -> list[int]:
+        task_dir = proc / str(parent_pid) / 'task'
+        if not task_dir.is_dir():
+            raise OSError('Missing task directory.')
+        kids = []
+        for tid_dir in read(task_dir.iterdir):
+            budget.entry()
+            raw = read((tid_dir / 'children').read_bytes)
+            if len(raw) > 4096:
+                raise ValueError('Child process list too large.')
+            kids.extend(int(token) for token in raw.split())
+        return kids
+
+    try:
+        if read(process_stat, pid, proc=proc, include_session=True).get('start_ticks') != start_ticks:
+            raise RoleProblem('held', 'role_pane_changed', 'The provider process changed while checking background work.')
+        queue, seen = direct_children(pid), {pid}
+        while queue:
+            child_pid = queue.pop(0)
+            if child_pid in seen:
+                continue
+            seen.add(child_pid)
+            budget.entry()
+            child_row = read(process_stat, child_pid, proc=proc, include_session=True)
+            if route.get('agent') == 'claude' and _idle_claude_service(proc / str(child_pid), child_row, session, proc=proc, budget=budget):
+                queue.extend(direct_children(child_pid))
+                continue
+            raise RoleProblem('held', 'seat_background_work', f'The seat has running background work (child pid {child_pid}); nothing was restarted.')
+    except RoleProblem:
+        raise
+    except (OSError, ValueError, KeyError, TypeError, RecordError, subprocess.TimeoutExpired):
+        raise RoleProblem('held', 'background_work_unverified', 'Could not verify absence of background work; nothing was restarted.') from None
+
+
 def _verify_idle_seat_for_restart(adapter, runtime: str, existing: dict, route: dict, *,
                                   expected_provider=None) -> dict:
-    """Prove one live seat is exact, unique, idle and has an empty input line before closing it for restart."""
+    """Prove one live seat is exact, unique, idle, has no background child work, and has an empty input line."""
     from om_admin_fam_pod import _reply_runtime
 
     show_reply = _local_role_call(adapter, 'terminal', 'show', '--terminal', existing['terminal'])
     pane = _native_field(show_reply, 'terminal')
     if (_reply_runtime(show_reply) != runtime or not _exact_role_pane(pane, existing)
             or pane.get('connected') is not True or pane.get('orphaned') is not False):
-        raise RoleProblem('held', 'role_pane_unverified',
-                          'Orca did not prove the exact connected role pane for restart.')
+        raise RoleProblem('held', 'role_pane_unverified', 'Orca did not prove the exact connected role pane for restart.')
     if not _only_listed_role_tab(adapter, runtime, pane):
-        raise RoleProblem('held', 'role_pane_conflict',
-                          'The reserved role workspace has an unexpected or duplicate tab.')
+        raise RoleProblem('held', 'role_pane_conflict', 'The reserved role workspace has an unexpected or duplicate tab.')
     pane_state, pane_proc = _inspect_live_role_pane(adapter, runtime, pane, existing, route)
     if pane_state != 'live_provider':
-        raise RoleProblem('held', 'restart_seat_unverified',
-                          'The recorded role pane does not hold the live provider process.')
-    if expected_provider is not None and pane_proc != expected_provider:
-        raise RoleProblem('held', 'role_pane_changed',
-                          'The recorded provider process changed before restart.')
+        raise RoleProblem('held', 'restart_seat_unverified', 'The recorded role pane does not hold the live provider process.')
+    if not isinstance(pane_proc, dict) or type(pane_proc.get('pid')) is not int or type(pane_proc.get('start_ticks')) is not int:
+        raise RoleProblem('held', 'provider_process_unverified', 'The recorded provider process identity could not be verified.')
+    if expected_provider is not None and (pane_proc['pid'], pane_proc['start_ticks']) != (expected_provider.get('pid'), expected_provider.get('start_ticks')):
+        raise RoleProblem('held', 'role_pane_changed', 'The recorded provider process changed before restart.')
+    _require_no_background_work(pane_proc, route, existing['provider_session'])
     waiting = pane.get('agentWait')
     if isinstance(waiting, dict) and str(waiting.get('state') or '').lower() in ('running', 'working', 'busy'):
         raise RoleProblem('held', 'seat_mid_turn', 'The seat is busy mid-turn; nothing was restarted.')
-    wait_reply = _local_role_call(adapter, 'terminal', 'wait', '--terminal', pane['handle'],
-                                  '--for', 'tui-idle', '--timeout-ms', '1')
+    wait_reply = _local_role_call(adapter, 'terminal', 'wait', '--terminal', pane['handle'], '--for', 'tui-idle', '--timeout-ms', '1')
     wait = _native_field(wait_reply, 'wait')
     if _reply_runtime(wait_reply) != runtime or not isinstance(wait, dict):
-        raise RoleProblem('held', 'idle_state_unverified',
-                          'Orca did not prove whether the seat is idle; nothing was restarted.')
+        raise RoleProblem('held', 'idle_state_unverified', 'Orca did not prove whether the seat is idle; nothing was restarted.')
     if wait.get('satisfied') is not True or wait.get('blockedReason'):
         raise RoleProblem('held', 'seat_mid_turn', 'The seat is busy or not idle; nothing was restarted.')
     require_empty_composer(adapter, pane, runtime)
@@ -7810,7 +7853,13 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
     presented = writes_checked(adapter, card_check or effect_check)
     _sidebar_best_effort(presented, saved, status='in-progress')
     _lead_parent_best_effort(presented, saved)
-    return _result(action, role, project, saved, code='started', native_state='live', effective_route=route)
+    restart_message = (
+        'Restarted with the same settings and conversation. '
+        'Session-only wakes cannot be read from outside and are not preserved across a restart.'
+        if action == 'restart' else None
+    )
+    return _result(action, role, project, saved, code='started', native_state='live', effective_route=route,
+                   **({'message': restart_message} if restart_message else {}))
 
 
 def _present_live_role(adapter, record, pane, route):

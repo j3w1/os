@@ -219,8 +219,9 @@ were retired in R3 and refuse). This example uses standing delegation.
 
 The confirmation list is `dev.reboot`, `dev.system.maintain`, `dev.release.install`, `dev.config.replace`,
 `dev.orca.maintain` with action `restart` or with `drain:true` (`restart` or `update`), `dev.roles.start`,
-`dev.roles.retire`, `dev.roles.switch` (except a single-seat `"action":"restart"` when the owner's
-`single_seat_restart` switch is on), `github.labels.delete` for registered repositories without a lead, and `dev.roles.resume` or
+`dev.roles.retire`, `dev.roles.switch` (except a single-lead `"action":"restart"` when the owner's
+`single_seat_restart` switch is on, no other restart is pending, and the same lead was not restarted
+within 10 minutes), `github.labels.delete` for registered repositories without a lead, and `dev.roles.resume` or
 `dev.roles.reestablish` with `model`, `effort` or `agent`. The standing duty refuses all of these, and generic
 delivered WorkRecords handover requests currently refuse as well (`om_admin_callers._request` retired WorkRecords
 request authority in R3). Outside `dev.release.install`, the Director asks for an ordinary
@@ -290,7 +291,7 @@ Expires 19:02.
 |---|---|---|
 | 1 | `dev.reboot`; `dev.orca.maintain` with action `restart` or `drain:true` (`restart`/`update`); `dev.system.maintain`; `dev.config.replace`; `edge.release.install` (operation line omits `test_hostname` and `test_target` on Telegram) | 1 hour |
 | Ship | `dev.release.install` with exact `{"sha":"<40-hex candidate>"}` (no overrides or implicit latest); creates one `kind=question` `oq-…` card with `Ship it` / `Decline` | 24 hours |
-| 2 | `dev.roles.start`; `dev.roles.retire`; `dev.roles.switch` (single-seat `"action":"restart"` runs without a card only when the owner's `single_seat_restart` switch is on, default off); `dev.roles.resume` or `dev.roles.reestablish` only with `model`, `effort` or `agent` | 24 hours |
+| 2 | `dev.roles.start`; `dev.roles.retire`; `dev.roles.switch` (single-lead `"action":"restart"` runs without a card only when the owner's `single_seat_restart` switch is on, default off, one at a time, and not within 10 minutes for the same lead; Director restart stays on the card); `dev.roles.resume` or `dev.roles.reestablish` only with `model`, `effort` or `agent` | 24 hours |
 | 3 | `owner.exec` with exactly `{"argv":["omctl","projects","add" or "unregister",SLUG,"apply"],"as":"root"}`; no other `owner.exec` shape | 24 hours |
 | 4 | `admin.resolve`, only when its preview selects `resolve_without_role` for `ordinary_unknown` or `cancelled_or_advanced` | 24 hours |
 
@@ -1162,12 +1163,18 @@ to a fresh session, on the retained route when no route options are supplied. Us
 resume the exact saved provider session and route for a parked or retired role, or a role whose program
 has already exited. Use `"action":"restart"` (without route overrides) to restart one live, idle seat
 keeping the exact same model, effort, settings and conversation: OS proves the exact pane, single-tab
-reserved workspace, live fenced provider process, idle turn (`tui-idle`), empty input line, and retained
-session file both before and right before closing the pane (if any proof is unreadable or fails, OS holds
-and restarts nothing). When the owner's `single_seat_restart` switch in admin state is `on` (default `off`,
-paused under Stop, switched on only by the owner's card and not before Jan 11), `director-standing-delegation`
-may run a single-target `dev.roles.switch` with `"action":"restart"` without a confirmation card; any model
-or effort change, fresh session, multi-seat batch, or `bring-back` still requires a confirmation card.
+reserved workspace, live fenced provider process (comparing PID and start time), absence of running
+background child work (`seat_background_work`; for Claude only `_idle_claude_service` children such as
+`daemon run`, `--bg-pty-host`, `--bg-spare` and unprompted bg sessions are normal; Codex and Antigravity
+have none), idle turn (`tui-idle`), empty input line, and retained session file both before and right
+before closing the pane (if any proof is unreadable or fails, OS holds and restarts nothing). Wakes that
+live only inside a provider session cannot be read from outside and are not preserved across a restart.
+When the owner's `single_seat_restart` switch in admin state is `on` (default `off`, paused under Stop,
+switched on only by the owner's card and not before Jan 11), `director-standing-delegation` may run a
+single-lead `dev.roles.switch` with `"action":"restart"` without a confirmation card, one at a time
+(a second restart while one is pending, or restarting the same lead again within 10 minutes, goes to a
+confirmation card). Restarting the Director itself, any model or effort change, fresh session, multi-seat
+batch, or `bring-back` still requires a confirmation card.
 Bring-back accepts the role and,
 for a lead, its project. OS requires the saved session file, positive exit evidence, a clear role worktree and
 the retained Run. After creating the pane, it verifies the resumed provider and Run before recording the role as
