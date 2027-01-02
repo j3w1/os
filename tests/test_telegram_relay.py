@@ -19718,7 +19718,7 @@ class ServiceRunSenderTests(unittest.TestCase):
                         rid = argv[argv.index('--request') + 1]
                         self.assertEqual(rid, expected_rid)
                         envelope = {
-                            'ok': True, '_meta': {'runtimeId': 'rt_362'},
+                            'ok': True, 'id': 'req_show_362', '_meta': {'runtimeId': 'rt_362'},
                             'result': {
                                 'requestId': rid, 'state': 'completed', 'method': 'orchestration.send',
                                 'receipt': {'message': {
@@ -19735,7 +19735,7 @@ class ServiceRunSenderTests(unittest.TestCase):
                     # Post-update replay sends --from service:om with same --retry-request -> Orca refuses request_mismatch.
                     self.assertEqual(argv[argv.index('--from') + 1], 'service:om')
                     self.assertEqual(argv[argv.index('--retry-request') + 1], expected_rid)
-                    envelope = {'ok': False, 'code': 'request_mismatch', 'message': 'payload hash differs'}
+                    envelope = {'ok': False, 'error': {'code': 'request_mismatch', 'message': 'payload hash differs'}}
                     return 0, json.dumps(envelope).encode('utf-8'), b''
 
                 with patch.object(roles_thin, 'read_role', return_value=director_row), \
@@ -19807,8 +19807,9 @@ class ServiceRunSenderTests(unittest.TestCase):
                 ),
                 stored_body='totally different earlier body',
             )
-            self.assertFalse(out_mismatch['delivered'])
-            self.assertEqual(out_mismatch['state'], 'failed')
+            self.assertFalse(out_mismatch.get('delivered'))
+            self.assertFalse(out_mismatch['ok'])
+            self.assertEqual(out_mismatch['reason'], 'request_mismatch')
 
     def test_prefix_media_preserved_on_uncertain_outage_and_skipped_before_staging_for_reference(self):
         import types
