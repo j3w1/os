@@ -12926,7 +12926,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                 self.assertEqual([w for w, is_write in native.calls if is_write], [])
 
                 # Running CLI reconcile apply (rebind=True, reassociate=True) moves acme lead under acme Director.
-                applied = json.loads(run_reconcile('apply', '--json'))
+                applied = json.loads(run_reconcile('--json', 'apply'))
                 self.assertEqual(applied['sidebar_parent'], 'set to acme Director')
                 self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
 
