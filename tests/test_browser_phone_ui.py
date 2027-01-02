@@ -3751,10 +3751,10 @@ PHONE_CLOCK_JS = r"""
 function controlMonotonicClock(mock) {
   const realNow = performance.now.bind(performance);
   const setTimer = window.setTimeout.bind(window), clearTimer = window.clearTimeout.bind(window);
-  let now = 0, nextId = 0, resumedAt = null, nowFrozen = false;
+  let now = 0, nextId = 0, resumedAt = null, frozenAt = null;
   const timers = new Map();
   Object.defineProperty(performance, 'now', {
-    value: () => now + (resumedAt === null || nowFrozen ? 0 : realNow() - resumedAt),
+    value: () => now + (resumedAt === null ? 0 : (frozenAt ?? realNow()) - resumedAt),
   });
   window.setTimeout = (callback, delay = 0, ...args) => {
     // Playwright can capture this function before resumeClock and keep using it for polling.
@@ -3776,22 +3776,21 @@ function controlMonotonicClock(mock) {
   };
   mock.resumeClock = () => {
     // Keep the existing timer handles and their remaining delays when handing back to real time.
-    nowFrozen = false;
+    frozenAt = null;
     resumedAt = realNow();
     for (const [id, timer] of timers) {
       timer.realId = setTimer(() => { timers.delete(id); timer.callback(); }, Math.max(0, timer.at - now));
     }
   };
   mock.freezeNow = () => {
-    if (resumedAt !== null && !nowFrozen) {
-      now += realNow() - resumedAt;
-      nowFrozen = true;
+    if (resumedAt !== null && frozenAt === null) {
+      frozenAt = realNow();
     }
   };
   mock.thawNow = () => {
-    if (nowFrozen) {
-      resumedAt = realNow();
-      nowFrozen = false;
+    if (frozenAt !== null) {
+      resumedAt += realNow() - frozenAt;
+      frozenAt = null;
     }
   };
 }
