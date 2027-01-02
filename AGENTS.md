@@ -25,6 +25,9 @@ change, and run `omctl help COMMAND --json` for any command you will run.
   which one it is doing.
 - **Every risky lifecycle change gets a regression test**, and a failure must leave enough state
   behind to diagnose it.
+- **Declare special release changes in `kit/special-changes.json`.** PR authors and `review-deep`
+  must check whether a change requires a reboot, irreversible layout change, spending, password
+  change, or data-loss risk, and append a new entry if so (never remove or edit existing entries).
 
 ## How this repository delivers
 

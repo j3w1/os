@@ -1443,6 +1443,123 @@ class UnattendedLockAndGateC1b2b2Tests(unittest.TestCase):
                 h7.mocks['sync_source'].assert_not_called()
             self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
 
+
+class SpecialChangesC2aTests(unittest.TestCase):
+    def test_repo_special_changes_file_and_review_risk_protection(self):
+        import om_auto_install as ai
+        import om_release_jobs as rj
+        import om_review_risk as rr
+
+        repo_root = pathlib.Path(__file__).resolve().parents[1]
+        sc_path = repo_root / 'kit/special-changes.json'
+        self.assertTrue(sc_path.is_file())
+        parsed = ai.parse_special_changes(sc_path.read_text(encoding='utf-8'))
+        self.assertEqual(parsed, ())
+
+        # Five facts live in one place, shared with RELEASE_FACT_KEYS.
+        self.assertEqual(rj.RELEASE_FACT_KEYS, ai.RELEASE_FACT_KEYS)
+        self.assertEqual(rj.SPECIAL_CHANGE_FACTS, ai.SPECIAL_CHANGE_FACTS)
+
+        # om_review_risk names kit/special-changes.json when it changes.
+        roles_text = (repo_root / 'docs/agents/ROLES.md').read_text(encoding='utf-8')
+        patterns = rr.risk_paths(roles_text)
+        self.assertEqual(rr.matching_paths(['kit/special-changes.json'], patterns), ['kit/special-changes.json'])
+        self.assertFalse(rr.is_light('kit/special-changes.json'))
+
+    def test_parse_and_compare_special_changes_strict_validation(self):
+        import om_auto_install as ai
+
+        base_raw = json.dumps({'schema_version': 1, 'entries': [
+            {'id': '2027-01-a', 'fact': 'requires_reboot', 'summary': 'Kernel update needs a reboot.'},
+        ]})
+        next_raw = json.dumps({'schema_version': 1, 'entries': [
+            {'id': '2027-01-a', 'fact': 'requires_reboot', 'summary': 'Kernel update needs a reboot.'},
+            {'id': '2027-01-b', 'fact': 'changes_passwords', 'summary': 'Rotates relay signing key.'},
+        ]})
+        base = ai.parse_special_changes(base_raw)
+        nxt = ai.parse_special_changes(next_raw)
+        self.assertIsNotNone(base)
+        self.assertIsNotNone(nxt)
+
+        # Only the new entry (2027-01-b) flips its fact to True; older installed entry stays False.
+        facts, new_entries = ai.compare_special_changes(base, nxt)
+        self.assertEqual(facts, {
+            'requires_reboot': False, 'irreversible_layout_change': False,
+            'requires_spending': False, 'changes_passwords': True, 'risks_data_loss': False,
+        })
+        self.assertEqual([e['id'] for e in new_entries], ['2027-01-b'])
+
+        # Removed or edited installed entry -> all UNKNOWN.
+        removed = ai.parse_special_changes(json.dumps({'schema_version': 1, 'entries': []}))
+        edited = ai.parse_special_changes(json.dumps({'schema_version': 1, 'entries': [
+            {'id': '2027-01-a', 'fact': 'requires_reboot', 'summary': 'Altered text.'},
+        ]}))
+        for bad_target in (removed, edited, None):
+            f_bad, n_bad = ai.compare_special_changes(base, bad_target)
+            self.assertTrue(all(v is ai.UNKNOWN for v in f_bad.values()))
+            self.assertEqual(n_bad, ())
+
+        # Reject malformed JSON, duplicate keys, duplicate ids, bad fact, control chars, >200 char summary.
+        for bad_raw in (
+            '{corrupt',
+            '{"schema_version": 1, "schema_version": 1, "entries": []}',
+            json.dumps({'schema_version': 2, 'entries': []}),
+            json.dumps({'schema_version': 1, 'entries': [
+                {'id': 'a', 'fact': 'requires_reboot', 'summary': 'ok'},
+                {'id': 'a', 'fact': 'requires_reboot', 'summary': 'dup'},
+            ]}),
+            json.dumps({'schema_version': 1, 'entries': [
+                {'id': 'a', 'fact': 'unknown_fact', 'summary': 'ok'},
+            ]}),
+            json.dumps({'schema_version': 1, 'entries': [
+                {'id': 'a', 'fact': 'requires_reboot', 'summary': 'line1\nline2'},
+            ]}),
+            json.dumps({'schema_version': 1, 'entries': [
+                {'id': 'a', 'fact': 'requires_reboot', 'summary': 'x' * 201},
+            ]}),
+        ):
+            self.assertIsNone(ai.parse_special_changes(bad_raw), bad_raw)
+
+    def test_read_release_facts_verified_archive_only_and_layout_measurement(self):
+        import om_auto_install as ai
+        import om_release_jobs as rj
+
+        verified = {'origin': 'github-release', 'state': 'verified', 'commit': 'a' * 40}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            inst_root = root / 'installed'
+            tgt_root = root / 'archive'
+            (inst_root / 'lib').mkdir(parents=True)
+            (tgt_root / 'kit/lib').mkdir(parents=True)
+            (inst_root / 'lib/om_release.py').write_text("INSTALL_LAYOUT = 'om-v2'\n", encoding='utf-8')
+            (tgt_root / 'kit/lib/om_release.py').write_text("INSTALL_LAYOUT = 'om-v2'\n", encoding='utf-8')
+            (tgt_root / 'kit/special-changes.json').write_text('{"schema_version": 1, "entries": []}\n', encoding='utf-8')
+
+            # Installed release without special-changes.json -> 5 special facts UNKNOWN (first one installed by hand).
+            facts_missing, _ = rj.read_release_facts(inst_root, tgt_root, target_record=verified)
+            self.assertTrue(facts_missing['layout_compatible'])
+            for k in ai.SPECIAL_CHANGE_FACTS:
+                self.assertIs(facts_missing[k], ai.UNKNOWN)
+
+            # With installed special-changes.json present -> all 6 facts clean booleans.
+            (inst_root / 'special-changes.json').write_text('{"schema_version": 1, "entries": []}\n', encoding='utf-8')
+            facts_ok, new_e = rj.read_release_facts(inst_root, tgt_root, target_record=verified)
+            self.assertEqual(facts_ok, {
+                'layout_compatible': True, 'requires_reboot': False, 'irreversible_layout_change': False,
+                'requires_spending': False, 'changes_passwords': False, 'risks_data_loss': False,
+            })
+            self.assertEqual(new_e, ())
+
+            # Checkout / unverified target_record -> all 6 facts UNKNOWN (never compares a checkout).
+            for bad_rec in (None, {'origin': 'checkout', 'state': 'verified'}, {'origin': 'github-release', 'state': 'unverified'}):
+                f_unv, _ = rj.read_release_facts(inst_root, tgt_root, target_record=bad_rec)
+                self.assertTrue(all(v is ai.UNKNOWN for v in f_unv.values()))
+
+            # Layout mismatch measured directly -> layout_compatible=False.
+            (tgt_root / 'kit/lib/om_release.py').write_text("INSTALL_LAYOUT = 'om-v3'\n", encoding='utf-8')
+            facts_lay, _ = rj.read_release_facts(inst_root, tgt_root, target_record=verified)
+            self.assertFalse(facts_lay['layout_compatible'])
+
     def test_verify_unattended_in_lock_proof_comparison_and_pre_exchange_clear(self):
         import contextlib, io
         import om_admin_store as st
