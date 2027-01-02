@@ -269,7 +269,9 @@ class AutoInstallProofTests(unittest.TestCase):
             root = pathlib.Path(tmp)
             repo, lib_dir, obj_dir, env = self._setup_repo_and_pod(root)
             base_files = {f'kit/lib/{name}.py': 'v0\n' for name in (
-                'covered', 'changed', 'open_find', 'fast_only', 'carried_ok', 'carried_missing', 'no_obj', 'words_ok')}
+                'covered', 'changed', 'open_find', 'open_coexist', 'fast_only',
+                'carried_ok', 'carried_missing', 'carried_words', 'carried_open',
+                'waived_line', 'no_obj', 'words_ok')}
             installed = self._commit(repo, base_files, 'base')
 
             # 1. Covered by review-deep
@@ -358,6 +360,73 @@ class AutoInstallProofTests(unittest.TestCase):
                 {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm7', 'merged': True, 'merge_commit': c7},
             ])
 
+            # 7b. Passing deep review coexisting with an open required finding on same file -> uncovered (a1.1)
+            c7b = self._commit(repo, {'kit/lib/open_coexist.py': 'v1\n'}, 'pr7b')
+            self._write_log(obj_dir, 'obj-open-coexist', [
+                {'kind': 'objective', 'id': 'obj-open-coexist', 'target': 'main'},
+                {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-deep',
+                 'route': 'antigravity/gemini-4-neon/high', 'effective': 'antigravity/gemini-4-neon/high',
+                 'profile_routes': ['antigravity/gemini-4-neon/high']},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c7b, 'paths': ['kit/lib/open_coexist.py'],
+                 'verdict': 'pass', 'findings': []},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c7b, 'paths': ['kit/lib/open_coexist.py'],
+                 'verdict': 'fail', 'findings': [{'id': 'a2.1', 'path': 'kit/lib/open_coexist.py:1', 'required': True, 'text': 'still open'}]},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'm7b'},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm7b', 'merged': True, 'merge_commit': c7b},
+            ])
+
+            # 7c. Waived finding with path:line location -> covered and surfaced as 'waiver' (a1.2)
+            c7c = self._commit(repo, {'kit/lib/waived_line.py': 'v1\n'}, 'pr7c')
+            self._write_log(obj_dir, 'obj-waived-line', [
+                {'kind': 'objective', 'id': 'obj-waived-line', 'target': 'main'},
+                {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-deep',
+                 'route': 'antigravity/gemini-4-neon/high', 'effective': 'antigravity/gemini-4-neon/high',
+                 'profile_routes': ['antigravity/gemini-4-neon/high']},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c7c, 'paths': ['kit/lib/waived_line.py'],
+                 'verdict': 'fail', 'findings': [{'id': 'a1.1', 'path': 'kit/lib/waived_line.py:1', 'required': True, 'text': 'waived'}]},
+                {'kind': 'fact', 'fact': 'waiver', 'finding': 'a1.1', 'why': 'owner waived', 'words': 'waive it'},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'm7c'},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm7c', 'merged': True, 'merge_commit': c7c},
+            ])
+
+            # 7d. Carried review backed by owner --words in source objective -> covered + surfaced as 'words' (a1.2)
+            c7d = self._commit(repo, {'kit/lib/carried_words.py': 'v1\n'}, 'pr7d')
+            self._write_log(obj_dir, 'obj-src-words', [
+                {'kind': 'objective', 'id': 'obj-src-words', 'target': 'main'},
+                {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-fast',
+                 'explicit_route': True, 'route': 'claude/claude-opus-5-6/high', 'effective': 'claude/claude-opus-5-6/high',
+                 'review_exception': {'kind': 'words', 'words': 'owner approved route'}},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c7d, 'paths': ['kit/lib/carried_words.py'],
+                 'verdict': 'pass', 'findings': []},
+            ])
+            self._write_log(obj_dir, 'obj-carried-words', [
+                {'kind': 'objective', 'id': 'obj-carried-words', 'target': 'main'},
+                {'kind': 'fact', 'fact': 'review', 'carried': 'obj-src-words', 'commit': c7d,
+                 'paths': ['kit/lib/carried_words.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'm7d'},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm7d', 'merged': True, 'merge_commit': c7d},
+            ])
+
+            # 7e. Carried review whose source objective has an open required finding -> uncovered (a1.1)
+            c7e = self._commit(repo, {'kit/lib/carried_open.py': 'v1\n'}, 'pr7e')
+            self._write_log(obj_dir, 'obj-src-open', [
+                {'kind': 'objective', 'id': 'obj-src-open', 'target': 'main'},
+                {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-deep',
+                 'route': 'antigravity/gemini-4-neon/high', 'effective': 'antigravity/gemini-4-neon/high',
+                 'profile_routes': ['antigravity/gemini-4-neon/high']},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c7e, 'paths': ['kit/lib/carried_open.py'],
+                 'verdict': 'pass', 'findings': []},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c7e, 'paths': ['kit/lib/carried_open.py'],
+                 'verdict': 'fail', 'findings': [{'id': 'a2.1', 'path': None, 'required': True, 'text': 'file-less blocker'}]},
+            ])
+            self._write_log(obj_dir, 'obj-carried-open', [
+                {'kind': 'objective', 'id': 'obj-carried-open', 'target': 'main'},
+                {'kind': 'fact', 'fact': 'review', 'carried': 'obj-src-open', 'commit': c7e,
+                 'paths': ['kit/lib/carried_open.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'm7e'},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm7e', 'merged': True, 'merge_commit': c7e},
+            ])
+
             # 8. Merge commit without objective + damaged log
             target = self._commit(repo, {'kit/lib/no_obj.py': 'v1\n'}, 'pr8-no-obj')
             (obj_dir / 'obj-damaged.jsonl').write_text('{not-json\n', encoding='utf-8')
@@ -367,12 +436,15 @@ class AutoInstallProofTests(unittest.TestCase):
                 out = auto_proof.read_deep_review_proof(
                     repo, installed, target, protected, lib_dir=str(lib_dir), expected_uid=os.getuid(), env=env)
             self.assertIsNotNone(out)
-            self.assertEqual(set(out['covered']), {'kit/lib/covered.py', 'kit/lib/carried_ok.py', 'kit/lib/words_ok.py'})
+            self.assertEqual(set(out['covered']), {
+                'kit/lib/covered.py', 'kit/lib/carried_ok.py', 'kit/lib/words_ok.py',
+                'kit/lib/waived_line.py', 'kit/lib/carried_words.py'})
             self.assertEqual(set(out['uncovered']), {
-                'kit/lib/changed.py', 'kit/lib/open_find.py', 'kit/lib/fast_only.py',
-                'kit/lib/carried_missing.py', 'kit/lib/no_obj.py'})
+                'kit/lib/changed.py', 'kit/lib/open_find.py', 'kit/lib/open_coexist.py', 'kit/lib/fast_only.py',
+                'kit/lib/carried_missing.py', 'kit/lib/carried_open.py', 'kit/lib/no_obj.py'})
             self.assertTrue(out['uncovered']['kit/lib/changed.py'].startswith('100755 '))
-            self.assertEqual(out['waived_or_words'], {'kit/lib/words_ok.py': 'words'})
+            self.assertEqual(out['waived_or_words'], {
+                'kit/lib/words_ok.py': 'words', 'kit/lib/waived_line.py': 'waiver', 'kit/lib/carried_words.py': 'words'})
             self.assertTrue(any('obj-damaged.jsonl' in p for p in out['problems']))
             self.assertTrue(any('kit/lib/no_obj.py' in p for p in out['problems']))
 
@@ -405,8 +477,13 @@ class AutoInstallProofTests(unittest.TestCase):
                 patch.object(auto_proof.c, 'as_owner', side_effect=lambda argv: argv):
             oversize = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=b' ' * (auto_proof.MAX_OUTPUT + 1), stderr=b'')
             self.assertIsNone(auto_proof.read_deep_review_proof('/tmp/repo', inst_sha, tgt_sha, ['kit/lib/a.py'], runner=oversize))
-            dup_json = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=b'{"a":1,"a":2}', stderr=b'')
+            dup_raw = (json.dumps(good)[:-1] + ',"problems":[]}').encode('utf-8')
+            dup_json = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=dup_raw, stderr=b'')
             self.assertIsNone(auto_proof.read_deep_review_proof('/tmp/repo', inst_sha, tgt_sha, ['kit/lib/a.py'], runner=dup_json))
+            deep_raw = (b'[' * 5000) + (b']' * 5000)
+            deep_json = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=deep_raw, stderr=b'')
+            self.assertIsNone(auto_proof.read_deep_review_proof('/tmp/repo', inst_sha, tgt_sha, ['kit/lib/a.py'], runner=deep_json))
+        self.assertFalse(auto_proof._pod_tree_trusted(pathlib.Path('relative/lib'), os.getuid()))
 
 
 if __name__ == '__main__':
