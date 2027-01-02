@@ -587,8 +587,6 @@ def run_edge_release_install(args: dict, transport, *, allowed_addresses=None,
     before_version, _ = _probe_version(transport)
     try:
         pre = transport.preflight(release['version'], release['commit'], attempt_id, live_version=before_version)
-    except TypeError:
-        pre = transport.preflight(release['version'], release['commit'], attempt_id)
     except (OSError, TimeoutError, subprocess.TimeoutExpired, ValueError):
         raise StepError('gateway', 'Gateway preflight failed before copy.', definite=True) from None
     except Refused as error:
@@ -789,6 +787,8 @@ if rc != 0:
         else:
             write_status('failed', 'install', False, after_ver=before_ver, error_code='install_failed')
     elif owns_pending():
+        if not write_status('running', 'undo', True):
+            sys.exit(1)
         do_undo('install_failed')
     else:
         write_status('unknown', 'install_failed', True, error_code='pending_owner_unclear')
@@ -885,7 +885,8 @@ if cmd == 'undo':
     pf = config_dir / 'paths.json'
     if pf.exists():
         try:
-            tls_lock = json.loads(pf.read_text('utf-8')).get('tls_lock')
+            pdoc = json.loads(pf.read_text('utf-8'))
+            tls_lock = pdoc.get('tls_lock') if isinstance(pdoc, dict) else None
         except (OSError, ValueError):
             emit({'ok': False, 'code': 'busy', 'changed': False})
         if not isinstance(tls_lock, str) or not tls_lock or lock_busy(pathlib.Path(tls_lock)):
@@ -937,8 +938,12 @@ if cmd == 'preflight':
     no_pending = not (state_dir / 'pending.json').exists() and not (state_dir.parent / 'rollback.json').exists()
     if releases_root.is_dir():
         for entry in sorted(releases_root.iterdir()):
+            if not entry.is_dir():
+                continue
             sf = entry / 'status.json'
             if not sf.is_file():
+                if unit_state(f'ce-edge-release-{entry.name}.service') != 'stopped':
+                    emit({'state': 'busy', 'message': 'A gateway release install unit is active or unclear.'})
                 continue
             try:
                 st = json.loads(sf.read_text('utf-8'))
@@ -950,6 +955,14 @@ if cmd == 'preflight':
                 ust = unit_state(f'ce-edge-release-{entry.name}.service')
                 if ust == 'stopped':
                     if st.get('changed') is False and no_pending and live_ver and st.get('before_version') == live_ver:
+                        st['state'], st['error_code'] = 'failed', 'interrupted_pre_activation'
+                        try:
+                            tmp = entry / '.status.json.tmp'
+                            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), 'w', encoding='utf-8') as f:
+                                json.dump(st, f); f.flush(); os.fsync(f.fileno())
+                            os.replace(tmp, sf)
+                        except OSError:
+                            emit({'state': 'unknown', 'status': st, 'message': 'Could not retire stale pre-activation status.'})
                         continue
                     st['state'] = 'interrupted'; emit({'state': 'interrupted', 'status': st})
                 if ust == 'active':
@@ -969,7 +982,8 @@ if cmd == 'preflight':
     pf = config_dir / 'paths.json'
     if pf.exists():
         try:
-            tls_lock = json.loads(pf.read_text('utf-8')).get('tls_lock')
+            pdoc = json.loads(pf.read_text('utf-8'))
+            tls_lock = pdoc.get('tls_lock') if isinstance(pdoc, dict) else None
         except (OSError, ValueError):
             emit({'state': 'busy', 'message': 'Gateway TLS lock configuration is unreadable.'})
         if not isinstance(tls_lock, str) or not tls_lock:
@@ -1028,6 +1042,8 @@ if cmd == 'install':
             try:
                 doc = json.loads(sf.read_text('utf-8'))
             except (OSError, ValueError):
+                doc = {}
+            if not isinstance(doc, dict):
                 doc = {}
             if doc.get('state') in ('succeeded', 'rolled_back', 'busy', 'failed', 'undo_failed', 'unknown'):
                 emit(doc)

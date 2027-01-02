@@ -901,14 +901,12 @@ class EdgeReleaseVerificationTests(unittest.TestCase):
 
 
 class _FakeReleaseTransport:
-    def __init__(self, *, healths, preflight_reply=None, install_reply=None, status_reply=None,
-                 undo_reply=None, undo_state_reply=None):
+    def __init__(self, *, healths, preflight_reply=None, install_reply=None, status_reply=None, undo_reply=None):
         self._healths = list(healths)
         self._preflight = preflight_reply if preflight_reply is not None else {'state': 'ready'}
         self._install = install_reply
         self._status = status_reply if status_reply is not None else {'state': 'missing'}
         self._undo = undo_reply
-        self._undo_state = undo_state_reply if undo_state_reply is not None else {'state': 'undo_check', 'pending_exists': False, 'active_units': False}
         self.calls = []
 
     def probe_health(self):
@@ -919,7 +917,7 @@ class _FakeReleaseTransport:
         return item
 
     def preflight(self, version, commit, attempt_id=None, *, live_version=''):
-        self.calls.append(('preflight', version, commit, attempt_id))
+        self.calls.append(('preflight', version, commit, attempt_id, live_version))
         return self._preflight
 
     def install_release(self, release, test_host, test_target, before_version, attempt_id=None):
@@ -937,10 +935,6 @@ class _FakeReleaseTransport:
         if isinstance(self._undo, BaseException):
             raise self._undo
         return self._undo
-
-    def read_undo_state(self):
-        self.calls.append('undo_state')
-        return self._undo_state
 
 
 class EdgeReleaseOrchestrationAndRemoteScriptTests(unittest.TestCase):
@@ -1058,14 +1052,20 @@ class EdgeReleaseOrchestrationAndRemoteScriptTests(unittest.TestCase):
             self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['status', prior.name, f'ce-edge-release-{prior.name}.service'], env)['state'], 'interrupted')
 
             # Provably pre-activation interrupted prior attempt (changed=False, no pending/rollback, live == before_version)
-            # allows preflight retry without manual cleanup; pending.json still blocks it.
+            # is retired to failed on disk so both this retry AND a later upgrade (e.g. 0.1.4 -> 0.1.5) succeed preflight.
             (prior / 'status.json').write_text(json.dumps({
                 'schema': 1, 'attempt_id': 'op-000000000001', 'state': 'running', 'stage': 'install',
                 'changed': False, 'before_version': '0.1.2', 'target_version': '0.1.3'}))
-            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id, unit, '0.1.2'], env)['state'], 'ready')
             (state_dir / 'pending.json').write_text('{}')
             self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id, unit, '0.1.2'], env)['state'], 'interrupted')
             (state_dir / 'pending.json').unlink()
+            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id, unit, '0.1.2'], env)['state'], 'ready')
+            retired_st = json.loads((prior / 'status.json').read_text('utf-8'))
+            self.assertEqual((retired_st['state'], retired_st['error_code'], retired_st['changed']),
+                             ('failed', 'interrupted_pre_activation', False))
+            # Subsequent upgrade after gateway advances to 0.1.4 is NOT deadlocked by the retired 0.1.2 entry.
+            rel_id3, unit3 = edge._remote_ids('0.1.5', EDGE_RELEASE_COMMIT, 'op-333333333333')
+            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id3, unit3, '0.1.4'], env)['state'], 'ready')
             (prior / 'status.json').unlink()
             prior.rmdir()
 
@@ -1255,6 +1255,28 @@ class EdgeReleaseOrchestrationAndRemoteScriptTests(unittest.TestCase):
             self.assertEqual(done_w.returncode, 1)
             self.assertFalse(chk_ran.exists())
 
+            # write_status(running, undo, True) failure before do_undo(install_failed) (a2.2): exits 1 without calling undo.py.
+            ubase2 = root / 'base-wfail-undo'
+            upkg2 = ubase2 / 'ce-edge-0.1.4'
+            (upkg2 / 'scripts').mkdir(parents=True)
+            (ubase2 / 'config.json').write_text(json.dumps({'test_hostname': SMOKE, 'test_target': LOCAL_TEST_TARGET}))
+            undo_ran2 = root / 'undo-wfail.ran'
+            (upkg2 / 'scripts' / 'install.py').write_text(
+                f'import json, os, pathlib, sys; pathlib.Path({str(state_dir / "pending.json")!r}).write_text('
+                f'json.dumps({{"package_dir": {str(upkg2)!r}}})); os.chmod({str(ubase2)!r}, 0o500); sys.exit(1)\n')
+            (upkg2 / 'scripts' / 'check.py').write_text('import sys; sys.exit(0)\n')
+            (upkg2 / 'scripts' / 'switch-on.py').write_text('import sys; sys.exit(0)\n')
+            (upkg2 / 'scripts' / 'undo.py').write_text(f'import pathlib; pathlib.Path({str(undo_ran2)!r}).write_text("1")\n')
+            try:
+                done_wu = subprocess.run([sys.executable, '-I', '-c', edge._REMOTE_DETACHED_RUNNER,
+                                          str(ubase2), str(upkg2), '0.1.2', '0.1.4', EDGE_RELEASE_COMMIT, 'op-777777777777'],
+                                         stdin=subprocess.DEVNULL, capture_output=True, text=True, env=run_env, timeout=15)
+            finally:
+                os.chmod(ubase2, 0o700)
+                (state_dir / 'pending.json').unlink(missing_ok=True)
+            self.assertEqual(done_wu.returncode, 1)
+            self.assertFalse(undo_ran2.exists())
+
 
 class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
     def setUp(self):
@@ -1357,7 +1379,7 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
             ex.DISPATCH.reset(tok)
         self.assertTrue(intent['dispatched'])
         self.assertEqual(res['native']['version'], '0.1.4')
-        self.assertEqual(fake_tx.calls[1], ('preflight', '0.1.4', EDGE_RELEASE_COMMIT, op_id))
+        self.assertEqual(fake_tx.calls[1], ('preflight', '0.1.4', EDGE_RELEASE_COMMIT, op_id, '0.1.2'))
 
         # Real readback_step with delivered op_view: stale attempt_id stays unknown, matching attempt_id reconciles.
         def mark_unknown(o):
