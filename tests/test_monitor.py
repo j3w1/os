@@ -23916,6 +23916,115 @@ class PendingPodWatchTests(MonitorCase):
             self.assertEqual(len(attempts), 5)
             self.assertNotIn('pod_wait_pending', self.state())
 
+    def test_pending_pod_error_key_normalizes_numbers_and_hex_ids_while_body_keeps_text(self):
+        import om_release_lane as lane
+
+        sent = []
+
+        def fake_send(_native, to_run, subject, body, **kw):
+            sent.append({'to': to_run, 'subject': subject, 'body': body, **kw})
+            return fam.verified(to='run:' + str(to_run), message=f'msg_pod_norm_{len(sent)}', read=False)
+
+        errors = [
+            RuntimeError('busy pid 10421 after 305s on tx deadbeef0123456789abcdef01234567'),
+            RuntimeError('busy pid 99872 after 412s on tx 1234567890abcdef1234567890abcdef'),
+            OSError('busy pid 99872 after 412s on tx 1234567890abcdef1234567890abcdef'),
+        ]
+        with (patch.object(lane, 'POD_PLACE_ENABLED', True),
+              patch.object(lane, 'resume_pod', side_effect=errors),
+              patch.object(mon.Monitor, '_dev_os_lead_run', return_value='run_111122223333'),
+              patch.object(fam, 'Native', return_value=Mock()),
+              patch.object(fam, 'send_to_run', side_effect=fake_send)):
+            # Two RuntimeErrors differing only in pid, seconds, and hex id -> ONE mail, body keeps original text.
+            self.sweep()
+            self.sweep()
+            self.assertEqual(len(sent), 1)
+            self.assertIn('pid 10421', sent[0]['body'])
+            self.assertIn('deadbeef0123456789abcdef01234567', sent[0]['body'])
+            # Different exception type with same message -> separate mail.
+            self.sweep()
+            self.assertEqual(len(sent), 2)
+            self.assertIn('OSError', sent[1]['subject'])
+
+    def test_operation_unknown_caps_retries_rotates_ref_once_and_settles(self):
+        import om_release_lane as lane
+
+        attempts = []
+
+        def always_unknown(_native, to_run, subject, body, **kw):
+            attempts.append({'to': to_run, 'subject': subject, 'body': body, **kw})
+            return fam.failed('operation_unknown', 'Orca restarted mid-send')
+
+        tx_try = '1' * 32
+        wait_try = {
+            'schema': 1, 'transaction_id': tx_try, 'status': 'ACCEPT', 'code': 'waiting_place',
+            'pod': {
+                'present': True, 'pending': True, 'state': 'waiting_place', 'phase': 'place',
+                'status_text': 'Pod not placed yet', 'wait_seconds': 310,
+                'first_deferred_at': '2027-01-02T05:00:00+00:00', 'escalate_to_lead': True,
+                'blocker': {'kind': 'process', 'pid': 7, 'name': 'pod'},
+                'next_try': lane.POD_RETRY_NEXT_TRY, 'urgent_bypass_command': None,
+            },
+        }
+        with (patch.object(lane, 'POD_PLACE_ENABLED', True),
+              patch.object(lane, 'resume_pod', return_value=wait_try),
+              patch.object(mon.Monitor, '_dev_os_lead_run', return_value='run_111122223333'),
+              patch.object(fam, 'Native', return_value=Mock()),
+              patch.object(fam, 'send_to_run', side_effect=always_unknown)):
+            # 1. Try cap: 5 attempts with original ref, then 1 attempt with a new ref, then settled (no endless loop).
+            for _ in range(mon.Monitor.POD_WAIT_UNKNOWN_MAX_TRIES + 3):
+                self.sweep()
+            self.assertEqual(len(attempts), mon.Monitor.POD_WAIT_UNKNOWN_MAX_TRIES + 1)
+            first_refs = {a['retry_request'] for a in attempts[:mon.Monitor.POD_WAIT_UNKNOWN_MAX_TRIES]}
+            self.assertEqual(len(first_refs), 1)
+            self.assertNotEqual(attempts[-1]['retry_request'], attempts[0]['retry_request'])
+            self.assertNotIn('pod_wait_pending', self.state())
+
+        # 2. Age cap (>= 1 day): rotates ref after a day, retries once with new ref, then settles even across restart.
+        attempts.clear()
+        tx_age = '2' * 32
+        wait_age = {**wait_try, 'transaction_id': tx_age}
+        with (patch.object(lane, 'POD_PLACE_ENABLED', True),
+              patch.object(lane, 'resume_pod', return_value=wait_age),
+              patch.object(mon.Monitor, '_dev_os_lead_run', return_value='run_111122223333'),
+              patch.object(fam, 'Native', return_value=Mock()),
+              patch.object(fam, 'send_to_run', side_effect=always_unknown)):
+            self.sweep()
+            self.assertEqual(len(attempts), 1)
+            self.monitor = self.make()
+            self.clock.advance(mon.Monitor.POD_WAIT_UNKNOWN_MAX_AGE_S)
+            self.sweep()  # hits 1-day cap -> rotates ref
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(attempts[1]['retry_request'], attempts[0]['retry_request'])
+            self.sweep()  # sends once with rotated ref -> operation_unknown -> settled
+            self.sweep()  # no further sends
+            self.assertEqual(len(attempts), 3)
+            self.assertNotEqual(attempts[2]['retry_request'], attempts[0]['retry_request'])
+            self.assertNotIn('pod_wait_pending', self.state())
+
+        # 3. Recovery after ref rotation: new ref succeeds with verified -> delivered and settled.
+        attempts.clear()
+        tx_rec = '3' * 32
+        wait_rec = {**wait_try, 'transaction_id': tx_rec}
+        outcomes = [fam.failed('operation_unknown', 'restarted')] * mon.Monitor.POD_WAIT_UNKNOWN_MAX_TRIES + [
+            fam.verified(to='run:run_111122223333', message='msg_recovered', read=False),
+        ]
+
+        def scripted(_native, to_run, subject, body, **kw):
+            attempts.append({'to': to_run, 'subject': subject, 'body': body, **kw})
+            return outcomes.pop(0)
+
+        with (patch.object(lane, 'POD_PLACE_ENABLED', True),
+              patch.object(lane, 'resume_pod', return_value=wait_rec),
+              patch.object(mon.Monitor, '_dev_os_lead_run', return_value='run_111122223333'),
+              patch.object(fam, 'Native', return_value=Mock()),
+              patch.object(fam, 'send_to_run', side_effect=scripted)):
+            for _ in range(mon.Monitor.POD_WAIT_UNKNOWN_MAX_TRIES + 2):
+                self.sweep()
+            self.assertEqual(len(attempts), mon.Monitor.POD_WAIT_UNKNOWN_MAX_TRIES + 1)
+            self.assertNotEqual(attempts[-1]['retry_request'], attempts[0]['retry_request'])
+            self.assertNotIn('pod_wait_pending', self.state())
+
 
 if __name__ == '__main__':
     unittest.main()
