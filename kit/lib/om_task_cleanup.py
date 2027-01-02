@@ -25,26 +25,22 @@ def _parse_utc(value: Any) -> datetime.datetime | None:
     if not isinstance(value, str) or not ISO_UTC_RE.fullmatch(value): return None
     try: return datetime.datetime.fromisoformat(value)
     except ValueError: return None
-
 def _run(argv: list[str], *, env: dict[str, str] | None = None) -> tuple[int, str, str]:
     try:
         p = subprocess.run(c.as_owner(argv) if os.geteuid() == 0 else list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30.0, env=env)
         return p.returncode, p.stdout, p.stderr
     except (OSError, subprocess.TimeoutExpired) as exc: raise ReadError(f'Command {argv[0]} failed: {exc}') from None
-
 def _git(directory: pathlib.Path, *args: str, ok: bool = False) -> Any:
     env = {**{k: v for k, v in os.environ.items() if k not in _GIT_ENV_STRIP}, 'GIT_OPTIONAL_LOCKS': '0'}
     rc, out, err = _run(['git', '--no-optional-locks', '-C', str(directory), *args], env=env)
     if ok and (rc != 0 or err.strip()): raise ReadError(f'git {args[0]} failed.')
     return out if ok else (rc, out, err)
-
 def _json_cmd(argv: list[str], label: str, *, env: dict[str, str] | None = None) -> Any:
     rc, out, _ = _run(argv, env=env)
     try: data = pod_reads.loads(out) if rc == 0 else None
     except (ValueError, RecursionError): data = None
     if rc != 0 or data is None: raise ReadError(f'{label} failed or malformed (exit {rc}).')
     return data
-
 def _state(*args: str) -> dict[str, Any]:
     if os.geteuid() == 0:
         import om_cleanup_state as cs
@@ -54,17 +50,14 @@ def _state(*args: str) -> dict[str, Any]:
     data = _json_cmd(['sudo', '-n', '/usr/bin/python3', '-I', str(c.INSTALLED / 'lib/om_cleanup_state.py'), *args], f'State read {args[0]}')
     if not isinstance(data, dict): raise ReadError(f'State read {args[0]} malformed.')
     return data
-
 def _orca(*words: str) -> dict[str, Any]:
     from om_orca_names import local_orca_env
     rep = _json_cmd(['orca-ide', *words, '--json'], f'Orca {words[0]} {words[1]}', env=local_orca_env())
     if not isinstance(rep, dict) or rep.get('ok') is not True: raise ReadError(f'Orca {words[0]} {words[1]} returned not-ok.')
     return rep
-
 def _gh(endpoint: str, *, paginate: bool = False) -> Any:
     data = _json_cmd(['gh', 'api', '--hostname', 'github.com', *(['--paginate', '--slurp'] if paginate else []), endpoint], f'GitHub API {endpoint}')
-    if paginate and (not isinstance(data, list) or not data or any(not isinstance(p, list) for p in data)):
-        raise ReadError(f'GitHub API {endpoint} paginated response malformed or empty.')
+    if paginate and (not isinstance(data, list) or not data or any(not isinstance(p, list) for p in data)): raise ReadError(f'GitHub API {endpoint} paginated response malformed or empty.')
     return [i for p in data for i in p] if paginate else data
 
 def _pod_all(env: dict[str, str] | None = None) -> tuple[int, str]: return _run([c.pod_bin(), 'status', '--all', '--json'], env=wt._canonical_pod_env() if env is None else env)[:2]
@@ -112,13 +105,15 @@ def _worktrees(root: pathlib.Path) -> list[dict[str, Any]]:
         raise ReadError('Malformed or incomplete git worktree list output.')
     return rows
 
-def _local_check(root: pathlib.Path, dest: pathlib.Path, sha: str, branch: str) -> str | None:
+def _local_check(root: pathlib.Path, dest: pathlib.Path, sha: str, branch: str, *, expected_id: tuple[int, int] | None = None, out: dict[str, Any] | None = None) -> str | None:
     fp = _state('folder-procs', str(dest))
     if type(fp.get('held')) is not bool: raise ReadError('Folder processes malformed.')
     if fp['held']: return str(fp.get('reason') or 'live process in folder')
     try:
         st, dg = dest.lstat(), (dest / '.git').lstat()
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode): return 'folder missing or symlink'
+        if expected_id is not None and (st.st_dev, st.st_ino) != expected_id: return 'folder identity changed'
+        if out is not None: out['id'] = (st.st_dev, st.st_ino)
         txt = (dest / '.git').read_text(encoding='utf-8').strip() if not stat.S_ISLNK(dg.st_mode) and stat.S_ISREG(dg.st_mode) else ''
         if not txt.startswith('gitdir: '): raise ReadError(f'Malformed .git pointer in {dest.name}.')
         gd = pathlib.Path(txt[8:].strip())
@@ -126,8 +121,7 @@ def _local_check(root: pathlib.Path, dest: pathlib.Path, sha: str, branch: str) 
         wt_admin, common = (root / '.git' / 'worktrees').resolve(), (root / '.git').resolve()
         if not gd.is_dir() or wt_admin not in gd.parents: raise ReadError(f'Worktree gitdir outside repository in {dest.name}.')
         bl_raw, cdir_raw = pathlib.Path((gd / 'gitdir').read_text(encoding='utf-8').strip()), pathlib.Path((gd / 'commondir').read_text(encoding='utf-8').strip())
-        backlink = (bl_raw if bl_raw.is_absolute() else (gd / bl_raw)).resolve()
-        cdir = (cdir_raw if cdir_raw.is_absolute() else (gd / cdir_raw)).resolve()
+        backlink, cdir = (bl_raw if bl_raw.is_absolute() else (gd / bl_raw)).resolve(), (cdir_raw if cdir_raw.is_absolute() else (gd / cdir_raw)).resolve()
         if backlink != (dest / '.git').resolve() or cdir != common: raise ReadError(f'Worktree .git backlink or commondir mismatch in {dest.name}.')
         names = sorted(p.name for p in gd.iterdir())
     except OSError as exc: raise ReadError(f'Cannot inspect Git metadata for {dest.name}: {exc}') from None
@@ -157,9 +151,10 @@ def _is_ended_coordinator(row: dict[str, Any], dest: pathlib.Path, pres: list[di
         return t.get('handle') == handle and _same_path(t.get('worktreePath'), dest) and t.get('tabId') == tid and t.get('leafId') == lid
     except Exception: return False  # noqa: BLE001
 
-def _inspect_orca(dest: pathlib.Path, pres: list[dict]) -> str | None:
+def _inspect_orca(dest: pathlib.Path, pres: list[dict], *, allow_tabs: set[str] | None = None, collect_tabs: list[dict[str, Any]] | None = None) -> str | None:
     import om_admin_fam_pod as afp, om_orca_names as onames, om_orca_status_prune as prune, om_start_ready as sr
-    terms = _orca('terminal', 'list', '--environment', 'local', '--limit', str(onames.ORCA_SNAPSHOT_LIMIT)).get('result')
+    rep = _orca('terminal', 'list', '--environment', 'local', '--limit', str(onames.ORCA_SNAPSHOT_LIMIT))
+    terms, runtime_id = rep.get('result'), afp._reply_runtime(rep)
     rows = terms.get('terminals') if isinstance(terms, dict) else None
     if (not isinstance(rows, list) or type(terms.get('totalCount')) is not int or terms.get('truncated') is not False
             or not sr._valid_inventory_paging(terms, rows) or not afp.complete_local_scope(terms.get('hostScope') or {})
@@ -170,20 +165,22 @@ def _inspect_orca(dest: pathlib.Path, pres: list[dict]) -> str | None:
         raise ReadError('Orca terminal process cwds malformed.')
     try: saved = prune.owner_saved_panes()
     except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as exc: raise ReadError(f'Orca saved layout unreadable: {exc}') from None
-    tab_counts = collections.Counter(r['tabId'] for r in rows if isinstance(r.get('tabId'), str) and r['tabId'])
-    skip_handles: set[str] = set()
+    tab_counts, skip_handles = collections.Counter(r['tabId'] for r in rows if isinstance(r.get('tabId'), str) and r['tabId']), set()
     for r in rows:
         if r.get('executionHostId') not in (None, 'local'): continue
         in_wt, in_cwd, in_live = _hit(r.get('worktreePath'), dest), _hit(r.get('cwd'), dest), any(wt._path_matches(p['cwd'], dest) for p in cwd_map.get(r['handle'], ()))
         if not (in_wt or in_cwd or in_live): continue
         if in_live or not in_wt: return f"live or foreign Orca terminal {r['handle']}"
         if not _is_ended_coordinator(r, dest, pres, cwd_map): return f"live or unverified Orca terminal {r['handle']}"
+        if allow_tabs is not None and r['tabId'] not in allow_tabs: return f"late or unexpected Orca tab {r['tabId']}"
         if tab_counts[r['tabId']] != 1: return f"multi-pane Orca tab {r['tabId']}"
         if pane_err := prune.saved_single_pane(saved, terms, r): return f"Orca tab {r['tabId']}: {pane_err}"
+        if collect_tabs is not None:
+            if not runtime_id or not isinstance(r.get('worktreeId'), str) or not r['worktreeId']: return f"Orca tab {r['tabId']}: missing runtimeId or worktreeId"
+            collect_tabs.append({'handle': r['handle'], 'tabId': r['tabId'], 'leafId': r['leafId'], 'worktreeId': r['worktreeId'], 'worktreePath': r['worktreePath'], 'runtimeId': runtime_id})
         skip_handles.add(r['handle'])
     skip_tabs = {r['tabId'] for r in rows if r['handle'] in skip_handles}
-    if any(tid not in skip_tabs and _hit(wt_id.partition('::')[2].split('::workspace:', 1)[0], dest) for tid, (wt_id, _ls) in saved['tabs'].items()):
-        return 'saved Orca tab on folder without matching ended coordinator'
+    if any(tid not in skip_tabs and _hit(wt_id.partition('::')[2].split('::workspace:', 1)[0], dest) for tid, (wt_id, _ls) in saved['tabs'].items()): return 'saved Orca tab on folder without matching ended coordinator'
     kept = [r for r in rows if r['handle'] not in skip_handles]
     trimmed = {'terminals': kept, 'totalCount': len(kept), 'truncated': False, 'hostScope': terms['hostScope']}
     try: wt.assert_not_in_use(dest, pod_runner=_pod_all, orca_runner=lambda: trimmed, cwd_runner=lambda: cwd_map, agent_runner=lambda: _orca('agent', 'list', '--environment', 'local').get('result'))
@@ -215,10 +212,9 @@ def _snapshot(repo: str, root: pathlib.Path, wt_rows: list[dict[str, Any]]) -> d
     pr_rows = _gh(f'repos/{slug}/pulls?state=open&per_page=100', paginate=True)
     if any(not isinstance(p, dict) or type(p.get('number')) is not int or p.get('state') != 'open' or not isinstance(p.get('head'), dict) or not isinstance(p.get('base'), dict) or not isinstance(p['head'].get('ref'), str) or not p['head']['ref'] or not isinstance(p['base'].get('ref'), str) or not p['base']['ref'] for p in pr_rows):
         raise ReadError('Open PR list malformed.')
-    return {'slug': slug, 'default_br': default_br, 'alt_pod': alt_pod, 'roles': roles, 'pres': pres_d['records'], 'pod_logs': pod_logs,
-            'open_pod': open_pod, 'wt_rows': wt_rows, 'open_h': {p['head']['ref']: p['number'] for p in pr_rows}, 'open_b': {p['base']['ref']: p['number'] for p in pr_rows}}
+    return {'slug': slug, 'default_br': default_br, 'alt_pod': alt_pod, 'roles': roles, 'pres': pres_d['records'], 'pod_logs': pod_logs, 'open_pod': open_pod, 'wt_rows': wt_rows, 'open_h': {p['head']['ref']: p['number'] for p in pr_rows}, 'open_b': {p['base']['ref']: p['number'] for p in pr_rows}}
 
-def _evaluate(root: pathlib.Path, dest: pathlib.Path, wt_row: dict, snap: dict) -> tuple[dict[str, Any], str | None]:
+def _evaluate(root: pathlib.Path, dest: pathlib.Path, wt_row: dict, snap: dict, *, allow_tabs: set[str] | None = None, expected_id: tuple[int, int] | None = None, meta: dict[str, Any] | None = None) -> tuple[dict[str, Any], str | None]:
     br, sha, slug_key = str(wt_row.get('branch', '')).removeprefix('refs/heads/') or None, wt_row['HEAD'], pod_reads.key(snap['slug']).lower()
     entry: dict[str, Any] = {'folder': dest.name, 'job': None, 'branch': br, 'commit': sha, 'pr': None, 'merge_commit': None, 'status': 'stays', 'reason': ''}
     stay, same_repo = (lambda m: ({**entry, 'reason': m}, None)), (lambda v: bool(v) and pod_reads.key(str(v)).lower() == slug_key)
@@ -266,8 +262,10 @@ def _evaluate(root: pathlib.Path, dest: pathlib.Path, wt_row: dict, snap: dict) 
         mc = pr.get('merge_commit_sha') or next((m.get('merge_commit') for m in top['merges'] if m.get('merge_commit')), None)
         entry['merge_commit'] = mc if isinstance(mc, str) and OID_RE.fullmatch(mc) else None
         if wt_row.get('locked'): return stay(f"Git worktree locked ({wt_row['locked'] if isinstance(wt_row['locked'], str) else 'locked'})")
-        if holder := _inspect_orca(dest, snap['pres']): return stay(holder)
-        if reason := _local_check(root, dest, sha, br): return stay(reason)
+        tabs: list[dict[str, Any]] | None = [] if meta is not None else None
+        if holder := _inspect_orca(dest, snap['pres'], allow_tabs=allow_tabs, collect_tabs=tabs): return stay(holder)
+        if reason := _local_check(root, dest, sha, br, expected_id=expected_id, out=meta): return stay(reason)
+        if meta is not None: meta.update(tabs=tabs, target=target_br)
         return {**entry, 'status': 'can_go'}, None
     except (ReadError, ValueError, OSError, subprocess.SubprocessError) as exc:
         return {**entry, 'reason': str(exc)}, f'worktree:{dest.name}: {exc}'
