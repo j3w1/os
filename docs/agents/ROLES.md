@@ -252,19 +252,9 @@ the view reports it as unknown or unavailable.
 
 **Quota rule.** For quota, OS never moves a lead or the Director to another provider and never returns
 one: the lead quota fallback (`dev.quota.continue`, `tasks quota simulate|conserve|return`) is removed (#403).
-Coordinators follow the automatic fallback chain for their reserved tier through OS's launcher.
-There are no owner cards for these fallbacks. `om-monitor`'s
-existing sweep automatically resumes an idle coordinator on the next step (`pod resume`, no card, route and reason
-recorded) when its pane shows a provider usage-limit or out-of-credits banner or a fresh Codex reading shows 0% with no
-credits ([#915](https://github.com/j3w1/os/issues/915)).
-An explicit Stop from j3w1 requires his direction to resume.
-For model quotas, j3w1 said “Run to empty” and “why 'runs until 1% left'? i wnat them to run until it is completely empty”.
-Antigravity weekly and five-hour quotas gate new dispatches at the first fresh 0% reading for each pool.
-For Codex, he said “i know codex is at 0% but we have credits”. Every Codex role remains eligible on credits
-at 0% baseline quota.
-See [#834](https://github.com/j3w1/os/issues/834) and the [model quota rules](MODEL-STRATEGY.md#quota).
-Unknown, stale, malformed or unavailable quota stays **UNKNOWN** and does not park work.
-[ADMIN.md](../run/ADMIN.md#quota-handover) owns the reader.
+All quota reading, `omctl agents quota`, run-to-empty / 0%-per-pool / Codex-credits policy, conditional pauses, and
+automatic coordinator fallback rules live in [ADMIN.md](../run/ADMIN.md#quota-handover) (see
+[MODEL-STRATEGY.md](MODEL-STRATEGY.md#quota) for model chains).
 
 To switch a lead or bring it back, ask OM Hermes or the Director. OM Hermes delivers j3w1's request to the
 Director, which runs one `dev.roles.switch` operation for the named roles. From the Director's tab, one
@@ -671,6 +661,7 @@ If work is running, let it finish. For an unclear answer or no reply within 15 s
 the controller, its version and the socket listed in `restart_socket`. Request a fresh window
 once the cause is clear. A late refusal releases the seats and leaves installed updates in place.
 With no neighbour list, the window works as before. Orca-only updates skip the question.
+A plain reboot by card (`dev.reboot`, including `/os_recover` Reboot) asks the listed neighbour twice too: a clear running answer always stops it, and no clear answer stops it unless j3w1 taps a fresh card carrying the exact risk sentence in `consequence` (never chosen in away mode; `/os_recover` refuses plainly).
 Manual restarts from a terminal or the power controls have no such guard. Check by hand first.
 
 1. Ask for the window (`dev.system.maintain` with `reboot: true`). The card lists seats with no running agent separately, including parked and retired leads. A live seat that cannot restart, a live duplicate, uncertain evidence or an active maintenance hold still blocks the card. Clear the blocker first. Keep Orca screens on a plain shell until recovery repair is proved live.
@@ -864,7 +855,7 @@ an audit or a separate approval. A measurement or probe that registers an Orca f
   - and removes the task worktree (`omctl tasks remove PROJECT TASK apply`), its local branch (`git branch -d`), its
     GitHub branch (`git push origin --delete BRANCH`), its scratch folder (`~/.cache/om/tasks/PROJECT/TASK`) and
     its completed evidence and archive, without backups or archives.
-- `tasks remove` refuses and names what holds a folder: an open objective, a release job, a live tab or agent, unsaved
+- `tasks remove` refuses and names what holds a folder: an open objective, a live tab or agent, unsaved
   work, a role or a lock. Python's `__pycache__` folders are not unsaved work. A review folder goes when its review is
   finished.
 - For the release notice, count what is finished but still there: folders (`git worktree list`), their tabs

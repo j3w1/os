@@ -898,6 +898,34 @@ def release_plan(step, *, open_=None) -> dict:
             'data': {'release': shown, 'maintenance': maintenance}}
 
 
+def plan_auto_install_on(args, ctx) -> dict:
+    import math
+    import om_admin_store as st
+    if args != {}:
+        raise PlanError('args', 'dev.release.auto_install_on accepts no caller-supplied arguments.')
+    now = time.time() if (ctx or {}).get('now') is None else ctx['now']
+    if type(now) not in (int, float) or not math.isfinite(float(now)) or now < st.INSTALLS_ON_EARLIEST:
+        raise PlanError('too_early', 'Automatic installs cannot be turned on before Jan 11 (China time).')
+    store = (ctx or {}).get('store') or st.Store()
+    if store.foreign():
+        raise PlanError('foreign', 'Store is foreign (restored or copied); installs cannot be turned on.')
+    if store.state().get('mode') != 'normal':
+        raise PlanError('stopped', 'Administration is stopped; resume before turning installs on.')
+    return {'installs': 'on'}
+
+
+def auto_install_on(step, *, open_=None, store=None, now=None) -> dict:
+    import om_admin_store as st
+    if step.get('args') not in (None, {}):
+        raise StepError('args', 'dev.release.auto_install_on accepts no caller-supplied arguments.', definite=True)
+    target_store = store or st.Store()
+    try:
+        target_store.set_installs('on', by='owner-card', reason='dev.release.auto_install_on ' + str(step.get('op') or ''), now=now)
+    except st.StoreError as exc:
+        raise StepError('refused', str(exc), definite=True) from None
+    return {'verdict': 'automatic OS installs turned on', 'native': {'installs': 'on'}, 'data': {}}
+
+
 def release_install(step, *, open_=None) -> dict:
     with contextlib.ExitStack() as copies:
         return _release_install(step, copies)
@@ -1349,13 +1377,23 @@ def plan_reboot(args, ctx) -> dict:
     if store is not None:
         cut += [o['capability'] + ' ' + o['id'] for o in store.list(states={'starting', 'running', 'cancel-requested'})
                 if o['capability'] != 'dev.reboot']
+    from om_neighbour_restart import NO_ANSWER_CONSEQUENCE, is_running_blocker, restart_blocker, split_no_answer_consequence
+    has_no_answer, other_consequence = split_no_answer_consequence(args.get('consequence'))
     if cut:
         if recover_guard:
             raise PlanError('busy', 'A reboot now also ends ' + ', '.join(cut[:6])
                             + '; recovery reboot requires live work to finish first.')
-        if not args.get('consequence'):
+        if not other_consequence:
             raise PlanError('consequence', 'A reboot now also ends ' + ', '.join(cut[:6]) + '. Ask the owner; if they '
-                            'still want it, say so in consequence.')
+                            'still want it, say so in consequence' + (' (separate with "; ").' if has_no_answer else '.'))
+    if not ctx.get('replan') and (ctx.get('source') or {}).get('kind') != 'owner-card':
+        if reason := restart_blocker():
+            if is_running_blocker(reason):
+                raise PlanError('busy', reason)
+            if recover_guard:
+                raise PlanError('busy', reason[:115].rstrip() + ' Ask for a reboot card to continue without a neighbour answer.')
+            if not has_no_answer:
+                raise PlanError('consequence', reason[:140].rstrip() + ' Ask on a fresh card with consequence: ' + NO_ANSWER_CONSEQUENCE)
     return {'boot_id': c.boot_id(), 'reboot_pending': c.reboot_pending(),
             **({'recover_idle_guard': True} if recover_guard else {}),
             **({'notice': 'It also ends ' + ', '.join(cut[:6]) + '.'} if cut else {})}
@@ -1481,13 +1519,19 @@ def reboot(step, *, open_=None, store=None, read=None) -> dict:
             with contextlib.suppress(Exception):
                 import om_orca_maintenance as om
                 om._emit_restart_progress(store, op_id, title='Restarting dev', steps=[saved], kind='reboot')
-        _refuse_busy_reboot(step, store=store, read=read)
+        try:
+            _refuse_busy_reboot(step, store=store, read=read)
+        except StepError:
+            if store is not None:
+                with contextlib.suppress(Exception):
+                    import om_orca_maintenance as om
+                    om._clear_restart_progress(store, op_id)
+            raise
         _dispatch_reboot(store, op_id, asked)
     return {'verdict': 'reboot requested', 'native': {'requested': True}, 'data': {}}
 
 
-def _refuse_busy_reboot(step, *, store, read) -> None:
-    """What `plan_reboot` refuses, once more after the slow save and the message: work may have started meanwhile."""
+def _refuse_local_reboot_blockers(step, *, store, read, other_consequence: str) -> None:
     facts = step.get('facts') if isinstance(step.get('facts'), dict) else {}
     recovery, accepted = facts.get('recover_idle_guard') is True, (step.get('args') or {}).get('consequence')
     if recovery and accepted:
@@ -1503,7 +1547,7 @@ def _refuse_busy_reboot(step, *, store, read) -> None:
                         + '; nothing was rebooted.', definite=True)
     if PACMAN_LOCK.exists():
         raise StepError('busy', 'A package transaction holds pacman\'s lock; nothing was rebooted.', definite=True)
-    if store is not None and not accepted:
+    if store is not None and not other_consequence:
         try:
             ops = store.list(states={'starting', 'running', 'cancel-requested'})
         except Exception as error:
@@ -1521,6 +1565,37 @@ def _refuse_busy_reboot(step, *, store, read) -> None:
         except ValueError as error:
             raise StepError('busy', str(error) + ' Recovery reboot requires Orca to be idle or stopped; nothing was rebooted.',
                             definite=True) from None
+
+
+def _refuse_busy_reboot(step, *, store, read) -> None:
+    """What `plan_reboot` refuses, once more after the slow save and the message: work may have started meanwhile."""
+    import om_neighbour
+    from om_neighbour_restart import is_running_blocker, restart_blocker, split_no_answer_consequence
+
+    recovery = (step.get('facts') or {}).get('recover_idle_guard') is True
+    has_no_answer, other_consequence = split_no_answer_consequence((step.get('args') or {}).get('consequence'))
+    _refuse_local_reboot_blockers(step, store=store, read=read, other_consequence=other_consequence)
+    has_neighbour = True
+    try:
+        om_neighbour.LIST.lstat()
+    except FileNotFoundError:
+        has_neighbour = False
+    except OSError:
+        pass
+    if (reason := restart_blocker()) and (is_running_blocker(reason) or recovery or not has_no_answer):
+        raise StepError('busy', reason, definite=True)
+    if has_neighbour:
+        if store is not None:
+            import om_admin_store as st
+            try:
+                state, op = store.state(), store.read(step['op'])
+            except Exception as error:
+                raise StepError('busy', 'Could not verify operation authority (' + type(error).__name__
+                                + '); nothing was rebooted.', definite=True) from None
+            if (state.get('mode') != 'normal' or state.get('epoch') != op.get('epoch')
+                    or op.get('cancel') or op.get('state') in st.TERMINAL):
+                raise StepError('busy', 'Administration stopped or operation ended; nothing was rebooted.', definite=True)
+        _refuse_local_reboot_blockers(step, store=store, read=read, other_consequence=other_consequence)
 
 
 def unit_start(step, *, open_=None) -> dict:
@@ -1835,6 +1910,7 @@ STEPS = {
     'dev.orca.status': (orca_status, None),
     'dev.reboot': (reboot, None),
     'dev.release.install': (release_install, None),
+    'dev.release.auto_install_on': (auto_install_on, None),
     'dev.system.maintain': (system_maintain, None),
     'dev.config.replace': (config_replace, None),
     'dev.pins.publish': (pins_publish, None),
@@ -1847,6 +1923,7 @@ STEPS = {
 }
 PLANNERS = {
     'dev.release.install': plan_release_install,
+    'dev.release.auto_install_on': plan_auto_install_on,
     'dev.system.maintain': plan_system_maintain,
     'dev.config.replace': plan_config_replace,
     'dev.pins.publish': plan_pins,

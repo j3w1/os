@@ -305,6 +305,8 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         self._git(self.repo_root, 'commit', '-m', 'init')
 
         self.repo_meta: dict = {'default_branch': 'main'}
+        self.gh_refs: dict[str, str] = {}
+        self.gh_compares: dict[tuple[str, str], str] = {}
         self.open_prs: list[dict] = []
         self.open_prs_raw: list | None = None
         self.prs: dict[int, dict] = {}
@@ -343,6 +345,16 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
                     return 0, json.dumps(payload), ''
                 if ep == 'repos/example-owner/demo':
                     return 0, json.dumps(self.repo_meta), ''
+                if '/git/ref/heads/' in ep:
+                    ref_name = ep.split('/git/ref/heads/', 1)[1]
+                    if ref_name not in self.gh_refs:
+                        return 1, '{"message":"Not Found","status":"404"}', 'gh: Not Found (HTTP 404)'
+                    return 0, json.dumps({'ref': f'refs/heads/{ref_name}', 'object': {'type': 'commit', 'sha': self.gh_refs[ref_name]}}), ''
+                if '/compare/' in ep:
+                    base_s, head_s = ep.split('/compare/', 1)[1].split('...', 1)
+                    if (base_s, head_s) not in self.gh_compares:
+                        return 1, '{"message":"Not Found","status":"404"}', 'gh: Not Found (HTTP 404)'
+                    return 0, json.dumps({'status': self.gh_compares[(base_s, head_s)]}), ''
                 num = int(ep.rsplit('/', 1)[1])
                 return 0, json.dumps(self.prs[num]), ''
             if cmd[0] == 'orca-ide':
@@ -760,15 +772,229 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         self.assertEqual({it['folder']: it['status'] for it in saved['projects']['demo']['items']},
                          {'good-wt': 'can_go', 'bad-pr-wt': 'can_go'})
 
-        # Size ceiling, no apply, no hardcoded host/user strings, and docs updated
+        # Size ceiling (raised from 340 to 420 per OS lead approval), no apply, no hardcoded host/user strings, and docs updated
         root = pathlib.Path(__file__).resolve().parent.parent
         src = (root / 'kit/lib/om_task_cleanup.py').read_text(encoding='utf-8')
-        self.assertLessEqual(len(src.splitlines()), 340)
+        self.assertLessEqual(len(src.splitlines()), 420)
         self.assertNotIn('take_apply', src)
         for forbidden in (f'/home/{c.OWNER}', *c.WORKSTATIONS):
             self.assertNotIn(forbidden, src)
         for rel in ('docs/agents/ROLES.md', 'docs/run/MAINTAIN.md', 'docs/secure/SECURITY.md', 'docs/reference/COMMANDS.md'):
             self.assertIn('tasks clean', (root / rel).read_text(encoding='utf-8'), msg=rel)
+
+    def _age_worktree(self, dest: pathlib.Path, age_sec: float) -> pathlib.Path:
+        import os
+        import time
+        ts = time.time() - age_sec
+        gd_raw = (dest / '.git').read_text(encoding='utf-8').strip()[8:].strip()
+        gd = pathlib.Path(gd_raw)
+        if not gd.is_absolute():
+            gd = (dest / gd).resolve()
+        paths = [dest, dest / '.git', gd, *(gd / rel for rel in ('HEAD', 'index', 'logs/HEAD') if os.path.lexists(gd / rel))]
+        for rdir, dirs, files in os.walk(dest):
+            for name in (*dirs, *files):
+                paths.append(pathlib.Path(rdir) / name)
+        for p in sorted(set(paths), key=lambda x: len(x.parts), reverse=True):
+            os.utime(p, (ts, ts), follow_symlinks=False)
+        return gd
+
+    def _make_no_pod_wt(self, name: str, *, base: str = 'main', branch: str | None = None,
+                        commit: bool = True, age_sec: float = 25 * 3600) -> tuple[pathlib.Path, str, str, pathlib.Path]:
+        br = branch or f'om/{name}'
+        dest = self.wt_parent / name
+        self._git(self.repo_root, 'worktree', 'add', '-b', br, str(dest), base)
+        if commit:
+            (dest / f'{name}.txt').write_text(f'{name}\n', encoding='utf-8')
+            self._git(dest, 'add', f'{name}.txt')
+            self._git(dest, 'commit', '-m', f'release work {name}')
+        sha = self._git(dest, 'rev-parse', 'HEAD')
+        gd = self._age_worktree(dest, age_sec)
+        return dest, br, sha, gd
+
+    def test_no_pod_objective_fast_forward_reflog_24h_and_live_github_target(self):
+        import os
+
+        # 1. Fast-forward own commit contained in live GitHub default branch, untouched >= 24h -> can_go (two rounds in a row!)
+        d_ff, br_ff, sha_ff, gd_ff = self._make_no_pod_wt('rel-ff')
+        self.gh_refs['main'] = sha_ff
+        self.gh_compares[(sha_ff, sha_ff)] = 'identical'
+
+        # 2. Merge commit (non-ff) contained in live GitHub target -> can_go
+        d_m, br_m, sha_m1, _ = self._make_no_pod_wt('rel-merge')
+        self._git(self.repo_root, 'branch', 'side-src', 'main')
+        d_side = self.tmp / 'side-src'
+        self._git(self.repo_root, 'worktree', 'add', str(d_side), 'side-src')
+        (d_side / 'side.txt').write_text('side\n', encoding='utf-8')
+        self._git(d_side, 'add', 'side.txt')
+        self._git(d_side, 'commit', '-m', 'side change')
+        self._git(d_m, 'merge', '--no-ff', '--no-edit', 'side-src')
+        sha_m = self._git(d_m, 'rev-parse', 'HEAD')
+        self._git(self.repo_root, 'worktree', 'remove', '--force', str(d_side))
+        self._age_worktree(d_m, 25 * 3600)
+        self.gh_compares[(sha_ff, sha_m)] = 'behind'
+
+        # 3. Fresh empty folder sitting on target -> stays
+        d_fresh, _, sha_fresh, _ = self._make_no_pod_wt('rel-fresh', commit=False)
+        self.gh_compares[(sha_ff, sha_fresh)] = 'behind'
+
+        # 4. Fresh folder only pulled forward (reflog ends with pull, not commit) -> stays
+        d_pull, br_pull, _, _ = self._make_no_pod_wt('rel-pulled', commit=False)
+        self._git(d_pull, 'merge', '--ff-only', sha_ff)
+        reflog_pull = self.repo_root / '.git/logs/refs/heads' / br_pull
+        raw_p = reflog_pull.read_text(encoding='utf-8').splitlines()
+        raw_p[-1] = raw_p[-1].split('\t', 1)[0] + '\tpull --ff-only origin main: Fast-forward'
+        reflog_pull.write_text('\n'.join(raw_p) + '\n', encoding='utf-8')
+        self._age_worktree(d_pull, 25 * 3600)
+
+        # 5. Commit then reset back to target, and commit C1 -> C2 -> reset back to C1 -> both stay
+        d_rst, _, _, _ = self._make_no_pod_wt('rel-reset')
+        self._git(d_rst, 'reset', '--hard', 'main')
+        self._age_worktree(d_rst, 25 * 3600)
+
+        d_rst2, _, sha_rst1, _ = self._make_no_pod_wt('rel-reset2')
+        (d_rst2 / 'extra.txt').write_text('c2\n', encoding='utf-8')
+        self._git(d_rst2, 'add', 'extra.txt')
+        self._git(d_rst2, 'commit', '-m', 'second commit')
+        self._git(d_rst2, 'reset', '--hard', sha_rst1)
+        self._age_worktree(d_rst2, 25 * 3600)
+        self.gh_compares[(sha_ff, sha_rst1)] = 'behind'
+
+        # 6. Unpublished commit (not on GitHub -> 404 compare) -> stays with 0 errors
+        self._make_no_pod_wt('rel-unpub')
+
+        # 7. Stale local ref: local origin/main contains commit, live GitHub main does NOT -> stays
+        d_stale, _, sha_stale, _ = self._make_no_pod_wt('rel-stale')
+        self._git(self.repo_root, 'update-ref', 'refs/remotes/origin/main', sha_stale)
+        self.gh_compares[(sha_ff, sha_stale)] = 'ahead'
+
+        # 8. Open PR on branch -> stays
+        _, br_opr, sha_opr, _ = self._make_no_pod_wt('rel-openpr')
+        self.open_prs.append({'number': 88, 'state': 'open', 'head': {'ref': br_opr}, 'base': {'ref': 'main'}})
+        self.gh_compares[(sha_ff, sha_opr)] = 'behind'
+
+        # 9. Touched 23 hours ago (< 24h) -> stays
+        _, _, sha_23h, _ = self._make_no_pod_wt('rel-23h', age_sec=23 * 3600)
+        self.gh_compares[(sha_ff, sha_23h)] = 'behind'
+
+        # 10. Missing reflog, shortened/expired reflog, and symlink reflog -> all stay
+        _, br_miss, sha_miss, _ = self._make_no_pod_wt('rel-noref')
+        (self.repo_root / '.git/logs/refs/heads' / br_miss).unlink()
+        self.gh_compares[(sha_ff, sha_miss)] = 'behind'
+
+        _, br_exp, sha_exp, _ = self._make_no_pod_wt('rel-expired')
+        exp_path = self.repo_root / '.git/logs/refs/heads' / br_exp
+        exp_lines = exp_path.read_text(encoding='utf-8').splitlines()
+        exp_path.write_text(exp_lines[-1] + '\n', encoding='utf-8')
+        self.gh_compares[(sha_ff, sha_exp)] = 'behind'
+
+        _, br_sym, sha_sym, _ = self._make_no_pod_wt('rel-symref')
+        sym_path = self.repo_root / '.git/logs/refs/heads' / br_sym
+        real_copy = self.tmp / 'reflog-copy'
+        real_copy.write_text(sym_path.read_text(encoding='utf-8'), encoding='utf-8')
+        sym_path.unlink()
+        sym_path.symlink_to(real_copy)
+        self.gh_compares[(sha_ff, sha_sym)] = 'behind'
+
+        idx_mtime_before = (gd_ff / 'index').lstat().st_mtime
+        res1 = self.tc.list_cleanup(projects=['demo'])
+        self.assertEqual(res1['projects']['demo']['errors'], [])
+        self.assertEqual((gd_ff / 'index').lstat().st_mtime, idx_mtime_before)
+        res2 = self.tc.list_cleanup(projects=['demo'])
+        self.assertEqual(res2['projects']['demo']['errors'], [])
+
+        for res in (res1, res2):
+            by_f = {it['folder']: it for it in res['projects']['demo']['items']}
+            self.assertEqual(by_f['rel-ff']['status'], 'can_go')
+            self.assertEqual(by_f['rel-ff']['target'], 'main')
+            self.assertEqual(by_f['rel-merge']['status'], 'can_go')
+            self.assertEqual(by_f['rel-merge']['target'], 'main')
+            self.assertIn('rel-ff head=' + sha_ff[:12] + ' -> finished: can go (target=main)', self.tc._format_text(res))
+            self.assertEqual(by_f['rel-fresh']['status'], 'stays')
+            self.assertIn('branch creation commit', by_f['rel-fresh']['reason'])
+            self.assertEqual(by_f['rel-pulled']['status'], 'stays')
+            self.assertIn('not reached by own commit', by_f['rel-pulled']['reason'])
+            self.assertEqual(by_f['rel-reset']['status'], 'stays')
+            self.assertEqual(by_f['rel-reset2']['status'], 'stays')
+            self.assertIn('not reached by own commit', by_f['rel-reset2']['reason'])
+            self.assertEqual(by_f['rel-unpub']['status'], 'stays')
+            self.assertIn('not contained in live GitHub target', by_f['rel-unpub']['reason'])
+            self.assertEqual(by_f['rel-stale']['status'], 'stays')
+            self.assertIn('not contained in live GitHub target', by_f['rel-stale']['reason'])
+            self.assertEqual(by_f['rel-openpr']['status'], 'stays')
+            self.assertIn('open PR #88', by_f['rel-openpr']['reason'])
+            self.assertEqual(by_f['rel-23h']['status'], 'stays')
+            self.assertIn('within 24 hours', by_f['rel-23h']['reason'])
+            self.assertEqual(by_f['rel-noref']['status'], 'stays')
+            self.assertIn('reflog missing', by_f['rel-noref']['reason'])
+            self.assertEqual(by_f['rel-expired']['status'], 'stays')
+            self.assertIn('shortened or expired', by_f['rel-expired']['reason'])
+            self.assertEqual(by_f['rel-symref']['status'], 'stays')
+            self.assertIn('reflog unreadable', by_f['rel-symref']['reason'])
+
+        # List-only before PR 2: apply caller passing meta={} must stay
+        wt_rows = self.tc._worktrees(self.repo_root)
+        snap = self.tc._snapshot('demo', self.repo_root, wt_rows)
+        row_ff = next(r for r in wt_rows if pathlib.Path(r['worktree']) == d_ff)
+        item_apply, err_apply = self.tc._evaluate(self.repo_root, d_ff, row_ff, snap, meta={})
+        self.assertIsNone(err_apply)
+        self.assertEqual(item_apply['status'], 'stays')
+        self.assertIn('list-only', item_apply['reason'])
+
+    def test_no_pod_canonical_integration_branch_rules(self):
+        # Create an integration branch 'develop' checked out in canonical checkout with origin upstream
+        base_main = self._git(self.repo_root, 'rev-parse', 'main')
+        self._git(self.repo_root, 'checkout', '-b', 'develop', 'main')
+        self._git(self.repo_root, 'config', 'branch.develop.remote', 'origin')
+        self._git(self.repo_root, 'config', 'branch.develop.merge', 'refs/heads/develop')
+
+        d_rel, _, sha_rel, _ = self._make_no_pod_wt('rel-integ', base='develop')
+        self.gh_refs['main'] = base_main
+        self.gh_refs['develop'] = sha_rel
+        self.gh_compares[(base_main, sha_rel)] = 'ahead'
+        self.gh_compares[(sha_rel, sha_rel)] = 'identical'
+
+        # Valid canonical integration branch proves rel-integ and names target=develop
+        res_ok = self.tc.list_cleanup(projects=['demo'])
+        by_f = {it['folder']: it for it in res_ok['projects']['demo']['items']}
+        self.assertEqual(by_f['rel-integ']['status'], 'can_go')
+        self.assertEqual(by_f['rel-integ']['target'], 'develop')
+        self.assertIn('(target=develop)', self.tc._format_text(res_ok))
+
+        # Integration branch missing on GitHub (404) -> only default branch counts -> stays
+        del self.gh_refs['develop']
+        res_404 = self.tc.list_cleanup(projects=['demo'])
+        self.assertEqual(res_404['projects']['demo']['errors'], [])
+        self.assertEqual(res_404['projects']['demo']['items'][0]['status'], 'stays')
+        self.gh_refs['develop'] = sha_rel
+
+        # Integration branch is head of open PR -> ignored, only default counts -> stays
+        self.open_prs.append({'number': 91, 'state': 'open', 'head': {'ref': 'develop'}, 'base': {'ref': 'main'}})
+        res_opr = self.tc.list_cleanup(projects=['demo'])
+        self.assertEqual(res_opr['projects']['demo']['items'][0]['status'], 'stays')
+        self.open_prs.clear()
+
+        # Canonical checkout on a task branch (om/...) -> ignored, only default counts -> stays
+        self._git(self.repo_root, 'checkout', '-b', 'om/canon-task', 'develop')
+        self._git(self.repo_root, 'config', 'branch.om/canon-task.remote', 'origin')
+        self._git(self.repo_root, 'config', 'branch.om/canon-task.merge', 'refs/heads/develop')
+        res_task = self.tc.list_cleanup(projects=['demo'])
+        self.assertEqual(res_task['projects']['demo']['items'][0]['status'], 'stays')
+
+        # Detached canonical checkout -> ignored, only default counts -> stays
+        self._git(self.repo_root, 'checkout', '--detach', 'develop')
+        res_det = self.tc.list_cleanup(projects=['demo'])
+        self.assertEqual(res_det['projects']['demo']['items'][0]['status'], 'stays')
+
+        # Integration branch checked out in a task folder -> ignored, only default counts -> stays
+        self._git(self.repo_root, 'checkout', 'main')
+        self._git(self.repo_root, 'checkout', '-b', 'canon-alias', 'develop')
+        self._git(self.repo_root, 'config', 'branch.canon-alias.remote', 'origin')
+        self._git(self.repo_root, 'config', 'branch.canon-alias.merge', 'refs/heads/develop')
+        self._git(self.repo_root, 'worktree', 'add', str(self.wt_parent / 'task-on-dev'), 'develop')
+        res_wt = self.tc.list_cleanup(projects=['demo'])
+        by_f_wt = {it['folder']: it for it in res_wt['projects']['demo']['items']}
+        self.assertEqual(by_f_wt['rel-integ']['status'], 'stays')
+        self.assertEqual(by_f_wt['task-on-dev']['status'], 'stays')
 
 
 if __name__ == '__main__':

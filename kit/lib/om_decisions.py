@@ -172,6 +172,10 @@ CONFIRM = {
     'dev.config.replace': (lambda args: True, HOUR, _config_replace_effect),
     'dev.system.maintain': (lambda args: True, HOUR, _system_effect),
     'dev.release.install': (lambda args: True, DAY, _release_install_effect),
+    'dev.release.auto_install_on': (lambda args: True, DAY, lambda args: None if args != {} else (
+        f'Turn automatic OS release installs on for {c.DEV_HOST}: finished Cut releases on main '
+        'will install without a tap (refused before Jan 11 China time; switch off anytime with '
+        '`sudo omctl host admin installs off apply`).')),
     'edge.release.install': (lambda args: True, HOUR, lambda args: (
         'Update the gateway (ce-edge) from its current release to ' + args['tag']
         + ' (commit ' + args['commit'][:12] + '). If an install step fails, the gateway rolls back automatically; '

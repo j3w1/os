@@ -128,6 +128,12 @@ def _parse_json(raw) -> dict:
         return {}
 
 
+from om_orca_names import COORDINATOR_TAB_PREFIXES as _COORDINATOR_TAB_PREFIXES
+
+_COORDINATOR_ROLE_ALT = '|'.join(
+    re.escape(p.lower()) for p in _COORDINATOR_TAB_PREFIXES if not p.lower().startswith('coord')
+)
+
 # Only role records identify standing roles. Task titles can identify dispatch roles.
 _ROLE_WORDS = (
     ('analyst', re.compile(r'\banalyst')),
@@ -137,7 +143,7 @@ _ROLE_WORDS = (
     ('designer', re.compile(r'design')),
     ('tester', re.compile(r'\btester\b')),
     ('builder', re.compile(r'\b(?:build\w*|implement\w*|fix\w*|remov\w*|ui-)')),
-    ('coordinator', re.compile(r'\b(?:coord|operator\b)')),
+    ('coordinator', re.compile(rf'\bcoord|(?<![\w-])(?:{_COORDINATOR_ROLE_ALT})s?(?![\w-])')),
 )
 _SPEC_ROLE = re.compile(r'(?m)^[ \t]*Role:[ \t]*([^\n]{1,120})')
 _POD_TITLE_IDENTITY = re.compile(r'^\s*\[([^\s\[\]:]{1,128}):(a[1-9][0-9]*(?:\.[0-9]+)*)\]')

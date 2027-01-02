@@ -221,6 +221,7 @@ TELEGRAM_USER = re.compile(r'[1-9]\d{4,15}\Z')
 TELEGRAM_TOKEN = re.compile(r'\d{5,15}:[A-Za-z0-9_-]{30,64}\Z')
 STATE_REPO = re.compile(re.escape(GITHUB_USER) + r'/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
 BRANCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,79}\Z')
+READABLE_BRANCH = 'readable'
 AGE_RECIPIENT = re.compile(r'age1[02-9ac-hj-np-z]{58}\Z')
 
 
@@ -260,6 +261,9 @@ def validate_settings(data, repos=None) -> dict:
         value = d[key]
         if not isinstance(value, str) or (value == '' and not blank) or (value and not pattern.fullmatch(value)):
             raise ValueError(str(SETTINGS) + ': invalid ' + key + '.')
+    if d['branch'] == READABLE_BRANCH:
+        raise ValueError(str(SETTINGS) + ': branch must not be "' + READABLE_BRANCH
+                         + '"; that branch is reserved for the reading copy.')
     if type(d['telegram_enabled']) is not bool:
         raise ValueError(str(SETTINGS) + ': telegram_enabled must be true or false.')
     if d['telegram_enabled'] and not d['telegram_user_id']:

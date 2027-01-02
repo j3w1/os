@@ -766,7 +766,9 @@ class PodInstallPoD4Tests(unittest.TestCase):
             home.mkdir()
             env = _scrubbed_env(home)
             rel = _build_verified_installed_release(root / 'rel', version='0.6.670')
-            om_pod_install.place(rel, home=home, env=env)
+            fake_proc = root / 'proc'
+            fake_proc.mkdir()
+            om_pod_install.place(rel, home=home, env=env, proc_root=fake_proc)
             rt_lock = home / '.local/share/pod/.runtime.lock'
 
             # Case A: Exclusive lock held briefly -> launcher and direct-import drill wait, then see post-swap bytes.
@@ -1011,12 +1013,14 @@ class PodSnapshotAndRestoreA1aTests(unittest.TestCase):
     """#494 PR A1a: prior Pod snapshot, solo-group guard, receipt-schema order, later-edit guard and offline restore."""
 
     def test_a1b_pod_install_helpers_and_cli_have_no_os_callers_yet(self):
+        import om_release_lane
+        self.assertFalse(om_release_lane.POD_PLACE_ENABLED, 'POD_PLACE_ENABLED must stay False until explicit activation')
         pod_dir = (ROOT / 'kit/lib/pod').resolve()
-        self_file = (ROOT / 'kit/lib/om_pod_install.py').resolve()
+        allowed = {(ROOT / 'kit/lib/om_pod_install.py').resolve(), (ROOT / 'kit/lib/om_release_lane.py').resolve()}
         watched = {'place', 'snapshot_prior', 'restore_prior', 'place_as_owner', 'restore_as_owner', 'main'}
         callers = []
         for path in sorted((ROOT / 'kit/lib').rglob('*.py')) + [p for p in sorted((ROOT / 'kit/bin').iterdir()) if p.is_file()]:
-            if '__pycache__' in path.parts or path.resolve().is_relative_to(pod_dir) or path.resolve() == self_file:
+            if '__pycache__' in path.parts or path.resolve().is_relative_to(pod_dir) or path.resolve() in allowed:
                 continue
             text = path.read_text(encoding='utf-8')
             if path.suffix != '.py' and not (text.splitlines()[:1] and 'python' in text.splitlines()[0]):
@@ -1029,13 +1033,13 @@ class PodSnapshotAndRestoreA1aTests(unittest.TestCase):
                         callers.append(f'{path.relative_to(ROOT)}:{node.lineno}')
                     elif isinstance(fn, ast.Name) and fn.id in watched and 'om_pod_install' in text:
                         callers.append(f'{path.relative_to(ROOT)}:{node.lineno}')
-        self.assertEqual(callers, [], 'Pod install helpers/CLI must stay dormant until A2: ' + ', '.join(callers))
+        self.assertEqual(callers, [], 'Only dormant om_release_lane may wire om_pod_install helpers: ' + ', '.join(callers))
         cli_hits = []
         for base in (ROOT / 'kit', ROOT / '.github/workflows'):
             if not base.is_dir():
                 continue
             for path in sorted(base.rglob('*')):
-                if not path.is_file() or '__pycache__' in path.parts or path.resolve().is_relative_to(pod_dir) or path.resolve() == self_file:
+                if not path.is_file() or '__pycache__' in path.parts or path.resolve().is_relative_to(pod_dir) or path.resolve() in allowed:
                     continue
                 try:
                     raw = path.read_text(encoding='utf-8')
@@ -1047,7 +1051,7 @@ class PodSnapshotAndRestoreA1aTests(unittest.TestCase):
                         cli_hits.append(str(path.relative_to(ROOT)))
                 elif 'om_pod_install' in raw:
                     cli_hits.append(str(path.relative_to(ROOT)))
-        self.assertEqual(cli_hits, [], 'No kit file or workflow may invoke om_pod_install as a program before A2: ' + ', '.join(cli_hits))
+        self.assertEqual(cli_hits, [], 'No other kit file or workflow may invoke om_pod_install as a program: ' + ', '.join(cli_hits))
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             home = root / 'home'
@@ -1900,6 +1904,114 @@ class PodAttemptAndAsOwnerA1bTests(unittest.TestCase):
                 with self.assertRaisesRegex(om_pod_install.PodInstallError, 'unreadable'):
                     om_pod_install.snapshot_prior(root / 'snap-link-fail', home=home, env=env)
             self.assertFalse((root / 'snap-link-fail').exists())
+
+    def test_519_prewrite_refusal_class_code_postwrite_downgrade_and_live_digest_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            env = _scrubbed_env(home)
+            _place_standalone_v1(home, version='0.23.115')
+            rel = _build_verified_installed_release(
+                root / 'rel-new', version='0.6.910', commit='a' * 40, tree='1' * 40,
+                manifest_digest='2' * 64, pod_edits={'VERSION': b'0.6.910\n'},
+            )
+            snap_dir = root / 'snap-prior'
+            snap = om_pod_install.snapshot_prior(snap_dir, home=home, env=env)
+
+            # 1. Direct pre-write refusal raises PodInstallPrewriteRefusal with a closed code.
+            att_p = {'transaction_id': '1' * 32, 'attempt_id': om_pod_install.new_attempt_id(), 'phase': 'place'}
+            placed = om_pod_install.place(rel, home=home, env=env, attempt=att_p)
+            self.assertEqual(placed['action'], 'upgraded')
+
+            # live_matches_known_copy recognises full candidate and full prior, and rejects half-written state.
+            self.assertEqual(
+                om_pod_install.live_matches_known_copy(
+                    snap_dir, home=home, env=env,
+                    expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                    candidate_bundle_digest=placed['bundle_digest'],
+                    candidate_launcher_digest=placed['launcher_digest'],
+                ),
+                'candidate',
+            )
+            # Half-written receipt (status='installing') must not match either copy.
+            receipt_path = home / '.local/share/pod/install.json'
+            orig_receipt = receipt_path.read_bytes()
+            interim_doc = json.loads(orig_receipt.decode('utf-8'))
+            interim_doc['status'] = 'installing'
+            receipt_path.write_text(json.dumps(interim_doc), encoding='utf-8')
+            self.assertIsNone(
+                om_pod_install.live_matches_known_copy(
+                    snap_dir, home=home, env=env,
+                    expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                    candidate_bundle_digest=placed['bundle_digest'],
+                    candidate_launcher_digest=placed['launcher_digest'],
+                ),
+            )
+            receipt_path.write_bytes(orig_receipt)
+
+            # 2. Pre-write refusal (later edit) preserves class + code both directly and across as_owner subprocess.
+            (home / '.agents/skills/pod/SKILL.md').write_bytes(b'# manual owner edit\n')
+            att_r = {'transaction_id': '1' * 32, 'attempt_id': om_pod_install.new_attempt_id(), 'phase': 'restore'}
+            with self.assertRaises(om_pod_install.PodInstallPrewriteRefusal) as ctx_direct:
+                om_pod_install.restore_prior(
+                    snap_dir, home=home, env=env,
+                    expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                    allowed_current_digests={placed['bundle_digest']},
+                    allowed_current_launchers={placed['launcher_digest']},
+                    attempt=att_r,
+                )
+            self.assertEqual(ctx_direct.exception.code, 'later_edit')
+            self.assertIn(ctx_direct.exception.code, om_pod_install.PREWRITE_REFUSAL_CODES)
+
+            with self.assertRaises(om_pod_install.PodInstallPrewriteRefusal) as ctx_owner:
+                om_pod_install.restore_as_owner(
+                    snap_dir, home=home, env=env,
+                    expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                    allowed_current_digests={placed['bundle_digest']},
+                    allowed_current_launchers={placed['launcher_digest']},
+                    attempt=att_r,
+                )
+            self.assertEqual(ctx_owner.exception.code, 'later_edit')
+
+            # 3. Altered refusal sentence still raises PodInstallPrewriteRefusal via main() JSON boundary.
+            buf = io.StringIO()
+            path_env = {k: v for k, v in env.items() if k in om_pod_install._PATH_ENV_KEYS}
+            with (patch.object(om_pod_install, 'restore_prior',
+                               side_effect=om_pod_install.PodInstallPrewriteRefusal('completely different words', code='later_edit')),
+                  contextlib.redirect_stdout(buf)):
+                rc = om_pod_install.main(['restore', json.dumps({'snapshot_dir': str(snap_dir), 'home': str(home), 'env': path_env, 'attempt': att_r})])
+            self.assertEqual(rc, 2)
+            payload = json.loads(buf.getvalue())
+            self.assertTrue(payload['prewrite'])
+            self.assertEqual(payload['code'], 'later_edit')
+
+            # 4. Counter-test: the EXACT same PodInstallPrewriteRefusal raised AFTER the first live write
+            # (after_installing_receipt) is downgraded to plain PodInstallError (never pre-write).
+            home2 = root / 'home2'
+            home2.mkdir()
+            env2 = _scrubbed_env(home2)
+            _place_standalone_v1(home2, version='0.23.115')
+            snap2_dir = root / 'snap-prior-2'
+            snap2 = om_pod_install.snapshot_prior(snap2_dir, home=home2, env=env2)
+            self.assertEqual(
+                om_pod_install.live_matches_known_copy(
+                    snap2_dir, home=home2, env=env2,
+                    expected_manifest_sha256=snap2['snapshot_manifest_sha256'],
+                ),
+                'prior',
+            )
+
+            def _refuse_after_first_write(step: str) -> None:
+                if step == 'after_installing_receipt':
+                    raise om_pod_install.PodInstallPrewriteRefusal(
+                        'Later edit detected in Pod bundle; holding for reconciliation',
+                        code='later_edit',
+                    )
+
+            with self.assertRaises(om_pod_install.PodInstallError) as ctx_post:
+                om_pod_install.place(rel, home=home2, env=env2, interrupt_hook=_refuse_after_first_write)
+            self.assertNotIsInstance(ctx_post.exception, om_pod_install.PodInstallPrewriteRefusal)
 
 
 if __name__ == '__main__':

@@ -25,12 +25,17 @@ import subprocess
 import time
 
 import om_core as c
-from om_orca_quota import MAX_RESET_HORIZON_S
+from om_orca_quota import (
+    AGY_POOLS,
+    FRESH_WINDOW_S,
+    MAX_RESET_HORIZON_S,
+    POOLS,
+    PROVIDERS,
+    TIME_FORWARD_SKEW,
+)
 
-PROVIDERS = ('claude', 'codex', 'antigravity')
 METERED_PROVIDERS = ('claude',)
-AGY_POOLS = ('agy-gemini', 'agy-claude')
-WEEKLY_RESET_POOLS = ('claude-max', 'codex', 'agy-gemini', 'agy-claude')
+WEEKLY_RESET_POOLS = POOLS
 HOLD_TARGETS = PROVIDERS + AGY_POOLS
 AGY_HOLD_OWNER = 'ce-quota'
 AGY_DRAIN_REASON = 'quota drain'
@@ -423,17 +428,6 @@ def set_agent_paused(agent: str, paused: bool, *, runner=None, pod_bin: str = 'p
     argv = [pod_bin, 'models', flag, agent]
     rc, out, err = (runner or _default_pod_runner)(argv)
     return {'ok': rc == 0, 'agent': agent, 'paused': paused, 'argv': argv, 'rc': rc,
-            'stdout': (out.decode(errors='replace') if isinstance(out, bytes) else str(out))[:400],
-            'stderr': (err.decode(errors='replace') if isinstance(err, bytes) else str(err))[:400]}
-
-
-def set_agent_drained(agent: str, *, runner=None, pod_bin: str = 'pod') -> dict:
-    """Enter Stage 1 soft drain (no new dispatches) for a provider or AGY pool via `pod models --drain <agent>`."""
-    if agent not in HOLD_TARGETS:
-        raise ValueError(f'Unsupported target for drain: {agent!r}')
-    argv = [pod_bin, 'models', '--drain', agent]
-    rc, out, err = (runner or _default_pod_runner)(argv)
-    return {'ok': rc == 0, 'agent': agent, 'drained': True, 'argv': argv, 'rc': rc,
             'stdout': (out.decode(errors='replace') if isinstance(out, bytes) else str(out))[:400],
             'stderr': (err.decode(errors='replace') if isinstance(err, bytes) else str(err))[:400]}
 
@@ -1519,7 +1513,34 @@ def _reconcile_agy_pools(admin, records, assessments: dict, *, now: float, hold_
     }
 
 
-_CONDITIONAL_PAUSE_POOLS = frozenset(('claude-max', 'codex', 'agy-gemini', 'agy-claude'))
+QUOTA_LIMIT_RE = re.compile(r'usage limit (?:is|has been) reached', re.IGNORECASE)
+QUOTA_RESET_RE = re.compile(
+    r'resets?\s+in\s+~?\s*((?:\d+\s*(?:d(?:ays?)?|h(?:rs?|ours?)?|m(?:ins?|inutes?)?|s(?:ecs?|econds?)?)\s*)+)',
+    re.IGNORECASE)
+_QUOTA_UNIT_RE = re.compile(
+    r'(\d+)\s*(d(?:ays?)?|h(?:rs?|ours?)?|m(?:ins?|inutes?)?|s(?:ecs?|econds?)?)',
+    re.IGNORECASE)
+
+
+def detect_quota_limit(text) -> tuple[bool, int | None]:
+    """Detect Hermes's quota-exhausted reply and parse any relative reset window in seconds.
+
+    Returns (is_quota_limit, reset_seconds_or_None). When is_quota_limit is True and no
+    positive reset window is present in text, reset_seconds is None (caller uses QUOTA_FALLBACK_WAIT).
+    """
+    if not isinstance(text, str) or not QUOTA_LIMIT_RE.search(text):
+        return False, None
+    match = QUOTA_RESET_RE.search(text)
+    if not match:
+        return True, None
+    total = 0
+    for amount, unit in _QUOTA_UNIT_RE.findall(match.group(1)):
+        mult = {'d': 86400, 'h': 3600, 'm': 60, 's': 1}[unit[0].lower()]
+        total += int(amount) * mult
+    return True, (total if total > 0 else None)
+
+
+_CONDITIONAL_PAUSE_POOLS = frozenset(POOLS)
 _CONDITIONAL_PAUSE_RE = re.compile(
     r'^until (claude-max|codex|agy-gemini|agy-claude) at ([1-9][0-9]?)% left$', re.ASCII,
 )
@@ -1551,7 +1572,7 @@ def _weekly_pool_readings(assessments: dict | None, snap, now: float) -> dict[st
             w = e.get('weekly') if isinstance(e, dict) and e.get('state') == 'ok' and e.get('available') is True and e.get('stale') is False else None
             reset_ok = isinstance(w, dict) and w.get('expired') is not True and (w.get('resets_at') is None or _num(w.get('resets_at'), now, math.inf, strict_lo=True) is not None)
             rem = _num(w.get('remaining_percent'), 0.0, 100.0) if reset_ok else None
-            obs = _num(e.get('updated_at'), now - 600.0, now + 60.0, strict_lo=True) if rem is not None else None
+            obs = _num(e.get('updated_at'), now - FRESH_WINDOW_S, now + TIME_FORWARD_SKEW, strict_lo=True) if rem is not None else None
             if obs is not None:
                 out[pool] = (rem, obs)
     for key, pool, req_win in (('claude', 'claude-max', 'seven_day'), ('codex', 'codex', None),
@@ -1560,7 +1581,7 @@ def _weekly_pool_readings(assessments: dict | None, snap, now: float) -> dict[st
         if isinstance(info, dict) and info.get('stage', 'unknown') != 'unknown' and (not req_win or info.get('window') == req_win):
             reset_ok = info.get('resets_at') is None or _num(info.get('resets_at'), now, math.inf, strict_lo=True) is not None
             rem = _num(info.get('weekly_remaining_percent'), 0.0, 100.0) if reset_ok else None
-            obs = _num(info.get('observed_at'), now - 600.0, now + 60.0, strict_lo=True) if rem is not None else None
+            obs = _num(info.get('observed_at'), now - FRESH_WINDOW_S, now + TIME_FORWARD_SKEW, strict_lo=True) if rem is not None else None
             if obs is not None:
                 out[pool] = (rem, obs)
     return out
@@ -1584,8 +1605,13 @@ def _reconcile_conditional_pauses(admin, records, holds: dict | None, readings: 
         seen_at = prev.get('seen_at') if isinstance(prev, dict) else None
         if not (isinstance(prev, dict) and prev.get('reason') == hold['reason'] and prev.get('owner') == owner
                 and type(seen_at) in (int, float) and math.isfinite(seen_at)):
-            _update_paused_providers(records, lambda d, t=target, r=hold['reason'], o=owner, ts=now:
-                                     d.setdefault('conditional_pauses', {}).__setitem__(t, {'reason': r, 'owner': o, 'seen_at': ts}))
+            def _set_seen(d, t=target, r=hold['reason'], o=owner, ts=now):
+                cp = d.get('conditional_pauses')
+                if not isinstance(cp, dict):
+                    cp = {}
+                    d['conditional_pauses'] = cp
+                cp[t] = {'reason': r, 'owner': o, 'seen_at': ts}
+            _update_paused_providers(records, _set_seen)
             continue
         reading = readings.get(cond['pool'])
         if reading is None or reading[1] <= float(seen_at) or reading[0] > cond['threshold_percent']:
@@ -1855,93 +1881,6 @@ def _notify(admin, dedupe_key: str, text: str) -> None:
         admin.relay({'v': 1, 'op': 'notice.send', 'dedupe_key': dedupe_key[:128], 'text_html': html.escape(text)})
     except (OSError, ValueError, AttributeError):
         pass
-
-
-def handoff_commit_message(objective: str, from_agent: str, to_agent: str, *,
-                           state: str = 'red', reason: str = 'quota_handoff', summary: str = '') -> str:
-    """Format the non-model WIP(handoff) commit message with Handoff-State trailer (FA-17)."""
-    if state not in ('red', 'green'):
-        raise ValueError("Handoff-State must be 'red' or 'green'.")
-    clean_obj = ' '.join(str(objective or 'work').split())[:80]
-    subject = f'WIP(handoff): {clean_obj} ({from_agent} -> {to_agent})'
-    lines = [subject, '']
-    if summary and summary.strip():
-        lines.append(summary.strip()[:400])
-        lines.append('')
-    lines.extend([
-        f'Handoff-Reason: {reason}',
-        f'Handoff-From: {from_agent}',
-        f'Handoff-To: {to_agent}',
-        f'Handoff-State: {state}',
-    ])
-    return '\n'.join(lines) + '\n'
-
-
-def _default_git_runner(worktree, args):
-    proc = subprocess.run(['git', '-C', str(worktree), *args], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
-    return proc.returncode, proc.stdout, proc.stderr
-
-
-def stop_then_commit(worktree: pathlib.Path | str, *, objective: str, from_agent: str, to_agent: str,
-                     is_idle, test_runner=None, git_runner=None, cleanup_callbacks=(),
-                     reason: str = 'quota_handoff', summary: str = '') -> dict:
-    """Non-model stop-then-commit WIP(handoff) checkpoint (FA-17).
-
-    1. Confirms the worker terminal is idle before touching git (prevents two writers in one worktree).
-    2. Runs optional cleanup callbacks (e.g. releasing browser_lease / reaping child helpers on 0%/refused).
-    3. Inspects tracked changes only (untracked scratch/secret files are never staged).
-    4. Optionally runs `test_runner(worktree)` to record an honest `Handoff-State: green|red` trailer.
-    5. Commits tracked changes with zero model tokens so a successor on `to_agent` can resume cleanly.
-    """
-    if not callable(is_idle) or not is_idle():
-        return {'ok': False, 'code': 'worker_not_idle', 'committed': False}
-    cleanups = []
-    for callback in cleanup_callbacks or ():
-        if not callable(callback):
-            continue
-        try:
-            callback()
-            cleanups.append('ok')
-        except Exception as exc:
-            cleanups.append('error:' + type(exc).__name__)
-    git = (lambda *args: _default_git_runner(worktree, args)) if git_runner is None else (
-        lambda *args: git_runner(worktree, list(args)))
-    rc, status_out, err = git('status', '--porcelain', '--untracked-files=no')
-    if rc != 0:
-        return {'ok': False, 'code': 'git_status_failed', 'committed': False,
-                'detail': err[:200], 'cleanups': cleanups}
-    tracked_files = [line[3:].strip() for line in status_out.splitlines() if len(line) > 3]
-    if not tracked_files:
-        rc_head, head_out, _ = git('rev-parse', 'HEAD')
-        return {'ok': True, 'committed': False, 'state': 'clean',
-                'head': head_out.strip() if rc_head == 0 else None, 'files': [], 'cleanups': cleanups}
-    handoff_state = 'red'
-    if callable(test_runner):
-        try:
-            handoff_state = 'green' if bool(test_runner(worktree)) else 'red'
-        except Exception:
-            handoff_state = 'red'
-    rc_add, _, err_add = git('add', '-u')
-    if rc_add != 0:
-        return {'ok': False, 'code': 'git_add_failed', 'committed': False,
-                'detail': err_add[:200], 'cleanups': cleanups}
-    message = handoff_commit_message(objective, from_agent, to_agent, state=handoff_state,
-                                     reason=reason, summary=summary)
-    rc_commit, _, err_commit = git('commit', '--no-verify', '-m', message)
-    if rc_commit != 0:
-        return {'ok': False, 'code': 'git_commit_failed', 'committed': False,
-                'detail': err_commit[:200], 'cleanups': cleanups}
-    rc_head, head_out, _ = git('rev-parse', 'HEAD')
-    return {
-        'ok': True,
-        'committed': True,
-        'head': head_out.strip() if rc_head == 0 else None,
-        'handoff_state': handoff_state,
-        'files': tracked_files,
-        'cleanups': cleanups,
-        'message': message,
-    }
 
 
 _AGY_INDIVIDUAL_QUOTA_BANNER = re.compile(

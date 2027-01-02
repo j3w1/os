@@ -1039,6 +1039,20 @@ def prefix_addressee(words, registered=None, *, aliases=False):
         return None
     if aliases and (match := re.match(r'^[ \t]*((?ai:dir|dev)):(?=[ \t\n]|\Z)', words)):
         return 'alias', PREFIX_ALIAS_PROJECTS[match[1].lower()]
+    from om_orca_names import COORDINATOR_TAB_PREFIXES
+    coord_words = '|'.join(re.escape(p.lower()) for p in COORDINATOR_TAB_PREFIXES)
+    if coord_match := re.match(
+            r'^[ \t]*(?i:to[ \t]+(?:the[ \t]+)?(?:' + coord_words + r')[ \t]+of[ \t]+)'
+            r'(?:(?P<owner>[A-Za-z0-9_.-]+)/)?(?P<project>[a-z0-9][a-z0-9_.-]*)#(?P<issue>[1-9][0-9]*)[ \t]*:(?=[ \t\r\n]|\Z)',
+            words):
+        import om_core as c
+        owner = coord_match['owner']
+        if owner is not None and owner.lower() != c.OWNER.lower():
+            return None
+        project = coord_match['project']
+        if registered is not None and project not in registered:
+            return None
+        return 'coordinator', f'{project}#{int(coord_match["issue"])}'
     match = re.match(r'^[ \t]*(?:(?i:(?:to|ask|tell)[ \t]+(?:the[ \t]+)?Director)(?![\w-]|\.\w)'
                      r'|(?i:(?:the[ \t]+)?Director)[ \t]*[:,]'
                      r'|(?:(?i:the)[ \t]+)?(?P<project>[a-z0-9][a-z0-9_.-]*)'
@@ -1131,6 +1145,43 @@ def _target_role_run(admin, role: str, project: str | None = None) -> tuple[str 
     return None, (project or 'os')
 
 
+def _target_coordinator_run(native, project: str, issue: int) -> tuple[str | None, str | None]:
+    """Resolve and verify the active Orca coordinator Run for one open Pod objective of ``project#issue``.
+
+    Returns ``(run_id, None)`` when exactly one open objective for ``project#issue`` has a bound Run
+    whose recorded Orca coordinator is connected now; otherwise ``(None, reason)``.
+    """
+    import om_core as c
+    import om_pod_reads
+    from om_admin_fam_pod import run_coordinator
+
+    repo = f'{c.OWNER}/{project}'
+    try:
+        rows = native.pod_objectives()
+        listed = om_pod_reads.listed(rows, repo)
+    except om_pod_reads.Problem as error:
+        return None, str(error)
+    prefix = f'issue-{issue}'
+    matches = [
+        row for row in listed
+        if row.objective == prefix or row.objective.startswith(prefix + '-') or row.pr == issue
+    ]
+    if not matches:
+        return None, f'no open Pod objective for {project}#{issue}'
+    runs = set()
+    for row in matches:
+        if not row.run or not om_pod_reads.RUN.fullmatch(row.run):
+            return None, f'objective {row.objective} has no bound Run'
+        runs.add(row.run)
+    if len(runs) > 1:
+        return None, f'multiple open Pod objectives match {project}#{issue} on different Runs'
+    run_id = next(iter(runs))
+    handle, why = run_coordinator(native, run_id)
+    if not handle:
+        return None, why or f'Run {run_id} has no connected coordinator'
+    return run_id, None
+
+
 def _parked_director_mailbox(store, native):
     """Prove the protected parked role still owns an open local Orca Run."""
     import om_roles_thin as roles
@@ -1184,13 +1235,15 @@ def _prefix_receipt_run(msg, *, subject, body, expected_run=None, mailbox=False)
 def _recover_prefix_receipt(native, retry_request: str, *, subject: str, body: str,
                             expected_run: str | None = None, label: str = 'the Director',
                             mailbox_body: str | None = None, alt_body: str | None = None,
-                            alt_media_path: str | None = None) -> dict | None:
+                            alt_media_path: str | None = None, fallback_prefix: str | None = None,
+                            fallback_body: str | None = None, fallback_mailbox_body: str | None = None,
+                            fallback_label: str = 'the Director') -> dict | None:
     """Read-only request-show receipt recovery for an already-attempted prefix send."""
     import html as _html
     from om_admin_fam_pod import _reply_runtime, clean
     if not isinstance(retry_request, str) or not retry_request:
         return None
-    local = ('--environment', 'local') if mailbox_body is not None else ()
+    local = ('--environment', 'local') if (mailbox_body is not None or fallback_mailbox_body is not None) else ()
     shown = native.orca('orchestration', 'request-show', '--request', retry_request, *local)
     if not isinstance(shown, dict) or shown.get('ok') is not True:
         return None
@@ -1205,6 +1258,7 @@ def _recover_prefix_receipt(native, retry_request: str, *, subject: str, body: s
     actual_run = _prefix_receipt_run(msg, subject=subject, body=body, expected_run=expected_run)
     matched_media_path = None
     mailbox_only = False
+    matched_label = label
     if actual_run is None and alt_body is not None:
         actual_run = _prefix_receipt_run(msg, subject=subject, body=alt_body, expected_run=expected_run)
         if actual_run is not None:
@@ -1213,6 +1267,20 @@ def _recover_prefix_receipt(native, retry_request: str, *, subject: str, body: s
         actual_run = _prefix_receipt_run(
             msg, subject=subject, body=mailbox_body, expected_run=expected_run, mailbox=True)
         mailbox_only = actual_run is not None
+    if (actual_run is None and fallback_prefix is not None and fallback_body is not None
+            and isinstance(msg, dict) and isinstance(msg.get('body'), str)):
+        first_line, sep, rest = msg['body'].partition('\n')
+        if sep == '\n' and first_line.startswith(fallback_prefix) and first_line.endswith('.'):
+            if rest == fallback_body:
+                actual_run = _prefix_receipt_run(msg, subject=subject, body=msg['body'], expected_run=expected_run)
+                if actual_run is not None:
+                    matched_label = fallback_label
+            elif fallback_mailbox_body is not None and rest == fallback_mailbox_body and _reply_runtime(shown):
+                actual_run = _prefix_receipt_run(
+                    msg, subject=subject, body=msg['body'], expected_run=expected_run, mailbox=True)
+                if actual_run is not None:
+                    matched_label = fallback_label
+                    mailbox_only = True
     if actual_run is None:
         return None
     return {
@@ -1220,11 +1288,11 @@ def _recover_prefix_receipt(native, retry_request: str, *, subject: str, body: s
         'delivered': True,
         'state': 'delivered',
         'run': actual_run,
-        'target': label,
+        'target': matched_label,
         'message': clean(msg['id'], 64),
         **({'mailbox_only': True} if mailbox_only else {}),
         **({'media_path': matched_media_path} if matched_media_path else {}),
-        'reply_html': f'<b>Handed your request to {_html.escape(label)}.</b>\n- Work overview: <code>/os_work</code>.',
+        'reply_html': f'<b>Handed your request to {_html.escape(matched_label)}.</b>\n- Work overview: <code>/os_work</code>.',
     }
 
 
@@ -1257,14 +1325,20 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
     # A reply to an OS bot message goes to the Director, whatever its words address (#635 / #658).
     addressee = (None if alias_route or reply_result or reply_bot or literal_media
                  else prefix_addressee(body_text, getattr(admin, 'registered', None)))
-    if addressee and addressee[0] == 'lead' and addressee[1]:
+    coord_issue = None
+    if addressee and addressee[0] == 'coordinator' and addressee[1]:
+        coord_proj, coord_num = addressee[1].split('#', 1)
+        role, target_proj, coord_issue = 'coordinator', coord_proj, int(coord_num)
+        label = f'the {coord_proj}#{coord_issue} coordinator'
+    elif addressee and addressee[0] == 'lead' and addressee[1]:
         role, target_proj, label = 'lead', addressee[1], f'the {addressee[1]} lead'
     elif project and (retired_recovery or project in (getattr(admin, 'registered', None) or ())):
         role, target_proj, label = 'lead', project, f'the {project} lead'
     else:
         role, target_proj, label = 'director', 'os', 'the Director'
 
-    def _handover_body(path):
+    def _handover_body(path, *, for_role=None):
+        effective_role = role if for_role is None else for_role
         if path and words == '':
             if voice_transcript:
                 body = f'Voice transcript (local STT): {voice_transcript}\nAttached media (read-only inbox): {path}'
@@ -1282,7 +1356,7 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
             body += f'\nQuoted: {reply_quote}'
         if isinstance(reply_result, str) and RESULT_ID.fullmatch(reply_result):
             body += f'\nreply to result {reply_result}'
-        if role == 'director' and type(message_id) is int and message_id > 0:
+        if effective_role == 'director' and type(message_id) is int and message_id > 0:
             body += ("\nIf this touches an open Analyst plan, forward j3w1's words to it first."
                      f"\nTelegram message ID: {message_id}. Answer in this chat with: "
                      f"omctl tasks result tg-{message_id} 'TEXT' --reply-to {message_id} --chat")
@@ -1296,6 +1370,15 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
         legacy_body = body_text
     subject = 'CE owner handover' + (f' (tg:{update_id})' if update_id is not None else '')
     mailbox_body = f'{full_body}\nTelegram sent {mailbox_time} China time.' if mailbox_time else None
+    coord_fallback_prefix = (
+        f'OS could not verify the named recipient ({target_proj}#{coord_issue} coordinator): '
+        if role == 'coordinator' else None
+    )
+    coord_fallback_body = _handover_body(media_path, for_role='director') if role == 'coordinator' else None
+    coord_fallback_mailbox = (
+        f'{coord_fallback_body}\nTelegram sent {mailbox_time} China time.'
+        if coord_fallback_body is not None and mailbox_time else None
+    )
     if prior_attempt:
         if selection is not None:
             prior_run = selection['run']
@@ -1307,6 +1390,8 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
                     Native(target_proj), retry_request, subject=subject, body=full_body,
                     expected_run=prior_run, label=label, mailbox_body=mailbox_body,
                     alt_body=legacy_body, alt_media_path=legacy_media_path,
+                    fallback_prefix=coord_fallback_prefix, fallback_body=coord_fallback_body,
+                    fallback_mailbox_body=coord_fallback_mailbox,
                 )
             except native_obs_errors as error:
                 return {
@@ -1341,10 +1426,27 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
         }
     mailbox = native = None
     try:
-        run_id, native_proj = _target_role_run(admin, role, target_proj)
-        if not run_id and role == 'lead':
-            run_id, native_proj = _target_role_run(admin, 'director', 'os')
-            role, label = 'director', 'the Director'
+        if role == 'coordinator':
+            coord_native = Native(target_proj)
+            try:
+                run_id, coord_why = _target_coordinator_run(coord_native, target_proj, coord_issue)
+            except (ValueError, *native_obs_errors) as error:
+                run_id, coord_why = None, str(error) or type(error).__name__
+            if run_id:
+                native, native_proj = coord_native, target_proj
+            else:
+                clean_why = ' '.join(str(coord_why or '').split()).rstrip('.') or 'verification failed'
+                fallback_note = f'{coord_fallback_prefix}{clean_why}.'
+                run_id, native_proj = _target_role_run(admin, 'director', 'os')
+                role, label = 'director', 'the Director'
+                full_body = f'{fallback_note}\n{_handover_body(media_path)}'
+                if mailbox_time:
+                    mailbox_body = f'{full_body}\nTelegram sent {mailbox_time} China time.'
+        else:
+            run_id, native_proj = _target_role_run(admin, role, target_proj)
+            if not run_id and role == 'lead':
+                run_id, native_proj = _target_role_run(admin, 'director', 'os')
+                role, label = 'director', 'the Director'
         if not run_id and mailbox_body is not None:
             native = Native(native_proj)
             mailbox = _parked_director_mailbox(admin.store, native)
@@ -1704,7 +1806,7 @@ def relay_work(admin, req, who, peer=None, *, fds=()):
                 raise Refused('Alias handover requires a valid versioned recipient selection.')
         if prefix and addressee is None and not is_default_delivery:
             return {'ok': True, 'handled': False}
-        if is_default_delivery:
+        if is_default_delivery or (addressee and addressee[0] == 'coordinator'):
             summary_text = _bounded_summary(words, 700)
         else:
             try:
