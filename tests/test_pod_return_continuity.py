@@ -9,7 +9,6 @@ isolated stand-ins. Never touches the real HOME, real Orca, or real GitHub.
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import json
 import os
 import pathlib
@@ -22,6 +21,7 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
+import importlib.util
 import om_coordinator_launch as coord_launch
 import om_pod_install
 import om_release
