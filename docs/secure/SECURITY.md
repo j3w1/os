@@ -1794,7 +1794,7 @@ coding agents. Its controller coordinates them; it does not isolate them from co
 - A backup carries the key store's unlock secret (the host-key credential cannot be opened on a rebuilt
   machine), so root streams it through `age` to the owner's recovery recipient and nothing unencrypted
   reaches the disk. The recovery identity never comes to this machine: a restore decrypts only with a
-  one-use transport key the owner uses for re-encryption on their workstation. Backups publish to their own `om-browser` branch
+  one-use transport key the owner uses for re-encryption on their workstation. Backups publish to their own `ce-browser` branch
   of the state repository, never force-pushed, and leave room for OM Hermes in the LFS cap.
 
 ## Cloud credentials
