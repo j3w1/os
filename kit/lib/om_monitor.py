@@ -6750,7 +6750,7 @@ class Monitor:
             retired = {p for p in retired if p in only}
             known = {p for p in known if p in only}
         result = {p: (None, {}, 'missing lead') for p in known - leads.keys() - retired}
-        proved = set()
+        proved, checked_retired = set(), set()
         source = 'Orca'
         try:
             if leads:
@@ -6778,6 +6778,7 @@ class Monitor:
                     result[project] = None, {}, 'missing lead'
                 elif retired_projects is not None:
                     retired_projects.add(project)
+                checked_retired.add(project)
             # A Pod repository name alone does not prove a local project (origins can be renamed).
             if only is None:
                 for slug in {row.repository for row in jobs} - {f'{c.OWNER}/{p}' for p in known | retired}:
@@ -6857,7 +6858,7 @@ class Monitor:
         except Exception:
             for project, lead in leads.items():
                 result.setdefault(project, (lead['run'] if project in proved else None, {}, source))
-            for project in retired & known:
+            for project in (retired - checked_retired) & known:
                 result.setdefault(project, (None, {}, source))
         return result
 
@@ -6971,6 +6972,8 @@ class Monitor:
             for p in list(retired_projects & affected):
                 if p not in fresh_retired:
                     retired_projects.discard(p)
+                    if p in fresh:
+                        readings[p] = fresh[p]
         for project in sorted(retired_projects):
             prefix = 'standstill:' + project + ':'
             for key in [k for k in watch['seen'] if k.startswith(prefix)]:

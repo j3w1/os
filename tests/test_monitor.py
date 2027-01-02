@@ -5216,6 +5216,22 @@ class WatchStandstillTests(WatchCase):
         self.assertIn('pod unknown', notices[0].lower())
         self.assertIn('standstill:fixture:complete', self.record()['seen'])
 
+    def test_retired_lead_stays_cleared_when_other_running_lead_fails_after_pod_read(self):
+        self.roles.append(dict(role='lead', project='other', terminal='term_other', run='run_other',
+                               state='running', worktree=str(c.HOME / 'worktrees/other/lead')))
+        self.orca.run('run_other', 'term_other')
+        self.add_idle_pane(self.roles[-1])
+        self.watch(0)
+        self.roles[1]['state'] = 'retired'
+        self.roles[1]['exit_proof'] = {'kind': 'exited'}
+        self.logs.clear()
+        self.orca.objectives.clear()
+        with patch.object(mon, '_watch_standstill_logs', return_value={'ok': False, 'code': 'watch_read_budget_exhausted'}):
+            self.watch(60)
+        seen = self.record()['seen']
+        self.assertFalse([k for k in seen if k.startswith('standstill:fixture:')])
+        self.assertIn('standstill:other:complete', seen)
+
     def test_issue_part_objective_name_counts_as_somebody_on_that_issue(self):
         for name in ('issue-21-part1', 'issue-21'):
             with self.subTest(name=name):
