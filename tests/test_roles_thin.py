@@ -13409,7 +13409,7 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
         self.place = {'role': 'lead', 'project': 'pod', 'worktree': str(self.worktree), 'branch': 'os/pod-lead'}
         self.old_proc = {'pid': 4100, 'start_ticks': 12345}
         self.new_proc = {'pid': 4200, 'start_ticks': 67890}
-        self.existing = self.records.put('lead', 'pod', {
+        self.existing = self.records.change('lead', 'pod', lambda _row: None, create={
             'schema': rt.SCHEMA,
             **self.place,
             'state': 'running',
@@ -13720,10 +13720,10 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
 
         # 1) A second restart (even for another seat) while one is pending goes to the card.
         pending_op = self.store.create_unique({
-            'capability': 'dev.roles.switch', 'args': os_args,
+            'capability': 'dev.roles.switch', 'args': os_args, 'state': 'running',
             'initiator': {'kind': 'typed-caller'}, 'client_ref': 'restart-os-1',
         })[0]
-        self.assertEqual(pending_op['state'], 'planned')
+        self.assertEqual(pending_op['state'], 'running')
         with self.assertRaises(callers.Refused) as err_pending:
             self._scope_check(pod_args, switch_on=True)
         self.assertIn('confirmation card', str(err_pending.exception))
@@ -13734,7 +13734,7 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
 
         # 2) Same seat restarted again within 10 minutes goes to the card.
         recent_op = self.store.create_unique({
-            'capability': 'dev.roles.switch', 'args': pod_args,
+            'capability': 'dev.roles.switch', 'args': pod_args, 'state': 'running',
             'initiator': {'kind': 'typed-caller'}, 'client_ref': 'restart-pod-1',
         })[0]
         self.store.update(recent_op['id'], lambda row: row.update(state='succeeded'))
@@ -13744,7 +13744,9 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
 
         # 3) After >10 minutes have passed, same seat is allowed again.
         old_iso = '2020-01-01T00:00:00+00:00'
-        self.store.update(recent_op['id'], lambda row: row.update(created_at=old_iso, updated_at=old_iso))
+        aged = self.store.read(recent_op['id'])
+        aged.update(created_at=old_iso, updated_at=old_iso)
+        st.write_atomic(self.store.path_of(recent_op['id']), st.canonical(aged))
         self._scope_check(pod_args, switch_on=True)
         # Runtime history restart within 10 minutes also triggers cooldown.
         self.records.change('lead', 'pod', lambda row: row.update(
