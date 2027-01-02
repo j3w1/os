@@ -1322,6 +1322,88 @@ class RepairTests(MonitorCase):
 # ---------- units, profile and command ----------
 
 class ProjectionSweepTests(MonitorCase):
+    @staticmethod
+    def _iso_utc(ts: float) -> str:
+        import datetime as dt
+        return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+    @staticmethod
+    def _pod_config_reader(pod_state, path=None):
+        import om_quota_handoff as qh
+        cfg_path = str(qh.POD_CONFIG_DEFAULT if path is None else path)
+
+        def fake_pod_config():
+            override = pod_state.get('override')
+            if override is not None:
+                return override()
+            doc = {
+                'path': cfg_path,
+                'status': 'ok',
+                'paused_agents': list(pod_state['paused']),
+                'soft_drained_agents': list(pod_state['drained']),
+            }
+            p_meta = {k: v for k, v in pod_state['paused'].items() if v is not None}
+            if p_meta:
+                doc['paused_meta'] = p_meta
+            if pod_state['drained']:
+                doc['soft_drained_meta'] = dict(pod_state['drained'])
+            return doc
+
+        return fake_pod_config
+
+    @staticmethod
+    def _agy_hold_runner(pod_state, agy_calls, crash_next_action):
+        def fake_agy_hold_runner(action, pool, *, owner, reason=None):
+            agy_calls.append((action, pool, owner, reason))
+            if crash_next_action[0] == action:
+                crash_next_action[0] = None
+                if action in ('drain', 'pause'):
+                    # Simulate write landed in Pod before process crashed before readback.
+                    pod_state['paused'].pop(pool, None)
+                    pod_state['drained'].pop(pool, None)
+                    target = pod_state['paused'] if action == 'pause' else pod_state['drained']
+                    target[pool] = {'agent': pool, 'owner': owner, 'reason': reason, 'until': None, 'ttl': None}
+                raise RuntimeError(f'simulated crash during {action}')
+            if action == 'drain':
+                pod_state['paused'].pop(pool, None)
+                pod_state['drained'][pool] = {
+                    'agent': pool, 'owner': owner, 'reason': reason, 'until': None, 'ttl': None,
+                }
+            elif action == 'pause':
+                pod_state['drained'].pop(pool, None)
+                pod_state['paused'][pool] = {
+                    'agent': pool, 'owner': owner, 'reason': reason, 'until': None, 'ttl': None,
+                }
+            elif action == 'unpause':
+                pod_state['paused'].pop(pool, None)
+                pod_state['drained'].pop(pool, None)
+            return {'ok': True, 'rc': 0, 'stdout': 'Saved', 'stderr': ''}
+
+        return fake_agy_hold_runner
+
+    @staticmethod
+    def _agy_snapshot(now, *, gem_buckets, cld_buckets, age_s=0.0):
+        import om_orca_quota as oq
+        orca_payload = {'ok': True, 'result': {'rateLimits': {}}}
+        agy_payload = {'command': {'data': {'groups': [
+            {'name': 'Gemini Models', 'buckets': gem_buckets},
+            {'name': 'Claude and GPT models', 'buckets': cld_buckets},
+        ]}}}
+        snap = oq.fetch_rate_limits(now=now - age_s, runner=lambda: orca_payload, agy_runner=lambda: agy_payload)
+        if age_s > 0:
+            snap = oq._refresh_snapshot_clock(snap, now=now, fresh_window_s=oq.FRESH_WINDOW_S)
+        return snap
+
+    def _sweep_monitor(self, root, *, clock=None, **extra):
+        return mon.Monitor(
+            root=root, store=self.store,
+            collectors={'world': lambda: {'findings': [], 'covers': [], 'context': {}}},
+            relay=self.relay, admin=lambda: self.admin, who=lambda: WHO,
+            systemctl=self.systemctl, clock=self.clock if clock is None else clock,
+            held=lambda paths: set(), watch_upkeep=lambda t: {},
+            status_refresh=lambda *a, **k: {'status': 'fixture'}, **extra,
+        )
+
     def test_health_sweep_never_reads_the_projection(self):
         self.monitor._status_refresh = Mock(side_effect=OSError('blocked projection'))
         with self.monitor.exclusive('om'):
@@ -1382,18 +1464,7 @@ class ProjectionSweepTests(MonitorCase):
         reset_at = now + 86400.0
         root = self.tmp / 'monitor-agy'
 
-        def fake_pod_config():
-            doc = {
-                'path': str(qh.POD_CONFIG_DEFAULT),
-                'status': 'ok',
-                'paused_agents': list(pod_state['paused']),
-                'soft_drained_agents': list(pod_state['drained']),
-            }
-            if pod_state['paused']:
-                doc['paused_meta'] = dict(pod_state['paused'])
-            if pod_state['drained']:
-                doc['soft_drained_meta'] = dict(pod_state['drained'])
-            return doc
+        fake_pod_config = self._pod_config_reader(pod_state)
 
         def fake_agy_hold_runner(action, pool, *, owner, reason=None):
             saved_on_disk = json.loads((root / 'state.json').read_text())
@@ -1419,14 +1490,7 @@ class ProjectionSweepTests(MonitorCase):
                 },
             },
         }
-        m = mon.Monitor(
-            root=root, store=self.store,
-            collectors={'world': lambda: {'findings': [], 'covers': [], 'context': {}}},
-            relay=self.relay, admin=lambda: self.admin, who=lambda: WHO,
-            systemctl=self.systemctl, clock=self.clock, held=lambda paths: set(),
-            watch_upkeep=lambda t: {}, status_refresh=lambda *a, **k: {'status': 'fixture'},
-            agy_hold_runner=fake_agy_hold_runner, pod_config_reader=fake_pod_config,
-        )
+        m = self._sweep_monitor(root, agy_hold_runner=fake_agy_hold_runner, pod_config_reader=fake_pod_config)
         with (patch('om_claude_usage.tick', return_value=None),
               patch.object(oq, 'read_quota', return_value=snap)):
             m.sweep()
@@ -1450,13 +1514,7 @@ class ProjectionSweepTests(MonitorCase):
         import om_quota_handoff as qh
 
         for clock, expected in ((self.clock, None), (time.time, qh.AGY_LOG_DIR)):
-            m = mon.Monitor(
-                root=self.tmp / 'monitor-agy-log', store=self.store,
-                collectors={'world': lambda: {'findings': [], 'covers': [], 'context': {}}},
-                relay=self.relay, admin=lambda: self.admin, who=lambda: WHO,
-                systemctl=self.systemctl, clock=clock, held=lambda paths: set(),
-                watch_upkeep=lambda t: {}, status_refresh=lambda *a, **k: {'status': 'fixture'},
-            )
+            m = self._sweep_monitor(self.tmp / 'monitor-agy-log', clock=clock)
             with (patch('om_claude_usage.tick', return_value=None), patch.object(oq, 'read_quota', return_value=None),
                   patch.object(qh, 'upkeep', return_value={}) as upkeep):
                 m.sweep()
@@ -1492,21 +1550,7 @@ class ProjectionSweepTests(MonitorCase):
         disk_before_unpause = []
         crash_next_unpause = [False]
 
-        def fake_pod_config():
-            if pod_state['override'] is not None:
-                return pod_state['override']()
-            doc = {
-                'path': str(pod_cfg),
-                'status': 'ok',
-                'paused_agents': list(pod_state['paused']),
-                'soft_drained_agents': list(pod_state['drained']),
-            }
-            p_meta = {k: v for k, v in pod_state['paused'].items() if v is not None}
-            if p_meta:
-                doc['paused_meta'] = p_meta
-            if pod_state['drained']:
-                doc['soft_drained_meta'] = dict(pod_state['drained'])
-            return doc
+        fake_pod_config = self._pod_config_reader(pod_state, path=pod_cfg)
 
         def fake_metered_runner(argv):
             metered_calls.append(list(argv))
@@ -1553,14 +1597,8 @@ class ProjectionSweepTests(MonitorCase):
                 },
             }
 
-        m = mon.Monitor(
-            root=root, store=self.store,
-            collectors={'world': lambda: {'findings': [], 'covers': [], 'context': {}}},
-            relay=self.relay, admin=lambda: self.admin, who=lambda: WHO,
-            systemctl=self.systemctl, clock=lambda: now[0], held=lambda paths: set(),
-            watch_upkeep=lambda t: {}, status_refresh=lambda *a, **k: {'status': 'fixture'},
-            agy_hold_runner=fake_agy_hold_runner, pod_config_reader=fake_pod_config,
-        )
+        m = self._sweep_monitor(root, clock=lambda: now[0],
+                                agy_hold_runner=fake_agy_hold_runner, pod_config_reader=fake_pod_config)
         # Seed pre-existing active verified agy-claude episode and claude pause record in monitor state.
         st_init = m.load()
         st_init['quota_handoff'] = {'paused_providers': {
@@ -1641,84 +1679,23 @@ class ProjectionSweepTests(MonitorCase):
         agy_calls = []
         crash_next_action = [None]
 
-        def fake_pod_config():
-            doc = {
-                'path': str(qh.POD_CONFIG_DEFAULT),
-                'status': 'ok',
-                'paused_agents': list(pod_state['paused']),
-                'soft_drained_agents': list(pod_state['drained']),
-            }
-            if pod_state['paused']:
-                doc['paused_meta'] = dict(pod_state['paused'])
-            if pod_state['drained']:
-                doc['soft_drained_meta'] = dict(pod_state['drained'])
-            return doc
-
-        def fake_agy_hold_runner(action, pool, *, owner, reason=None):
-            agy_calls.append((action, pool, owner, reason))
-            if crash_next_action[0] == action:
-                crash_next_action[0] = None
-                if action in ('drain', 'pause'):
-                    # Simulate write landed in Pod before process crashed before readback.
-                    pod_state['paused'].pop(pool, None)
-                    pod_state['drained'].pop(pool, None)
-                    target = pod_state['paused'] if action == 'pause' else pod_state['drained']
-                    target[pool] = {'agent': pool, 'owner': owner, 'reason': reason, 'until': None, 'ttl': None}
-                raise RuntimeError(f'simulated crash during {action}')
-            if action == 'drain':
-                pod_state['paused'].pop(pool, None)
-                pod_state['drained'][pool] = {
-                    'agent': pool, 'owner': owner, 'reason': reason, 'until': None, 'ttl': None,
-                }
-            elif action == 'pause':
-                pod_state['drained'].pop(pool, None)
-                pod_state['paused'][pool] = {
-                    'agent': pool, 'owner': owner, 'reason': reason, 'until': None, 'ttl': None,
-                }
-            elif action == 'unpause':
-                pod_state['paused'].pop(pool, None)
-                pod_state['drained'].pop(pool, None)
-            return {'ok': True, 'rc': 0, 'stdout': 'Saved', 'stderr': ''}
+        fake_pod_config = self._pod_config_reader(pod_state)
+        fake_agy_hold_runner = self._agy_hold_runner(pod_state, agy_calls, crash_next_action)
 
         def make_snapshot(*, cld_rem, gem_rem=0.50, cld_reset='1970-01-01T00:00:00Z',
                           gem_reset='1970-01-01T00:00:00Z', age_s=0.0):
-            ts = now[0] - age_s
-            orca_payload = {'ok': True, 'result': {'rateLimits': {}}}
-            agy_payload = {
-                'command': {
-                    'data': {
-                        'groups': [
-                            {
-                                'name': 'Gemini Models',
-                                'buckets': [
-                                    {'window': 'weekly', 'remaining_fraction': gem_rem, 'reset_time': gem_reset},
-                                ],
-                            },
-                            {
-                                'name': 'Claude and GPT models',
-                                'buckets': [
-                                    {'window': 'weekly', 'remaining_fraction': cld_rem, 'reset_time': cld_reset},
-                                    {'window': '5h', 'remaining_fraction': 0.50, 'reset_time': cld_reset},
-                                ],
-                            },
-                        ],
-                    },
-                },
-            }
-            snap = oq.fetch_rate_limits(now=ts, runner=lambda: orca_payload, agy_runner=lambda: agy_payload)
-            if age_s > 0:
-                snap = oq._refresh_snapshot_clock(snap, now=now[0], fresh_window_s=oq.FRESH_WINDOW_S)
-            return snap
+            return self._agy_snapshot(
+                now[0], age_s=age_s,
+                gem_buckets=[{'window': 'weekly', 'remaining_fraction': gem_rem, 'reset_time': gem_reset}],
+                cld_buckets=[
+                    {'window': 'weekly', 'remaining_fraction': cld_rem, 'reset_time': cld_reset},
+                    {'window': '5h', 'remaining_fraction': 0.50, 'reset_time': cld_reset},
+                ],
+            )
 
         current_snap = [None]
-        m = mon.Monitor(
-            root=root, store=self.store,
-            collectors={'world': lambda: {'findings': [], 'covers': [], 'context': {}}},
-            relay=self.relay, admin=lambda: self.admin, who=lambda: WHO,
-            systemctl=self.systemctl, clock=lambda: now[0], held=lambda paths: set(),
-            watch_upkeep=lambda t: {}, status_refresh=lambda *a, **k: {'status': 'fixture'},
-            agy_hold_runner=fake_agy_hold_runner, pod_config_reader=fake_pod_config,
-        )
+        m = self._sweep_monitor(root, clock=lambda: now[0],
+                                agy_hold_runner=fake_agy_hold_runner, pod_config_reader=fake_pod_config)
 
         with (patch('om_claude_usage.tick', return_value=None),
               patch.object(oq, 'read_quota', side_effect=lambda *a, **k: current_snap[0])):
@@ -1830,30 +1807,15 @@ class ProjectionSweepTests(MonitorCase):
 
     def test_sweep_agy_5h_empty_pause_ttl_and_unknown_reset_recovery(self):
         """#815: Monitor.sweep() pauses an empty 5-hour AGY pool with TTL at reset or no expiry for placeholder reset, and lifts on >1% recovery."""
-        import datetime as dt
         import om_orca_quota as oq
-        import om_quota_handoff as qh
 
         now = [self.clock()]
         root = self.tmp / 'monitor-agy-815-5h'
         pod_state = {'paused': {}, 'drained': {}}
         agy_calls = []
 
-        def iso_utc(ts: float) -> str:
-            return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-
-        def fake_pod_config():
-            doc = {
-                'path': str(qh.POD_CONFIG_DEFAULT),
-                'status': 'ok',
-                'paused_agents': list(pod_state['paused']),
-                'soft_drained_agents': list(pod_state['drained']),
-            }
-            if pod_state['paused']:
-                doc['paused_meta'] = dict(pod_state['paused'])
-            if pod_state['drained']:
-                doc['soft_drained_meta'] = dict(pod_state['drained'])
-            return doc
+        iso_utc = self._iso_utc
+        fake_pod_config = self._pod_config_reader(pod_state)
 
         def fake_agy_hold_runner(action, pool, *, owner, reason=None, ttl=None):
             agy_calls.append((action, pool, owner, reason, ttl))
@@ -1870,40 +1832,21 @@ class ProjectionSweepTests(MonitorCase):
             return {'ok': True, 'rc': 0, 'stdout': '', 'stderr': ''}
 
         def make_snapshot(*, gem_5h, cld_5h, gem_5h_reset, cld_5h_reset='1970-01-01T00:00:00Z'):
-            orca_payload = {'ok': True, 'result': {'rateLimits': {}}}
-            agy_payload = {
-                'command': {
-                    'data': {
-                        'groups': [
-                            {
-                                'name': 'Gemini Models',
-                                'buckets': [
-                                    {'window': 'weekly', 'remaining_fraction': 0.60, 'reset_time': iso_utc(now[0] + 5 * 86400)},
-                                    {'window': '5h', 'remaining_fraction': gem_5h, 'reset_time': gem_5h_reset},
-                                ],
-                            },
-                            {
-                                'name': 'Claude and GPT models',
-                                'buckets': [
-                                    {'window': 'weekly', 'remaining_fraction': 0.60, 'reset_time': '1970-01-01T00:00:00Z'},
-                                    {'window': '5h', 'remaining_fraction': cld_5h, 'reset_time': cld_5h_reset},
-                                ],
-                            },
-                        ],
-                    },
-                },
-            }
-            return oq.fetch_rate_limits(now=now[0], runner=lambda: orca_payload, agy_runner=lambda: agy_payload)
+            return self._agy_snapshot(
+                now[0],
+                gem_buckets=[
+                    {'window': 'weekly', 'remaining_fraction': 0.60, 'reset_time': iso_utc(now[0] + 5 * 86400)},
+                    {'window': '5h', 'remaining_fraction': gem_5h, 'reset_time': gem_5h_reset},
+                ],
+                cld_buckets=[
+                    {'window': 'weekly', 'remaining_fraction': 0.60, 'reset_time': '1970-01-01T00:00:00Z'},
+                    {'window': '5h', 'remaining_fraction': cld_5h, 'reset_time': cld_5h_reset},
+                ],
+            )
 
         current_snap = [None]
-        m = mon.Monitor(
-            root=root, store=self.store,
-            collectors={'world': lambda: {'findings': [], 'covers': [], 'context': {}}},
-            relay=self.relay, admin=lambda: self.admin, who=lambda: WHO,
-            systemctl=self.systemctl, clock=lambda: now[0], held=lambda paths: set(),
-            watch_upkeep=lambda t: {}, status_refresh=lambda *a, **k: {'status': 'fixture'},
-            agy_hold_runner=fake_agy_hold_runner, pod_config_reader=fake_pod_config,
-        )
+        m = self._sweep_monitor(root, clock=lambda: now[0],
+                                agy_hold_runner=fake_agy_hold_runner, pod_config_reader=fake_pod_config)
 
         with (patch('om_claude_usage.tick', return_value=None),
               patch.object(oq, 'read_quota', side_effect=lambda *a, **k: current_snap[0])):
@@ -1939,9 +1882,7 @@ class ProjectionSweepTests(MonitorCase):
 
     def test_sweep_agy_unknown_to_known_baseline_rollover_and_replay(self):
         """#798 a2.3: verified auto hold created at unknown reset adopts first known fresh boundary as episode baseline (including across pending crash replay) while empty so a genuine positive rollover clears the hold."""
-        import datetime as dt
         import om_orca_quota as oq
-        import om_quota_handoff as qh
 
         now = [self.clock()]
         root = self.tmp / 'monitor-agy-798-baseline'
@@ -1949,81 +1890,21 @@ class ProjectionSweepTests(MonitorCase):
         agy_calls = []
         crash_next_action = [None]
 
-        def iso_utc(ts: float) -> str:
-            return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-
-        def fake_pod_config():
-            doc = {
-                'path': str(qh.POD_CONFIG_DEFAULT),
-                'status': 'ok',
-                'paused_agents': list(pod_state['paused']),
-                'soft_drained_agents': list(pod_state['drained']),
-            }
-            if pod_state['paused']:
-                doc['paused_meta'] = dict(pod_state['paused'])
-            if pod_state['drained']:
-                doc['soft_drained_meta'] = dict(pod_state['drained'])
-            return doc
-
-        def fake_agy_hold_runner(action, pool, *, owner, reason=None):
-            agy_calls.append((action, pool, owner, reason))
-            if crash_next_action[0] == action:
-                crash_next_action[0] = None
-                if action in ('drain', 'pause'):
-                    pod_state['paused'].pop(pool, None)
-                    pod_state['drained'].pop(pool, None)
-                    target = pod_state['paused'] if action == 'pause' else pod_state['drained']
-                    target[pool] = {'agent': pool, 'owner': owner, 'reason': reason, 'until': None, 'ttl': None}
-                raise RuntimeError(f'simulated crash during {action}')
-            if action == 'drain':
-                pod_state['paused'].pop(pool, None)
-                pod_state['drained'][pool] = {
-                    'agent': pool, 'owner': owner, 'reason': reason, 'until': None, 'ttl': None,
-                }
-            elif action == 'pause':
-                pod_state['drained'].pop(pool, None)
-                pod_state['paused'][pool] = {
-                    'agent': pool, 'owner': owner, 'reason': reason, 'until': None, 'ttl': None,
-                }
-            elif action == 'unpause':
-                pod_state['paused'].pop(pool, None)
-                pod_state['drained'].pop(pool, None)
-            return {'ok': True, 'rc': 0, 'stdout': 'Saved', 'stderr': ''}
+        iso_utc = self._iso_utc
+        fake_pod_config = self._pod_config_reader(pod_state)
+        fake_agy_hold_runner = self._agy_hold_runner(pod_state, agy_calls, crash_next_action)
 
         def make_snapshot(*, cld_rem, gem_rem=0.50, cld_reset='1970-01-01T00:00:00Z',
                           gem_reset='1970-01-01T00:00:00Z'):
-            orca_payload = {'ok': True, 'result': {'rateLimits': {}}}
-            agy_payload = {
-                'command': {
-                    'data': {
-                        'groups': [
-                            {
-                                'name': 'Gemini Models',
-                                'buckets': [
-                                    {'window': 'weekly', 'remaining_fraction': gem_rem, 'reset_time': gem_reset},
-                                ],
-                            },
-                            {
-                                'name': 'Claude and GPT models',
-                                'buckets': [
-                                    {'window': 'weekly', 'remaining_fraction': cld_rem, 'reset_time': cld_reset},
-                                ],
-                            },
-                        ],
-                    },
-                },
-            }
-            return oq.fetch_rate_limits(now=now[0], runner=lambda: orca_payload, agy_runner=lambda: agy_payload)
+            return self._agy_snapshot(
+                now[0],
+                gem_buckets=[{'window': 'weekly', 'remaining_fraction': gem_rem, 'reset_time': gem_reset}],
+                cld_buckets=[{'window': 'weekly', 'remaining_fraction': cld_rem, 'reset_time': cld_reset}],
+            )
 
         current_snap = [None]
-        m = mon.Monitor(
-            root=root, store=self.store,
-            collectors={'world': lambda: {'findings': [], 'covers': [], 'context': {}}},
-            relay=self.relay, admin=lambda: self.admin, who=lambda: WHO,
-            systemctl=self.systemctl, clock=lambda: now[0], held=lambda paths: set(),
-            watch_upkeep=lambda t: {}, status_refresh=lambda *a, **k: {'status': 'fixture'},
-            agy_hold_runner=fake_agy_hold_runner, pod_config_reader=fake_pod_config,
-        )
+        m = self._sweep_monitor(root, clock=lambda: now[0],
+                                agy_hold_runner=fake_agy_hold_runner, pod_config_reader=fake_pod_config)
 
         # Foreign hold on agy-gemini must stay untouched throughout.
         pod_state['paused']['agy-gemini'] = {
@@ -3837,6 +3718,29 @@ class WatchCase(MonitorCase):
         return self.store.create({'capability': 'dev.roles.start', 'state': 'succeeded', 'epoch': self.epoch,
             'watch': True, 'verified_caller': {'caller': {'target': {'run': run}}, 'authority': {'duty': 'fixture'}},
             **extra})['id']
+
+    _UNSET = object()
+
+    @contextlib.contextmanager
+    def _real_native_send(self, real_native):
+        import om_hermes_broker as hb
+        with (patch.object(fam, 'send_to_run', side_effect=WatchOptionalRealSend.real),
+              patch.object(hb, 'project_props', return_value=[]),
+              patch.object(hb, 'observe_props', return_value=[]),
+              patch.object(hb, 'env_values', return_value={}),
+              patch.object(fam, 'Native', return_value=real_native)):
+            yield
+
+    @contextlib.contextmanager
+    def _boot_clock(self, boot='11111111-1111-4111-8111-111111111111', *, lead_run=_UNSET):
+        boot_patch = (patch.object(st, 'boot_id', side_effect=boot) if callable(boot)
+                      else patch.object(st, 'boot_id', return_value=boot))
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(boot_patch)
+            stack.enter_context(patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)))
+            if lead_run is not self._UNSET:
+                stack.enter_context(patch.object(self.monitor, '_project_lead_run', return_value=lead_run))
+            yield
 
     def tearDown(self):
         self.assertFalse([call for call in self.orca.calls if call[:2] == ('terminal', 'send')])
@@ -7988,7 +7892,9 @@ class WatchCourierTests(WatchCase):
         self.assertLess((self.store.root / 'watch.json').stat().st_size, 2500)
 
 
-class WatchWakeTests(WatchCase):
+class _WatchWakeBase(WatchCase):
+    """Shared wake setup without inheriting WatchWakeTests's 61 test methods (#11)."""
+
     def setUp(self):
         super().setUp()
         self.admin.state = self.store.state
@@ -7999,6 +7905,24 @@ class WatchWakeTests(WatchCase):
         pane = self.orca.live[handle]
         return mon.schedule_wake(self.admin, {'v': 1, 'op': 'work.wake', **choice, 'sender': {
             'handle': handle, 'pane': pane['tabId'] + ':' + pane['leafId']}}, {'kind': 'orca-question'}, Mock())
+
+
+class WatchWakeTests(_WatchWakeBase):
+    def _native_owner_unit(self, *, on_send, on_show=None):
+        def fake_owner_unit(argv, props, env=None, *, stdin=None, timeout=300, kind='observe', cwd=None,
+                            bounded_read=False, task_deadline_ns=None):
+            if argv[0] == 'gh':
+                return self.orca.call(argv, timeout=timeout, bounded_read=bounded_read)
+            if 'orchestration' in argv and 'send' in argv:
+                rc, envelope = on_send(argv)
+                return rc, json.dumps(envelope).encode('utf-8'), b''
+            if on_show is not None and 'orchestration' in argv and 'request-show' in argv:
+                rid = argv[argv.index('--request') + 1]
+                rc, envelope = on_show(rid)
+                return rc, json.dumps(envelope).encode('utf-8'), b''
+            raise AssertionError(f'Unexpected native unit call: {argv!r}')
+
+        return fake_owner_unit
 
     def test_time_wake_mails_its_own_run_once_and_a_repeat_tells_the_truth(self):
         at = mon.iso(self.clock() + 600)
@@ -10580,15 +10504,11 @@ class WatchWakeTests(WatchCase):
                  'result': {'message': {'id': 'msg_ci_1'}}}),
         ]
 
-        def fake_owner_unit(argv, props, env=None, *, stdin=None, timeout=300, kind='observe', cwd=None,
-                            bounded_read=False, task_deadline_ns=None):
-            if argv[0] == 'gh':
-                return self.orca.call(argv, timeout=timeout, bounded_read=bounded_read)
-            if 'orchestration' in argv and 'send' in argv:
-                send_calls.append(list(argv))
-                rc, envelope = send_replies.pop(0)
-                return rc, json.dumps(envelope).encode('utf-8'), b''
-            raise AssertionError(f'Unexpected native unit call: {argv!r}')
+        def on_send(argv):
+            send_calls.append(list(argv))
+            return send_replies.pop(0)
+
+        fake_owner_unit = self._native_owner_unit(on_send=on_send)
 
         with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
             self.ci('in_progress', attempt=1)
@@ -10596,11 +10516,7 @@ class WatchWakeTests(WatchCase):
             key = recorded['wake']
             self.ci('completed', 'failure', attempt=1)
             real_native = real_native_cls('os', store=self.store, run=fake_owner_unit)
-            with patch.object(fam, 'send_to_run', side_effect=WatchOptionalRealSend.real), \
-                 patch.object(hb, 'project_props', return_value=[]), \
-                 patch.object(hb, 'observe_props', return_value=[]), \
-                 patch.object(hb, 'env_values', return_value={}), \
-                 patch.object(fam, 'Native', return_value=real_native):
+            with self._real_native_send(real_native):
                 first = self.watch()
             self.assertEqual((first['mailed'], first['dropped'], first['sending']), (0, 0, 1))
             self.assertEqual(self.record()['seen'], {})
@@ -10608,11 +10524,7 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(self.record()['rows'][key]['send']['sender'], fam.SERVICE_SENDER)
             self.assertEqual(self.wake(ci_run='123')['state'], 'sending')
 
-            with patch.object(fam, 'send_to_run', side_effect=WatchOptionalRealSend.real), \
-                 patch.object(hb, 'project_props', return_value=[]), \
-                 patch.object(hb, 'observe_props', return_value=[]), \
-                 patch.object(hb, 'env_values', return_value={}), \
-                 patch.object(fam, 'Native', return_value=real_native):
+            with self._real_native_send(real_native):
                 second = self.watch()
                 third = self.watch()
             self.assertEqual((second['mailed'], second['dropped'], second['sending']), (0, 0, 1))
@@ -11113,44 +11025,32 @@ class WatchWakeTests(WatchCase):
                      'result': {'requestId': None, 'state': 'pending'}}),
             ]
 
-            def fake_owner_unit(argv, props, env=None, *, stdin=None, timeout=300, kind='observe', cwd=None,
-                                bounded_read=False, task_deadline_ns=None):
-                if argv[0] == 'gh':
-                    return self.orca.call(argv, timeout=timeout, bounded_read=bounded_read)
-                if 'orchestration' in argv and 'send' in argv:
-                    send_calls.append(list(argv))
-                    rc, envelope = send_replies.pop(0)
-                    return rc, json.dumps(envelope).encode('utf-8'), b''
-                if 'orchestration' in argv and 'request-show' in argv:
-                    rid = argv[argv.index('--request') + 1]
-                    show_calls.append(rid)
-                    rc, envelope = show_replies.pop(0)
-                    envelope = copy.deepcopy(envelope)
-                    envelope['result']['requestId'] = rid
-                    return rc, json.dumps(envelope).encode('utf-8'), b''
-                raise AssertionError(f'Unexpected native unit call: {argv!r}')
+            def on_send(argv):
+                send_calls.append(list(argv))
+                return send_replies.pop(0)
+
+            def on_show(rid):
+                show_calls.append(rid)
+                rc, envelope = show_replies.pop(0)
+                envelope = copy.deepcopy(envelope)
+                envelope['result']['requestId'] = rid
+                return rc, envelope
+
+            fake_owner_unit = self._native_owner_unit(on_send=on_send, on_show=on_show)
 
             with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
                 self.ci('in_progress', attempt=1)
                 key = self.wake(ci_run='123')['wake']
                 self.ci('completed', 'failure', attempt=1)
                 real_native = real_native_cls('os', store=self.store, run=fake_owner_unit)
-                with patch.object(fam, 'send_to_run', side_effect=WatchOptionalRealSend.real), \
-                     patch.object(hb, 'project_props', return_value=[]), \
-                     patch.object(hb, 'observe_props', return_value=[]), \
-                     patch.object(hb, 'env_values', return_value={}), \
-                     patch.object(fam, 'Native', return_value=real_native):
+                with self._real_native_send(real_native):
                     first = self.watch()
                 self.assertEqual((first['mailed'], first['dropped'], first['sending']), (0, 0, 1))
                 self.assertEqual(self.record()['seen'], {})
                 rid = self.record()['rows'][key]['send']['retry_request']
                 self.assertEqual(self.wake(ci_run='123')['state'], 'sending')
 
-                with patch.object(fam, 'send_to_run', side_effect=WatchOptionalRealSend.real), \
-                     patch.object(hb, 'project_props', return_value=[]), \
-                     patch.object(hb, 'observe_props', return_value=[]), \
-                     patch.object(hb, 'env_values', return_value={}), \
-                     patch.object(fam, 'Native', return_value=real_native):
+                with self._real_native_send(real_native):
                     second = self.watch()
                     self.assertEqual((second['mailed'], second['dropped'], second['sending']), (0, 0, 1))
                     self.assertEqual(self.record()['seen'], {})
@@ -11171,43 +11071,35 @@ class WatchWakeTests(WatchCase):
             send_calls = []
             payload = {}
 
-            def fake_owner_unit(argv, props, env=None, *, stdin=None, timeout=300, kind='observe', cwd=None,
-                                bounded_read=False, task_deadline_ns=None):
-                if argv[0] == 'gh':
-                    return self.orca.call(argv, timeout=timeout, bounded_read=bounded_read)
-                if 'orchestration' in argv and 'send' in argv:
-                    send_calls.append(list(argv))
-                    option = lambda name: argv[argv.index(name) + 1]
-                    payload.update(rid=option('--retry-request'), to=option('--to'),
-                                   subject=option('--subject'), body=option('--body'))
-                    return 0, json.dumps({'ok': True, 'id': 'req_rb1', '_meta': {'runtimeId': 'rt_rb1'},
-                                          'result': {}}).encode('utf-8'), b''
-                if 'orchestration' in argv and 'request-show' in argv:
-                    rid = argv[argv.index('--request') + 1]
-                    self.assertEqual(rid, payload['rid'])
-                    return 0, json.dumps({
-                        'ok': True, 'id': 'req_rb2', '_meta': {'runtimeId': 'rt_rb1'},
-                        'result': {
-                            'requestId': rid, 'state': 'completed', 'method': 'orchestration.send',
-                            'receipt': {'message': {
-                                'id': 'msg_readback_1', 'from_handle': fam.SERVICE_SENDER,
-                                'to_handle': payload['to'], 'run_id': 'run_coord',
-                                'subject': payload['subject'], 'body': payload['body'],
-                            }},
-                        },
-                    }).encode('utf-8'), b''
-                raise AssertionError(f'Unexpected native unit call: {argv!r}')
+            def on_send(argv):
+                send_calls.append(list(argv))
+                option = lambda name: argv[argv.index(name) + 1]
+                payload.update(rid=option('--retry-request'), to=option('--to'),
+                               subject=option('--subject'), body=option('--body'))
+                return 0, {'ok': True, 'id': 'req_rb1', '_meta': {'runtimeId': 'rt_rb1'}, 'result': {}}
+
+            def on_show(rid):
+                self.assertEqual(rid, payload['rid'])
+                return 0, {
+                    'ok': True, 'id': 'req_rb2', '_meta': {'runtimeId': 'rt_rb1'},
+                    'result': {
+                        'requestId': rid, 'state': 'completed', 'method': 'orchestration.send',
+                        'receipt': {'message': {
+                            'id': 'msg_readback_1', 'from_handle': fam.SERVICE_SENDER,
+                            'to_handle': payload['to'], 'run_id': 'run_coord',
+                            'subject': payload['subject'], 'body': payload['body'],
+                        }},
+                    },
+                }
+
+            fake_owner_unit = self._native_owner_unit(on_send=on_send, on_show=on_show)
 
             with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
                 self.ci('in_progress', attempt=1)
                 key = self.wake(ci_run='123')['wake']
                 self.ci('completed', 'failure', attempt=1)
                 real_native = real_native_cls('os', store=self.store, run=fake_owner_unit)
-                with patch.object(fam, 'send_to_run', side_effect=WatchOptionalRealSend.real), \
-                     patch.object(hb, 'project_props', return_value=[]), \
-                     patch.object(hb, 'observe_props', return_value=[]), \
-                     patch.object(hb, 'env_values', return_value={}), \
-                     patch.object(fam, 'Native', return_value=real_native):
+                with self._real_native_send(real_native):
                     res = self.watch()
                 self.assertEqual((res['mailed'], res['dropped'], res['sending']), (1, 0, 0))
                 self.assertEqual(len(send_calls), 1)
@@ -11220,33 +11112,25 @@ class WatchWakeTests(WatchCase):
             self.setUp()
             send_rids = []
 
-            def fake_owner_unit(argv, props, env=None, *, stdin=None, timeout=300, kind='observe', cwd=None,
-                                bounded_read=False, task_deadline_ns=None):
-                if argv[0] == 'gh':
-                    return self.orca.call(argv, timeout=timeout, bounded_read=bounded_read)
-                if 'orchestration' in argv and 'send' in argv:
-                    send_rids.append(argv[argv.index('--retry-request') + 1])
-                    return 0, json.dumps({'ok': True, 'id': f'req_u{len(send_rids)}',
-                                          '_meta': {'runtimeId': 'rt_u1'}, 'result': {}}).encode('utf-8'), b''
-                if 'orchestration' in argv and 'request-show' in argv:
-                    rid = argv[argv.index('--request') + 1]
-                    return 0, json.dumps({
-                        'ok': True, 'id': 'req_us', '_meta': {'runtimeId': 'rt_u1'},
-                        'result': {'requestId': rid, 'state': 'completed',
-                                   'method': 'orchestration.send', 'missing_mail': True},
-                    }).encode('utf-8'), b''
-                raise AssertionError(f'Unexpected native unit call: {argv!r}')
+            def on_send(argv):
+                send_rids.append(argv[argv.index('--retry-request') + 1])
+                return 0, {'ok': True, 'id': f'req_u{len(send_rids)}', '_meta': {'runtimeId': 'rt_u1'}, 'result': {}}
+
+            def on_show(rid):
+                return 0, {
+                    'ok': True, 'id': 'req_us', '_meta': {'runtimeId': 'rt_u1'},
+                    'result': {'requestId': rid, 'state': 'completed',
+                               'method': 'orchestration.send', 'missing_mail': True},
+                }
+
+            fake_owner_unit = self._native_owner_unit(on_send=on_send, on_show=on_show)
 
             with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
                 self.ci('in_progress', attempt=1)
                 key = self.wake(ci_run='123')['wake']
                 self.ci('completed', 'failure', attempt=1)
                 real_native = real_native_cls('os', store=self.store, run=fake_owner_unit)
-                with patch.object(fam, 'send_to_run', side_effect=WatchOptionalRealSend.real), \
-                     patch.object(hb, 'project_props', return_value=[]), \
-                     patch.object(hb, 'observe_props', return_value=[]), \
-                     patch.object(hb, 'env_values', return_value={}), \
-                     patch.object(fam, 'Native', return_value=real_native):
+                with self._real_native_send(real_native):
                     results = [self.watch() for _ in range(mon.WATCH_TRIES + 1)]
                 self.assertEqual([(r['mailed'], r['dropped'], r['sending']) for r in results],
                                  [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 1, 0)])
@@ -11283,33 +11167,25 @@ class WatchWakeTests(WatchCase):
             send_rids = []
             show_rids = []
 
-            def fake_owner_unit(argv, props, env=None, *, stdin=None, timeout=300, kind='observe', cwd=None,
-                                bounded_read=False, task_deadline_ns=None):
-                if argv[0] == 'gh':
-                    return self.orca.call(argv, timeout=timeout, bounded_read=bounded_read)
-                if 'orchestration' in argv and 'send' in argv:
-                    send_rids.append(argv[argv.index('--retry-request') + 1])
-                    return 0, json.dumps({'ok': True, 'id': f'req_a{len(send_rids)}',
-                                          '_meta': {'runtimeId': 'rt_a1'}, 'result': {}}).encode('utf-8'), b''
-                if 'orchestration' in argv and 'request-show' in argv:
-                    rid = argv[argv.index('--request') + 1]
-                    show_rids.append(rid)
-                    return 0, json.dumps({
-                        'ok': True, 'id': f'req_as{len(show_rids)}', '_meta': {'runtimeId': 'rt_a1'},
-                        'result': {'requestId': rid, 'state': 'absent'},
-                    }).encode('utf-8'), b''
-                raise AssertionError(f'Unexpected native unit call: {argv!r}')
+            def on_send(argv):
+                send_rids.append(argv[argv.index('--retry-request') + 1])
+                return 0, {'ok': True, 'id': f'req_a{len(send_rids)}', '_meta': {'runtimeId': 'rt_a1'}, 'result': {}}
+
+            def on_show(rid):
+                show_rids.append(rid)
+                return 0, {
+                    'ok': True, 'id': f'req_as{len(show_rids)}', '_meta': {'runtimeId': 'rt_a1'},
+                    'result': {'requestId': rid, 'state': 'absent'},
+                }
+
+            fake_owner_unit = self._native_owner_unit(on_send=on_send, on_show=on_show)
 
             with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
                 self.ci('in_progress', attempt=1)
                 key = self.wake(ci_run='123')['wake']
                 self.ci('completed', 'failure', attempt=1)
                 real_native = real_native_cls('os', store=self.store, run=fake_owner_unit)
-                with patch.object(fam, 'send_to_run', side_effect=WatchOptionalRealSend.real), \
-                     patch.object(hb, 'project_props', return_value=[]), \
-                     patch.object(hb, 'observe_props', return_value=[]), \
-                     patch.object(hb, 'env_values', return_value={}), \
-                     patch.object(fam, 'Native', return_value=real_native):
+                with self._real_native_send(real_native):
                     results = [self.watch() for _ in range(mon.WATCH_TRIES + 1)]
                 self.assertEqual([(r['mailed'], r['dropped'], r['sending']) for r in results],
                                  [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 1, 0)])
@@ -11322,11 +11198,7 @@ class WatchWakeTests(WatchCase):
                 self.assertIn('wake-dropped:' + key[5:] + ':1', self.record()['seen'])
                 self.assertEqual(self.wake(ci_run='123')['state'], 'dropped')
                 self.assertEqual(self.record()['rows'], {})
-                with patch.object(fam, 'send_to_run', side_effect=WatchOptionalRealSend.real), \
-                     patch.object(hb, 'project_props', return_value=[]), \
-                     patch.object(hb, 'observe_props', return_value=[]), \
-                     patch.object(hb, 'env_values', return_value={}), \
-                     patch.object(fam, 'Native', return_value=real_native):
+                with self._real_native_send(real_native):
                     self.assertEqual(self.watch()['mailed'], 0)
                 self.assertEqual(len(send_rids), mon.WATCH_TRIES)
 
@@ -11340,33 +11212,25 @@ class WatchWakeTests(WatchCase):
                 (1, {'ok': False, 'error': {'code': 'run_not_found', 'message': 'Run not found'}}),
             ]
 
-            def fake_owner_unit(argv, props, env=None, *, stdin=None, timeout=300, kind='observe', cwd=None,
-                                bounded_read=False, task_deadline_ns=None):
-                if argv[0] == 'gh':
-                    return self.orca.call(argv, timeout=timeout, bounded_read=bounded_read)
-                if 'orchestration' in argv and 'send' in argv:
-                    send_rids.append(argv[argv.index('--retry-request') + 1])
-                    rc, envelope = send_replies.pop(0)
-                    return rc, json.dumps(envelope).encode('utf-8'), b''
-                if 'orchestration' in argv and 'request-show' in argv:
-                    rid = argv[argv.index('--request') + 1]
-                    show_rids.append(rid)
-                    return 0, json.dumps({
-                        'ok': True, 'id': f'req_refs{len(show_rids)}', '_meta': {'runtimeId': 'rt_ref1'},
-                        'result': {'requestId': rid, 'state': 'absent'},
-                    }).encode('utf-8'), b''
-                raise AssertionError(f'Unexpected native unit call: {argv!r}')
+            def on_send(argv):
+                send_rids.append(argv[argv.index('--retry-request') + 1])
+                return send_replies.pop(0)
+
+            def on_show(rid):
+                show_rids.append(rid)
+                return 0, {
+                    'ok': True, 'id': f'req_refs{len(show_rids)}', '_meta': {'runtimeId': 'rt_ref1'},
+                    'result': {'requestId': rid, 'state': 'absent'},
+                }
+
+            fake_owner_unit = self._native_owner_unit(on_send=on_send, on_show=on_show)
 
             with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
                 self.ci('in_progress', attempt=1)
                 key = self.wake(ci_run='123')['wake']
                 self.ci('completed', 'failure', attempt=1)
                 real_native = real_native_cls('os', store=self.store, run=fake_owner_unit)
-                with patch.object(fam, 'send_to_run', side_effect=WatchOptionalRealSend.real), \
-                     patch.object(hb, 'project_props', return_value=[]), \
-                     patch.object(hb, 'observe_props', return_value=[]), \
-                     patch.object(hb, 'env_values', return_value={}), \
-                     patch.object(fam, 'Native', return_value=real_native):
+                with self._real_native_send(real_native):
                     first = self.watch()
                     second = self.watch()
                 self.assertEqual((first['mailed'], first['dropped'], first['sending']), (0, 0, 1))
@@ -11380,11 +11244,7 @@ class WatchWakeTests(WatchCase):
                 self.assertIn('wake-dropped:' + key[5:] + ':1', self.record()['seen'])
                 self.assertEqual(self.wake(ci_run='123')['state'], 'dropped')
                 self.assertEqual(self.record()['rows'], {})
-                with patch.object(fam, 'send_to_run', side_effect=WatchOptionalRealSend.real), \
-                     patch.object(hb, 'project_props', return_value=[]), \
-                     patch.object(hb, 'observe_props', return_value=[]), \
-                     patch.object(hb, 'env_values', return_value={}), \
-                     patch.object(fam, 'Native', return_value=real_native):
+                with self._real_native_send(real_native):
                     self.assertEqual(self.watch()['mailed'], 0)
                 self.assertEqual(len(send_rids), 2)
 
@@ -11687,7 +11547,7 @@ class WatchWakeTests(WatchCase):
             self.assertLessEqual(len(gh_calls), mon.WATCH_READS)
 
 
-class WatchDispatchWakeTests(WatchWakeTests):
+class WatchDispatchWakeTests(_WatchWakeBase):
     """One-shot helper end-notice via work.wake --dispatch (#371), using real Orca 1.4.324 worker-show shapes."""
 
     def _helper_show(self, dispatch_id='ctx_helper000001', *, run_id='run_helper', task_id='task_helper0001',
@@ -11997,6 +11857,19 @@ class WatchDispatchWakeTests(WatchWakeTests):
         spec = next(s for s in registry.REGISTRY if s.path == ('tasks', 'wake'))
         self.assertIn('--dispatch', spec.warning)
         self.assertIn('8 waiting helper wakes', spec.warning)
+
+    def test_watch_dispatch_rejects_mismatched_dispatch_id(self):
+        """#11: _watch_dispatch refuses a worker-show reply whose dispatch.id does not match dispatch_id."""
+        disp_id = 'ctx_target000001'
+        self.orca.dispatches[disp_id] = self._helper_show(disp_id)
+        self.assertEqual(self.wake('term_lead', dispatch=disp_id)['state'], 'recorded')
+        wrong = self._helper_show(disp_id, disp_status='completed', worker_state='succeeded',
+                                  worker_stage='settled', proj_outcome='succeeded', obs_status='missing')
+        wrong['dispatch']['id'] = 'ctx_other0000001'
+        self.orca.dispatches[disp_id] = wrong
+        self.assertIsNone(mon._watch_dispatch(self.orca, disp_id))
+        self.assertEqual(self.watch()['mailed'], 0)
+        self.outcome.assert_not_called()
 
 
 class WatchRecordTests(WatchCase):
@@ -13320,9 +13193,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                                              self.epoch, requests, set(), lambda: 3)
 
         boot = '11111111-1111-4111-8111-111111111111'
-        with (patch.object(st, 'boot_id', return_value=boot),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
-              patch.object(self.monitor, '_project_lead_run', return_value='run_lead')):
+        with self._boot_clock(boot, lead_run='run_lead'):
             wake()
             self.assertFalse(watch['rows'])
             self.clock.advance(POD_AFK_DELAY)
@@ -13373,8 +13244,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 raise OSError('disk full')
             return apply(store, ident, **kw)
 
-        with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9))):
+        with self._boot_clock():
             self.clock.advance(POD_AFK_DELAY)
             self.watch(0)
             self.assertNotIn('afk_answer', requests.get(typed['id']))      # AFK is off
@@ -13421,9 +13291,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         def asked():
             return [(to, subject) for to, subject in self.mails() if 'Ask card ' in subject]
 
-        with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
-              patch.object(self.monitor, '_project_lead_run', return_value='run_lead')):
+        with self._boot_clock(lead_run='run_lead'):
             self.clock.advance(POD_AFK_DELAY)
             self.watch(0)
             self.assertEqual(asked(), [])                                    # AFK is off
@@ -13485,9 +13353,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             requests.settle(child['id'], 'delivered', receipt={
                 'request_id': child['delivery']['retry_id'], 'stage': 'mailbox_delivered', 'message': 'msg_q', 'to': 'run:run_coord'})
 
-        with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
-              patch.object(self.monitor, '_project_lead_run', return_value='run_lead')):
+        with self._boot_clock(lead_run='run_lead'):
             self.clock.advance(POD_AFK_DELAY)
             om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             with self.store.lock():
@@ -13522,9 +13388,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         def summaries():
             return [call for call in self.relay.calls if str(call.get('dedupe_key')).startswith('afk-summary:')]
 
-        with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
-              patch.object(self.monitor, '_project_lead_run', return_value='run_lead')):
+        with self._boot_clock(lead_run='run_lead'):
             self.watch(0)
             om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             self.watch(60)
@@ -13551,9 +13415,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             return [call for call in self.relay.calls if str(call.get('dedupe_key')).startswith('afk-unreadable:')]
 
         boot = '11111111-1111-4111-8111-111111111111'
-        with (patch.object(st, 'boot_id', side_effect=lambda: boot),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
-              patch.object(self.monitor, '_project_lead_run', return_value='run_lead')):
+        with self._boot_clock(lambda: boot, lead_run='run_lead'):
             # A valid pre-upgrade record with backstop_0900 is readable and never alerts.
             legacy = {'v': 1, 'boot_id': boot, 'started_at': self.clock() - 7200, 'started_ticks': 1000,
                       'source': 'switch', 'words': 'going to sleep',
@@ -13598,9 +13460,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         waiting = Row(objective='task', repository='j3w1/fixture', worktree=self.FIXTURE + '/task', branch='orca/task',
                       run='run_coord', target='main',
                       waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))
-        with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
-              patch.object(self.monitor, '_project_lead_run', return_value=None)):
+        with self._boot_clock(lead_run=None):
             self.clock.advance(POD_AFK_DELAY)
             om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             with patch.object(self.monitor, 'answer_alert_target', return_value=None):
@@ -13729,9 +13589,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         )]
         self.outcome.reset_mock()
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_wait_notice'}
-        with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
-              patch.object(self.monitor, '_project_lead_run', return_value=None),
+        with (self._boot_clock(lead_run=None),
               patch.object(self.monitor, 'answer_alert_target', return_value=None)):
             self.clock.advance(POD_AFK_DELAY)
             om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
@@ -13776,9 +13634,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         )]
         self.outcome.reset_mock()
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_dir_wait'}
-        with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
-              patch.object(self.monitor, '_project_lead_run', return_value=None)):
+        with self._boot_clock(lead_run=None):
             self.clock.advance(POD_AFK_DELAY)
             om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             self.watch(0)
@@ -13818,9 +13674,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                                     run='run_coord', target='main', waits=wait)]
         boot = '11111111-1111-4111-8111-111111111111'
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_diff_wt'}
-        with (patch.object(st, 'boot_id', return_value=boot),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
-              patch.object(self.monitor, '_project_lead_run', return_value='run_lead')):
+        with self._boot_clock(boot, lead_run='run_lead'):
             self.clock.advance(POD_AFK_DELAY)
             om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             # Full watch() exercises both _wake_pod_afk_cards discovery and _pod_afk_mail_still_valid delivery.
@@ -13889,8 +13743,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                                     branch='orca/task', run='run_coord', target='main',
                                     waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))]
         boot = '11111111-1111-4111-8111-111111111111'
-        with (patch.object(st, 'boot_id', return_value=boot),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9))):
+        with self._boot_clock(boot):
             self.clock.advance(POD_AFK_DELAY)
             om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             # Never wake a seat to select its own card. Without a Director, only the one-line wait notice is queued.
@@ -13998,9 +13851,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             sent_before_the_rest.append([subject for _, subject in self.mails()])
             return 0
 
-        with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
-              patch.object(self.monitor, '_project_lead_run', return_value='run_lead'),
+        with (self._boot_clock(lead_run='run_lead'),
               patch.object(self.orca, 'pod_objectives', side_effect=slow_list),
               patch.object(self.monitor, 'overdue_answer_alerts', side_effect=rest_of_the_turn)):
             self.clock.advance(POD_AFK_DELAY)
@@ -14028,9 +13879,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 self.clock(), self.epoch, requests, set(), lambda: seconds)
             return requests.get(row['id'])['afk_wait']['reason']
 
-        with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
-              patch.object(self.monitor, '_project_lead_run', return_value='run_lead')):
+        with self._boot_clock(lead_run='run_lead'):
             self.clock.advance(POD_AFK_DELAY)
             om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             self.assertIn('no time left', reason(0))
@@ -14394,10 +14243,8 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         unknown = dataclasses.replace(rows['shared'], waits=None)
         named = lambda: [name for call in self.outcome.call_args_list if 'Pod AFK select' in call.args[2]
                          for name in cards if cards[name]['id'] in call.args[3]]
-        with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
-              patch.object(self.monitor, 'answer_alert_receipt', return_value=False),
-              patch.object(self.monitor, '_project_lead_run', return_value='run_lead')):
+        with (self._boot_clock(lead_run='run_lead'),
+              patch.object(self.monitor, 'answer_alert_receipt', return_value=False)):
             self.clock.advance(POD_AFK_DELAY)
             om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             self.orca.objectives = [rows['shared']]
@@ -14431,9 +14278,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                                     branch='orca/task', run='run_coord', target='main',
                                     waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))]
         boot = '11111111-1111-4111-8111-111111111111'
-        with (patch.object(st, 'boot_id', return_value=boot),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9)),
-              patch.object(self.monitor, '_project_lead_run', return_value='run_lead')):
+        with self._boot_clock(boot, lead_run='run_lead'):
             self.clock.advance(POD_AFK_DELAY)
             om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             # First pass has an uncertain send: row stays queued with retry_request.
@@ -14476,8 +14321,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                                     branch='orca/task', run='run_coord', target='main',
                                     waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))]
         boot = '11111111-1111-4111-8111-111111111111'
-        with (patch.object(st, 'boot_id', return_value=boot),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9))):
+        with self._boot_clock(boot):
             self.clock.advance(POD_AFK_DELAY)
             om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             # a2.4: AFK ends between the scan and delivery in the same Watch pass -> no send.
@@ -14606,8 +14450,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                                     waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))]
         boot = '11111111-1111-4111-8111-111111111111'
         orig_pod_objectives = self.orca.pod_objectives
-        with (patch.object(st, 'boot_id', return_value=boot),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9))):
+        with self._boot_clock(boot):
             self.clock.advance(POD_AFK_DELAY)
             om_afk.transition(self.store, now=self.clock, source='switch', words='AFK')
             # a5.1 / a6.1 / a7.2: Repeated timeouts specifically inside watch_mail's pod_afk_gone keep retry budget and row intact.
@@ -14841,8 +14684,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             )
             return queued['send']['retry_request']
 
-        with (patch.object(st, 'boot_id', return_value=boot),
-              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9))):
+        with self._boot_clock(boot):
             self.clock.advance(POD_AFK_DELAY)
 
             # a10.2 + a11.1: At reads == WATCH_TRIES - 1, a timeout or pre-send failure must NOT commit
@@ -15531,6 +15373,26 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         self.waiting_card('refusal-case', 253, clear=True)
         with patch.object(self.orca, 'pod_objectives', side_effect=Refusal('admission_deadline', 'budget exhausted')):
             self.assertEqual(self.watch(600)['mailed'], 0)
+
+    def test_verified_owner_wait_answer_rejects_non_final_receipt(self):
+        """#11: verified_owner_wait_answer refuses a card carrying a non-final delivery receipt."""
+        from om_owner_requests import Requests
+
+        row = self.waiting_card('non-final-receipt', 254, clear=True)
+        now = self.clock() + mon.OWNER_WAIT_ANSWER_WAKE_SECONDS
+        self.assertTrue(self.monitor.verified_owner_wait_answer(row, self.epoch, now))
+
+        requests = Requests(self.store, clock=self.clock)
+        with self.store.lock():
+            saved = requests._read(row['id'], strict=True)
+            saved['delivery']['receipt'] = {'message': 'msg_existing'}
+            saved['delivery']['final'] = False
+            saved['delivery']['invalidated'] = False
+            requests._save(saved)
+        reloaded = requests.get(row['id'])
+        self.assertFalse(self.monitor.verified_owner_wait_answer(reloaded, self.epoch, now))
+        self.assertEqual(self.watch(mon.OWNER_WAIT_ANSWER_WAKE_SECONDS)['mailed'], 0)
+        self.outcome.assert_not_called()
 
 
 class WatchSweepTests(WatchCase):
