@@ -1384,8 +1384,8 @@ async function checkDesktopReplies(makePage) {
     };
 
     try {
-        const mobile = await makePage({ width: 412, height: 915, touch: true });
-        const desktop = await makePage({ width: 1440, height: 900, touch: false });
+        let mobile = await makePage({ width: 412, height: 915, touch: true });
+        let desktop = await makePage({ width: 1440, height: 900, touch: false });
         try {
             await openDevice(mobile.page, 'LQ');
             const mobileReport = await inspectQualityButtons(mobile.page);
@@ -1523,20 +1523,32 @@ async function checkDesktopReplies(makePage) {
             assert.deepEqual(mobile.errors, []);
             assert.deepEqual(desktop.errors, []);
 
+            // Close desktop once its checks finish, run mobile keys-focus alone, then close mobile before
+            // opening fresh regression contexts so at most one polling context stays live per check (#471).
+            await desktop.context.close();
+            desktop = null;
+
+            const regressionFailures = [];
+            try {
+                await checkPhoneKeysFocus(mobile.page);
+            } catch (error) {
+                regressionFailures.push(error.stack);
+            }
+            await mobile.context.close();
+            mobile = null;
+
             const regressions = [
                 () => checkPhoneFallback(makePage, { status: 200, json: { ok: true, phones: [] } }),
                 () => checkPhoneFallback(makePage, { status: 409, json: { ok: false, code: 'unreachable' } }),
-                () => checkPhoneKeysFocus(mobile.page),
                 () => checkDesktopReplies(makePage),
             ];
-            const regressionFailures = [];
             for (const run of regressions) {
                 try { await run(); } catch (error) { regressionFailures.push(error.stack); }
             }
             assert.deepEqual(regressionFailures, []);
         } finally {
-            await mobile.context.close();
-            await desktop.context.close();
+            if (mobile) await mobile.context.close();
+            if (desktop) await desktop.context.close();
         }
     } finally {
         await browser.close();

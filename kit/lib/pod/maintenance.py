@@ -15,6 +15,20 @@ from . import __version__, bundle, installer, paths, routefile
 from .errors import PodError
 
 REPAIR = "rerun the one-shot installer: " + installer.REINSTALL
+OS_REPAIR = "repair or update Pod via OS: " + installer.OS_REPAIR
+
+
+def _managed_hint(places: dict[str, Path] | None = None) -> bool:
+    if places is None:
+        return installer.is_os_managed()
+    if installer.is_os_managed(places["data"] / "install.json"):
+        return True
+    launcher = places["launcher"]
+    try:
+        return (not launcher.is_symlink() and launcher.is_file() and launcher.stat().st_size <= 16 * 1024
+                and installer.OS_LAUNCHER_MARKER.encode() in launcher.read_bytes())
+    except OSError:
+        return False
 
 
 def _tool(name: str) -> dict:
@@ -34,11 +48,13 @@ def _tool(name: str) -> dict:
 
 def _installation(root: Path) -> dict:
     """Receipt, placed copy, launcher and links, as the installer left them."""
+    places = None
     try:
         places = installer._paths()
         receipt = installer.read_receipt(places["data"] / "install.json")
     except (installer.InstallError, OSError) as exc:
-        return {"status": "needs attention", "healthy": False, "problem": str(exc), "next": REPAIR}
+        return {"status": "needs attention", "healthy": False, "problem": str(exc),
+                "next": OS_REPAIR if _managed_hint(places) else REPAIR}
     launcher, canonical = places["launcher"], places["canonical"]
     found = shutil.which("pod")
     report = {"receipt": str(places["data"] / "install.json"), "canonical": str(canonical),
@@ -47,6 +63,7 @@ def _installation(root: Path) -> dict:
               "duplicates": installer.duplicates(places)}
     if receipt is None:
         return {**report, "status": "not installed by the one-shot installer", "healthy": None}
+    managed = receipt.get("schema") == installer.OS_RECEIPT_SCHEMA
     target = receipt["target"]
     placed = installer.optional_digest(canonical)
     claude = places["claude"] / "skills/pod"
@@ -55,11 +72,15 @@ def _installation(root: Path) -> dict:
               "running_installed_copy": root.resolve() == canonical.resolve(),
               "launcher_owned": installer.launcher_owned(launcher, {receipt.get("launcher_digest")})["owned"],
               "claude_link": claude.is_symlink() and claude.resolve() == canonical.resolve()}
+    if managed:
+        rt_lock = places["data"] / ".runtime.lock"
+        checks["runtime_lock"] = not rt_lock.is_symlink() and rt_lock.is_file()
+        report.update(managed_by="os", receipt_schema=receipt["schema"], os_release=receipt["os_release"])
     healthy = (checks["receipt_status"] == "installed" and checks["digest_matches"] and checks["launcher_owned"]
-               and checks["claude_link"])
+               and checks["claude_link"] and (not managed or checks["runtime_lock"]))
     report.update(checks, status="installed" if healthy else "needs attention", healthy=healthy)
     if not healthy:
-        report["next"] = REPAIR
+        report["next"] = OS_REPAIR if managed else REPAIR
     return report
 
 

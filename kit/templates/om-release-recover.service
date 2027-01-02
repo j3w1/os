@@ -1,0 +1,18 @@
+[Unit]
+Description=Resume an interrupted OS release restore once at boot
+After=local-fs.target
+Before=orca-serve.service om-monitor.timer
+
+[Service]
+Type=oneshot
+User=root
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
+ExecStart=/usr/bin/python3 -I /usr/local/lib/om/lib/om_release_lane.py boot-resume
+TimeoutStartSec=5min
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

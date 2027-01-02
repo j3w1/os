@@ -21,11 +21,34 @@ import time
 if __name__ == '__main__':
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-from om_core import (BINDIR, INSTALLED, MANIFEST_FILE, RELEASE_FILE, ROLLBACK, VAR,
-                     atomic, fsync_directory, iso_now, os_version_key)
+_SETTINGS_ERROR = None
+if __name__ == '__main__':
+    try:
+        from om_core import (BINDIR, INSTALLED, MANIFEST_FILE, RELEASE_FILE, ROLLBACK, VAR,
+                             atomic, fsync_directory, iso_now, os_version_key)
+    except Exception as _core_exc:
+        try:
+            import om_settings as _om_settings
+            _is_settings_err = isinstance(_core_exc, _om_settings.SettingsError)
+        except Exception:
+            _is_settings_err = False
+        if not _is_settings_err:
+            raise
+        _SETTINGS_ERROR = str(_core_exc) or 'settings_unreadable'
+        BINDIR = pathlib.Path('/usr/local/bin')
+        INSTALLED = pathlib.Path('/usr/local/lib/om')
+        MANIFEST_FILE = 'MANIFEST.json'
+        RELEASE_FILE = 'RELEASE.json'
+        ROLLBACK = pathlib.Path('/var/lib/om/rollback')
+        VAR = pathlib.Path('/var/lib/om')
+        atomic = fsync_directory = iso_now = os_version_key = None
+else:
+    from om_core import (BINDIR, INSTALLED, MANIFEST_FILE, RELEASE_FILE, ROLLBACK, VAR,
+                         atomic, fsync_directory, iso_now, os_version_key)
 
 INSTALL_LANE_ENABLED = False
 AUTO_RETURN_ENABLED = False
+BOOT_RESUME_ENABLED = False
 PRIOR_RECOVER_PROTOCOL = 2
 RECORD = VAR / 'release-lane.json'
 MAX_RECORD_BYTES = 65536
@@ -92,6 +115,10 @@ def _read_record(path):
         raise Unreadable('invalid_lane_record')
     if 'interrupted' in record and not isinstance(record['interrupted'], bool):
         raise Unreadable('invalid_lane_record')
+    if 'boot_resume_attempts' in record:
+        attempts = record['boot_resume_attempts']
+        if not isinstance(attempts, int) or isinstance(attempts, bool) or not (0 <= attempts <= 10):
+            raise Unreadable('invalid_lane_record')
     if record.get('reason') is not None and not isinstance(record['reason'], str):
         raise Unreadable('invalid_lane_record')
     return record
@@ -186,7 +213,9 @@ def rollback_dependencies(base):
         snapshot, restore = record.get('snapshot'), record.get('restore')
         if snapshot is None and restore is None and (
                 (record['status'] == 'COMPLETE' and record.get('restorable') is False)
-                or (record['status'] == 'HOLD' and record.get('reason') == 'stopped_before_exchange')):
+                or (record['status'] == 'HOLD' and (
+                    record.get('reason') == 'stopped_before_exchange'
+                    or record.get('restorable') is False))):
             continue
         if not isinstance(snapshot, str) or snapshot != str(_snapshot(record, base=base)):
             raise Unreadable('unresolved_lane_snapshot')
@@ -444,6 +473,8 @@ def _effective_recovery_command(record):
     restore_info = record.get('restore') if isinstance(record, dict) else None
     if not isinstance(restore_info, dict):
         return None
+    if record.get('status') == 'HOLD':
+        return None
     if record.get('status') == 'RESTORE':
         try:
             if recovery_step(record) == 'restored_unaccepted':
@@ -458,8 +489,11 @@ def _retarget_sys_path(old_lib, new_lib):
     sys.path[:] = [new_str if entry == old_str else entry for entry in sys.path]
 
 
-def _result(record=None, code='', recovery=None, recovery_command=None):
-    cmd = recovery_command if recovery_command is not None else _effective_recovery_command(record)
+def _result(record=None, code='', recovery=None, recovery_command=None, *, omit_recovery_command=False):
+    is_hold = isinstance(record, dict) and record.get('status') == 'HOLD'
+    cmd = None if (omit_recovery_command or is_hold) else (
+        recovery_command if recovery_command is not None else _effective_recovery_command(record)
+    )
     return {'schema': 1, 'transaction_id': record.get('transaction_id') if record else None,
             'status': record.get('status') if record else 'HOLD', 'code': code,
             'reason': record.get('reason', '') if record else code,
@@ -1199,6 +1233,8 @@ def _runner_record(transaction, kit):
         return None, 'recovery_record_unreadable', None
     if record['transaction_id'] != transaction:
         return record, 'recovery_transaction_mismatch', None
+    if record.get('status') in SETTLED:
+        return record, 'already_settled', None
     restore_info = record.get('restore') or {}
     if not isinstance(restore_info, dict):
         return record, 'recovery_state_unreadable', None
@@ -1215,6 +1251,18 @@ def _runner_record(transaction, kit):
     return record, '', None
 
 
+def _require_live_settings():
+    """Require a readable, valid live /etc/om/settings.toml regardless of runner location (never fallback_values)."""
+    if _SETTINGS_ERROR is not None:
+        return False
+    import om_settings
+    try:
+        om_settings.load(om_settings.SETTINGS_PATH, allow_missing=False, owner_uid=0, check_mode=True, check_account=True)
+    except (om_settings.SettingsError, OSError):
+        return False
+    return True
+
+
 def recover(transaction, kit=None):
     """The kept prior copy executes the flushed swap back and finishes reconciliation."""
     if os.geteuid() != 0:
@@ -1227,6 +1275,8 @@ def recover(transaction, kit=None):
         return _result(record, 'already_settled')
     if record['status'] != 'RESTORE':
         return _result(record, 'recovery_state_invalid')
+    if not _require_live_settings():
+        return _result(record, 'settings_unreadable', omit_recovery_command=True)
     try:
         step = recovery_step(record)
     except Exception:
@@ -1285,14 +1335,66 @@ def recover(transaction, kit=None):
         raise
 
 
+def boot_resume():
+    """Bounded one-try boot resume for an existing RESTORE transaction; dormant while BOOT_RESUME_ENABLED is False."""
+    if not BOOT_RESUME_ENABLED:
+        return _result(code='boot_resume_disabled')
+    if os.geteuid() != 0:
+        return _result(code='recovery_root_required')
+    lstate, record = read_record()
+    if lstate == 'missing':
+        return _result(code='no_active_restore')
+    if lstate != 'good':
+        return _result(code='recovery_record_unreadable')
+    if record.get('status') != 'RESTORE':
+        return _result(record, 'no_active_restore')
+    if not _require_live_settings():
+        return _result(record, 'settings_unreadable', omit_recovery_command=True)
+    import om_release
+    from om_core import HOSTS, require_host
+    require_host(HOSTS['dev'])
+    pending = None
+    try:
+        with om_release.transaction_lock('dev'):
+            lstate, current = read_record()
+            if lstate == 'missing':
+                return _result(code='no_active_restore')
+            if lstate != 'good':
+                return _result(code='recovery_record_unreadable')
+            if current.get('status') != 'RESTORE':
+                return _result(current, 'no_active_restore')
+            attempts = current.get('boot_resume_attempts', 0)
+            if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 0:
+                return _finish(current, 'HOLD', 'boot_resume_state_invalid')
+            if attempts >= 1:
+                return _finish(current, 'HOLD', 'boot_resume_exhausted')
+            current['boot_resume_attempts'] = attempts + 1
+            save(current)
+            pending = _result(current, recovery='restore_intent_recorded')
+    except (BlockingIOError, ValueError) as error:
+        if isinstance(error, BlockingIOError) or 'Another operation' in str(error) or 'management lock' in str(error):
+            return _result(record, 'lock_busy')
+        raise
+    return run_pending_recover(pending)
+
+
 def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description='Finish an existing dev kit restore from its retained forward kit.')
-    parser.add_argument('action', choices=('recover',))
-    parser.add_argument('--transaction', required=True)
+    parser.add_argument('action', choices=('recover', 'boot-resume'))
+    parser.add_argument('--transaction')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
-    result = recover(args.transaction)
+    if args.action == 'recover':
+        if not args.transaction:
+            parser.error('--transaction is required for recover')
+        if _SETTINGS_ERROR is not None:
+            lstate, rec = read_record()
+            result = _result(rec if lstate == 'good' else None, 'settings_unreadable', omit_recovery_command=True)
+        else:
+            result = recover(args.transaction)
+    else:
+        result = boot_resume()
     if args.json:
         print(json.dumps(result, sort_keys=True))
     else:
@@ -1301,7 +1403,10 @@ def main(argv=None):
             print('Next recovery step: ' + result['recovery'])
         if result.get('recovery_command'):
             print('Recovery command: ' + result['recovery_command'])
-    return 0 if result['status'] == 'COMPLETE' else 1
+    if args.action == 'boot-resume':
+        return 0 if (result['code'] in ('boot_resume_disabled', 'no_active_restore')
+                     or (result['status'] in ('COMPLETE', 'FAILED_RESTORED') and not result['code'])) else 1
+    return 0 if (result['status'] == 'COMPLETE' and not result['code']) else 1
 
 
 if __name__ == '__main__':

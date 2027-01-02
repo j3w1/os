@@ -29,6 +29,7 @@ def _make_row(
     branch: str | None = None,
     run: str | None = 'run_coord_1',
     target: str = 'train',
+    opened: str = '2026-12-06T10:00:00Z',
 ) -> dict:
     return {
         'objective': objective,
@@ -38,7 +39,7 @@ def _make_row(
         'run': run,
         'pr': None,
         'target': target,
-        'opened': '2026-12-06T10:00:00Z',
+        'opened': opened,
         'unaccepted': [],
     }
 
@@ -1963,6 +1964,87 @@ class WatchRestartStoppedTests(unittest.TestCase):
             self.assertEqual(sweep(now=1_800_900_000.0)[1]['never_started'], ['joined-next'])
         self.assertEqual(opened, ['joined-next'])
 
+    def test_441_new_job_without_a_run_waits_30_minutes_before_mailing_lead(self):
+        """#441 c1: a job opened 5 minutes ago without a Run causes no mail; after 30 minutes it causes one."""
+        import copy
+        import datetime as dt
+        import om_monitor as mon
+
+        worktree = self._make_worktree('fresh-no-run')
+        self._write_objective_log('fresh-no-run', 941)
+        opened_str = '2027-01-15T07:55:00Z'
+        opened_ts = dt.datetime(2027, 1, 15, 7, 55, 0, tzinfo=dt.timezone.utc).timestamp()
+        opened_panes = []
+
+        def prepare(wt, route, *, objective, run_id=None):
+            opened_panes.append(objective)
+            return {'ok': True, 'terminal': {'handle': 'term_941new'}}
+
+        def run_sweep(now: float):
+            env, sr_env = self._build_envs(
+                objectives=[_make_row('fresh-no-run', run=None, worktree=str(worktree), opened=opened_str)],
+                seat_map={'fresh-no-run': {'state': 'dead'}},
+                prepare_pane=prepare,
+                now=now,
+            )
+            return rs.prepare_watch_restart(self.lead_run, env=env, sr_env=sr_env)
+
+        store = mon.st.Store(self.root / 'admin-441-c1')
+        store.root.mkdir(mode=0o700)
+        monitor = mon.Monitor(root=self.root, store=store)
+
+        for elapsed in (5 * 60, 30 * 60 - 1):
+            code, result = run_sweep(opened_ts + elapsed)
+            self.assertEqual((code, result), (0, {'ok': True, 'state': 'none'}))
+            with patch.object(monitor, '_watch_control_active', return_value=(True, None)), \
+                    patch.object(monitor, '_dev_os_lead_run', return_value=self.lead_run), \
+                    patch.object(monitor, '_watch_ready_unit', return_value=dict(result)):
+                self.assertEqual(monitor._watch_restart_stopped(8), {'ok': True, 'state': 'none'})
+            rows = mon.watch_change(store, lambda watch: copy.deepcopy(list(watch['rows'].values())))
+            self.assertEqual(rows, [])
+
+        code, result = run_sweep(opened_ts + 30 * 60)
+        self.assertEqual((code, result), (0, {'ok': True, 'state': 'none', 'never_started': ['fresh-no-run']}))
+        with patch.object(monitor, '_watch_control_active', return_value=(True, None)), \
+                patch.object(monitor, '_dev_os_lead_run', return_value=self.lead_run), \
+                patch.object(monitor, '_watch_ready_unit', return_value=dict(result)):
+            self.assertEqual(monitor._watch_restart_stopped(8), {'ok': True, 'state': 'none'})
+        mail, = mon.watch_change(store, lambda watch: copy.deepcopy(list(watch['rows'].values())))
+        self.assertEqual((mail['to'], mail['state']), ('run:' + self.lead_run, 'sending'))
+        for words in ('fresh-no-run', 'has no Run', 'restart_never_started'):
+            self.assertIn(words, mail['subject'] + mail['body'])
+        self.assertEqual(opened_panes, [])
+
+    def test_441_job_without_a_run_and_unreadable_opening_time_is_still_reported(self):
+        """#441 c2: a job without a readable opening time is still reported immediately."""
+        import copy
+        import datetime as dt
+        import om_monitor as mon
+
+        now = dt.datetime(2027, 1, 15, 8, 0, 0, tzinfo=dt.timezone.utc).timestamp()
+        for idx, raw_opened in enumerate(('not-a-timestamp', '2027-01-15T07:55:00')):
+            obj = f'bad-opened-{idx}'
+            with self.subTest(opened=raw_opened):
+                worktree = self._make_worktree(obj)
+                self._write_objective_log(obj, 942 + idx)
+                env, sr_env = self._build_envs(
+                    objectives=[_make_row(obj, run=None, worktree=str(worktree), opened=raw_opened)],
+                    seat_map={obj: {'state': 'dead'}},
+                    now=now,
+                )
+                code, result = rs.prepare_watch_restart(self.lead_run, env=env, sr_env=sr_env)
+                self.assertEqual((code, result), (0, {'ok': True, 'state': 'none', 'never_started': [obj]}))
+                store = mon.st.Store(self.root / f'admin-441-c2-{idx}')
+                store.root.mkdir(mode=0o700)
+                monitor = mon.Monitor(root=self.root, store=store)
+                with patch.object(monitor, '_watch_control_active', return_value=(True, None)), \
+                        patch.object(monitor, '_dev_os_lead_run', return_value=self.lead_run), \
+                        patch.object(monitor, '_watch_ready_unit', return_value=dict(result)):
+                    self.assertEqual(monitor._watch_restart_stopped(8), {'ok': True, 'state': 'none'})
+                mail, = mon.watch_change(store, lambda watch: copy.deepcopy(list(watch['rows'].values())))
+                self.assertIn(obj, mail['subject'])
+                self.assertIn('has no Run', mail['subject'] + mail['body'])
+
     def test_1304_many_sweeps_in_a_row_open_one_coordinator_for_a_job(self):
         """R1.11 a1.2: letting go of an unfinished restart forgot Watch's own start: five sweeps opened five."""
         worktree = self._make_worktree('joined-next')
@@ -2071,11 +2153,14 @@ class WatchRestartStoppedTests(unittest.TestCase):
     def test_watch_relaunch_keeps_profile_route_and_replaces_off_profile_effort(self):
         from om_roles_thin import COORDINATOR_DEFAULT_ROUTES
 
-        sol, neon, _ = COORDINATOR_DEFAULT_ROUTES
+        neon, astra, _ = COORDINATOR_DEFAULT_ROUTES
+        neon_high = dict(neon, effort='high')
         for issue, recorded, expected in (
             (1027, neon, neon),
-            (1028, dict(sol, effort='xhigh'), sol),
-            (1083, dict(sol, effort='high'), dict(sol, effort='high')),
+            (1028, dict(neon, effort='xhigh'), neon),
+            (1083, dict(neon, effort='high'), neon_high),
+            (1084, astra, neon_high),
+            (1085, launch._CoordinatorRecoveryRoute(astra, reserved_tier='standard'), astra),
         ):
             with self.subTest(recorded=recorded):
                 objective = f'issue-{issue}'
@@ -4079,8 +4164,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
         codex_bin.parent.mkdir(parents=True)
         codex_bin.write_bytes(b'\x7fELF' + b'\x00' * 32)
         codex_bin.chmod(0o755)
-        # Astra high is a Complex step today, Astra medium was one until #1288 and Astra low never was.
-        cases = (('low', 'standard'), ('medium', 'standard'), ('high', 'standard'), ('low', 'complex'), ('medium', 'complex'))
+        # Astra high is a Complex step today, Astra medium is now Standard (and retired Complex), and Astra low never was.
+        cases = (('low', 'standard'), ('high', 'standard'), ('low', 'complex'), ('medium', 'complex'))
         for number, (effort, reserved) in enumerate(cases, 1130):
             route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': effort}
             objective, run = f'issue-{number}', f'run_coord{number}'
@@ -4166,6 +4251,179 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 self.assertEqual(restarted, {'ok': True, 'objective': objective, 'state': 'restarted'})
                 self.assertEqual(len(prompts), 1)
             record_path.unlink(missing_ok=True)
+
+    def test_393_watch_restarts_resting_standard_sol_medium_through_submit(self):
+        """Regression for a1.1: resting Standard Sol Medium carries tier='standard' and recorded_tier='standard' through submit."""
+        import om_core as c
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles_thin
+
+        now = 1_797_400_000.0
+        codex_bin = self.root / 'bin-393-sol' / 'codex'
+        codex_bin.parent.mkdir(parents=True)
+        codex_bin.write_bytes(b'\x7fELF' + b'\x00' * 32)
+        codex_bin.chmod(0o755)
+        sol = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+        objective, run = 'issue-1393', 'run_coord1393'
+        wt = self._make_worktree(objective)
+        self._write_objective_log(objective, 1393)
+        row = _make_row(objective, run=run, worktree=str(wt))
+        placement = ['inst-1393', None, None]
+
+        def bind(name):
+            return {'handle': f'term_{name}1393', 'incarnationId': f'inc-{name}', 'ptyId': f'pty-{name}',
+                    'worktreeId': 'wid-1393', 'worktreePath': str(wt), 'tabId': f'tab-{name}', 'leafId': f'leaf-{name}'}
+
+        prior, new = bind('old'), bind('new')
+        shown = {**new, 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'agentIdentity': 'codex'}
+        pod_config = {
+            'path': '/home/j3w1/.config/pod/config.yaml', 'status': 'ok',
+            'enabled': ['codex/gpt-6.2-sol/medium', 'codex/gpt-6.3-astra/medium',
+                        'antigravity/gemini-4-neon/medium', 'claude/claude-opus-5-6/medium'],
+            'preferred': None, 'pinned': None, 'paused_agents': [], 'paused_meta': {}, 'soft_drained_agents': [],
+            'role_holds': [], 'max_active_workers': 24, 'max_active_workers_by_role': {'implement': 16, 'review': 8},
+        }
+        prompts = []
+
+        def native(*args, timeout=None):
+            replies = {
+                ('terminal', 'show'): {'terminal': shown}, ('worktree', 'ps'): {'worktrees': []},
+                ('orchestration', 'run-show'): {'run': {'id': run, 'coordinator_handle': prior['handle']}},
+                ('terminal', 'send'): {'send': {'handle': new['handle'], 'accepted': True, 'prompt': {
+                    'stages': ['input_accepted', 'turn_started'], 'observation': 'turn_started'}}},
+            }
+            if args[:2] == ('terminal', 'send'):
+                prompts.append(args)
+            return replies[args[:2]]
+
+        with patch.object(c, 'HOME', self.root), \
+                patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch.object(roles_thin, 'CLAUDE_STATUS_DIR', self.root / 'status-393-sol'), \
+                patch.object(launch, 'boot_id', return_value='boot-1104'):
+            launch.write_coordinator_launch(
+                launch.coordinator_status_path(wt, prior['handle']), prior,
+                {'pid': 20, 'start_ticks': '2'}, {'pid': 10, 'start_ticks': '1'}, sol, placement,
+                {'tty': 1, 'dev': 1, 'ino': 20, 'session': {'pid': 20, 'start_ticks': '2'}}, str(codex_bin),
+                step_tier='standard', objective=objective, run=run,
+            )
+            env, sr_env = self._build_envs(
+                objectives=[row], seat_map={objective: {'state': 'dead'}}, pod_config=pod_config,
+                prepare_pane=lambda *_a, **_kw: {'ok': True, 'terminal': new}, now=now,
+            )
+            code, prepared = rs.prepare_watch_restart(self.lead_run, env=env, sr_env=sr_env)
+            self.assertEqual((code, prepared.get('state')), (0, 'prepared'), prepared)
+            self.assertEqual(prepared['route'], sol)
+            self.assertEqual(prepared.get('recorded_tier'), 'standard')
+            self.assertTrue(sr._is_permanent_coordinator_route(prepared['route'], recorded_tier=prepared.get('recorded_tier')))
+
+            # Repeated prepare sweep while prepared pane is live also carries recorded_tier='standard'.
+            env_repeat, sr_env_repeat = self._build_envs(
+                objectives=[row], seat_map={objective: {'state': 'live_idle', 'run_holder': prior['handle']}},
+                live_terminals=[shown],
+                pod_config=pod_config, prepare_pane=lambda *_a, **_kw: {'ok': True, 'terminal': new}, now=now,
+            )
+            code2, prepared2 = rs.prepare_watch_restart(self.lead_run, env=env_repeat, sr_env=sr_env_repeat)
+            self.assertEqual((code2, prepared2.get('state'), prepared2.get('recorded_tier')), (0, 'prepared', 'standard'))
+
+            # Receipt matches step_tier='standard' and submit_watch_restart succeeds.
+            started = json.loads(launch.write_coordinator_launch(
+                launch.coordinator_status_path(wt, new['handle']), new,
+                {'pid': 21, 'start_ticks': '2'}, {'pid': 10, 'start_ticks': '1'}, sol, placement,
+                {'tty': 1, 'dev': 1, 'ino': 21, 'session': {'pid': 21, 'start_ticks': '2'}}, str(codex_bin),
+                step_tier='standard', objective=objective, run=run,
+            )[1])
+            digest = sr.watch_receipt_digest(started)
+            with patch.object(launch, 'coordinator_workspace',
+                              return_value=({'unverifiableTerminalCount': 0}, placement)):
+                restarted = rs.submit_watch_restart(objective, self.lead_run, new, digest, sr_env=sr_env, native=native)
+            self.assertEqual(restarted, {'ok': True, 'objective': objective, 'state': 'restarted'})
+            self.assertEqual(len(prompts), 1)
+
+    def test_393_upgrade_pending_approved_astra_medium_restart_submits(self):
+        """Regression for a1.4: pre-upgrade prepared Astra Medium restart (tier=None, reserved_tier set, receipt without tier) submits."""
+        import om_core as c
+        import om_coordinator_launch as launch
+        import om_roles_thin as roles_thin
+
+        now = 1_797_400_000.0
+        codex_bin = self.root / 'bin-393-upg' / 'codex'
+        codex_bin.parent.mkdir(parents=True)
+        codex_bin.write_bytes(b'\x7fELF' + b'\x00' * 32)
+        codex_bin.chmod(0o755)
+        astra = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
+        objective, run = 'issue-1394', 'run_coord1394'
+        wt = self._make_worktree(objective)
+        self._write_objective_log(objective, 1394)
+        placement = ['inst-1394', None, None]
+        new = {'handle': 'term_new1394', 'incarnationId': 'inc-new', 'ptyId': 'pty-new',
+               'worktreeId': 'wid-1394', 'worktreePath': str(wt), 'tabId': 'tab-new', 'leafId': 'leaf-new'}
+        shown = {**new, 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'agentIdentity': 'codex'}
+        pod_config = {
+            'path': '/home/j3w1/.config/pod/config.yaml', 'status': 'ok',
+            'enabled': ['codex/gpt-6.3-astra/medium', 'antigravity/gemini-4-neon/medium', 'claude/claude-opus-5-6/medium'],
+            'preferred': None, 'pinned': None, 'paused_agents': [], 'paused_meta': {}, 'soft_drained_agents': [],
+            'role_holds': [], 'max_active_workers': 24, 'max_active_workers_by_role': {'implement': 16, 'review': 8},
+        }
+        prompts = []
+
+        def native(*args, timeout=None):
+            replies = {
+                ('terminal', 'show'): {'terminal': shown}, ('worktree', 'ps'): {'worktrees': []},
+                ('orchestration', 'run-show'): {'run': {'id': run, 'coordinator_handle': 'term_old1394'}},
+                ('terminal', 'send'): {'send': {'handle': new['handle'], 'accepted': True, 'prompt': {
+                    'stages': ['input_accepted', 'turn_started'], 'observation': 'turn_started'}}},
+            }
+            if args[:2] == ('terminal', 'send'):
+                prompts.append(args)
+            return replies[args[:2]]
+
+        with patch.object(c, 'HOME', self.root), \
+                patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch.object(roles_thin, 'CLAUDE_STATUS_DIR', self.root / 'status-393-upg'), \
+                patch.object(launch, 'boot_id', return_value='boot-1104'):
+            # Simulate pre-upgrade receipt writer (no 'tier', reserved_tier='standard') and pre-upgrade restart record (tier=None).
+            with patch.object(roles_thin, 'COORDINATOR_ROUTES_BY_TIER', {'standard': (), 'complex': ()}):
+                started = json.loads(launch.write_coordinator_launch(
+                    launch.coordinator_status_path(wt, new['handle']), new,
+                    {'pid': 21, 'start_ticks': '2'}, {'pid': 10, 'start_ticks': '1'}, astra, placement,
+                    {'tty': 1, 'dev': 1, 'ino': 21, 'session': {'pid': 21, 'start_ticks': '2'}}, str(codex_bin),
+                    reserved_tier='standard', objective=objective, run=run,
+                )[1])
+            self.assertNotIn('tier', started)
+            digest = sr.watch_receipt_digest(started)
+            self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self.state_dir.chmod(0o700)
+            row = _make_row(objective, run=run, worktree=str(wt))
+            _, sr_env = self._build_envs(objectives=[row], seat_map={}, pod_config=pod_config, now=now)
+            record = {
+                'schema': rs.WATCH_RESTART_RECORD_SCHEMA, 'source': 'watch', 'project': 'os',
+                'repository': 'j3w1/os', 'objective': objective, 'worktree': str(wt), 'run': run,
+                'state': 'unknown', 'prepared': True, 'boot_id': sr_env.current_boot_id(), 'started_at': now,
+                'route': astra, 'tier': None, 'reserved_tier': 'standard',
+                'selection': {'step_index': 1, 'skips': [], 'kept_route': True, 'reserved_tier': 'standard'},
+                'handoff_reason': 'fresh_resume', 'refusal_reason': None,
+                'prior_route': astra, 'prior_terminal': None,
+                'terminal': new, 'terminal_handle': new['handle'], 'incarnation_id': new['incarnationId'],
+                'lead_run': self.lead_run,
+            }
+            record_path = self.state_dir / f'restart-{objective}.json'
+            record_path.write_text(json.dumps(record))
+            record_path.chmod(0o600)
+            with patch.object(launch, 'coordinator_workspace',
+                              return_value=({'unverifiableTerminalCount': 0}, placement)):
+                # Missing reserved_tier with tier=None is still refused.
+                record_path.write_text(json.dumps({k: v for k, v in record.items() if k != 'reserved_tier'}))
+                record_path.chmod(0o600)
+                self.assertEqual(
+                    rs.submit_watch_restart(objective, self.lead_run, new, digest, sr_env=sr_env, native=native),
+                    {'ok': False, 'code': 'watch_restart_unconfirmed'},
+                )
+                # Matching pre-upgrade record submits cleanly.
+                record_path.write_text(json.dumps(record))
+                record_path.chmod(0o600)
+                restarted = rs.submit_watch_restart(objective, self.lead_run, new, digest, sr_env=sr_env, native=native)
+            self.assertEqual(restarted, {'ok': True, 'objective': objective, 'state': 'restarted'})
+            self.assertEqual(len(prompts), 1)
 
     def test_a3_2_disabled_approved_sol_high_restart_propagates_prepared_route_held_to_start(self):
         import om_core as c

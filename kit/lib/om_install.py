@@ -480,6 +480,12 @@ def _sync_source(role, *, identity_only=False, before_exchange=None):
             stage.rename(retired)
             fsync_directory(DEST.parent)
             backup = _retain_prior(retired, ROLLBACK / ('kit-' + str(time.time_ns())))
+            if backup is None and retired.exists():
+                print(
+                    f'⚠ Prior kit copy failed manifest verification and was left at {retired}; '
+                    f'rollback retention will pin prior copies until you inspect and remove {retired}.',
+                    flush=True,
+                )
         else:
             stage.rename(DEST)
             exchanged = True
@@ -967,8 +973,7 @@ def codex_load_set(old, load_set):
 
     def owner(part):
         return ''.join(line for line in part if not line.startswith(CODEX_MARKER)
-                       and line.rstrip('\r\n') not in (AGENT_POLICY_REFERENCE,
-                           AGENT_POLICY_REFERENCE.replace('/etc/om/', '/etc/ce-dev/')))
+                       and line.rstrip('\r\n') != AGENT_POLICY_REFERENCE)
 
     prefix = owner(before)
     if prefix and not prefix.endswith(('\n', '\r')):
@@ -1007,8 +1012,6 @@ def agent_question_policy():
     if not isinstance(env,dict):
         raise ValueError('Invalid Claude env settings; preserved without writing.')
     # Another value j3w1 chose stays. A running session keeps the folder it started with.
-    if env.get('CLAUDE_CODE_TMPDIR') == str(HOME/'.cache/ce-dev/claude'):
-        env = {key: value for key, value in env.items() if key != 'CLAUDE_CODE_TMPDIR'}
     env={'CLAUDE_CODE_TMPDIR':str(HOME/'.cache/om/claude'),**env}
     updated=dict(old,env=env,hooks=dict(hooks,PreToolUse=groups+[mail_settings(),settings()]))
     for path in (claude,codex):path.parent.mkdir(parents=True,exist_ok=True)
@@ -1102,8 +1105,7 @@ def profile_text(env):
             +'# Keep OS command adapters available when an agent shell resets PATH.\n'
             +'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ -n "${ORCA_AGENT_SESSION_ID:-}" ] '
             +'|| [ -n "${ORCA_STRUCTURED_SESSION:-}" ] || [ "${OM_CONTEXT:-}" = coding ] '
-            +'|| [ "${CE_CONTEXT:-}" = coding ] || [ -n "${OM_AGENT_UNIT:-}" ] '
-            +'|| [ -n "${CE_AGENT_UNIT:-}" ]; then\n'
+            +'|| [ -n "${OM_AGENT_UNIT:-}" ]; then\n'
             +f'  export PATH="{INSTALLED / "orca-terminal"}:$PATH"\n'
             +f'  if [ -n "${{BASH_ENV:-}}" ] && [ "${{BASH_ENV}}" != "{INSTALLED / "templates" / "orca-bash-env.sh"}" ]; then\n'
             +'    export OM_SEND_GUARD_ORIG_BASH_ENV="${BASH_ENV}"\n'
@@ -1330,6 +1332,8 @@ def configure_units():
     sudo omctl host browser setup apply enables them."""
     for stem in ['om-preview-local-expire','om-project-audit','om-disk-hygiene','om-root-hygiene']:
         for ext in ['service','timer']:managed_write('/etc/systemd/system/'+stem+'.'+ext,(DEST/'templates'/f'{stem}.{ext}').read_text())
+    # Installed dormant (never enabled or started here); BOOT_RESUME_ENABLED defaults False.
+    managed_write('/etc/systemd/system/'+RELEASE_RECOVERY_UNIT,(DEST/'templates'/RELEASE_RECOVERY_UNIT).read_text())
     changed={dest for dest,text in hermes_documents(DEST/'templates').items() if managed_write(dest,text)}
     for dest,text in secrets_documents(DEST/'templates').items():managed_write(dest,text)
     admin_changed={dest for dest,text in admin_documents(DEST/'templates').items() if managed_write(dest,text)}
@@ -1409,7 +1413,7 @@ def managed_units(role,templates=None,preview_reg=None):
     if role=='dev':
         for stem in ('om-preview-local-expire','om-project-audit','om-disk-hygiene','om-root-hygiene'):
             for ext in ('service','timer'):units.add(stem+'.'+ext)
-        for name_ in (*HERMES_UNITS,*SECRETS_UNITS,*ADMIN_UNITS):
+        for name_ in (*HERMES_UNITS,*SECRETS_UNITS,*ADMIN_UNITS,RELEASE_RECOVERY_UNIT):
             if name_.startswith('om-') and name_.endswith(STALE_UNIT_SUFFIXES):
                 units.add(name_)
         prefix='/etc/systemd/system/'
@@ -1563,6 +1567,8 @@ RELAY_SYSUSERS='/etc/sysusers.d/om-telegram.conf'
 ADMIN_TMPFILES='/etc/tmpfiles.d/om-admin.conf'
 OM_COMMS_SERVICE='/etc/systemd/system/om-comms.service'
 OM_PROJECTION_PATH='/etc/systemd/system/om-projection.path'
+#: Dormant boot-resume unit for interrupted release restores (#168); installed, never enabled by ordinary install.
+RELEASE_RECOVERY_UNIT='om-release-recover.service'
 #: The CE administrator's units. Every release writes them; none enables them:
 #: sudo omctl host admin setup apply does, once.
 ADMIN_UNITS=('om-gov.slice','om-gov-admission.socket','om-gov-admission@.service','om-owner-requests.socket','om-owner-requests@.service','om-gov-credential.socket',

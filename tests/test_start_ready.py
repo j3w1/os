@@ -1264,7 +1264,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             'issue': 896,
             'goal': 'Deliver #896',
             'terminal': {'handle': 'term_coord-896', 'incarnationId': 'inc_896'},
-            'route': {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
+            'route': {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
         }
         launcher = MagicMock(
             return_value=default_launch if launcher_return is None else launcher_return,
@@ -1307,7 +1307,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             'state': state,
             'boot_id': 'boot-1',
             'started_at': 1796547900.0,
-            'route': {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
+            'route': {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
             'terminal_handle': handle or f'term_coord-{issue_num}',
             'incarnation_id': inc,
             'lead_run': self.lead_run,
@@ -2028,6 +2028,83 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 self.assertEqual(started.get('state'), 'started', started)
                 self.assertEqual(json.loads(path.read_text())['route'], route)
             self.assertFalse(real_path.exists())
+
+    def test_prepared_complex_astra_medium_receipt_survives_the_route_change(self):
+        import om_coordinator_launch as launch
+        import om_core as c
+        import om_roles_thin as roles
+
+        worktree = self.worktrees_root / 'os' / 'issue-896'
+        binding = dict(handle='term_legacy-astra-med', incarnationId='inc_astra_med', worktreeId='child_id',
+                       worktreePath=str(worktree), tabId='tab_id', leafId='leaf_id', ptyId='pty_id')
+        terminal = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='codex')
+        placement = ['child_gen', 'parent_id', 'parent_gen']
+        route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
+        cache_root = self.root / 'legacy-astra-med-cache'
+        with patch.object(c, 'HOME', self.root):
+            with patch.object(roles, 'CLAUDE_STATUS_DIR', cache_root), \
+                    patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch.object(roles, 'coordinator_route_tier', return_value='complex'):
+                receipt_path = launch.coordinator_status_path(worktree, binding['handle'])
+                receipt = launch.write_coordinator_launch(
+                    receipt_path, binding, {'pid': 21, 'start_ticks': '3'}, {'pid': 10, 'start_ticks': '1'},
+                    route, placement, {'tty': 2, 'dev': 1, 'ino': 2, 'session': {'pid': 21, 'start_ticks': '3'}},
+                    '/usr/bin/codex',
+                )
+            self.assertIsNotNone(receipt)
+            self.assertEqual(json.loads(receipt[1])['tier'], 'complex')
+            digest = start_ready.watch_receipt_digest(json.loads(receipt[1]))
+
+            path = self._write_record(896, state='unknown', handle=binding['handle'], inc=binding['incarnationId'])
+            saved = dict(json.loads(path.read_text()), source='watch', terminal=binding, prepared=True,
+                         tier='complex', route=route, worktree=str(worktree))
+            path.write_text(json.dumps(saved), encoding='utf-8')
+
+            # Disabled in Pod config -> held in both prepare_watch_start and submit_watch_start.
+            disabled_cfg = dict(_pod_config(), enabled=['antigravity/gemini-4-neon/high', 'codex/gpt-6.3-astra/high'],
+                                preferred=None, pinned=None)
+            env_dis, _, _ = self._build_env(live_terminals=[terminal], pod_config=disabled_cfg)
+            with patch.object(roles, 'CLAUDE_STATUS_DIR', cache_root), \
+                    patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch.object(launch, 'analyst_workspace', return_value=({}, placement)), \
+                    patch.object(launch, '_local_call', side_effect=[{'terminal': terminal}, {'worktrees': []}]), \
+                    patch.object(launch, '_send_coordinator_prompt') as blocked_send:
+                _, held_dis = start_ready.prepare_watch_start(self.lead_run, env=env_dis, include_queue_state=True)
+                self.assertEqual(held_dis.get('reason'), 'prepared_route_held', held_dis)
+                stopped_dis = start_ready.submit_watch_start(896, self.lead_run, binding, digest, env=env_dis)
+                self.assertEqual(stopped_dis['code'], 'prepared_route_held', stopped_dis)
+                blocked_send.assert_not_called()
+                self.assertFalse(json.loads(path.read_text()).get('prompt_attempted'))
+
+            # Enabled in Pod config, but Codex quota exhausted -> held in both prepare and submit.
+            enabled_cfg = dict(_pod_config(), enabled=['codex/gpt-6.3-astra/medium'], preferred=None, pinned=None)
+            env, _, _ = self._build_env(live_terminals=[terminal], pod_config=enabled_cfg)
+            exhausted = _healthy_quota_snap(now=env.current_time(), codex_used=100, codex_extra={'enabled': False})
+            with patch.object(env, 'quota_reader', return_value=exhausted), \
+                    patch.object(roles, 'CLAUDE_STATUS_DIR', cache_root), \
+                    patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch.object(launch, 'analyst_workspace', return_value=({}, placement)), \
+                    patch.object(launch, '_local_call', side_effect=[{'terminal': terminal}, {'worktrees': []}]), \
+                    patch.object(launch, '_send_coordinator_prompt') as blocked_send:
+                _, held_q = start_ready.prepare_watch_start(self.lead_run, env=env, include_queue_state=True)
+                self.assertEqual(held_q.get('reason'), 'prepared_route_held', held_q)
+                stopped_q = start_ready.submit_watch_start(896, self.lead_run, binding, digest, env=env)
+                self.assertEqual(stopped_q['code'], 'prepared_route_held', stopped_q)
+                blocked_send.assert_not_called()
+                self.assertFalse(json.loads(path.read_text()).get('prompt_attempted'))
+
+            # Healthy enabled config -> prepares and submits prompt declaring Complex tier.
+            code, prepared = start_ready.prepare_watch_start(self.lead_run, env=env)
+            self.assertEqual((code, prepared['state'], prepared['route']), (0, 'prepared', route))
+            with patch.object(roles, 'CLAUDE_STATUS_DIR', cache_root), \
+                    patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch.object(launch, 'analyst_workspace', return_value=({}, placement)), \
+                    patch.object(launch, '_local_call', side_effect=[{'terminal': terminal}, {'worktrees': []}]), \
+                    patch.object(launch, '_send_coordinator_prompt', return_value=(True, None)) as send:
+                started = start_ready.submit_watch_start(896, self.lead_run, binding, digest, env=env)
+                self.assertIn('Coordinator launch tier: complex.', send.call_args.args[1])
+                self.assertEqual(started.get('state'), 'started', started)
+                self.assertEqual(json.loads(path.read_text())['route'], route)
 
     def test_watch_submission_pins_receipt_and_retains_an_ambiguous_send(self):
         import om_coordinator_launch as launch
@@ -2916,7 +2993,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         launcher.assert_not_called()
 
     def test_start_ready_falls_back_to_neon_and_opus_and_refuses_when_none_eligible(self):
-        codex_route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+        codex_route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
         opus_route = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'}
 
         # 1. Neon paused -> starts on Sol med (step 2) bound to issue #896 with verified receipt.
@@ -4331,7 +4408,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
 
     def test_a1_4_prepared_pane_paused_route_or_conflicting_priority_never_reports_proved_empty(self):
         ts = 1_796_788_800.0
-        sol_route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+        sol_route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
         path = self._write_record(961, state='unknown')
         record = json.loads(path.read_text())
         pathlib.Path(record['worktree']).mkdir(parents=True, exist_ok=True)
@@ -4355,6 +4432,29 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         code_h, res_h = start_ready.prepare_watch_start(self.lead_run, env=env_held, include_queue_state=True)
         self.assertEqual((code_h, res_h['state'], res_h['queue_state']), (0, 'none', 'held'))
         self.assertEqual(res_h['reason'], 'prepared_route_held')
+
+        # 1b. Regression for a1.3: a Watch start prepared when Astra Medium was Complex (tier='complex')
+        #     enforces retired-Complex Pod enablement & quota checks and declares Complex in its prompt.
+        astra_med = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
+        disabled_cfg = dict(_pod_config(), enabled=['antigravity/gemini-4-neon/high', 'codex/gpt-6.3-astra/high'])
+        env_dis, _, _ = self._build_env(pod_config=disabled_cfg, quota_snapshot=_healthy_quota_snap(now=ts))
+        env_dis.now = ts
+        with self.assertRaises(start_ready.StartReadyRefused) as ctx_dis:
+            start_ready._check_prepared_route(env_dis, astra_med, disabled_cfg, reserved_tier='complex')
+        self.assertEqual(ctx_dis.exception.code, 'prepared_route_held')
+
+        enabled_cfg = dict(_pod_config(), enabled=['codex/gpt-6.3-astra/medium'])
+        empty_codex = _healthy_quota_snap(now=ts, codex_used=100.0)
+        empty_codex['pools']['codex']['extra_usage'] = {'enabled': False, 'unlimited': False, 'balance': 0.0}
+        env_empty, _, _ = self._build_env(pod_config=enabled_cfg, quota_snapshot=empty_codex)
+        env_empty.now = ts
+        with self.assertRaises(start_ready.StartReadyRefused) as ctx_empty:
+            start_ready._check_prepared_route(env_empty, astra_med, enabled_cfg, reserved_tier='complex')
+        self.assertEqual(ctx_empty.exception.code, 'prepared_route_held')
+
+        import om_coordinator_launch as launch
+        self.assertIn('Coordinator launch tier: complex.', launch._coordinator_start_prompt(961, astra_med, tier='complex'))
+        self.assertIn('Coordinator launch tier: standard.', launch._coordinator_start_prompt(961, astra_med))
 
         # 2. Live prepared pane whose issue has conflicting priority labels -> queue_state='unavailable', NEVER 'empty'!
         env_pri, _, _ = self._build_env(

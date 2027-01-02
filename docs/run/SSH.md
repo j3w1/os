@@ -43,7 +43,8 @@ The server policy stays key-only `j3w1` over the tailnet.
 | Key | Path |
 |---|---|
 | Workstation | Its own key for the development host, verified independently |
-| Gateway client | A dedicated forced-command identity for the optional gateway |
+| Gateway client | A dedicated forced-command identity (`gateway-key`) for routine gateway operations (`edge.health`, `edge.preview.list`, `edge.preview.remove`) |
+| Gateway owner release key | Existing owner SSH key (`gateway-owner-key`), scoped exclusively to `edge.release.install` with a fresh owner confirmation card, pinned `edge.address`/`edge.host_key`, and non-interactive `sudo -n` |
 | Development host | A separate identity per enrolled workstation |
 | dev `/etc/om/hermes/deploy_key` (root-only) | OM Hermes preservation → GitHub `j3w1/private-state` only, as a deploy key |
 

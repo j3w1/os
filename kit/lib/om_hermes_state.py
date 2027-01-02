@@ -77,15 +77,12 @@ PARTS = ('databases', 'personal', 'sessions', 'supporting')
 PERSONAL = ('SOUL.md', 'memories/', 'skills/', 'hooks/', 'scripts/', 'cron/jobs.json')
 #: The home's symlinks, as one file inside `supporting`. The name is reserved: a home that uses it is refused.
 LINKS = '.ce-links.json'
-#: Where a restore of a version 2 copy rebuilds the unmodified skill files that copy left out: the running
-#: Hermes release's bundled skills and OS's installed seed. Hermes's skills/.bundled_manifest and OS's
-#: .om-seed.json are personal state, so update and deletion tracking survive a restore.
+#: Where the reading copy checks whether a file under skills/ is an unmodified shipped skill:
+#: the running Hermes release's bundled skills and OS's installed seed.
 SKILL_SOURCES = {'hermes': pathlib.Path('/opt/om-hermes/current/src/skills'),
                  # Official optional skills install at the same relative path they have here.
                  'hermes-optional': pathlib.Path('/opt/om-hermes/current/src/optional-skills'),
                  'ce': pathlib.Path('/usr/local/lib/om/templates/hermes-seed/skills')}
-#: Version 2 copies only: skill files an earlier release shipped, in their own component.
-STOCK_EARLIER = 'skills-earlier'
 GIT_NAMES = ('.git', '.gitattributes', '.gitmodules', '.gitignore', '.lfsconfig')
 SECRETISH = ('key', 'token', 'secret', 'password', 'passwd', 'auth', 'cookie', 'credential', 'env', 'header')
 READABLE_FILE_LIMIT = 1024 * 1024
@@ -1310,9 +1307,8 @@ PROBE_SCAN = 50
 #: would fire again, and a delivery cron/delivery_queue.py still holds as queued would be sent again.
 RESTORED_INERT = ('cron/jobs.json', 'cron/deliveries.db')
 INERT_DIR = 'cron/restored-inert'
-#: Where restore-check decrypts: the unit's private /tmp.
+#: Where a preview restore decrypts: the unit's private /tmp.
 RESTORE_TMP = pathlib.Path('/tmp/om-hermes-restore')
-COMPONENT_FILE = re.compile(r'payload/[A-Za-z0-9._-]+\.tar\.zst\.age\Z')
 
 
 def _token_char(ch: str) -> bool:
@@ -1435,114 +1431,12 @@ def search_probe(db: pathlib.Path) -> dict:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def validate_readable(payload: pathlib.Path, manifest: dict) -> set:
-    """The readable tree of the fetched commit is exactly the manifest's readable rows: regular files
-    at their digests, none missing, none extra, and none a credential path a restore keeps."""
-    rows = manifest.get('readable', [])
-    listed = {r['path']: r for r in rows if isinstance(r, dict) and isinstance(r.get('path'), str)}
-    if len(listed) != len(rows):
-        raise ValueError('The manifest readable list is malformed')
-    found = set()
-    for p, rel in walk(payload / 'readable'):
-        row = listed.get(rel)
-        if p.is_symlink() or not p.is_file() or row is None or _sha256(p) != row.get('sha256'):
-            raise ValueError('readable/' + rel[:120] + ' is not what the manifest recorded')
-        cls, rule = classify(rel)
-        if cls == 'excluded' and rule in EXCLUSION_REASONS['credential']:
-            raise ValueError('readable/' + rel[:120] + ' is a credential path a restore never writes')
-        found.add(rel)
-    if set(listed) - found:
-        raise ValueError(str(len(set(listed) - found)) + ' readable file(s) the manifest lists are missing')
-    return found
-
-
-def validate_plain(name: str, entry: dict, plain: bytes, manifest: dict) -> list:
-    """One decrypted component, before anything of it is extracted, is exactly what the manifest
-    recorded: its digest (a database's row digest is checked once it is extracted), clean distinct
-    paths of regular files (or links an older capture archived), the right members (a database alone,
-    the listed earlier-stock files at their digests, or the recorded count), and never a credential,
-    which a restore keeps and must not overwrite. Returns the member paths."""
-    digest = str(entry.get('digest', ''))
-    if digest.startswith('tar:'):
-        if hashlib.sha256(plain).hexdigest() != digest[4:]:
-            raise ValueError('Component ' + name + ' does not hold what the manifest recorded (digest differs)')
-    elif not digest.startswith('rows:'):
-        raise ValueError('Component ' + name + ' has an unknown digest kind')
-    with tarfile.open(fileobj=io.BytesIO(plain)) as tar:
-        members = tar.getmembers()
-        files = {m.name: tar.extractfile(m).read() for m in members if m.isfile() and name == STOCK_EARLIER}
-    paths = []
-    for m in members:
-        parts = pathlib.PurePosixPath(m.name).parts
-        if (not m.name or m.name.startswith('/') or '..' in parts or str(pathlib.PurePosixPath(m.name)) != m.name
-                or m.name in paths):
-            raise ValueError('Unsafe or repeated path in component ' + name + ': ' + m.name[:120])
-        if not (m.isfile() or m.issym()):
-            raise ValueError('Unexpected member type in component ' + name)
-        cls, rule = classify(m.name)
-        if cls == 'excluded' and rule in EXCLUSION_REASONS['credential']:
-            raise ValueError('Component ' + name + ' holds ' + m.name[:80] + ', a credential path a restore never writes')
-        paths.append(m.name)
-    listed = entry.get('paths')
-    if name.startswith('db-'):
-        if not isinstance(listed, list) or len(listed) != 1 or paths != listed or not members[0].isfile():
-            raise ValueError('Component ' + name + ' does not hold exactly its one database')
-    elif name == STOCK_EARLIER:
-        want = {e.get('path'): e.get('sha256') for e in manifest.get('stock_earlier', []) if isinstance(e, dict)}
-        if set(paths) != set(want) or any(hashlib.sha256(files.get(p, b'')).hexdigest() != want[p] for p in paths):
-            raise ValueError('Component ' + name + ' does not hold exactly the earlier-stock files the manifest lists')
-    elif isinstance(listed, list):
-        if sorted(paths) != sorted(listed):
-            raise ValueError('Component ' + name + ' does not hold exactly the files the manifest lists')
-    elif entry.get('files') != len(paths):
-        raise ValueError('Component ' + name + ' holds ' + str(len(paths)) + ' files; the manifest recorded '
-                         + str(entry.get('files')))
-    return paths
-
-
 def _decrypt(blob: pathlib.Path, identity: str, name: str) -> bytes:
     p = subprocess.run(['age', '-d', '-i', '/dev/stdin', str(blob)], input=identity.encode(), capture_output=True)
     if p.returncode:
         raise ValueError('Component ' + name + ' does not decrypt with this identity: '
                          + p.stderr.decode(errors='replace').strip()[-160:])
     return subprocess.run(['zstd', '-q', '-d', '-c'], input=p.stdout, capture_output=True, check=True).stdout
-
-
-def restore_check(payload: pathlib.Path, identity: str) -> dict:
-    """Decrypt every component into private /tmp and prove it before anything is replaced: the
-    plaintext and the readable tree are exactly what the manifest recorded, the databases pass
-    integrity_check and their row digests, and the session database answers the search and lineage
-    probe."""
-    out = RESTORE_TMP
-    shutil.rmtree(out, ignore_errors=True)
-    out.mkdir(mode=0o700)
-    manifest = json.loads((payload / 'manifest.json').read_text())
-    readable = validate_readable(payload, manifest)
-    held = set()
-    for name, entry in sorted(manifest['components'].items()):
-        if not COMPONENT_FILE.match(str(entry.get('file', ''))):
-            raise ValueError('Component ' + name + ' names an unexpected file')
-        plain = _decrypt(payload / entry['file'], identity, name)
-        members = set(validate_plain(name, entry, plain, manifest))
-        if members & (held | readable):
-            raise ValueError('Component ' + name + ' repeats a path the preservation holds elsewhere')
-        held |= members
-        with tarfile.open(fileobj=io.BytesIO(plain)) as tar:
-            tar.extractall(out, filter='data') if hasattr(tarfile, 'data_filter') else tar.extractall(out)
-        if name.startswith('db-'):
-            db = out / entry['paths'][0]
-            con = sqlite3.connect('file:' + str(db) + '?mode=ro', uri=True)
-            try:
-                if con.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
-                    raise ValueError('Restored database fails integrity_check: ' + entry['paths'][0])
-            finally:
-                con.close()
-            if ('rows:' + db_digest(db)) != entry['digest']:
-                raise ValueError('Restored database digest differs from the manifest: ' + entry['paths'][0])
-    probe = search_probe(out / SESSION_DB) if SESSION_DB in held else None
-    return {'decrypted': sorted(manifest['components']), 'at': str(out), 'rebuild': rebuild_plan(manifest),
-            'validated': {'components': len(manifest['components']), 'files': len(held), 'readable': len(readable)},
-            'probe': probe}
 
 
 def count_jobs(path: pathlib.Path):
@@ -1554,6 +1448,38 @@ def count_jobs(path: pathlib.Path):
         return None
     jobs = doc.get('jobs') if isinstance(doc, dict) else doc
     return len(jobs) if isinstance(jobs, list) else None
+
+
+_WAITING_DELIVERY_STATES = ('queued', 'pending', 'waiting', 'retry', 'retrying', 'scheduled')
+_DONE_DELIVERY_STATES = ('sent', 'delivered', 'completed', 'done', 'failed', 'cancelled', 'canceled', 'dead')
+_KNOWN_DELIVERY_STATES = set(_WAITING_DELIVERY_STATES) | set(_DONE_DELIVERY_STATES)
+
+
+def count_waiting_messages(path: pathlib.Path) -> int | None:
+    """Waiting/queued records in an inactive cron/deliveries.db, or None when unreadable,
+    missing a state/status column, or holding unrecognized state values."""
+    try:
+        con = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deliveries'").fetchone():
+            return None
+        cols = {row[1].lower() for row in con.execute('PRAGMA table_info(deliveries)')}
+        state_col = 'state' if 'state' in cols else ('status' if 'status' in cols else None)
+        if not state_col:
+            return None
+        waiting = 0
+        for raw_state, count in con.execute('SELECT LOWER(COALESCE(' + state_col + ", '')), COUNT(*) FROM deliveries GROUP BY 1"):
+            if raw_state not in _KNOWN_DELIVERY_STATES:
+                return None
+            if raw_state in _WAITING_DELIVERY_STATES:
+                waiting += int(count)
+        return waiting
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
 
 
 def make_inert(home: pathlib.Path) -> dict:
@@ -1606,165 +1532,7 @@ def retire_historical_jobs(home: pathlib.Path) -> dict | None:
     return moved
 
 
-def verify_restored(manifest: dict, before) -> dict:
-    """The restored home read back: every readable file at its preserved digest and mode,
-    cron/jobs.json inert, and the session database answering the search and lineage probe exactly as
-    the candidate did before the replacement."""
-    checked = 0
-    for row in manifest.get('readable', []):
-        rel = row.get('path') if isinstance(row, dict) else None
-        if not isinstance(rel, str) or rel == 'config.yaml.sanitized' or rel in RESTORED_INERT:
-            continue
-        path = HERMES_HOME / rel
-        if path.is_symlink() or not path.is_file() or _sha256(path) != row.get('sha256'):
-            raise ValueError('The restored ' + rel[:120] + ' does not hold the preserved bytes')
-        want = 0o700 if row.get('executable') else 0o600
-        if stat.S_IMODE(path.stat().st_mode) != want:
-            raise ValueError('The restored ' + rel[:120] + ' has mode ' + oct(stat.S_IMODE(path.stat().st_mode)) + ', not '
-                             + oct(want))
-        checked += 1
-    if (HERMES_HOME / 'cron/jobs.json').read_bytes() != hp.INERT_JOBS_TEXT.encode():
-        raise ValueError('The restored cron/jobs.json is not the empty store')
-    after = search_probe(HERMES_HOME / SESSION_DB) if before is not None else None
-    if after != before:
-        raise ValueError('The restored ' + SESSION_DB + ' does not answer the search and lineage probe as the candidate '
-                         'did before the replacement')
-    return {'readable': checked, 'probe': after}
-
-
-def rebuild_entries(manifest: dict) -> list:
-    """The manifest's reconstructible files, each checked to be a skill path of a known source."""
-    out = []
-    for e in manifest.get('reconstructible', []):
-        rel = e.get('path', '') if isinstance(e, dict) else ''
-        parts = pathlib.PurePosixPath(rel).parts
-        if (not rel.startswith('skills/') or rel.startswith('/') or '..' in parts or str(pathlib.PurePosixPath(rel)) != rel
-                or any(x.startswith('.git') for x in parts) or e.get('source') not in SKILL_SOURCES
-                or not isinstance(e.get('sha256'), str) or len(e['sha256']) != 64):
-            raise ValueError('Unsafe reconstructible entry in the manifest: ' + repr(rel)[:80])
-        out.append(e)
-    return out
-
-
-def skill_folder(source: str, rel: str) -> str:
-    """The skill a source file belongs to: the nearest folder above it that holds a SKILL.md."""
-    root, parts = SKILL_SOURCES[source], pathlib.PurePosixPath(rel[len('skills/'):]).parts[:-1]
-    for n in range(len(parts), 0, -1):
-        if (root.joinpath(*parts[:n]) / 'SKILL.md').is_file():
-            return 'skills/' + '/'.join(parts[:n])
-    return 'skills/' + '/'.join(parts[:1])
-
-
-def rebuild_plan(manifest: dict) -> dict:
-    """How each reconstructible file will be rebuilt from what is installed now: the same bytes
-    ('exact'); for Hermes, the installed release's own version ('newer', with the skills this
-    touches); for CE, its current seed ('om_newer', which CE's seeding records by itself); or not at
-    all ('missing')."""
-    plan = {'exact': 0, 'newer': [], 'newer_skills': [], 'ce_newer': 0, 'missing': []}
-    for e in rebuild_entries(manifest):
-        path = source_file(e['source'], e['path'])
-        if path is None:
-            plan['missing'].append(e['path'])
-        elif _sha256(path) == e['sha256']:
-            plan['exact'] += 1
-        elif e['source'] == 'ce':
-            plan['ce_newer'] += 1
-        else:
-            plan['newer'].append(e['path'])
-            folder = skill_folder(e['source'], e['path'])
-            if folder not in plan['newer_skills']:
-                plan['newer_skills'].append(folder)
-    return plan
-
-
-def rebuild(manifest: dict) -> dict:
-    """Write every reconstructible file from its installed source, with the source's exec bit as
-    Hermes's own copy keeps it. The personal files are laid over this afterwards."""
-    plan = rebuild_plan(manifest)
-    for e in rebuild_entries(manifest):
-        path = source_file(e['source'], e['path'])
-        if path is None:
-            continue
-        target = HERMES_HOME / e['path']
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if target.is_symlink() or target.exists():
-            target.unlink()
-        shutil.copyfile(path, target)
-        os.chmod(target, 0o755 if path.stat().st_mode & 0o100 else 0o644)
-    return plan
-
-
-def restore_apply(payload: pathlib.Path, identity: str, rollback: pathlib.Path) -> dict:
-    """Replace personal state with the preserved revision, keeping the old state as a rollback.
-
-    Credentials and any pairing left from WhatsApp are not part of a preservation and stay as they are.
-    Schedules and queued deliveries come back as data only (make_inert), every mount point env
-    protection needs is in place, and the result must read back as preserved and answer the search
-    and lineage probe as the candidate did (verify_restored); otherwise the restore fails and root
-    keeps Hermes stopped."""
-    checked = restore_check(payload, identity)
-    decrypted = pathlib.Path(checked['at'])
-    rollback.mkdir(parents=True, exist_ok=True)
-    manifest = json.loads((payload / 'manifest.json').read_text())
-    moved = []
-    for row in inventory()['rows']:
-        # Credentials and pairing stay; everything else moves to the rollback copy, database
-        # side files included, so a stale WAL can never replay over the restored history.
-        if row['class'] == 'excluded' and row['component'] in EXCLUSION_REASONS['credential']:
-            continue
-        src = HERMES_HOME / row['path']
-        dest = rollback / row['path']
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        # Separate bind mounts: a rename across them fails, so move copies when it must.
-        shutil.move(str(src), str(dest))
-        moved.append(row['path'])
-    # Folders the move emptied go too: Hermes reads a missing skill as deleted, an empty one as
-    # present, and only what the preservation holds is rebuilt below.
-    for dirpath, _dirs, _files in os.walk(HERMES_HOME, topdown=False, followlinks=False):
-        folder = pathlib.Path(dirpath)
-        if folder in (HERMES_HOME, HERMES_HOME / 'skills' / GUIDE):
-            continue                     # the guide's mount point stays (4.1.0)
-        if not folder.is_symlink() and not any(folder.iterdir()):
-            folder.rmdir()
-    # Stock and CE skill files first, from what is installed; the preserved personal files, edited
-    # versions of those included, are laid over them.
-    rebuilt = rebuild(manifest)
-    executable = {r['path'] for r in manifest.get('readable', []) if isinstance(r, dict) and r.get('executable')}
-    for p, rel in walk(payload / 'readable'):
-        if rel == 'config.yaml.sanitized':
-            continue
-        target = HERMES_HOME / rel
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if target.is_symlink():
-            target.unlink()
-        shutil.copyfile(p, target)
-        os.chmod(target, 0o700 if rel in executable else 0o600)
-    for p, rel in walk(decrypted):
-        target = HERMES_HOME / rel
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if p.is_symlink():
-            target.symlink_to(os.readlink(p))
-        else:
-            shutil.copyfile(p, target)
-            # The archive keeps the owner's exec bit (tar_bytes), so a script comes back runnable.
-            os.chmod(target, 0o700 if p.stat().st_mode & 0o100 else 0o600)
-    for link in manifest.get('links', []):
-        rel = link['path'] if isinstance(link, dict) else None
-        if not rel or rel.startswith('/') or '..' in pathlib.PurePosixPath(rel).parts:
-            continue
-        target = HERMES_HOME / rel
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if not target.exists() and not target.is_symlink():
-            target.symlink_to(link['target'])
-    shutil.rmtree(decrypted, ignore_errors=True)
-    inert = make_inert(HERMES_HOME)
-    ensure_mount_points(HERMES_HOME)
-    verified = verify_restored(manifest, checked.get('probe'))
-    return {'restored': True, 'previous_state': str(rollback), 'replaced': len(moved), 'rebuild': rebuilt,
-            'inert': inert, 'verified': verified, 'validated': checked.get('validated')}
-
-
-# ---------- a version 3 copy: read into a new folder, never into the live home ----------
+# ---------- a version 3 copy: read into a new folder, or staged beside live Hermes (os#337) ----------
 
 def copy_problem(manifest) -> str | None:
     """Why a manifest is not exactly what a version 3 backup writes, or None: no other field is accepted."""
@@ -1783,7 +1551,8 @@ def copy_problem(manifest) -> str | None:
     return None
 
 
-def read_copy(payload: pathlib.Path, identity: str, dest: pathlib.Path | None = None) -> dict:
+def read_copy(payload: pathlib.Path, identity: str, dest: pathlib.Path | None = None,
+              live_check: bool = False) -> dict:
     """Decrypt a version 3 copy into `dest`, a new and empty folder, and read every file back. Without `dest` it goes
     to a private folder and is removed again. Saved jobs and queued deliveries come back as data only."""
     manifest = json.loads((payload / 'manifest.json').read_text())
@@ -1829,7 +1598,7 @@ def read_copy(payload: pathlib.Path, identity: str, dest: pathlib.Path | None = 
         probe = search_check(home / SESSION_DB) if SESSION_DB in written else None
         # Old jobs and deliveries end where nothing runs them, in a folder no earlier restore used.
         used = {int(rel.split('/')[2]) for rel in written if INERT_ENTRY.fullmatch(rel)}
-        folder, jobs = INERT_DIR + '/' + str(_next_inert_number(used)) + '/', None
+        folder, jobs, waiting = INERT_DIR + '/' + str(_next_inert_number(used)) + '/', 0, 0
         empty = hp.INERT_JOBS_TEXT.encode()
         for rel in RESTORED_INERT:
             if rel in written and written[rel][0] != hashlib.sha256(empty).hexdigest():
@@ -1837,7 +1606,10 @@ def read_copy(payload: pathlib.Path, identity: str, dest: pathlib.Path | None = 
                 (home / final).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 os.rename(home / rel, home / final)
                 written[final] = written.pop(rel)
-                jobs = count_jobs(home / final) if rel == 'cron/jobs.json' else jobs
+                if rel == 'cron/jobs.json':
+                    jobs = count_jobs(home / final)
+                elif rel == 'cron/deliveries.db':
+                    waiting = count_waiting_messages(home / final)
         if 'cron/jobs.json' not in written:
             (home / 'cron').mkdir(mode=0o700, exist_ok=True)
             (home / 'cron/jobs.json').write_bytes(empty)
@@ -1855,11 +1627,339 @@ def read_copy(payload: pathlib.Path, identity: str, dest: pathlib.Path | None = 
         wrong = sum(found.get(rel) != wanted.get(rel) for rel in {*found, *wanted})
         if wrong:
             raise Said(str(wrong) + ' restored file(s) or link(s) differ from the backup')
+        if live_check:
+            _check_protected_layout(home)
+            _scan_live_candidate(home)
+        kept_count = sum(rel.startswith(folder) for rel in written)
         return {'files': len(written), 'links': len(links), 'databases': len(databases), 'jobs': jobs,
-                'kept': sum(rel.startswith(folder) for rel in written), 'probe': probe}
+                'waiting': waiting, 'kept': kept_count, 'inert_folder': folder.rstrip('/') if kept_count else None,
+                'bytes': sum((home / rel).stat().st_size for rel in written), 'probe': probe}
     finally:
         if dest is None:
             shutil.rmtree(home, ignore_errors=True)
+
+
+LIVE_PROTECTED_DIRS = (
+    'cron', 'profiles', 'skills', 'skills/' + GUIDE, 'platforms', 'platforms/whatsapp',
+    *(r.rstrip('/') for r in EXCLUSION_REASONS['credential'] if r.endswith('/')),
+)
+LIVE_PROTECTED_FILES = (
+    '.op.env',
+    *(r for r in EXCLUSION_REASONS['credential'] if not r.endswith('/')),
+)
+LIVE_PROTECTED_PATHS = LIVE_PROTECTED_DIRS + LIVE_PROTECTED_FILES
+
+
+def _is_credential_rel(rel: str) -> bool:
+    return under(rel, EXCLUSION_REASONS['credential']) is not None
+
+
+def _no_symlink_components(root: pathlib.Path, rel: str):
+    cur = root
+    for part in pathlib.PurePosixPath(rel).parts:
+        cur = cur / part
+        if os.path.lexists(cur) and cur.is_symlink():
+            raise Said('A protected folder or login path is a symlink; nothing was changed')
+
+
+def _check_protected_layout(root: pathlib.Path):
+    """Verify protected folders/files under `root` have no symlink components or wrong entry types,
+    independently of whether any credential files exist (including rebuilt servers)."""
+    for rel in LIVE_PROTECTED_PATHS:
+        _no_symlink_components(root, rel)
+    for rel in LIVE_PROTECTED_DIRS:
+        p = root / rel
+        if os.path.lexists(p) and (p.is_symlink() or not p.is_dir()):
+            raise Said('A protected folder collides with a restored file or link; nothing was changed')
+    for rel in LIVE_PROTECTED_FILES:
+        p = root / rel
+        if os.path.lexists(p) and (p.is_symlink() or not p.is_file()):
+            raise Said('A protected file path collides with a restored folder or link; nothing was changed')
+
+
+def _scan_live_candidate(staged: pathlib.Path):
+    """Run guarded-start safety checks on the staged candidate before touching live state;
+    expose only safe categories, never backup filenames or values."""
+    raw = home_code(staged, protected=True)
+    if not raw:
+        return
+    cats = set()
+    for err in raw:
+        if 'plugin code' in err:
+            cats.add('plugin code')
+        elif 'hook code' in err:
+            cats.add('hook handler')
+        elif 'cannot process' in err:
+            cats.add('unparseable config.yaml')
+        elif 'fallback copy' in err:
+            cats.add('disallowed config fallback')
+        else:
+            cats.add('disallowed config setting')
+    raise Said('The staged Hermes home failed safety scan (' + ', '.join(sorted(cats)) + '); nothing was changed')
+
+
+def live_preflight(home: pathlib.Path | None = None) -> dict:
+    """Check the running Hermes home read-only before any live-restore mutation: no symlinks on
+    protected or login paths (including `cron`), every regular file and folder readable, and measure sizes."""
+    home = HERMES_HOME if home is None else home
+    if not os.path.lexists(home):
+        return {'exists': False, 'live_bytes': 0, 'credentials': 0, 'credentials_bytes': 0}
+    st_home = os.lstat(home)
+    if stat.S_ISLNK(st_home.st_mode) or not stat.S_ISDIR(st_home.st_mode):
+        raise Said('The live Hermes home is not a regular folder; nothing was changed')
+    _check_protected_layout(home)
+    unreadable_count, live_bytes, credentials, credentials_bytes = 0, 0, 0, 0
+
+    def bad_dir(_err):
+        nonlocal unreadable_count
+        unreadable_count += 1
+
+    for dirpath, dirnames, filenames in os.walk(home, onerror=bad_dir, followlinks=False):
+        dirnames.sort()
+        cur = pathlib.Path(dirpath)
+        for d in dirnames:
+            p = cur / d
+            rel = str(p.relative_to(home))
+            if p.is_symlink() and _is_credential_rel(rel):
+                raise Said('A login or pairing path in the live Hermes home is a symlink; nothing was changed')
+        for name in sorted(filenames):
+            p = cur / name
+            rel = str(p.relative_to(home))
+            try:
+                st_l = os.lstat(p)
+            except OSError:
+                unreadable_count += 1
+                continue
+            if stat.S_ISLNK(st_l.st_mode):
+                if _is_credential_rel(rel):
+                    raise Said('A login or pairing path in the live Hermes home is a symlink; nothing was changed')
+                continue
+            if not stat.S_ISREG(st_l.st_mode):
+                if _is_credential_rel(rel):
+                    raise Said('A login or pairing path in the live Hermes home is not a regular file; nothing was changed')
+                continue       # never open runtime FIFOs or sockets
+            try:
+                fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                try:
+                    st_f = os.fstat(fd)
+                finally:
+                    os.close(fd)
+            except OSError:
+                unreadable_count += 1
+                continue
+            if not stat.S_ISREG(st_f.st_mode):
+                if _is_credential_rel(rel):
+                    raise Said('A login or pairing path in the live Hermes home is not a regular file; nothing was changed')
+                continue
+            live_bytes += st_f.st_size
+            if _is_credential_rel(rel):
+                _no_symlink_components(home, rel)
+                credentials += 1
+                credentials_bytes += st_f.st_size
+    if unreadable_count:
+        raise Said(str(unreadable_count) + ' file(s) or folder(s) in the live Hermes home cannot be read; nothing was changed')
+    return {'exists': True, 'live_bytes': live_bytes, 'credentials': credentials, 'credentials_bytes': credentials_bytes}
+
+
+def _clear_staged_credentials(staged: pathlib.Path):
+    """Remove previously staged credential files before reconciling against the stopped source."""
+    def stop(_err):
+        raise Said('A folder in the staged Hermes home could not be read while refreshing logins')
+
+    for p, rel in list(walk(staged, stop)):
+        if not _is_credential_rel(rel):
+            continue
+        _no_symlink_components(staged, rel)
+        if p.is_symlink() or not p.is_file():
+            raise Said('A staged login or pairing entry is not a regular file')
+        p.unlink()
+
+
+def _copy_credentials(live_home: pathlib.Path, staged: pathlib.Path) -> int:
+    """Copy current logins and pairings from `live_home` into `staged` without following symlinks
+    or printing any path or value, and read every copied file back to verify exact set, bytes, and mode."""
+    if not os.path.lexists(live_home):
+        return 0
+    st_live = os.lstat(live_home)
+    if stat.S_ISLNK(st_live.st_mode) or not stat.S_ISDIR(st_live.st_mode):
+        raise Said('The live Hermes home is not a regular folder')
+
+    def stop(_err):
+        raise Said('A folder in the live Hermes home could not be read while preserving logins')
+
+    expected = {}
+    for p, rel in walk(live_home, stop):
+        if not _is_credential_rel(rel):
+            continue
+        _no_symlink_components(live_home, rel)
+        _no_symlink_components(staged, rel)
+        if p.is_symlink():
+            raise Said('A login or pairing entry in the live Hermes home is a symlink')
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            st_src = os.fstat(fd)
+            if not stat.S_ISREG(st_src.st_mode):
+                raise Said('A login or pairing entry in the live Hermes home is not a regular file')
+            with os.fdopen(fd, 'rb', closefd=False) as f:
+                data = f.read()
+        finally:
+            os.close(fd)
+        mode = (stat.S_IMODE(st_src.st_mode) & 0o700) or 0o600
+        dest = staged / rel
+        cur = staged
+        for part in pathlib.PurePosixPath(rel).parts[:-1]:
+            cur = cur / part
+            if os.path.lexists(cur):
+                if cur.is_symlink() or not cur.is_dir():
+                    raise Said('A preserved login path collides with a restored file or link')
+            else:
+                cur.mkdir(mode=0o700)
+        if os.path.lexists(dest):
+            raise Said('A preserved login or pairing collides with a restored entry')
+        out_fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+        try:
+            with os.fdopen(out_fd, 'wb', closefd=False) as f:
+                f.write(data)
+        finally:
+            os.close(out_fd)
+        os.chmod(dest, mode)
+        expected[rel] = (hashlib.sha256(data).hexdigest(), mode)
+
+    found = {}
+    for p, rel in walk(staged, stop):
+        if not _is_credential_rel(rel):
+            continue
+        _no_symlink_components(staged, rel)
+        if p.is_symlink():
+            raise Said('A staged login or pairing entry is a symlink')
+        chk_fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            st_dst = os.fstat(chk_fd)
+            if not stat.S_ISREG(st_dst.st_mode):
+                raise Said('A staged login or pairing entry is not a regular file')
+            with os.fdopen(chk_fd, 'rb', closefd=False) as f:
+                got = f.read()
+        finally:
+            os.close(chk_fd)
+        found[rel] = (hashlib.sha256(got).hexdigest(), stat.S_IMODE(st_dst.st_mode))
+    if found != expected:
+        raise Said('Preserved logins or pairings did not verify after copying')
+    return len(expected)
+
+
+def _non_cred_digest(staged: pathlib.Path) -> str:
+    """Deterministic digest of every non-credential regular file (bytes + mode) and symlink in `staged`."""
+    def stop(_err):
+        raise Said('A folder in the staged Hermes home could not be verified')
+
+    h = hashlib.sha256()
+    for p, rel in walk(staged, stop):
+        if _is_credential_rel(rel):
+            continue
+        if p.is_symlink():
+            row = ['L', rel, os.readlink(p)]
+        else:
+            st_f = os.lstat(p)
+            if not stat.S_ISREG(st_f.st_mode):
+                raise Said('An unexpected special file is in the staged Hermes home')
+            row = ['F', rel, _sha256(p), stat.S_IMODE(st_f.st_mode)]
+        h.update((json.dumps(row, separators=(',', ':')) + '\n').encode('utf-8'))
+    return h.hexdigest()
+
+
+def _verify_staged_candidate(staged: pathlib.Path, inert_folder: str | None, inert_kept: int) -> dict:
+    """Verify protected layout, mount points, inert schedules/waiting deliveries, and safety scan."""
+    _check_protected_layout(staged)
+    guide_dir = staged / 'skills' / GUIDE
+    if not guide_dir.is_dir() or guide_dir.is_symlink():
+        raise Said('The operator guide mount point is missing or is a symlink')
+    for rel in ('cron', 'profiles'):
+        p = staged / rel
+        if p.is_symlink() or not p.is_dir():
+            raise Said('A required mount folder in the staged home is missing or is a symlink')
+    for rel in ('.env', '.op.env'):
+        p = staged / rel
+        if p.is_symlink() or not p.is_file():
+            raise Said('A required mount file in the staged home is missing or is a symlink')
+    jobs_file = staged / 'cron/jobs.json'
+    if (jobs_file.is_symlink() or not jobs_file.is_file()
+            or jobs_file.read_bytes() != hp.INERT_JOBS_TEXT.encode()
+            or stat.S_IMODE(jobs_file.stat().st_mode) != 0o600):
+        raise Said('The staged cron/jobs.json is not the verified empty store')
+    for rel in RESTORED_INERT:
+        if rel != 'cron/jobs.json' and os.path.lexists(staged / rel):
+            raise Said('A restored waiting-message store remained active in the staged home')
+    jobs, waiting = 0, 0
+    if inert_kept:
+        if not inert_folder or not re.fullmatch(r'cron/restored-inert/[1-9][0-9]*', inert_folder):
+            raise Said('The staged inert schedule archive folder is invalid')
+        inert_path = staged / inert_folder
+        if inert_path.is_symlink() or not inert_path.is_dir():
+            raise Said('The staged inert schedule archive folder is missing')
+        inert_files = [p for p in inert_path.iterdir() if not p.is_symlink() and p.is_file()]
+        if len(inert_files) != inert_kept:
+            raise Said('The staged inert schedule archive does not hold every disabled store')
+        if (inert_path / 'jobs.json').is_file():
+            jobs = count_jobs(inert_path / 'jobs.json')
+        if (inert_path / 'deliveries.db').is_file():
+            waiting = count_waiting_messages(inert_path / 'deliveries.db')
+    _scan_live_candidate(staged)
+    return {'jobs': jobs, 'waiting': waiting, 'candidate_digest': _non_cred_digest(staged)}
+
+
+def stage_live_copy(payload: pathlib.Path, identity: str, staged: pathlib.Path,
+                    live_home: pathlib.Path | None = None) -> dict:
+    """Build and verify a complete v3 live-restore candidate inside `staged` (empty sibling of live
+    Hermes), preserving current logins/pairings and verifying layout, safety scan, and inert stores."""
+    result = read_copy(payload, identity, dest=staged)
+    _check_protected_layout(staged)
+    creds = _copy_credentials(live_home, staged) if live_home is not None and os.path.lexists(live_home) else 0
+    ensure_mount_points(staged)
+    guide_dir = staged / 'skills' / GUIDE
+    if not os.path.lexists(guide_dir):
+        guide_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    verified = _verify_staged_candidate(staged, result['inert_folder'], result['kept'])
+    return {**result, 'jobs': verified['jobs'], 'waiting': verified['waiting'],
+            'candidate_digest': verified['candidate_digest'], 'credentials_preserved': creds}
+
+
+def _assert_no_rebuild_credentials(staged: pathlib.Path):
+    """On a rebuilt server (no source home), only the empty 0600 .env mount placeholder may exist
+    under credential rules; any login, pairing, or non-empty .env is refused."""
+    def stop(_err):
+        raise Said('A folder in the staged Hermes home could not be verified on rebuild')
+
+    for p, rel in walk(staged, stop):
+        if not _is_credential_rel(rel):
+            continue
+        if rel != '.env' or p.is_symlink():
+            raise Said('Unexpected login or pairing entry found in staged home on rebuild')
+        st_f = os.lstat(p)
+        if not stat.S_ISREG(st_f.st_mode) or st_f.st_size != 0 or stat.S_IMODE(st_f.st_mode) != 0o600:
+            raise Said('Unexpected .env content or mode in staged home on rebuild')
+
+
+def verify_live_stage(staged: pathlib.Path, expected_digest: str, inert_folder: str | None, inert_kept: int,
+                      source_home: pathlib.Path | None = None) -> dict:
+    """Reconcile credentials against the stopped source home (or enforce empty rebuild set) and
+    re-verify the staged candidate (digest, protected layout, inert stores, and safety scan) before swap."""
+    if not os.path.lexists(staged) or staged.is_symlink() or not staged.is_dir():
+        raise Said('The staged restore folder is missing or is not a folder')
+    _check_protected_layout(staged)
+    creds = 0
+    if source_home is not None:
+        if not os.path.lexists(source_home) or source_home.is_symlink() or not source_home.is_dir():
+            raise Said('The expected source Hermes folder for credential sync is missing')
+        _clear_staged_credentials(staged)
+        creds = _copy_credentials(source_home, staged)
+    else:
+        _assert_no_rebuild_credentials(staged)
+    ensure_mount_points(staged)
+    verified = _verify_staged_candidate(staged, inert_folder, inert_kept)
+    if verified['candidate_digest'] != expected_digest:
+        raise Said('The staged Hermes home changed since verification; refusing to swap')
+    return {'credentials_preserved': creds, 'jobs': verified['jobs'], 'waiting': verified['waiting'],
+            'candidate_digest': verified['candidate_digest']}
 
 
 # ---------- the protected environment's files ----------
@@ -2294,26 +2394,35 @@ def main(argv=None) -> int:
         elif cmd == 'capture':
             previous = json.loads(pathlib.Path(args[2]).read_text()) if len(args) > 2 else {}
             result = capture(pathlib.Path(args[0]), args[1], previous)
-        elif cmd in ('restore-check', 'restore-apply', 'restore-copy'):
+        elif cmd == 'live-preflight':
+            result = live_preflight(pathlib.Path(args[0]) if args else None)
+        elif cmd == 'verify-live-stage':
+            inert_folder = None if args[2] == '-' else args[2]
+            source_home = pathlib.Path(args[4]) if len(args) > 4 else None
+            result = verify_live_stage(pathlib.Path(args[0]), args[1], inert_folder, int(args[3]), source_home)
+        elif cmd in ('restore-copy', 'stage-live'):
             identity = sys.stdin.read()
             if not identity.startswith('AGE-SECRET-KEY-'):
                 raise Said('expected an age identity on stdin')
             if cmd == 'restore-copy':
-                result = read_copy(pathlib.Path(args[0]), identity, pathlib.Path(args[1]) if len(args) > 1 else None)
-            elif json.loads((pathlib.Path(args[0]) / 'manifest.json').read_text()).get('schema_version') == 3:
-                raise Said('a version 3 copy is restored only into a new folder')
+                live_check = '--live-check' in args
+                pos = [a for a in args if a != '--live-check']
+                result = read_copy(pathlib.Path(pos[0]), identity, pathlib.Path(pos[1]) if len(pos) > 1 else None,
+                                   live_check=live_check)
             else:
-                result = (restore_check(pathlib.Path(args[0]), identity) if cmd == 'restore-check'
-                          else restore_apply(pathlib.Path(args[0]), identity, pathlib.Path(args[1])))
+                live = pathlib.Path(args[2]) if len(args) > 2 else None
+                result = stage_live_copy(pathlib.Path(args[0]), identity, pathlib.Path(args[1]), live)
         else:
-            print('usage: om-assist-state seed|compat|backup|inventory|readable-export|capture|restore-check|restore-apply|restore-copy|effective|guarded|'
-                  'messaging-skips|telegram-ready|migrate-env|retire-delivery|protect-paths|render-env',
+            print('usage: om-assist-state seed|compat|backup|inventory|readable-export|capture|restore-copy|live-preflight|stage-live|'
+                  'verify-live-stage|effective|guarded|messaging-skips|telegram-ready|migrate-env|retire-delivery|'
+                  'protect-paths|render-env',
                   file=sys.stderr)
             return 2
     except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.CalledProcessError, tarfile.TarError) as e:
         result = {'error': type(e).__name__ + ': ' + str(e)[:400]}
-        if cmd in ('inventory', 'readable-export', 'capture', 'restore-copy'):
-            result = {'error': safe_error(e), 'names': list(getattr(e, 'names', ()))}
+        if cmd in ('inventory', 'readable-export', 'capture', 'restore-copy', 'live-preflight', 'stage-live', 'verify-live-stage'):
+            names = list(getattr(e, 'names', ())) if cmd in ('inventory', 'capture') else []
+            result = {'error': safe_error(e), 'names': names}
         if cmd == 'retire-delivery' and isinstance(e, DeliveryRetirementRefused):
             result['refused'] = e.code
         print(json.dumps(result))

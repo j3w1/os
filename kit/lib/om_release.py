@@ -703,6 +703,7 @@ def generated_documents(role) -> dict:
         for stem in ('om-preview-local-expire', 'om-project-audit', 'om-disk-hygiene', 'om-root-hygiene'):
             for ext in ('service', 'timer'):
                 docs['/etc/systemd/system/' + stem + '.' + ext] = (templates / (stem + '.' + ext)).read_text()
+        docs['/etc/systemd/system/' + inst.RELEASE_RECOVERY_UNIT] = (templates / inst.RELEASE_RECOVERY_UNIT).read_text()
         docs.update(inst.hermes_documents(templates))
         docs.update(inst.secrets_documents(templates))
         docs.update(inst.admin_documents(templates))
@@ -1859,7 +1860,7 @@ def _incomplete_rollback_holds(retention) -> list:
     return [dict(i) for i in blocked if isinstance(i, dict) and i.get('incomplete') and i.get('path')] if isinstance(blocked, list) else []
 
 
-def record_rollback_retention(tx, installed, rollback):
+def record_rollback_retention(tx, installed, rollback, *, save_tx=True):
     """Post-acceptance cleanup under the caller's release lock."""
     import om_retention
     try:
@@ -1875,11 +1876,12 @@ def record_rollback_retention(tx, installed, rollback):
     attempts = tx.rollback_retention
     tx.rollback_retention = result
     msgs = []
-    try:
-        tx.save()
-    except (Exception, KeyboardInterrupt) as error:
-        tx.rollback_retention = attempts
-        msgs.append('⚠ Could not record rollback retention (' + type(error).__name__ + ').')
+    if save_tx:
+        try:
+            tx.save()
+        except (Exception, KeyboardInterrupt) as error:
+            tx.rollback_retention = attempts
+            msgs.append('⚠ Could not record rollback retention (' + type(error).__name__ + ').')
     if result['blocked']:
         n = len(result['removed'])
         msgs.append('⚠ ' + (f'Rollback retention partially held ({n} removed): ' if n else 'Rollback retention held: ')
@@ -2966,7 +2968,8 @@ def migrate_password_manager(*, catalog=None, store=None, run=None, effect=None)
     if body is None:
         return 'warning', 'password manager adoption did not run (exit ' + str(code) + '): ' \
                           'sudo omctl secrets adopt apply'
-    states = {env: body['partitions'][env]['adoption'] for env in binding['environments']}
+    states = {remote_env: body['partitions'][om_pm_store.PARTITION_OF[alias]]['adoption']
+              for alias, remote_env in s.pm_aliases(binding).items()}
     done = ', '.join(env + ' ' + a['state'] + ' (' + str(a['adopted']) + ' adopted, ' + str(len(a['failed']))
                      + ' not adopted)' for env, a in states.items())
     if any(a['state'] != 'complete' for a in states.values()):
@@ -3329,7 +3332,7 @@ def _should_write_sweep_ready_in_apply(tx, *, code: int, role: str, lane_prepare
     return res.get('outcome') == 'pass'
 
 
-def write_sweep_ready(tx):
+def write_sweep_ready(tx, *, save_tx=True):
     """Publish the completion marker and dated install history together after the dev install succeeds."""
     marker = read_sweep_ready() or {}
     identity = {'schema_version': 1, 'version': tx.to_version, 'source_commit': tx.source_commit}
@@ -3338,7 +3341,8 @@ def write_sweep_ready(tx):
     if tx.installed_release_changed and not same_release:
         if tx.install_receipt_at is None:
             tx.install_receipt_at = tx.completed_at
-            tx.save()
+            if save_tx:
+                tx.save()
         at = datetime.fromisoformat(tx.install_receipt_at).astimezone(CHINA).isoformat(timespec='seconds')
         history = [*history, {'version': tx.to_version, 'source_commit': tx.source_commit, 'completed_at': at}]
         # Forward-only rollout. Only this writer's first changed install starts enforcement.

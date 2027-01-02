@@ -615,6 +615,7 @@ def classify_objectives(*, env: ResumeStoppedEnv | None = None, repair_issue=Non
                 'priority': 'later',
                 'number': None,
                 'created_at': None,
+                'opened_at': priority.epoch(row.opened),
                 'position': None,
                 'status': 'held',
                 'reason': 'reserved_role_worktree',
@@ -667,6 +668,7 @@ def classify_objectives(*, env: ResumeStoppedEnv | None = None, repair_issue=Non
             'priority': level,
             'number': issue_num,
             'created_at': priority.epoch(info.get('createdAt')) if info else None,
+            'opened_at': priority.epoch(row.opened),
             'position': None,
         }
         if seat.get('refused_reason'):
@@ -1300,6 +1302,14 @@ def _resolve_absent_refusal_route(
     }
 
 
+def _never_started_reportable(item: dict[str, Any], *, now: float) -> bool:
+    """Report a job without a Run only once 30 minutes have passed since it opened; unreadable times report at once."""
+    opened_at = item.get('opened_at')
+    if not isinstance(opened_at, (int, float)) or isinstance(opened_at, bool) or not math.isfinite(opened_at):
+        return True
+    return now - opened_at >= WATCH_NEVER_STARTED_GRACE_SECONDS
+
+
 def _proved_there_before(item, worktree, record) -> bool:
     """Watch restarts only a coordinator that was there: the job's Run or a launch record in its folder says so (#1304).
 
@@ -1356,7 +1366,7 @@ def watch_restart_candidates(
         if path is None:
             continue
         if not _proved_there_before(item, path, prior_rec):     # No candidate: it takes no try and holds no slot.
-            if never_started is not None and obj not in never_started:
+            if never_started is not None and _never_started_reportable(item, now=now) and obj not in never_started:
                 never_started.append(obj)
             continue
         try:
@@ -1437,7 +1447,10 @@ def _eligible_prepared_restarts(
                 config = sr._read_pod_config(sr_env)
             try:
                 _watch_restart_tier(number, env, pending.get('reserved_tier') or pending.get('tier', 'standard'))
-                sr._check_prepared_route(sr_env, pending['route'], config, reserved_tier=pending.get('reserved_tier'))
+                sr._check_prepared_route(
+                    sr_env, pending['route'], config,
+                    reserved_tier=pending.get('reserved_tier') or pending.get('tier'),
+                )
             except sr.StartReadyRefused as exc:
                 if exc.code in ('prepared_route_held',
                                 'coordinator_complex_label_required', 'coordinator_tier_conflict'):
@@ -1549,13 +1562,15 @@ PASSED_RESTART_REFUSALS = frozenset({
 })
 WATCH_RESTART_TRIES = 3
 WATCH_NEVER_STARTED_ROWS = 12       # the owner unit's answer has 4096 bytes
+WATCH_NEVER_STARTED_GRACE_SECONDS = 30 * 60
 WATCH_RESTART_RETRY_SECONDS = 25    # one try can take about 90 of the 120 seconds that Watch's owner unit has
 
 
 def prepare_watch_restart(lead_run: str, *, skip=(), **options: Any) -> tuple[int, dict[str, Any]]:
     """Prepare at most one Watch restart; a candidate refused without any effect does not stop the next one.
 
-    `never_started` in the result names jobs without a Run that Watch leaves alone (#1304). `unseen` names the one job
+    `never_started` in the result names jobs without a Run that Watch leaves alone (#1304, once 30 minutes have passed
+    since they opened, or at once when their opening time cannot be read). `unseen` names the one job
     whose worktree has a tab that Watch has not looked at: it looks, then calls again with those tabs in `seen`, or with
     the job in `skip` when an old tab there stays open.
     Every try looks afresh. `passed` in the result names each refused candidate. When the last try finds nothing to
@@ -1597,7 +1612,7 @@ def _prepare_watch_restart_once(
     external_handoff_hops: dict[str, Any] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Reserve and prepare one restart for a dead or absent refused coordinator without submitting its prompt."""
-    from om_roles_thin import coordinator_route_tier
+    from om_roles_thin import coordinator_route_tier, is_named_standard_sol
 
     caller_env = env
     if env is None:
@@ -1676,7 +1691,7 @@ def _prepare_watch_restart_once(
                     'ok': True, 'state': 'prepared', 'objective': chosen['objective'], 'worktree': str(chosen_wt),
                     'run': chosen['run'], 'terminal': pending['terminal'], 'route': pending['route'],
                     **({'reserved_tier': pending['reserved_tier']} if pending.get('reserved_tier') in ('standard', 'complex') else {}),
-                    **({'recorded_tier': 'complex'} if pending.get('tier') == 'complex'
+                    **({'recorded_tier': pending['tier']} if pending.get('tier') in ('standard', 'complex')
                        and not sr._is_permanent_coordinator_route(pending['route']) else {}),
                 }
             pod_config = sr._read_pod_config(sr_env)
@@ -1722,10 +1737,13 @@ def _prepare_watch_restart_once(
                 except launch.Refused as exc:
                     raise ResumeStoppedRefused(exc.code, exc.detail or launch.REFUSAL_HINTS.get(exc.code, exc.code)) from None
             selected_route = dict(route_selection['selected'])
+            selected_tier = coordinator_route_tier(selected_route) or (
+                'standard' if is_named_standard_sol(selected_route) and rec_reserved_tier in (None, 'standard') else None
+            )
             launch_reserved_tier = (
                 rec_reserved_tier
                 if (rec_reserved_tier in ('standard', 'complex')
-                    and rec_reserved_tier != coordinator_route_tier(selected_route))
+                    and rec_reserved_tier != selected_tier)
                 else None
             )
 
@@ -1761,7 +1779,7 @@ def _prepare_watch_restart_once(
                 'boot_id': sr_env.current_boot_id(),
                 'started_at': now,
                 'route': dict(selected_route),
-                'tier': coordinator_route_tier(selected_route),
+                'tier': selected_tier,
                 'selection': selection_summary,
                 'handoff_reason': watch_handoff_reason,
                 'refusal_reason': watch_refusal_reason,
@@ -1855,6 +1873,8 @@ def _prepare_watch_restart_once(
                 'terminal': term_info,
                 'route': dict(selected_route),
                 **({'reserved_tier': launch_reserved_tier} if launch_reserved_tier is not None else {}),
+                **({'recorded_tier': selected_tier} if selected_tier in ('standard', 'complex')
+                   and coordinator_route_tier(selected_route) is None else {}),
             }
     except sr.StartReadyRefused as exc:
         return 3, {'ok': False, 'refused': True, 'code': exc.code, 'repository': env.repo_slug, 'message': exc.message, 'detail': exc.detail}
@@ -1872,7 +1892,7 @@ def submit_watch_restart(
 ) -> dict[str, Any]:
     """Submit the `pod resume` prompt once after Watch's host-side proof of the prepared restart pane."""
     from om_orca_names import ORCA_SNAPSHOT_LIMIT
-    from om_roles_thin import RecordError, coordinator_route_tier, read_status_file
+    from om_roles_thin import RecordError, coordinator_route_tier, coordinator_route_tiers, read_status_file
 
     sr_env = sr_env if sr_env is not None else sr.StartReadyEnv(owner_uid=c.uidgid()[0], watch_reservation=True)
     fail = {'ok': False, 'code': 'watch_restart_unconfirmed'}
@@ -1895,6 +1915,11 @@ def submit_watch_restart(
                 worktrees_root=sr_env.resolved_worktrees_root(),
                 project=sr_env.project,
             )
+            legacy_approved_none = (
+                recorded_tier is None
+                and record.get('reserved_tier') in ('standard', 'complex')
+                and route == {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
+            )
             if (
                 wt is None
                 or record.get('source') != 'watch'
@@ -1905,7 +1930,8 @@ def submit_watch_restart(
                 or record.get('terminal') != binding
                 or binding['worktreePath'] != str(wt)
                 # An approved route outside the current chains is recorded without a tier.
-                or recorded_tier not in (coordinator_route_tier(route), coordinator_route_tier(route, recorded=True))
+                or (recorded_tier is not None and recorded_tier not in coordinator_route_tiers(route, recorded=True))
+                or (recorded_tier is None and coordinator_route_tier(route) is not None and not legacy_approved_none)
             ):
                 return fail
             terminal = launch._local_call(native, 'terminal', 'show', '--terminal', handle, timeout=5).get('terminal')
@@ -1942,7 +1968,10 @@ def submit_watch_restart(
                     repo_slug=sr_env.repo_slug, worktree=str(wt),
                 )):
                     return {'ok': False, 'code': 'max_auto_handoffs_reached'}
-            sr._check_prepared_route(sr_env, route, sr._read_pod_config(sr_env), reserved_tier=record.get('reserved_tier'))
+            sr._check_prepared_route(
+                sr_env, route, sr._read_pod_config(sr_env),
+                reserved_tier=record.get('reserved_tier') or record.get('tier'),
+            )
             sr._check_memory(sr_env)
             sr._check_pressure(sr_env, dir_fd=fd)
             wait_env = ResumeStoppedEnv(

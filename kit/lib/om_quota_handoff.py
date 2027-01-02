@@ -328,13 +328,6 @@ def apply_agy_refusals(assessments: dict, records, *, now: float) -> None:
             info.update(stage='hard_handoff', remaining_percent=0.0, weekly_remaining_percent=0.0, refused_at=row['at'])
 
 
-def allow_fallback(provider: str, role: str, assessment: dict | None) -> bool:
-    """Whether a quota assessment permits fallback, independently of actual Pod holds."""
-    if provider == 'codex' or not isinstance(assessment, dict):
-        return True
-    return assessment.get('stage') != 'hard_handoff'
-
-
 def can_auto_handoff(objective_handoffs: int) -> bool:
     """Cap automatic cross-provider handoffs at MAX_AUTO_HANDOFFS_PER_OBJECTIVE (2)."""
     return type(objective_handoffs) is int and 0 <= objective_handoffs < MAX_AUTO_HANDOFFS_PER_OBJECTIVE
@@ -366,68 +359,6 @@ def _clean_text(value, limit: int = 400) -> str:
     raw = value.decode(errors='replace') if isinstance(value, (bytes, bytearray)) else str('' if value is None else value)
     cleaned = ''.join(ch if ch.isprintable() else ' ' for ch in raw)
     return sanitize(cleaned)[0].strip()[:limit]
-
-
-def manual_agy_handoff(admin, records, *, action: str = 'pause', reason: str = 'owner_request',
-                       to_agent: str = 'codex', worktrees=(), runner=None, now=None,
-                       git_runner=None, test_runner=None, pool: str = 'antigravity') -> dict:
-    """Explicit manual owner fallback for Antigravity or one of its pools (j3w1/os#586, #752).
-
-    Executes only when explicitly requested by j3w1 (e.g. 'prepare agy handoff, agy is at 1%'):
-    - `pool` defaults to `'antigravity'` for backward compatibility and also accepts `'agy-gemini'`
-      or `'agy-claude'`.
-    - `action='drain'`: runs `pod models --drain <pool>` (no new dispatches for that target).
-    - `action='pause'`: runs `pod models --pause <pool>` and checkpoints any supplied idle
-      worktrees via zero-token `stop_then_commit` (`WIP(handoff)`).
-    Never guesses AGY quota from refusals or runs cooldown probes.
-    """
-    if action not in ('drain', 'pause'):
-        raise ValueError("manual_agy_handoff action must be 'drain' or 'pause'.")
-    if pool not in ('antigravity', *AGY_POOLS):
-        raise ValueError(f"manual_agy_handoff pool must be 'antigravity' or one of {AGY_POOLS!r}.")
-    now = time.time() if now is None else float(now)
-    pod_result = (set_agent_drained(pool, runner=runner) if action == 'drain'
-                  else set_agent_paused(pool, True, runner=runner))
-    checkpoints = []
-    if pod_result['ok']:
-        episode = f'manual-{action}:{pool}:{int(now)}'
-        record = {
-            'episode': episode,
-            'stage': 'drained' if action == 'drain' else 'paused',
-            'trigger': 'manual',
-            'reason': str(reason)[:120],
-            'at': now,
-            'resets_at': None,
-        }
-        if pool in AGY_POOLS:
-            record['pool'] = pool
-        _update_paused_providers(
-            records,
-            lambda data, target=pool, rec=record: data.setdefault('paused_providers', {}).__setitem__(target, rec),
-        )
-        note = (f'OS manually {"soft-drained" if action == "drain" else "paused"} {pool} '
-                f'(owner trigger: {str(reason)[:80]}).')
-        _notify(admin, episode, note)
-        if action == 'pause':
-            for item in worktrees or ():
-                if not isinstance(item, dict) or not item.get('worktree'):
-                    continue
-                cp = stop_then_commit(
-                    item['worktree'],
-                    objective=item.get('objective') or 'work',
-                    from_agent=pool,
-                    to_agent=item.get('to_agent') or to_agent,
-                    is_idle=item.get('is_idle'),
-                    test_runner=item.get('test_runner', test_runner),
-                    git_runner=git_runner,
-                    cleanup_callbacks=item.get('cleanup_callbacks') or (),
-                    reason=f'manual_agy_handoff:{reason}',
-                    summary=item.get('summary') or '',
-                )
-                checkpoints.append({'worktree': str(item['worktree']),
-                                    'objective': item.get('objective') or 'work', **cp})
-    return {'ok': pod_result['ok'], 'agent': pool, 'pool': pool, 'action': action, 'trigger': 'manual',
-            'pod': pod_result, 'checkpoints': checkpoints}
 
 
 def read_paused_agents(config_path: pathlib.Path | str | None = None) -> list[str]:
@@ -1807,24 +1738,6 @@ def _notify(admin, dedupe_key: str, text: str) -> None:
         pass
 
 
-def select_rescue_lead(role_rows, starving_agent: str) -> dict | None:
-    """Choose a running Lead/Director on a DIFFERENT provider than `starving_agent` (FA-17)."""
-    candidates = []
-    for row in role_rows or ():
-        if not isinstance(row, dict) or row.get('state') != 'running' or row.get('pending'):
-            continue
-        if row.get('role') not in ('lead', 'director'):
-            continue
-        route = row.get('requested_route') or {}
-        agent = route.get('agent') if isinstance(route, dict) else None
-        if agent and agent != starving_agent:
-            candidates.append(row)
-    if not candidates:
-        return None
-    candidates.sort(key=lambda r: (0 if r.get('role') == 'lead' else 1, str(r.get('project') or '')))
-    return candidates[0]
-
-
 def handoff_commit_message(objective: str, from_agent: str, to_agent: str, *,
                            state: str = 'red', reason: str = 'quota_handoff', summary: str = '') -> str:
     """Format the non-model WIP(handoff) commit message with Handoff-State trailer (FA-17)."""
@@ -2199,7 +2112,7 @@ def select_coordinator_route(chain=None, *, holds=None, quota_snapshot=None, cla
                              refused_agents=(), refusal_kind: str | None = None, now: float | None = None) -> dict:
     """Select the first eligible step in the permanent coordinator fallback chain (#863).
 
-    Order: 1st antigravity/gemini-4-neon/medium -> 2nd codex/gpt-6.2-sol/medium -> 3rd claude/claude-opus-5-6/medium.
+    Order: 1st antigravity/gemini-4-neon/medium -> 2nd codex/gpt-6.3-astra/medium -> 3rd claude/claude-opus-5-6/medium.
     When `refused_agents` names a step in the tier, every step up to and including that step is marked unavailable
     for this handoff while keeping the full tier and step numbers intact (never returning earlier).
     """

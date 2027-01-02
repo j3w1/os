@@ -164,12 +164,15 @@ section is the boundary of its own account. [The role contract](../agents/ROLES.
 OM Hermes record reads and handovers; native operation callers have the separate
 [administrator boundary](#the-governed-administrator).
 
-**Cleanup authority.** OS has no cleanup engine. Each repository's lead removes its finished worktrees,
+**Cleanup authority.** OS has no automatic task-removal engine. Each repository's lead removes finished worktrees,
 branches, tabs and scratch by hand ([the role contract](../agents/ROLES.md#completion-and-evidence-led-cleanup)),
-with the access its own session has and nothing more. The one root helper left, `om_cleanup_state.py`, only
-reads: `role-reservations` answers which role worktrees the ordinary worktree commands must never remove,
-`presentation` answers the display bindings, and `terminal-cwds` answers local Orca pane process cwds for
-worktree-removal checks. It changes nothing.
+with the access its own session has and nothing more. `omctl tasks clean [PROJECT] [--json]` and the hourly
+`om-root-hygiene` round (`om_task_cleanup.hourly_round`) are strictly read-only lists (dropping to the owner via
+`as_owner` for Git, GitHub, Pod and Orca queries); the hourly round writes `/var/lib/om/task-cleanup-round.json` with
+private mode `0600` (skipped on `--dry-run`). The read-only root helper `om_cleanup_state.py` only reads:
+`role-reservations` answers which role worktrees ordinary worktree commands must never remove, `presentation` answers
+display bindings, `terminal-cwds` answers local Orca pane process cwds, and `folder-procs` checks registered task
+worktrees against `/proc` for live processes or bound Unix sockets. It changes nothing.
 
 **Fresh package metadata.** A fixed installed root reader refreshes only a disposable package
 database in `/var/cache/om/package-metadata`, retaining content-bound protected snapshots.
@@ -1851,9 +1854,27 @@ internal control interfaces, secret configuration or database administration. De
 
 Each registered workstation has its own separate keys for dev and edge.
 Dev has separate keys for edge and each Windows workstation.
-Enroll public keys individually and pin each host's key before first use. The dev → edge key is limited to dev's address and cannot open
+Enroll public keys individually and pin each host's key before first use. The dev → edge key (`gateway-key`) is limited to dev's address and cannot open
 a terminal. Diagnose login failures from the logs, never by turning off host key checking. Being on
 the tailnet does not by itself grant SSH or Orca access. See [SSH.md](../run/SSH.md).
+
+Governed gateway release installs (`edge.release.install`) split network access and keys across
+two confined units so no unit ever holds both public internet access and gateway SSH keys:
+
+- **Step 1 (uncredentialed verifier):** a transient `DynamicUser=yes` unit with no SSH keys;
+  at the network layer it denies `LOCAL_NETWORKS` and allows `127.0.0.53` plus non-local addresses,
+  while its fetch commands (`curl --proto =https` and `gh attestation verify`) contact only fixed
+  public GitHub HTTPS URLs to check the `j3w1/ce-edge` tag-to-commit ref, download the release
+  archive, verify its card-bound SHA-256 and public build attestation bundle (`--bundle` with
+  `--source-digest`), and validate archive structure before staging the verified bytes as
+  `edge-archive`.
+- **Step 2 (credentialed gateway executor):** the `govx` unit receives `gateway-owner-key`,
+  `gateway-key`, and the staged `edge-archive` via `LoadCredential=`, with `IPAddressDeny=any` and
+  `IPAddressAllow` restricted to the pinned `edge.address` only. It re-verifies the staged bytes,
+  connects only to `edge.address` with the pinned `edge.host_key` and non-interactive `sudo -n`,
+  and runs the install inside a detached systemd unit on the gateway.
+- The three restricted gateway operations (`edge.health`, `edge.preview.list`, `edge.preview.remove`)
+  never receive `gateway-owner-key` and remain unchanged.
 
 ## Updates and generated files
 

@@ -66,6 +66,7 @@ class LaneTests(unittest.TestCase):
         self.prune_rollbacks = p(patch.object(om_retention, 'prune_rollbacks', return_value={
             'removed': [], 'bytes_removed': 0, 'blocked': []}))
         p(patch.object(om_core, 'require_host'))
+        p(patch.object(lane, '_require_live_settings', return_value=True))
         p(patch.object(os, 'geteuid', return_value=0))
         def _inproc_recover(snapshot, tx_id):
             res = lane.recover(tx_id, pathlib.Path(snapshot))
@@ -1921,6 +1922,7 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                     os.rename(tmp_swap, right)
 
                 with (patch('om_core.require_host'),
+                      patch.object(lane, '_require_live_settings', return_value=True),
                       patch('om_release.transaction_lock', return_value=contextlib.nullcontext()),
                       patch('om_install.require_docker_free_kit'),
                       patch.object(lane, '_exchange', side_effect=fake_exchange),
@@ -2285,6 +2287,7 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 f'sys.path.insert(0, {str(snapshot / "lib")!r})\n'
                 'import om_release_lane as lane\n'
                 'lane.ROOT_UID = os.getuid()\n'
+                'lane._require_live_settings = lambda: True\n'
                 'os.geteuid = lambda: 0\n'
                 f'res = lane.recover({tx_id!r}, kit=pathlib.Path({str(snapshot)!r}))\n'
                 'print(json.dumps({"status": res["status"], "code": res["code"], '
@@ -2342,6 +2345,7 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                   patch.object(lane, 'RECORD', rec_path), patch.object(lane, 'BINDIR', bindir),
                   patch.object(lane, 'ROOT_UID', os.getuid()), patch('os.geteuid', return_value=0),
                   patch('om_core.require_host'), patch('om_release.transaction_lock'),
+                  patch.object(lane, '_require_live_settings', return_value=True),
                   patch('om_kit.integrity', return_value=([], False))):
                 lane.save(record)
                 # 1. Re-running from snapshot (now the failed candidate) is refused without settling FAILED
@@ -2400,6 +2404,160 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 lane.save(foreign)
                 with self.assertRaisesRegex(lane.Unreadable, 'unresolved_lane_restore'):
                     lane.rollback_dependencies(base=base / 'rollback')
+
+    def test_a1_3_integrity_runs_without_omctl_or_om_install_and_a1_4_unrestorable_hold_skipped(self):
+        import hashlib
+        import om_kit
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            installed = self._make_kit(base / 'installed', '5.0.2', 'b' * 40)
+            managed = base / 'managed.conf'
+            managed.write_text('ok=1\n')
+            install_files = base / 'install-files.json'
+            install_files.write_text(json.dumps({str(managed): hashlib.sha256(managed.read_bytes()).hexdigest()}))
+            # a1.3: om_kit.integrity() succeeds even if omctl.cli and om_install are unusable
+            with (patch.object(om_kit, 'INSTALLED_OWNER', os.getuid()),
+                  patch.object(om_kit, 'INSTALL_FILES', install_files),
+                  patch.dict(sys.modules, {'omctl.cli': None, 'om_install': None})):
+                failures, partial = om_kit.integrity(installed)
+            self.assertEqual((failures, partial), ([], False))
+
+            # a1.4: rollback_dependencies() skips HOLD records with snapshot=None and restorable=False
+            rollback = base / 'rollback'
+            rollback.mkdir()
+            rec_path = base / 'release-lane.json'
+            tx_id = 'f' * 32
+            hold_rec = {
+                'schema': 1, 'transaction_id': tx_id, 'status': 'HOLD', 'phase': 'PREPARE',
+                'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': 'same_version_retry',
+                'snapshot': None, 'restorable': False, 'restore': None,
+            }
+            with patch.object(lane, 'RECORD', rec_path), patch.object(lane, 'ROOT_UID', os.getuid()):
+                lane.save(hold_rec)
+                self.assertEqual(lane.rollback_dependencies(base=rollback), set())
+                archive = rollback / f'release-lane-{tx_id}.json'
+                archive.write_text(json.dumps(hold_rec))
+                archive.chmod(0o600)
+                rec_path.unlink()
+                self.assertEqual(lane.rollback_dependencies(base=rollback), set())
+
+    def test_boot_resume_defaults_off_is_noop_and_bounded_one_try_when_enabled(self):
+        import contextlib
+        import io
+        # 1. BOOT_RESUME_ENABLED must default False on disk.
+        self.assertFalse(lane.BOOT_RESUME_ENABLED)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            rec_path = base / 'release-lane.json'
+            tx_id = 'd' * 32
+            snap_path = base / 'rollback/kit-1'
+            restore_rec = {
+                'schema': 1, 'transaction_id': tx_id, 'status': 'RESTORE', 'phase': 'RESTORE',
+                'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': '',
+                'snapshot': str(snap_path), 'restorable': True,
+                'restore': {
+                    'state': 'restore_intent_recorded', 'step': 'exchange',
+                    'runner_path': str(snap_path),
+                    'recovery_command': f'sudo python3 -I {snap_path}/lib/om_release_lane.py recover --transaction {tx_id}',
+                },
+            }
+            with (patch.object(lane, 'RECORD', rec_path),
+                  patch.object(lane, 'ROOT_UID', os.getuid()),
+                  patch('os.geteuid', return_value=0)):
+                lane.save(dict(restore_rec))
+                before_text = rec_path.read_text()
+                # 2. Switch OFF -> manual boot-resume is a clean no-op (exit 0, zero disk mutation).
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = lane.main(['boot-resume', '--json'])
+                self.assertEqual(rc, 0)
+                self.assertEqual(json.loads(buf.getvalue())['code'], 'boot_resume_disabled')
+                self.assertEqual(rec_path.read_text(), before_text)
+
+                # 3. Switch ON: non-RESTORE records (missing, FORWARD, HOLD, COMPLETE) are clean no-ops
+                # even when settings are unreadable (a1.3 precedence: journal check precedes live settings check).
+                with (patch.object(lane, 'BOOT_RESUME_ENABLED', True),
+                      patch.object(lane, '_SETTINGS_ERROR', 'Missing /etc/om/settings.toml')):
+                    rec_path.unlink()
+                    self.assertEqual(lane.boot_resume()['code'], 'no_active_restore')
+                    for st in ('FORWARD', 'HOLD', 'COMPLETE'):
+                        lane.save({**restore_rec, 'status': st, 'phase': st})
+                        self.assertEqual(lane.boot_resume()['code'], 'no_active_restore')
+
+                with (patch.object(lane, 'BOOT_RESUME_ENABLED', True),
+                      patch.object(lane, '_require_live_settings', return_value=True)):
+                    # 4. Switch ON + RESTORE: persists boot_resume_attempts=1 BEFORE invoking run_pending_recover.
+                    lane.save(dict(restore_rec))
+                    seen_attempts = []
+
+                    def fake_pending(res):
+                        seen_attempts.append(lane.load().get('boot_resume_attempts'))
+                        return {'status': 'RESTORE', 'code': 'recovery_incomplete', 'recovery': 'restore_intent_recorded'}
+
+                    with (patch('om_core.require_host'),
+                          patch('om_release.transaction_lock', return_value=contextlib.nullcontext()),
+                          patch.object(lane, 'run_pending_recover', side_effect=fake_pending) as run_mock):
+                        first = lane.boot_resume()
+                        self.assertEqual(seen_attempts, [1])
+                        self.assertEqual(run_mock.call_count, 1)
+                        self.assertEqual(first['status'], 'RESTORE')
+                        # 5. Second boot after incomplete resume -> strict one-try bound settles HOLD without retrying
+                        # and omits any actionable recovery_command (a2.1 / a3.1 / a3.2).
+                        second = lane.boot_resume()
+                        self.assertEqual(run_mock.call_count, 1)
+                        self.assertEqual((second['status'], second['reason']), ('HOLD', 'boot_resume_exhausted'))
+                        self.assertIsNone(second['recovery_command'])
+                        self.assertEqual(lane.load()['status'], 'HOLD')
+                        # Retrying recover from INSTALLED against that exhausted HOLD returns already_settled
+                        # and never prints the stale snapshot recovery command.
+                        retry_hold = lane.recover(tx_id, kit=base / 'installed')
+                        self.assertEqual((retry_hold['status'], retry_hold['code']), ('HOLD', 'already_settled'))
+                        self.assertIsNone(retry_hold['recovery_command'])
+
+                # 6. Missing/broken live settings (a1.1 / a2.1 / a2.2): both boot-resume and retained recover
+                # refuse cleanly with settings_unreadable, omit any stale recovery_command even after an
+                # interrupted exchange, and exit nonzero even if a COMPLETE journal exists.
+                import om_settings
+                stale_restore = {
+                    **restore_rec,
+                    'restore': {
+                        'state': 'restore_intent_recorded', 'step': 'exchange',
+                        'recovery_command': f'sudo python3 -I {base}/rollback/kit-1/lib/om_release_lane.py recover --transaction {tx_id}',
+                    },
+                }
+                lane.save(stale_restore)
+                before_err = rec_path.read_text()
+                missing_settings = base / 'no-settings.toml'
+                with (patch.object(om_settings, 'SETTINGS_PATH', missing_settings),
+                      patch.object(lane, 'BOOT_RESUME_ENABLED', True)):
+                    buf2 = io.StringIO()
+                    with contextlib.redirect_stdout(buf2):
+                        rc_err = lane.main(['boot-resume', '--json'])
+                    self.assertEqual(rc_err, 1)
+                    out2 = json.loads(buf2.getvalue())
+                    self.assertEqual((out2['status'], out2['code']), ('RESTORE', 'settings_unreadable'))
+                    self.assertIsNone(out2['recovery_command'])
+                    self.assertEqual(rec_path.read_text(), before_err)
+                # Also exercise recover() directly with missing live SETTINGS_PATH (non-installed runner path).
+                snap = base / 'rollback/kit-1'
+                snap.mkdir(parents=True)
+                with (patch.object(om_settings, 'SETTINGS_PATH', missing_settings),
+                      patch.object(lane, '_runner_record', return_value=(lane.load(), '', None))):
+                    rec_res = lane.recover(tx_id, kit=snap)
+                self.assertEqual((rec_res['status'], rec_res['code']), ('RESTORE', 'settings_unreadable'))
+                self.assertIsNone(rec_res['recovery_command'])
+                self.assertEqual(rec_path.read_text(), before_err)
+                # a2.2: main(['recover', ...]) with _SETTINGS_ERROR exits 1 even when journal is COMPLETE.
+                lane.save({**stale_restore, 'status': 'COMPLETE', 'phase': 'COMPLETE'})
+                with patch.object(lane, '_SETTINGS_ERROR', 'Broken /etc/om/settings.toml'):
+                    buf3 = io.StringIO()
+                    with contextlib.redirect_stdout(buf3):
+                        rc_comp = lane.main(['recover', '--transaction', tx_id, '--json'])
+                    self.assertEqual(rc_comp, 1)
+                    out3 = json.loads(buf3.getvalue())
+                    self.assertEqual(out3['code'], 'settings_unreadable')
+                    self.assertIsNone(out3['recovery_command'])
 
 
 if __name__ == '__main__':

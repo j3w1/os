@@ -2,6 +2,7 @@
 """Hosted test groups and reports."""
 import html
 import json
+import math
 import os
 import pathlib
 import sys
@@ -29,7 +30,7 @@ GROUPS = {
         test_browser_phone_view test_browser_presence test_browser_presence_corrections
         test_browser_process_view test_browser_screen_focus test_browser_sharing test_browser_ui
         test_browser_ui_identity test_browser_ui_rfb test_browser_viewer test_dev_phone
-        test_phone_container_exclusion_1371 test_viewer_contract test_viewer_name_integration test_ws
+        test_phone_container_exclusion_1371 test_viewer_contract test_viewer_name_integration test_windows test_ws
     """.split(),
     'Browser engine & routes': """
         test_browser_access test_browser_agents test_browser_certs test_browser_commands test_browser_controller
@@ -77,8 +78,8 @@ GROUPS = {
         test_deep_review_169 test_protected_install test_protected_tree test_rebuild
         test_release_build test_release_identity
         test_release_lane test_release_transaction test_report test_retention test_retired_tools
-        test_ship_install test_toolchain test_tools test_update test_verification_tiers test_version_order
-        test_windows test_workstation_key_recovery
+        test_ship_install test_toolchain test_tools test_update test_version_order
+        test_workstation_key_recovery test_pod_install
     """.split(),
 }
 
@@ -115,7 +116,57 @@ def reports(root, run, sha, groups, attempts=None):
         yield row
 
 
-def summary(row, output=None):
+DURATIONS = pathlib.Path(__file__).resolve().parents[1] / 'tests/durations.json'
+STALE_DELTA_SECONDS = 20.0
+STALE_RATIO = 3.0
+
+
+def stale_durations(row, durations=None):
+    """Advisory list of modules whose measured hosted time diverges sharply from tests/durations.json."""
+    modules = row.get('modules')
+    if not isinstance(modules, dict) or not modules:
+        return []
+    if durations is None:
+        try:
+            durations = json.loads(DURATIONS.read_text())
+        except (OSError, ValueError, RecursionError):
+            return []
+    if not isinstance(durations, dict):
+        return []
+    stale = []
+    for name, stats in modules.items():
+        if not isinstance(stats, dict) or name not in durations:
+            continue
+        tests_sec = stats.get('tests')
+        overhead = stats.get('overhead', 0.0)
+        processes = stats.get('processes', 1)
+        recorded = durations.get(name)
+        if (not isinstance(tests_sec, (int, float)) or isinstance(tests_sec, bool)
+                or not isinstance(overhead, (int, float)) or isinstance(overhead, bool)
+                or not isinstance(processes, int) or isinstance(processes, bool) or processes < 1
+                or not isinstance(recorded, (int, float)) or isinstance(recorded, bool)):
+            continue
+        try:
+            tests_f = float(tests_sec)
+            overhead_f = float(overhead)
+            recorded_f = float(recorded)
+            actual = tests_f + overhead_f * processes
+        except OverflowError:
+            continue
+        if (not math.isfinite(tests_f) or tests_f < 0
+                or not math.isfinite(overhead_f) or overhead_f < 0
+                or not math.isfinite(recorded_f) or recorded_f <= 0
+                or not math.isfinite(actual)):
+            continue
+        delta = abs(actual - recorded_f)
+        ratio = max(actual, recorded_f) / max(min(actual, recorded_f), 0.1)
+        if delta >= STALE_DELTA_SECONDS and ratio >= STALE_RATIO:
+            stale.append((delta, name, recorded_f, actual))
+    stale.sort(key=lambda item: (-item[0], item[1]))
+    return [f'{name}: recorded {rec:.1f}s vs measured {act:.1f}s' for _, name, rec, act in stale[:10]]
+
+
+def summary(row, output=None, *, durations=None):
     """Keep the test names visible even if the runner returned a failure."""
     diagnostics = row.get('diagnostic_tests', {})
     failures = [test for unit in row['failed_units']
@@ -130,7 +181,11 @@ def summary(row, output=None):
     skips = [f"{item['id']} — {item['reason']}" for item in row['skipped_tests']]
     times = sorted(row['tests'].items(), key=lambda pair: (-pair[1], pair[0]))[:10]
     slow = [f'{seconds:.3f}s  {test}' for test, seconds in times]
-    for heading, items in [('Failures', lines), ('Skipped', skips), ('Slowest tests', slow)]:
+    stale = stale_durations(row, durations)
+    if stale:
+        print('Stale durations (tests/durations.json): ' + '; '.join(stale))
+    for heading, items in [('Failures', lines), ('Skipped', skips), ('Slowest tests', slow),
+                           ('Stale durations', stale)]:
         if items:
             print(f'### {heading}\n', file=output)
             print('<pre>' + html.escape('\n'.join(items)) + '</pre>\n', file=output)

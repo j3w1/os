@@ -5,12 +5,14 @@ import re
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import support  # noqa: F401  (kit/lib on the path)
 from support import ROOT
 
 import om_inventory as inventory
 import om_review_risk as risk
+from pod import project as pod_project
 
 # The review_risk line of .pod/config.yaml. It runs the program of the target base, never the candidate's.
 COMMAND = 'python3 -I -c "$(git --no-replace-objects cat-file blob "$POD_BASE^{commit}:kit/lib/om_review_risk.py")" --pod'
@@ -136,18 +138,57 @@ class PodAnswerTests(unittest.TestCase):
         base = self.commit({})
         self.assertNotIn('review-fast', self.answer(self.commit({'README.md': 'new\n'}), base=base)[1])
 
+    def test_command_works_from_a_linked_worktree_based_on_main(self):
+        self.git('branch', '-M', 'main')
+        wt_dir = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'wt'
+        self.git('worktree', 'add', '-q', '-b', 'om/task', str(wt_dir), 'main')
+
+        def wt_git(*args):
+            settings = [part for name in ('commit.gpgsign=false', 'user.name=Test', 'user.email=test@example.invalid')
+                        for part in ('-c', name)]
+            return subprocess.run(['git', *settings, *args], cwd=wt_dir, check=True, capture_output=True,
+                                  text=True).stdout.strip()
+
+        def run_in_wt(commit):
+            done = subprocess.run(COMMAND, shell=True, cwd=wt_dir, stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, env={**os.environ, 'POD_BASE': self.base, 'POD_COMMIT': commit})
+            return done.returncode, done.stdout.strip()
+
+        (wt_dir / 'README.md').write_text('light edit\n')
+        wt_git('add', 'README.md')
+        wt_git('commit', '-qm', 'Light change')
+        self.assertEqual(run_in_wt(wt_git('rev-parse', 'HEAD')), (0, 'review-fast'))
+
+        (wt_dir / PROGRAMFILE).write_text('program edit\n')
+        wt_git('add', PROGRAMFILE)
+        wt_git('commit', '-qm', 'Program change')
+        self.assertEqual(run_in_wt(wt_git('rev-parse', 'HEAD')), (0, 'review-deep'))
+
 
 class RuleTests(unittest.TestCase):
     """The rule against the files of this repository."""
 
     def setUp(self):
-        self.paths = [line.split('  ', 1)[1] for line in (ROOT / 'SHA256SUMS').read_text().splitlines()]
+        if (ROOT / '.git').exists():
+            raw = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode('utf-8')
+            self.paths = [p for p in raw.split('\0') if p and p != 'SHA256SUMS']
+        else:
+            self.paths = [line.split('  ', 1)[1] for line in (ROOT / 'SHA256SUMS').read_text().splitlines()]
+        self.assertTrue(self.paths)
 
     def test_the_settings_run_exactly_the_tested_command(self):
         line = re.search(r'(?m)^review_risk:\s*(.*)$', (ROOT / '.pod/config.yaml').read_text())
         if line:
             self.assertEqual(line[1], COMMAND)
         self.assertLess(len(COMMAND), 300)       # Pod takes no longer command
+
+    def test_pod_config_sets_and_parses_review_risk_under_limit(self):
+        text = (ROOT / '.pod/config.yaml').read_text(encoding='utf-8')
+        with patch.object(pod_project.gitio, 'show', return_value=text):
+            parsed = pod_project.rules(ROOT, 'HEAD')
+        self.assertNotIn('problem', parsed)
+        self.assertEqual(parsed['review_risk'], COMMAND)
+        self.assertLess(len(parsed['review_risk']), pod_project.COMMAND_LIMIT)
 
     def test_no_program_and_nothing_agents_obey_is_light(self):
         light = [path for path in self.paths if risk.is_light(path)]
