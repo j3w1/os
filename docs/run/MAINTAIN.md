@@ -486,6 +486,13 @@ Restore the copy only with Orca proved stopped and the current database, WAL and
 sidecars out of the restore path. Use the receipt's backup path and install as j3w1 with mode 0600.
 A partial-copy path is diagnostic evidence only.
 
+On Orca 1.4.324 (status schema 202), live inspection showed every `orca agent list` row matched a
+connected terminal, while `last-status.db` still retained closed-tab entries referenced only by
+profile tombstones (protected by the saved-session check) plus occasional unprotected dead Codex
+entries absent from both live tabs and saved profile sessions, and `orca agent` still offers no
+dead-row prune command. Accordingly, `om_orca_status_prune.py` keeps both its profile/settings
+readers and its bounded offline pruner intact.
+
 How `--only` treats your other tools:
 - **Lookups:** it looks up the newest version of the named tools only. A lookup failing for another
   tool cannot block or change the update. An agy repair at the reviewed version uses the reviewed

@@ -4032,25 +4032,46 @@ def prove_sender_terminal_gone(native, recorded, *, now=None):
     }
 
 
-def answer_run_detail(native, handle):
+def _read_current_run(native, handle):
+    """One `orchestration run-current` read -> (run_id, run, proved_none).
+
+    `proved_none` is True only when Orca answered ok=True with an explicit result.run=None.
+    An error, missing `run` key, foreign coordinator_handle, or malformed Run leaves both
+    `run_id` None and `proved_none` False (#439)."""
     current = native.orca('orchestration', 'run-current', '--from', handle)
-    result = current.get('result') if current.get('ok') else None
-    run = result.get('run') if isinstance(result, dict) else None
+    result = current.get('result') if isinstance(current, dict) and current.get('ok') is True else None
+    if not isinstance(result, dict) or 'run' not in result:
+        return None, None, False
+    run = result['run']
+    if run is None:
+        return None, None, True
     if (isinstance(run, dict) and run.get('coordinator_handle') == handle
             and isinstance(run.get('id'), str) and re.fullmatch(r'run_[A-Za-z0-9_-]{1,64}', run['id'])):
-        return run['id'], run
-    return None, None
+        return run['id'], run, False
+    return None, None, False
+
+
+def answer_run_detail(native, handle):
+    run_id, run, _ = _read_current_run(native, handle)
+    return run_id, run
 
 
 def answer_run(native, handle):
     return answer_run_detail(native, handle)[0]
 
 
-def _proved_no_current_run(native, handle) -> bool:
-    """True only when Orca answered ok=True with an explicit result.run=None."""
-    current = native.orca('orchestration', 'run-current', '--from', handle)
-    result = current.get('result') if isinstance(current, dict) and current.get('ok') is True else None
-    return isinstance(result, dict) and 'run' in result and result['run'] is None
+_DEFAULT_ANSWER_RUN = answer_run
+
+
+def _current_run_status(native, handle, *, check_none: bool = True):
+    """Return (run_id, proved_none) from a single `run-current` read unless `answer_run` is patched."""
+    if answer_run is _DEFAULT_ANSWER_RUN:
+        run_id, _, proved_none = _read_current_run(native, handle)
+        return run_id, proved_none if check_none else False
+    run_id = answer_run(native, handle)
+    if run_id is not None or not check_none:
+        return run_id, False
+    return None, _read_current_run(native, handle)[2]
 
 
 def _run_owner_child(name, argv):
@@ -4879,11 +4900,10 @@ class Service:
         repository = canonical_origin_repository(project)
         if not repository or req['repository'] != repository:
             raise Refused('AFK delegation requires a matching registered repository.')
-        run = answer_run(native, sender['handle'])
         seat = _role_seat_for_path(sender, project)
+        run, proved_none = _current_run_status(native, sender['handle'], check_none=bool(seat))
         record = None
         if seat:
-            proved_none = run is None and _proved_no_current_run(native, sender['handle'])
             with self.admin.store.lock():
                 verified = _verified_role_record_locked(self.admin.store, *seat, sender, run) if run else None
                 mismatch = (None if verified or (run is None and not proved_none)
@@ -4927,10 +4947,9 @@ class Service:
 
         checked_keys(req, {'v', 'op', 'id', 'sender', 'revision', 'window'})
         seat = _role_seat_for_path(sender, project)
-        run = answer_run(native, sender['handle']) if seat else None
+        run, proved_none = _current_run_status(native, sender['handle']) if seat else (None, False)
         if not seat:
             raise Refused('An AFK selection requires a verified lead or Director seat.')
-        proved_none = run is None and _proved_no_current_run(native, sender['handle'])
         with self.admin.store.lock():
             verified = _verified_role_record_locked(self.admin.store, *seat, sender, run) if run else None
             mismatch = (None if verified or (run is None and not proved_none)
@@ -5804,10 +5823,10 @@ class Service:
             raise Unavailable('Administration is not running; orphaned answer retirement refused.')
         epoch = state.get('epoch')
         verify_sender(attribution, native, check_pane=True, recorded=sender)
-        caller_run = answer_run(native, sender['handle'])
-        if _role_seat_for_path(sender, project) != ('director', 'os'):
+        is_director = _role_seat_for_path(sender, project) == ('director', 'os')
+        caller_run, proved_none = _current_run_status(native, sender['handle'], check_none=is_director)
+        if not is_director:
             raise Refused('Only the current verified Director can retire an orphaned answer with a reason.')
-        proved_none = caller_run is None and _proved_no_current_run(native, sender['handle'])
         with self.admin.store.lock():
             verified = (_verified_role_record_locked(self.admin.store, 'director', 'os', sender, caller_run)
                         if caller_run else None)
