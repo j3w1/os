@@ -1,6 +1,7 @@
 """Tests for finished-job removal core (om_task_cleanup_apply, #438 part 2 PR 1)."""
 from __future__ import annotations
 
+import support  # noqa: F401
 import contextlib
 import io
 import json
@@ -8,15 +9,13 @@ import os
 import pathlib
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'kit/lib'))
+import om_core as c  # noqa: E402
 
-import om_core as c
+ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 class TestTaskCleanupApply(unittest.TestCase):

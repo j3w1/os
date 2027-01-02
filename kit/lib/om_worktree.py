@@ -1018,7 +1018,7 @@ def _apply_worktree(cmd, project, task, parent, display, no_parent=False, *, fin
             if final_check is not None:
                 final_check()
             try:
-                execute(cmd, quiet=quiet)
+                execute(cmd, quiet=True) if quiet else execute(cmd)
             except subprocess.CalledProcessError:
                 rc, listed = capture(['git', '-C', cmd[2], 'worktree', 'list', '--porcelain'])
                 lock = next((row.get('locked') for row in entries(listed if rc == 0 else '')
