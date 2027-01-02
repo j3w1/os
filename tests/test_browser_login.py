@@ -4036,6 +4036,11 @@ class SharedExistingPMTests(Case):
         self.dev_existing = new_account(path='/web/existing-dev/user1/', origins=(SOLO,), site=SOLO,
                                         passwords=(PASSWORD,), partition='dev')
         self.store_case.seed(self.dev_existing, partition='dev')
+        # DO NOT MERGE (#512 proof Step 1): hold write.lock in pm.login_result's commit for 0.6 s (> 0.3 s StoreCase limit).
+        import om_pm_store as pms
+        real_sync = pms.Store._sync_folder
+        self.enterContext(patch.object(pms.Store, '_sync_folder',
+            lambda store: (time.sleep(0.6), real_sync(store))))
         self.requests = []
 
     @contextlib.asynccontextmanager
