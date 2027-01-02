@@ -50,11 +50,11 @@ class DecisionFixture(unittest.TestCase):
             revision=q.key_of(value), question='decision', kind='decision', options=['Approve', 'Decline'],
             decision=value, expires_in_s=86400, epoch=self.admin.state().get('epoch'))
 
-    def approve(self, row, option=0):
+    def approve(self, row, option=0, *, source=None):
         self.requests.claim_card(row['id'])
         self.requests.bind_card(row['id'], nonce=row['card']['nonce'], message_id=10, owner=fixtures.OWNER)
         return self.requests.answer(nonce=row['card']['nonce'], message_id=10, owner=fixtures.OWNER,
-            chat=fixtures.OWNER, source=dict(SOURCE), option=option)
+            chat=fixtures.OWNER, source=dict(SOURCE if source is None else source), option=option)
 
 
 class DecisionCase(DecisionFixture):
@@ -655,8 +655,8 @@ class AutoInstallOnCardTests(DecisionFixture):
         self.assertIsNone(q.ordinary_afk_choice(open_card, epoch=open_card['epoch'], now=now_after_delay))
         self.assertIsNone(q.pod_afk_card(open_card, epoch=open_card['epoch'], now=now_after_delay))
 
-        # Approve via real Telegram receipt: fresh tap accepted, stale/tampered card refused.
-        approved = self.approve(open_card)
+        # Approve via real Telegram receipt at current self.now: fresh tap accepted, stale/tampered card refused.
+        approved = self.approve(open_card, source={**SOURCE, 'date': int(self.now)})
         state = self.store.state()
         self.assertIsNone(d.confirm_refusal(approved, state, self.now + 10.0))
         self.assertTrue(d.confirm_refusal(approved, state, self.now + d.CONFIRM_TAP_SECONDS + 1.0).startswith('card_stale:'))
