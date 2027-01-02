@@ -371,14 +371,14 @@ class AfkUnitTests(unittest.TestCase):
         records.change('lead', 'os', lambda _row: None, create=dict(
             lead_place, schema=rt.SCHEMA, state='running', host='local', boot_id=boot,
             requested_route=lead_route, effective_route=lead_route, terminal='term_lead',
-            incarnation='inc-lead', pane_key='tab1:leaf1', run='run_lead_standing', run_generation=2,
+            incarnation='inc-lead', pane_key='tab1:leaf1', run='run_lead-standing', run_generation=2,
             orca_runtime='rt-1', provider_session=session, requested_provider_session=session,
             status_nonce='a' * 32, pending=None,
         ))
         records.change('director', None, lambda _row: None, create=dict(
             dir_place, schema=rt.SCHEMA, state='running', host='local', boot_id=boot,
             requested_route=dir_route, effective_route=dir_route, terminal='term_dir',
-            incarnation='inc-dir', pane_key='tab2:leaf1', run='run_dir_standing', run_generation=2,
+            incarnation='inc-dir', pane_key='tab2:leaf1', run='run_dir-standing', run_generation=2,
             orca_runtime='rt-1', provider_session=session, requested_provider_session=session,
             status_nonce='b' * 32, pending=None,
         ))
@@ -388,20 +388,20 @@ class AfkUnitTests(unittest.TestCase):
                       'worktreePath': dir_place['worktree'], 'executionHostId': 'local'}
         select_req = {'v': 1, 'op': 'owner.afk.select', 'id': 'oq-' + 'a' * 24,
                       'sender': self.sender, 'revision': '1', 'window': 'win-1'}
-        claim_req = {'v': 1, 'op': 'owner.pod.afk', 'id': 'oq-' + 'a' * 24,
+        claim_req = {'v': 1, 'op': 'owner.afk.delegate', 'id': 'oq-' + 'a' * 24,
                      'sender': self.sender, 'repository': 'j3w1/os', 'objective': 'issue-405',
                      'kind': 'scope', 'scope': 'small'}
         who = {'kind': 'orca-question'}
 
         cases = (
-            ('lead_on_other_run_select', select_req, lead_sender, 'run_obj_405',
-             'run_lead_standing', 'Run run_obj_405'),
-            ('director_on_other_run_select', select_req, dir_sender, 'run_obj_dir',
-             'run_dir_standing', 'Run run_obj_dir'),
+            ('lead_on_other_run_select', select_req, lead_sender, 'run_obj-405',
+             'run_lead-standing', 'Run run_obj-405'),
+            ('director_on_other_run_select', select_req, dir_sender, 'run_obj-dir',
+             'run_dir-standing', 'Run run_obj-dir'),
             ('lead_on_no_run_select', select_req, lead_sender, None,
-             'run_lead_standing', 'no Run'),
-            ('lead_on_other_run_claim', claim_req, lead_sender, 'run_obj_405',
-             'run_lead_standing', 'Run run_obj_405'),
+             'run_lead-standing', 'no Run'),
+            ('lead_on_other_run_claim', claim_req, lead_sender, 'run_obj-405',
+             'run_lead-standing', 'Run run_obj-405'),
         )
         with (mock.patch.object(self.store, 'foreign', return_value=False),
               mock.patch('om_hermes_broker.canonical_origin_repository', return_value='j3w1/os')):
@@ -419,12 +419,12 @@ class AfkUnitTests(unittest.TestCase):
             # An unverified incarnation does not leak the standing Run command.
             wrong_inc = dict(lead_sender, incarnationId='inc-other')
             with (mock.patch.object(oq, 'verify_sender', return_value=wrong_inc),
-                  mock.patch.object(oq, 'answer_run', return_value='run_obj_405')):
+                  mock.patch.object(oq, 'answer_run', return_value='run_obj-405')):
                 with self.assertRaises(oq.Refused) as cm:
                     self.service.internal(select_req, who, self.peer)
                 msg = str(cm.exception)
                 self.assertIn('requires a verified live standing lead or Director seat', msg)
-                self.assertNotIn('run_lead_standing', msg)
+                self.assertNotIn('run_lead-standing', msg)
 
     def test_afk_select_cli_validates_arguments_and_sends_request(self):
         sent = []

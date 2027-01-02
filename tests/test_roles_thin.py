@@ -12169,22 +12169,23 @@ class RetainedRunReassociation1165Tests(unittest.TestCase):
 
         open_entries = [
             {'kind': 'objective', 'id': 'issue-901', 'repository': 'j3w1/os',
-             'worktree': self.record['worktree'], 'run': 'run_obj_open', 'at': '2027-01-02T00:00:00Z'},
+             'worktree': self.record['worktree'], 'run': 'run_obj-open', 'at': '2027-01-02T00:00:00Z'},
             {'kind': 'criterion', 'id': 'c1', 'state': 'open', 'at': '2027-01-02T00:00:01Z'},
         ]
         log_path = write_log('issue-901', open_entries)
-        with patch.object(rt.c, 'HOME', home):
+        clean_env = {k: v for k, v in os.environ.items() if k not in ('POD_STATE_HOME', 'XDG_STATE_HOME')}
+        with patch.object(rt.c, 'HOME', home), patch.dict(os.environ, clean_env, clear=True):
             # 1. Open objective: seat stays where it is, zero run-use calls.
-            seat_on_objective('run_obj_open')
+            seat_on_objective('run_obj-open')
             self.untouched(self.recover(), 'run_current_mismatch')
-            self.assertEqual(self.orca.runs['run_obj_open']['coordinator_handle'], self.HANDLE)
+            self.assertEqual(self.orca.runs['run_obj-open']['coordinator_handle'], self.HANDLE)
 
             # 2. Closed objective (dropped): seat repair returns seat to its standing Run.
             write_log('issue-901', [
                 *open_entries,
                 {'kind': 'objective', 'dropped': True, 'at': '2027-01-02T00:05:00Z'},
             ])
-            seat_on_objective('run_obj_open')
+            seat_on_objective('run_obj-open')
             item = self.recover()
             self.assertEqual((item['status'], item['fenced'], item['associated']), ('back', True, True), item)
             self.bound()
@@ -12193,20 +12194,20 @@ class RetainedRunReassociation1165Tests(unittest.TestCase):
             log_path.unlink()
             write_log('issue-902', [
                 {'kind': 'objective', 'id': 'issue-902', 'repository': 'j3w1/os',
-                 'worktree': self.record['worktree'], 'run': 'run_obj_merged', 'at': '2027-01-02T00:00:00Z'},
+                 'worktree': self.record['worktree'], 'run': 'run_obj-merged', 'at': '2027-01-02T00:00:00Z'},
                 {'kind': 'criterion', 'id': 'c1', 'state': 'met', 'at': '2027-01-02T00:04:00Z'},
                 {'kind': 'effect', 'id': 'e1', 'effect': 'merge', 'phase': 'intent', 'at': '2027-01-02T00:04:30Z'},
                 {'kind': 'effect', 'id': 'e1', 'effect': 'merge', 'phase': 'outcome', 'merged': True,
                  'at': '2027-01-02T00:05:00Z'},
             ])
-            seat_on_objective('run_obj_merged')
+            seat_on_objective('run_obj-merged')
             item = self.recover()
             self.assertEqual((item['status'], item['fenced'], item['associated']), ('back', True, True), item)
             self.bound()
 
             # 4. Malformed Pod log in objectives dir fails closed: seat stays where it is.
             (obj_dir / 'bad-log.jsonl').write_text('{not-json\n', encoding='utf-8')
-            seat_on_objective('run_obj_merged')
+            seat_on_objective('run_obj-merged')
             self.untouched(self.recover(), 'run_current_mismatch')
 
     def test_a_reply_without_its_run_field_is_unread_not_unbound(self):
@@ -12809,6 +12810,33 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
             self.assertIn('did not prove whether acme Director exists', err_partial.getvalue())
 
+            # Typed selector_not_found proves clean removal -> reconcile moves lead back to os/director
+            rec2 = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertEqual(rec2['sidebar_parent'], 'set to ★ Director')
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+
+            # Replaced Director instance (lineage parentWorktreeInstanceId mismatch) is NOT overwritten
+            self._make_linked_worktree(self.acme_dir, 'orca/ce-director')
+            rows[str(self.acme_dir)] = self.acme_dir_row
+            self.global_dir_row['instanceId'] = 'inst-os-dir-replaced'
+            with patch('sys.stderr', new_callable=io.StringIO) as err_inst:
+                rec_inst = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_inst)
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+            self.assertIn('The worktree has another Orca parent', err_inst.getvalue())
+            self.global_dir_row['instanceId'] = 'inst-os-dir'
+
+            # Arbitrary other parent is reported and NOT replaced by reconcile
+            other_row = {'id': self.ACME_REPO + '::' + str(self.home / 'worktrees/acme/other'),
+                         'instanceId': 'inst-other', 'path': str(self.home / 'worktrees/acme/other')}
+            rows[other_row['path']] = other_row
+            self._set_parent(self.acme_lead_row, other_row)
+            with patch('sys.stderr', new_callable=io.StringIO) as err:
+                rec3 = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec3)
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], other_row['id'])
+            self.assertIn('The worktree has another Orca parent', err.getvalue())
+
     def test_reconcile_preview_names_lead_and_proposed_sidebar_parent_without_moving(self):
         """#405 c1: reconcile preview names the lead row and its proposed sidebar parent without moving it."""
         self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
@@ -12886,33 +12914,6 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                 # Follow-up preview reports no sidebar parent move.
                 after = json.loads(run_preview('--json'))
                 self.assertNotIn('sidebar_parent', after)
-
-            # Typed selector_not_found proves clean removal -> reconcile moves lead back to os/director
-            rec2 = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
-            self.assertEqual(rec2['sidebar_parent'], 'set to ★ Director')
-            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
-
-            # Replaced Director instance (lineage parentWorktreeInstanceId mismatch) is NOT overwritten
-            self._make_linked_worktree(self.acme_dir, 'orca/ce-director')
-            rows[str(self.acme_dir)] = self.acme_dir_row
-            self.global_dir_row['instanceId'] = 'inst-os-dir-replaced'
-            with patch('sys.stderr', new_callable=io.StringIO) as err_inst:
-                rec_inst = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
-            self.assertNotIn('sidebar_parent', rec_inst)
-            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
-            self.assertIn('The worktree has another Orca parent', err_inst.getvalue())
-            self.global_dir_row['instanceId'] = 'inst-os-dir'
-
-            # Arbitrary other parent is reported and NOT replaced by reconcile
-            other_row = {'id': self.ACME_REPO + '::' + str(self.home / 'worktrees/acme/other'),
-                         'instanceId': 'inst-other', 'path': str(self.home / 'worktrees/acme/other')}
-            rows[other_row['path']] = other_row
-            self._set_parent(self.acme_lead_row, other_row)
-            with patch('sys.stderr', new_callable=io.StringIO) as err:
-                rec3 = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
-            self.assertNotIn('sidebar_parent', rec3)
-            self.assertEqual(self.acme_lead_row['parentWorktreeId'], other_row['id'])
-            self.assertIn('The worktree has another Orca parent', err.getvalue())
 
     def test_dead_parent_counts_as_missing_and_unapplied_placement_warns_in_reconcile(self):
         import om_admin_fam_pod as fam

@@ -6032,12 +6032,14 @@ def reassociate_run(adapter, seat, run_id, *, former, generation, guard, post_ch
     Orca never registered it, because asks and replies settle on that registration. A RoleProblem says why not; its
     outcome is `unknown` when Orca took the write and the readback does not prove it. A seat that has all of that
     already is only read."""
-    read_before = lambda: _run_seat_state_with_current(
-        adapter, seat, run_id, former=former, generation=generation,
-        allow_closed_objective_run=allow_closed_objective_run)
-    read_after = lambda: _run_seat_state_with_current(
-        adapter, seat, run_id, former=former, generation=generation,
-        allow_closed_objective_run=False)
+    if allow_closed_objective_run:
+        read_before = lambda: _run_seat_state_with_current(
+            adapter, seat, run_id, former=former, generation=generation, allow_closed_objective_run=True)
+        read_after = lambda: _run_seat_state_with_current(
+            adapter, seat, run_id, former=former, generation=generation, allow_closed_objective_run=False)
+    else:
+        read_before = lambda: (run_seat_state(adapter, seat, run_id, former=former, generation=generation), run_id)
+        read_after = read_before
     before_state, registered = read_before(), run_coordinator_handles(run_id)
     before, before_current = before_state
     if registered is None:
