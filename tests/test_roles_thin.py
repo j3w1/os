@@ -13494,6 +13494,7 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
                 self.run = {
                     'id': outer.RUN_ID,
                     'status': 'active',
+                    'legacy': 0,
                     'coordinator_handle': outer.OLD_HANDLE,
                     'coordinator_pane_key': 'tab-old:leaf-old',
                     'consumer_generation': 5,
@@ -13545,6 +13546,8 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
                     self.panes.pop(handle, None)
                     self.old_closed = True
                     release_run_holder(self.run, handle)
+                    if self.run.get('coordinator_handle') is None:
+                        self.run['coordinator_pane_key'] = None
                     return self._reply(closed=True, ptyKilled=True, handle=handle)
                 if words[:2] == ('terminal', 'create'):
                     cmd = words[words.index('--command') + 1]
@@ -13674,9 +13677,10 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
         (proc / '4150' / 'task' / '4150').mkdir(parents=True)
         (proc / '4150' / 'task' / '4150' / 'children').write_bytes(b'')
 
+        orig_bg = rt._require_no_background_work
         with patch.object(rt, 'process_stat', side_effect=lambda pid, **_kw: stats[pid]):
             # 1) Zero children -> passes.
-            rt._require_no_background_work(self.old_proc, self.ROUTE, self.SESSION, proc=proc)
+            orig_bg(self.old_proc, self.ROUTE, self.SESSION, proc=proc)
 
             # 2) Running background child (non-idle) -> holds with seat_background_work and closes nothing.
             children_file.write_bytes(b'4150')
@@ -13684,7 +13688,7 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
             with patch.object(rt, '_idle_claude_service', return_value=False):
                 res_bg = self._run_restart(
                     native_bg,
-                    bg_side_effect=lambda p, r, s: rt._require_no_background_work(p, r, s, proc=proc),
+                    bg_side_effect=lambda p, r, s: orig_bg(p, r, s, proc=proc),
                 )
             self.assertFalse(res_bg['ok'])
             self.assertEqual(res_bg['outcome'], 'held')
@@ -13693,9 +13697,9 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
 
             # 3) Normal idle Claude service child -> allowed for Claude, refused for Codex.
             with patch.object(rt, '_idle_claude_service', return_value=True):
-                rt._require_no_background_work(self.old_proc, self.ROUTE, self.SESSION, proc=proc)
+                orig_bg(self.old_proc, self.ROUTE, self.SESSION, proc=proc)
                 with self.assertRaises(rt.RoleProblem) as codex_err:
-                    rt._require_no_background_work(
+                    orig_bg(
                         self.old_proc, {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
                         self.SESSION, proc=proc,
                     )
@@ -13706,7 +13710,7 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
             native_unr = self._make_native()
             res_unr = self._run_restart(
                 native_unr,
-                bg_side_effect=lambda p, r, s: rt._require_no_background_work(p, r, s, proc=proc),
+                bg_side_effect=lambda p, r, s: orig_bg(p, r, s, proc=proc),
             )
             self.assertFalse(res_unr['ok'])
             self.assertEqual(res_unr['outcome'], 'held')
