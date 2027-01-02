@@ -1025,13 +1025,18 @@ POD_IMPORT_COMMIT = '27b88a53a33bd16c5dfcfee460bba7592db54d9e'
 POD_IMPORT_VERSION = '0.23.115'
 POD_IMPORT_DIGEST = '97e4d4abe7db92ff68573ae07f98301ab5aa83f61a55bea4ac0a07aa8bb574c8'
 POD_IMPORT_LICENSE_BLOB = 'c564043ce5df2c440ad5e9bce07deff942b21b27'
-#: Reviewed OS distribution edits over the frozen 39-file map (#469); the other 35 files remain byte-identical.
-POD_MANAGED_SOURCE_DIGEST = 'cc7de4795190454fb9ddec3dcf57b7227c9aaf3bf7491f0954167a31049465c1'
+#: Reviewed OS distribution edits over the frozen 39-file map (#469, #530); the other 34 files remain byte-identical.
+POD_MANAGED_SOURCE_DIGEST = 'ee2c6df9413bd4848ab885b428422d64b24f70b0c152af57ea67849c66951a4b'
 POD_DISTRIBUTION_EDITS = {
     '__init__.py': (
         '778317a173ea75b9097547fc4ce0734cb489d2802ab01b08f7a523af2a1e1b59',
         '4fe69bfa80048646bca8fa2e67c16a8c823f5514',
         'Acquire shared .runtime.lock on direct import',
+    ),
+    'cli.py': (
+        'bb7fa4ee4f778f4848346ae48b34dbbcb0364448569f789d63d0e04138948db9',
+        'c33a9d48b215c91d02f7e9e37b6b716885132220',
+        'Point `pod update` CLI help to OS update command',
     ),
     'installer.py': (
         'e19c10123cc62dea5e88826c75e73ab2de87b65fd1afa3166e3b62b0571c7c24',
@@ -1210,14 +1215,14 @@ class PodImportTests(unittest.TestCase):
         })
 
         _verify_imported_pod_tree(ROOT / 'kit/lib/pod', POD_EFFECTIVE_FILES, POD_MANAGED_SOURCE_DIGEST, POD_IMPORT_VERSION)
-        self.assertEqual(set(POD_DISTRIBUTION_EDITS), {'__init__.py', 'installer.py', 'maintenance.py', 'scripts/pod.py'})
-        self.assertEqual(len(POD_IMPORT_FILES) - len(POD_DISTRIBUTION_EDITS), 35)
+        self.assertEqual(set(POD_DISTRIBUTION_EDITS), {'__init__.py', 'cli.py', 'installer.py', 'maintenance.py', 'scripts/pod.py'})
+        self.assertEqual(len(POD_IMPORT_FILES) - len(POD_DISTRIBUTION_EDITS), 34)
         self.assertFalse((ROOT / 'kit/lib/pod/VERSION').is_symlink())
         self.assertTrue((ROOT / 'kit/lib/pod/VERSION').is_file())
 
         notice = (ROOT / 'NOTICE.md').read_text(encoding='utf-8')
         for phrase in ('j3w1/pod', POD_IMPORT_COMMIT, POD_IMPORT_VERSION, 'kit/lib/pod/', 'MIT license',
-                       'kit/lib/pod/__init__.py', 'kit/lib/pod/installer.py',
+                       'kit/lib/pod/__init__.py', 'kit/lib/pod/cli.py', 'kit/lib/pod/installer.py',
                        'kit/lib/pod/maintenance.py', 'kit/lib/pod/scripts/pod.py'):
             self.assertIn(phrase, notice)
         license_bytes = (ROOT / 'LICENSE').read_bytes()
