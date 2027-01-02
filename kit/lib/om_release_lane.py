@@ -473,6 +473,20 @@ def verify_installed(tx, *, record=None, check_command=None, check_admission=Non
 def _finish(record, status, reason):
     record.update(status=status, reason=reason[:MAX_DETAIL], completed_at=iso_now().isoformat())
     save(record)
+    if status in ('FAILED_RESTORED', 'FAILED'):
+        cand = record.get('candidate') if isinstance(record, dict) else None
+        ver = cand.get('version') if isinstance(cand, dict) else None
+        commit = (cand.get('commit') or '') if isinstance(cand, dict) else ''
+        if isinstance(ver, str) and ver:
+            try:
+                import om_release_jobs as rj
+                if rj.BLOCKED_VERSIONS_PATH.parent.exists() and os.access(rj.BLOCKED_VERSIONS_PATH.parent, os.W_OK):
+                    rj.settle_blocked_version(
+                        ver, succeeded=False, commit=commit,
+                        reason='lane_return' if status == 'FAILED_RESTORED' else 'lane_failed',
+                        path=rj.BLOCKED_VERSIONS_PATH, expected_uid=ROOT_UID)
+            except (ImportError, AttributeError, ValueError, OSError, TypeError):
+                pass
     return _result(record, reason)
 
 

@@ -570,8 +570,13 @@ disk passes 20 GiB. OS has no backup or sync of `~/.cache`, so nothing copies th
 
 `om-root-hygiene` also runs the read-only finished-job cleanup list (`om_task_cleanup.hourly_round`) and writes the
 resulting report atomically to `/var/lib/om/task-cleanup-round.json` with mode `0600` (`--root-hygiene --dry-run`
-skips writing that file). Both the hourly round and `omctl tasks clean [PROJECT] [--json]` are read-only in Part 1:
-they close, remove and delete nothing, reporting each task folder as `finished: can go` or `stays: <reason>`.
+skips writing that file). The hourly round remains strictly read-only until a later release. For manual runs,
+`omctl tasks clean [PROJECT] [--json]` previews the exact removal plan without touching anything (continuing with
+`no keep list found` when absent), and `omctl tasks clean PROJECT apply [--json]` removes up to 5 finished folders per
+run once an owner-only `~/.local/state/om/task-cleanup-keep.txt` exists (refusing and printing that path if missing;
+stopping the project on any unreadable, symlink or malformed keep list). Every removed folder and local branch prints
+its full 40-character commit SHA so a branch can be restored with `git branch <BRANCH> <COMMIT>` (and
+`git worktree add <PATH> <BRANCH>`); GitHub branches are never deleted.
 
 The daily user hygiene removes `~/.cache/om/tasks/REPO/TASK` once a week when its task has no worktree and no open
 Pod objective. Before that, the lead that owns the repository may remove the folders of its finished tasks by hand, under the

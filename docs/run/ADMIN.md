@@ -1248,10 +1248,16 @@ process still holds the session or terminal. If the old pane is still listed, Or
 again before OS takes the Run. Hold on a live or reused handle, unreadable or changed binding,
 or retired Run.
 
-For a parked lead, `resume` and `bring-back` hold when Orca reports `run_not_found`
-and the complete terminal inventory comes from the same runtime. If the inventory lists
-the old handle or any tab in the role worktree, the commands tell you to inspect it first.
-Otherwise they suggest `sudo omctl tasks roles lead PROJECT reestablish apply --json`.
+For a parked lead, `resume` (host command and `dev.roles.resume` alike) checks the retained Run first.
+When the Run still exists on the same runtime, `resume` continues the old session on it and answers
+`Continued the old conversation.`. When Orca answers `run_not_found`, `resume` accepts that missing Run
+only when two complete terminal inventories read before and after `run-show` name the same runtime and
+neither lists a live or conflicting pane; it then reuses the `reestablish` path to start a fresh session
+with a new Run (preserving exit-proof, session-absence and card checks) and answers
+`Started fresh: the old work list was gone, so the old conversation does not continue.`. Anything unclear,
+a runtime that changes between reads, a live pane, a retired Run or an unproved exit of the old session
+starts nothing and names the reason. `bring-back` still holds on `run_not_found` and suggests
+`sudo omctl tasks roles lead PROJECT reestablish apply --json` when no tab remains in the worktree.
 First Run creation uses the existing start path. That path has no native request staging for a lost reply.
 
 When `resume` or `bring-back` sees the exact recorded pane connected, OS inspects host `/proc`

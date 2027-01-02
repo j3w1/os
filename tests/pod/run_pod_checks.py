@@ -108,7 +108,7 @@ EXPECTED_MODULE_DIGESTS: dict[str, tuple[int, str]] = {
     "install.test_bundle_install": (5, "ef51d81a8d2e6ece152e201e4c12433a49eb724b26cc8aadcc0217a968742419"),
     "install.test_bundle_parity": (4, "38779cb0d73c040c27e2446951e8bbd44cfac67bd828066be6a618b7024234a6"),
     "install.test_documents": (1, "6c01f0ab7ebaea2463bc4b926a877e743b77071f1def368dd4f63eb3fbd8eb37"),
-    "install.test_installer": (41, "f256ad409ba493467eb974d9885c59cad4403f2d43727ea5b38641f02000f47a"),
+    "install.test_installer": (9, "b8e1940a2da1dfeb275dc9de479171f23c57ebe35733089b8ac35ad49dac3532"),
     "install.test_maintenance": (5, "2fc7e56fcf73505830ff4c27fdbbc38637fc8783bb44420aac81ee9c587ae757"),
     "install.test_os_consumers": (3, "7bb8067b6025d467bf104d31538f4e8be65a10e4f36b4242f74a433c2ec0aa54"),
     "install.test_pod_ci_gate": (7, "bcd1aa0c42d961fb8d0bb5f89af2557ba6bca890a473d87bfcf5cba8087ce463"),
@@ -118,11 +118,11 @@ EXPECTED_MODULE_DIGESTS: dict[str, tuple[int, str]] = {
 }
 
 # Exact expected test counts per suite (core 994 and models 85 match j3w1/pod@27b88a53;
-# install = 87 - 4 doc tests - 4 standalone workflow tests + 5 OS workflow + 3 consumer + 7 CI gate = 94).
+# install = 62 after removing separate-repo standalone installer tests from test_installer.py).
 EXPECTED_COUNTS: dict[str, int] = {
     "core": 994,
     "models": 85,
-    "install": 94,
+    "install": 62,
 }
 
 # Slowest core modules start first so a long module never forms a late tail across 4 workers.
@@ -480,6 +480,9 @@ def _run_clean_smoke(repo: Path, pod_dir: Path) -> None:
         ver = pod_cmd("--version").strip()
         if ver != expected_version:
             raise SystemExit(f"FAIL: clean smoke version mismatch: got {ver!r}, expected {expected_version!r}")
+        help_out = pod_cmd("--help")
+        if "update" not in help_out:
+            raise SystemExit(f"FAIL: clean smoke `pod --help` missing expected commands:\n{help_out[:400]}")
         cfg = json.loads(pod_cmd("config", "--json"))
         if cfg.get("status") != "ok" or not cfg.get("enabled") or not cfg.get("profiles"):
             raise SystemExit(f"FAIL: clean smoke `pod config --json` returned empty/invalid config: {cfg}")

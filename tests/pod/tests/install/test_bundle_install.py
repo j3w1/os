@@ -58,7 +58,8 @@ class CopiedBundleTests(PodCase):
                 blocked = self.run_script(*arguments)
                 self.assertEqual(blocked.returncode, 2, blocked.stdout + blocked.stderr)
                 self.assertNotIn("Traceback", blocked.stderr)
-                self.assertIn("/main/install.sh", getattr(blocked, stream))
+                self.assertIn("sudo omctl host update apply", getattr(blocked, stream))
+                self.assertNotIn("install.sh", getattr(blocked, stream))
                 if stream == "stdout":
                     self.assertEqual(json.loads(blocked.stdout)["error"]["code"], "bundle_incomplete")
 
