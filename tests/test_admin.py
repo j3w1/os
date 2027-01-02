@@ -598,12 +598,12 @@ class CapabilityTableTests(unittest.TestCase):
                 with self.subTest(cap.id):
                     self.assertIn(cap.profile, ('govx', 'root'))
                     allowed = {'github-native', 'gateway-key'}
-                    if cap.id == 'edge.release.install':
+                    if cap.id in ('edge.release.install', 'edge.release.undo'):
                         allowed |= {'gateway-owner-key'}
                     self.assertTrue(set(cap.audience) <= allowed)
                     if 'gateway-owner-key' in cap.audience:
                         owner_key_rows.append(cap.id)
-        self.assertEqual(owner_key_rows, ['edge.release.install'])
+        self.assertEqual(owner_key_rows, ['edge.release.install', 'edge.release.undo'])
 
     def test_disruptive_rows_carry_their_notice_and_the_monitor_only_observes_and_repairs(self):
         for cap in caps.CAPABILITIES:

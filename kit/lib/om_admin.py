@@ -929,8 +929,8 @@ class Admin:
             raise Refusal('drain_card', cap.id + ' requires j3w1\'s verified drain confirmation card.')
         if cap.id == 'dev.config.replace' and (card is None or replace_binding is None):
             raise Refusal('replace_card', 'dev.config.replace requires j3w1\'s verified REPLACE confirmation card.')
-        if cap.id == 'edge.release.install' and card is None:
-            raise Refusal('confirm_card', 'edge.release.install requires j3w1\'s verified confirmation card.')
+        if cap.id in ('edge.release.install', 'edge.release.undo') and card is None:
+            raise Refusal('confirm_card', cap.id + ' requires j3w1\'s verified confirmation card.')
         recover_reboot = (cap.id == 'dev.reboot' and card is not None and is_recover_confirm(card))
         if recover_reboot:
             recover_reboot_guard = True
@@ -1481,18 +1481,18 @@ class Admin:
         if cap.id == 'dev.config.replace':
             if actor != 'owner-card' or op.get('replace_card') is None:
                 raise Refusal('replace_card', 'dev.config.replace requires j3w1\'s verified REPLACE confirmation card.')
-        if cap.id == 'edge.release.install':
+        if cap.id in ('edge.release.install', 'edge.release.undo'):
             if actor != 'owner-card':
-                raise Refusal('confirm_card', 'edge.release.install requires j3w1\'s verified confirmation card.')
+                raise Refusal('confirm_card', cap.id + ' requires j3w1\'s verified confirmation card.')
             card_id = (op.get('source') or {}).get('id')
             if not isinstance(card_id, str) or not card_id:
-                raise Refusal('confirm_card', 'edge.release.install lost its verified confirmation card binding.')
+                raise Refusal('confirm_card', cap.id + ' lost its verified confirmation card binding.')
             from om_owner_requests import Requests, Refused as RequestRefused
             requests = Requests(self.store, clock=self.wall)
             try:
                 row = requests._read(card_id) if locked else requests.get(card_id)
             except (FileNotFoundError, OSError, RequestRefused, st.StoreError, ValueError):
-                raise Refusal('confirm_card', 'The confirmation card for edge.release.install could not be verified.') from None
+                raise Refusal('confirm_card', 'The confirmation card for ' + cap.id + ' could not be verified.') from None
             dec = row.get('decision') if isinstance(row, dict) else None
             answered = row.get('answered_at') if isinstance(row, dict) else None
             if (not isinstance(row, dict) or row.get('kind') != 'decision'
@@ -1501,10 +1501,10 @@ class Admin:
                     or dec.get('capability') != cap.id or dec.get('args') != op.get('args')
                     or row.get('epoch') != op.get('epoch') or 'confirm_refused' in row
                     or row.get('confirm_operation') not in (None, op.get('id'))):
-                raise Refusal('card_changed', 'The confirmation card no longer matches edge.release.install; no effect starts.')
+                raise Refusal('card_changed', 'The confirmation card no longer matches ' + cap.id + '; no effect starts.')
             if not op.get('steps') and (not decisions._finite_ts(answered)
                                         or not 0 <= self.wall() - answered <= decisions.CONFIRM_TAP_SECONDS):
-                raise Refusal('card_stale', 'The confirmation card tap expired before edge.release.install started.')
+                raise Refusal('card_stale', 'The confirmation card tap expired before ' + cap.id + ' started.')
         if actor == 'admitted-continuation' and sum(op.get(key) is not None for key in (
                 'work_continuation', 'orca_resume', 'boot_restore')) != 1:
             raise Refusal('continuation', 'The admitted continuation lost its exact parent binding.')
@@ -5588,7 +5588,7 @@ def govx_props(op_id, n, cap, extra=(), args=None) -> list[str]:
              'BindReadOnlyPaths=-/etc/om/settings.toml',
              *(('IPAddressDeny=any',
                 'IPAddressAllow=' + ' '.join(families.network_allow(cap.id)))
-               if cap.id == 'edge.release.install' else
+               if cap.id in ('edge.release.install', 'edge.release.undo') else
                ('IPAddressAllow=' + ' '.join(('127.0.0.53',) + families.network_allow(cap.id)),
                 'IPAddressDeny=' + ' '.join(LOCAL_NETWORKS))),
              'LoadCredential=step:' + str(CREDENTIAL_SOCKET)]

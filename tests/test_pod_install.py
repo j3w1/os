@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import fcntl
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -764,7 +766,9 @@ class PodInstallPoD4Tests(unittest.TestCase):
             home.mkdir()
             env = _scrubbed_env(home)
             rel = _build_verified_installed_release(root / 'rel', version='0.6.670')
-            om_pod_install.place(rel, home=home, env=env)
+            fake_proc = root / 'proc'
+            fake_proc.mkdir()
+            om_pod_install.place(rel, home=home, env=env, proc_root=fake_proc)
             rt_lock = home / '.local/share/pod/.runtime.lock'
 
             # Case A: Exclusive lock held briefly -> launcher and direct-import drill wait, then see post-swap bytes.
@@ -1008,12 +1012,15 @@ class _InterruptStop(BaseException):
 class PodSnapshotAndRestoreA1aTests(unittest.TestCase):
     """#494 PR A1a: prior Pod snapshot, solo-group guard, receipt-schema order, later-edit guard and offline restore."""
 
-    def test_a1a_snapshot_and_restore_have_no_os_callers_or_cli_yet(self):
+    def test_a1b_pod_install_helpers_and_cli_have_no_os_callers_yet(self):
+        import om_release_lane
+        self.assertFalse(om_release_lane.POD_PLACE_ENABLED, 'POD_PLACE_ENABLED must stay False until explicit activation')
         pod_dir = (ROOT / 'kit/lib/pod').resolve()
-        self_file = (ROOT / 'kit/lib/om_pod_install.py').resolve()
+        allowed = {(ROOT / 'kit/lib/om_pod_install.py').resolve(), (ROOT / 'kit/lib/om_release_lane.py').resolve()}
+        watched = {'place', 'snapshot_prior', 'restore_prior', 'place_as_owner', 'restore_as_owner', 'main'}
         callers = []
         for path in sorted((ROOT / 'kit/lib').rglob('*.py')) + [p for p in sorted((ROOT / 'kit/bin').iterdir()) if p.is_file()]:
-            if '__pycache__' in path.parts or path.resolve().is_relative_to(pod_dir) or path.resolve() == self_file:
+            if '__pycache__' in path.parts or path.resolve().is_relative_to(pod_dir) or path.resolve() in allowed:
                 continue
             text = path.read_text(encoding='utf-8')
             if path.suffix != '.py' and not (text.splitlines()[:1] and 'python' in text.splitlines()[0]):
@@ -1022,12 +1029,41 @@ class PodSnapshotAndRestoreA1aTests(unittest.TestCase):
             for node in ast.walk(tree):
                 if isinstance(node, ast.Call):
                     fn = node.func
-                    if isinstance(fn, ast.Attribute) and fn.attr in ('snapshot_prior', 'restore_prior'):
+                    if isinstance(fn, ast.Attribute) and fn.attr in watched and 'om_pod_install' in text:
                         callers.append(f'{path.relative_to(ROOT)}:{node.lineno}')
-                    elif isinstance(fn, ast.Name) and fn.id in ('snapshot_prior', 'restore_prior') and 'om_pod_install' in text:
+                    elif isinstance(fn, ast.Name) and fn.id in watched and 'om_pod_install' in text:
                         callers.append(f'{path.relative_to(ROOT)}:{node.lineno}')
-        self.assertEqual(callers, [], 'snapshot_prior/restore_prior must stay dormant until A1b/A2: ' + ', '.join(callers))
-        self.assertFalse(hasattr(om_pod_install, 'main'), 'CLI entry point waits for A1b attempt identity')
+        self.assertEqual(callers, [], 'Only dormant om_release_lane may wire om_pod_install helpers: ' + ', '.join(callers))
+        cli_hits = []
+        for base in (ROOT / 'kit', ROOT / '.github/workflows'):
+            if not base.is_dir():
+                continue
+            for path in sorted(base.rglob('*')):
+                if not path.is_file() or '__pycache__' in path.parts or path.resolve().is_relative_to(pod_dir) or path.resolve() in allowed:
+                    continue
+                try:
+                    raw = path.read_text(encoding='utf-8')
+                except UnicodeError:
+                    continue
+                is_lib_py = path.suffix == '.py' and path.resolve().is_relative_to((ROOT / 'kit/lib').resolve())
+                if is_lib_py:
+                    if any(tok in raw for tok in ('om_pod_install.py', '-m om_pod_install', 'om_pod_install.main')):
+                        cli_hits.append(str(path.relative_to(ROOT)))
+                elif 'om_pod_install' in raw:
+                    cli_hits.append(str(path.relative_to(ROOT)))
+        self.assertEqual(cli_hits, [], 'No other kit file or workflow may invoke om_pod_install as a program: ' + ', '.join(cli_hits))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            rel = _build_verified_installed_release(root / 'rel', version='0.6.714')
+            before = _snapshot_tree(home)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = om_pod_install.main(['place', json.dumps({'release_root': str(rel), 'home': str(home)})])
+            out = json.loads(buf.getvalue())
+            self.assertEqual((rc, out['action'], out['written']), (2, 'error', False))
+            self.assertEqual(_snapshot_tree(home), before)
 
     def test_receipt_order_key_compares_by_schema_never_version_number(self):
         legacy = {'schema': 'pod-install/v1', 'target': {'version': '0.23.115', 'digest': 'a' * 64}}
@@ -1605,6 +1641,269 @@ class PodSnapshotAndRestoreA1aTests(unittest.TestCase):
             self.assertEqual(om_pod_install._optional_digest(paths['canonical']), placed_a['bundle_digest'])
             ver = subprocess.run([str(paths['launcher']), '--version'], cwd=home, env=env, capture_output=True, text=True, timeout=15)
             self.assertEqual((ver.returncode, ver.stdout.strip()), (0, '0.6.707'), ver.stderr)
+
+
+class PodAttemptAndAsOwnerA1bTests(unittest.TestCase):
+    """#494 PR A1b: attempt identity, under-lock superseded guard, structured deferral, and root as_owner handshake."""
+
+    def test_attempt_identity_and_under_lock_superseded_guard_zero_writes(self):
+        aid1, aid2 = om_pod_install.new_attempt_id(), om_pod_install.new_attempt_id()
+        self.assertEqual(len(aid1), 32)
+        self.assertNotEqual(aid1, aid2)
+        for bad in (
+            {'transaction_id': 'bad/tx', 'attempt_id': aid1, 'phase': 'place'},
+            {'transaction_id': 'tx-1', 'attempt_id': 'short', 'phase': 'place'},
+            {'transaction_id': 'tx-1', 'attempt_id': aid1, 'phase': 'restore'},
+            {'transaction_id': 'tx-1', 'attempt_id': aid1, 'phase': 'place', 'expected_receipt_sha256': 'not-hex'},
+            {'transaction_id': 'tx-1', 'attempt_id': aid1, 'phase': 'place', 'expected_receipt_schema': 'bogus/v1'},
+            {'transaction_id': 'tx-1', 'attempt_id': aid1, 'phase': 'place', 'current_release_root': 'relative/path'},
+        ):
+            with self.assertRaises(om_pod_install.PodInstallError):
+                om_pod_install._validate_attempt(bad, 'place')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            env = _scrubbed_env(home)
+            old = _place_standalone_v1(home, version='0.23.115')
+            snap_dir = root / 'snap-old'
+            snap = om_pod_install.snapshot_prior(snap_dir, home=home, env=env)
+            rel_old = _build_verified_installed_release(root / 'releases/0.6.709', version='0.6.709', commit='1' * 40, tree='2' * 40, manifest_digest='3' * 64)
+            rel_new = _build_verified_installed_release(root / 'releases/0.6.710', version='0.6.710', commit='4' * 40, tree='5' * 40, manifest_digest='6' * 64)
+            current_link = root / 'CURRENT'
+            current_link.symlink_to(rel_old, target_is_directory=True)
+            v_new = om_pod_install.verify_release_source(rel_new)
+
+            # 1. Late place retry sees CURRENT already returned to 0.6.709 -> superseded, zero Pod artifact writes.
+            lock_names = {'.local/share/pod/.install.lock', '.local/share/pod/.runtime.lock'}
+            non_lock = lambda tree: [row for row in tree if row[0] not in lock_names]
+            before = non_lock(_snapshot_tree(home))
+            att_os = {'transaction_id': 'tx-1', 'attempt_id': aid1, 'phase': 'place',
+                      'expected_os_release': v_new['os_release'], 'current_release_root': str(current_link)}
+            res_os = om_pod_install.place(rel_new, home=home, env=env, attempt=att_os)
+            self.assertEqual((res_os['action'], res_os['written'], res_os['attempt_id']), ('superseded', False, aid1))
+            self.assertEqual(non_lock(_snapshot_tree(home)), before)
+
+            # 2. Receipt sha256 or schema mismatch -> superseded, zero writes.
+            att_sha = {'transaction_id': 'tx-1', 'attempt_id': aid1, 'phase': 'place', 'expected_receipt_sha256': '0' * 64}
+            res_sha = om_pod_install.place(rel_new, home=home, env=env, attempt=att_sha)
+            self.assertEqual((res_sha['action'], res_sha['written']), ('superseded', False))
+            att_sch = {'transaction_id': 'tx-1', 'attempt_id': aid1, 'phase': 'place', 'expected_receipt_schema': 'os-pod-install/v1'}
+            res_sch = om_pod_install.place(rel_new, home=home, env=env, attempt=att_sch)
+            self.assertEqual((res_sch['action'], res_sch['written']), ('superseded', False))
+            self.assertEqual(non_lock(_snapshot_tree(home)), before)
+
+            # 3. Matching attempt succeeds, then stale retry of attempt 1 returns superseded (never 'current').
+            current_link.unlink()
+            current_link.symlink_to(rel_new, target_is_directory=True)
+            att_ok = {'transaction_id': 'tx-1', 'attempt_id': aid1, 'phase': 'place',
+                      'expected_os_release': v_new['os_release'], 'current_release_root': str(current_link),
+                      'expected_receipt_sha256': snap['receipt_sha256'], 'expected_receipt_schema': 'pod-install/v1'}
+            placed = om_pod_install.place(rel_new, home=home, env=env, attempt=att_ok)
+            self.assertEqual(placed['action'], 'upgraded')
+            after_place = _snapshot_tree(home)
+            stale = om_pod_install.place(rel_new, home=home, env=env, attempt=att_ok, guard_check=lambda _a: 'tx-1 moved to attempt 2')
+            self.assertEqual((stale['action'], stale['written']), ('superseded', False))
+            self.assertEqual(_snapshot_tree(home), after_place)
+
+            # 4. Superseded restore retry even after Pod moved to a third release returns superseded (not Later edit).
+            rel_third = _build_verified_installed_release(
+                root / 'releases/0.6.711', version='0.6.711', commit='7' * 40, tree='8' * 40,
+                manifest_digest='9' * 64, pod_edits={'VERSION': b'0.6.711\n'},
+            )
+            om_pod_install.place(rel_third, home=home, env=env)
+            after_third = _snapshot_tree(home)
+            att_res = {'transaction_id': 'tx-1', 'attempt_id': aid2, 'phase': 'restore'}
+            sup_res = om_pod_install.restore_prior(
+                snap_dir, home=home, env=env, expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                allowed_current_digests={placed['bundle_digest']}, allowed_current_launchers={placed['launcher_digest']},
+                attempt=att_res, guard_check=lambda _a: 'tx-2 superseded tx-1 restore',
+            )
+            self.assertEqual((sup_res['action'], sup_res['written'], sup_res['phase']), ('superseded', False, 'restore'))
+            self.assertEqual(_snapshot_tree(home), after_third)
+
+    def test_structured_busy_deferral_place_and_restore_never_kill_callers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            env = _scrubbed_env(home)
+            _place_standalone_v1(home, version='0.23.115')
+            snap_dir = root / 'snap-busy'
+            snap = om_pod_install.snapshot_prior(snap_dir, home=home, env=env)
+            rel = _build_verified_installed_release(root / 'os-rel', version='0.6.712')
+
+            holder = subprocess.Popen(
+                [sys.executable, '-IB', '-c', 'import sys; print("LIVE", flush=True); sys.stdin.readline()'],
+                cwd=home / '.agents/skills/pod', env=env,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                self.assertEqual(holder.stdout.readline().strip(), 'LIVE')
+                with self.assertRaises(om_pod_install.PodInstallDeferred) as place_ctx:
+                    om_pod_install.place(rel, home=home, env=env, next_try='lane-retry-hook')
+                d1 = place_ctx.exception.to_dict()
+                self.assertEqual((d1['action'], d1['state'], d1['written'], d1['next_try']), ('deferred', 'Pod not placed yet', False, 'lane-retry-hook'))
+                self.assertEqual((d1['blocker']['kind'], d1['blocker']['pid']), ('process', holder.pid))
+                self.assertIsNone(holder.poll())
+            finally:
+                holder.stdin.write('EXIT\n')
+                holder.stdin.flush()
+                holder.communicate(timeout=10)
+
+            upg = om_pod_install.place(rel, home=home, env=env)
+            paths = om_pod_install.resolve_paths(home, env=env)
+            rt_fd = os.open(paths['runtime_lock'], os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(rt_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(om_pod_install.PodInstallDeferred) as res_ctx:
+                    om_pod_install.restore_prior(
+                        snap_dir, home=home, env=env, expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                        allowed_current_digests={upg['bundle_digest']}, allowed_current_launchers={upg['launcher_digest']},
+                        next_try='return-retry-trigger',
+                    )
+                d2 = res_ctx.exception.to_dict()
+                self.assertEqual((d2['action'], d2['state'], d2['written'], d2['next_try']), ('deferred', 'OS is back, Pod not yet', False, 'return-retry-trigger'))
+                self.assertEqual((d2['blocker']['kind'], d2['blocker']['name']), ('lock', '.runtime.lock'))
+            finally:
+                os.close(rt_fd)
+
+    def test_as_owner_pipe_handshake_place_restore_busy_superseded_and_root_wrap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            env = _scrubbed_env(home)
+            old = _place_standalone_v1(home, version='0.23.115')
+            snap_dir = root / 'snap-owner'
+            snap = om_pod_install.snapshot_prior(snap_dir, home=home, env=env)
+            rel = _build_verified_installed_release(root / 'os-rel', version='0.6.713')
+            paths = om_pod_install.resolve_paths(home, env=env)
+
+            # 1. place_as_owner runs full subprocess + two-pipe handshake and holds both locks during guard_check.
+            lock_observed = []
+
+            def _verify_locks_held(att):
+                for key in ('install_lock', 'runtime_lock'):
+                    fd = os.open(paths[key], os.O_RDWR)
+                    try:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        lock_observed.append(key)
+                    finally:
+                        os.close(fd)
+                return None
+
+            att_p = {'transaction_id': 'tx-pipe', 'attempt_id': om_pod_install.new_attempt_id(), 'phase': 'place'}
+            placed = om_pod_install.place_as_owner(rel, home=home, env=env, attempt=att_p, guard_check=_verify_locks_held)
+            self.assertEqual(placed['action'], 'upgraded')
+            self.assertEqual(lock_observed, ['install_lock', 'runtime_lock'])
+
+            # 2. restore_as_owner with live host Pod-dir process defers via parent host /proc scan ('OS is back, Pod not yet').
+            before_busy = _snapshot_tree(home)
+            holder = subprocess.Popen(
+                [sys.executable, '-IB', '-c', 'import sys; print("LIVE", flush=True); sys.stdin.readline()'],
+                cwd=home / '.agents/skills/pod', env=env,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                self.assertEqual(holder.stdout.readline().strip(), 'LIVE')
+                att_r = {'transaction_id': 'tx-pipe', 'attempt_id': om_pod_install.new_attempt_id(), 'phase': 'restore'}
+                with self.assertRaises(om_pod_install.PodInstallDeferred) as ctx:
+                    om_pod_install.restore_as_owner(
+                        snap_dir, home=home, env=env, expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                        allowed_current_digests={placed['bundle_digest']}, allowed_current_launchers={placed['launcher_digest']},
+                        attempt=att_r, next_try='host-return-retry',
+                    )
+                self.assertEqual((ctx.exception.state, ctx.exception.blocker['kind'], ctx.exception.blocker['pid'], ctx.exception.next_try),
+                                 ('OS is back, Pod not yet', 'process', holder.pid, 'host-return-retry'))
+                self.assertIsNone(holder.poll())
+                self.assertEqual(_snapshot_tree(home), before_busy)
+            finally:
+                holder.stdin.write('EXIT\n')
+                holder.stdin.flush()
+                holder.communicate(timeout=10)
+
+            # 3. Superseded guard_check in parent aborts restore_as_owner with zero writes.
+            att_sup = {'transaction_id': 'tx-pipe', 'attempt_id': om_pod_install.new_attempt_id(), 'phase': 'restore'}
+            sup = om_pod_install.restore_as_owner(
+                snap_dir, home=home, env=env, expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                allowed_current_digests={placed['bundle_digest']}, allowed_current_launchers={placed['launcher_digest']},
+                attempt=att_sup, guard_check=lambda _a: 'superseded in lane record',
+            )
+            self.assertEqual((sup['action'], sup['written']), ('superseded', False))
+            self.assertEqual(_snapshot_tree(home), before_busy)
+
+            # 4. Live restore_as_owner succeeds cleanly after caller exited.
+            att_r2 = {'transaction_id': 'tx-pipe', 'attempt_id': om_pod_install.new_attempt_id(), 'phase': 'restore'}
+            restored = om_pod_install.restore_as_owner(
+                snap_dir, home=home, env=env, expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                allowed_current_digests={placed['bundle_digest']}, allowed_current_launchers={placed['launcher_digest']},
+                attempt=att_r2,
+            )
+            self.assertEqual((restored['action'], restored['version']), ('restored', '0.23.115'))
+            self.assertEqual(old['receipt'].read_bytes(), (snap_dir / 'receipt.json').read_bytes())
+
+            # 5. Root invocation wraps CLI through om_core.as_owner (unshare + setpriv --no-new-privs).
+            seen_cmd = []
+
+            def _capture_popen(cmd, *args, **kwargs):
+                seen_cmd.extend(cmd)
+                raise OSError('stop-before-exec')
+
+            with (patch.object(os, 'geteuid', return_value=0),
+                  patch.object(om_pod_install.c, 'uidgid', return_value=(os.getuid(), os.getgid())),
+                  patch.object(subprocess, 'Popen', side_effect=_capture_popen)):
+                with self.assertRaisesRegex(om_pod_install.PodInstallError, 'Failed to launch'):
+                    om_pod_install.place_as_owner(rel, home=home, env=env, attempt=att_p)
+            self.assertEqual(seen_cmd[0], '/usr/bin/unshare')
+            self.assertIn('--mount-proc', seen_cmd)
+            self.assertIn('/usr/bin/setpriv', seen_cmd)
+            self.assertIn('--no-new-privs', seen_cmd)
+            self.assertEqual(seen_cmd[-4], 'place')
+            self.assertTrue(seen_cmd[-2].isdigit() and seen_cmd[-1].isdigit())
+
+            # 6. CLI and as_owner wrappers reject missing attempt, bad JSON, unknown keys, disallowed env, bad paths, unpaired fds.
+            with self.assertRaises(om_pod_install.PodInstallError):
+                om_pod_install.place_as_owner(rel, home=home, env=env)
+            for bad_argv in (
+                ['place'],
+                ['place', '{bad'],
+                ['place', json.dumps({'release_root': str(rel)})],
+                ['restore', json.dumps({'snapshot_dir': str(snap_dir)})],
+                ['place', json.dumps({'release_root': str(rel), 'attempt': att_p, 'unknown': 1})],
+                ['place', json.dumps({'release_root': str(rel), 'attempt': att_p, 'env': {'PATH': '/tmp'}})],
+                ['place', json.dumps({'release_root': str(rel), 'attempt': att_p, 'home': 123})],
+                ['place', json.dumps({'release_root': str(rel), 'attempt': att_p}), '3'],
+                ['place', json.dumps({'release_root': str(rel), 'attempt': att_p}), '2', '3'],
+                ['place', json.dumps({'release_root': str(rel), 'attempt': att_p}), 'x', '4'],
+            ):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = om_pod_install.main(bad_argv)
+                self.assertEqual(rc, 2, bad_argv)
+                self.assertEqual(json.loads(buf.getvalue())['action'], 'error')
+
+    def test_a2_advisories_oserror_wrapped_as_pod_install_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            env = _scrubbed_env(home)
+            _place_standalone_v1(home, version='0.23.115')
+            snap_dir = root / 'snap-oserr'
+            om_pod_install.snapshot_prior(snap_dir, home=home, env=env)
+            with patch.object(pathlib.Path, 'iterdir', side_effect=PermissionError('denied')):
+                with self.assertRaisesRegex(om_pod_install.PodInstallError, 'unreadable'):
+                    om_pod_install.verify_snapshot(snap_dir)
+            with patch.object(os, 'walk', side_effect=PermissionError('walk denied')):
+                with self.assertRaisesRegex(om_pod_install.PodInstallError, 'unreadable'):
+                    om_pod_install.verify_snapshot(snap_dir)
+            with patch.object(os, 'readlink', side_effect=PermissionError('link denied')):
+                with self.assertRaisesRegex(om_pod_install.PodInstallError, 'unreadable'):
+                    om_pod_install.snapshot_prior(root / 'snap-link-fail', home=home, env=env)
+            self.assertFalse((root / 'snap-link-fail').exists())
 
 
 if __name__ == '__main__':
