@@ -1018,8 +1018,9 @@ no maintenance/reboot, no irreversible `GENERATED_CONFIG` / `admin-migrate` / `r
   - **Same installed version:** `sudo omctl host update apply` skips `promote-source`, archives the
     `HOLD` into `/var/lib/om/rollback/release-lane-<id>.json`, re-runs the unified verdict on the
     installed copy, and writes `release-sweep-ready.json` when it passes.
-  - **Next newer release:** `sudo omctl host update apply` (or `omctl tasks release install`)
-    archives the settled `HOLD` in `check_previous()` and proceeds with the new installation normally.
+  - **Next newer release:** `sudo omctl host update apply` (or the governed `dev.release.install`
+    operation via `omctl tasks operation request`) archives the settled `HOLD` in
+    `check_previous()` and proceeds with the new installation normally.
   - **Stop after atomic exchange and before `bind()`:** `reconcile_interrupted()` / `check_previous()`
     settles the `FORWARD` journal (`snapshot: null`) to `HOLD interrupted_forward`, which is archived
     cleanly on the next ordinary `sudo omctl host update apply` without blocking rollback retention.

@@ -236,7 +236,7 @@ def rollback_dependencies(base):
                 or (record['status'] == 'HOLD' and (
                     record.get('reason') == 'stopped_before_exchange'
                     or record.get('restorable') is False
-                    or record.get('interrupted') is True))):
+                    or (record.get('interrupted') is True and record.get('restorable') is not True)))):
             continue
         if not isinstance(snapshot, str) or snapshot != str(_snapshot(record, base=base)):
             raise Unreadable('unresolved_lane_snapshot')
@@ -1836,8 +1836,21 @@ def restore_pod_manual(transaction, *, proc_root=pathlib.Path('/proc'), owner_ui
                     expected_snapshot_uid=ROOT_UID, owner_uid=owner_uid,
                 )
                 if matched == 'prior':
-                    return {**_result(record, 'already_restored', omit_recovery_command=True), 'pod': pod_status(record),
-                            'summary': f'Prior Pod snapshot for transaction {transaction} is already restored from {snap}; recurring checks will not re-place the newer Pod.'}
+                    if record.get('status') in SETTLED:
+                        if not pod.get('manual_restored_at'):
+                            pod.update(status_text='pod_manually_restored', manual_restored_at=iso_now().isoformat())
+                            save(record)
+                        return {**_result(record, 'already_restored', omit_recovery_command=True), 'pod': pod_status(record),
+                                'summary': f'Prior Pod snapshot for transaction {transaction} is already restored from {snap}; recurring checks will not re-place the newer Pod.'}
+                    pod.update(state='restored', phase='done', status_text='pod_manually_restored',
+                               in_flight_attempt_id=None, first_deferred_at=None, blocker=None,
+                               manual_restored_at=(pod.get('manual_restored_at') or iso_now().isoformat()))
+                    if record.get('status') == 'RESTORE':
+                        _finish(record, 'FAILED_RESTORED', '')
+                    else:
+                        _finish(record, 'HOLD', 'pod_manually_restored')
+                    return {**_result(record, 'pod_restored', omit_recovery_command=True), 'pod': pod_status(record),
+                            'summary': f'Settled prior Pod restore for transaction {transaction} from {snap}; recurring checks will not re-place the newer Pod until the next deliberate OS installation.'}
             res = _run_pod_phase(record, 'restore', proc_root=proc_root, owner_uid=owner_uid,
                                  timeout=timeout, _allow_disabled=True)
             if res.get('code') == 'pod_superseded':

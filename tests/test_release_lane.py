@@ -3700,13 +3700,97 @@ class ReleaseLanePodReturnA2Tests(unittest.TestCase):
             maintenance_in_progress=False,
             reboot_in_progress=False,
             recovery_in_progress=False,
-            neighbour_blocker=False,
+            neighbour_blocker=None,
             browser_busy=False,
             hermes_restart_needed=False,
         ))
         self.assertFalse(decision.allow_install)
         self.assertEqual(decision.action, 'refuse')
-        self.assertIn('setting_off', decision.codes())
+        self.assertEqual(decision.codes(), ('setting_off',))
+
+    def test_restore_pod_manual_guards_and_unsettled_restore_recovery_and_negative_rollback_deps(self):
+        import shutil
+        from test_pod_install import _build_verified_installed_release, _place_standalone_v1, _scrubbed_env
+
+        def _chmod_dirs(tree: pathlib.Path) -> None:
+            for item in (tree, *[p for p in tree.rglob('*') if p.is_dir()]):
+                os.chmod(item, 0o755)
+
+        def _root_ctx():
+            stack = contextlib.ExitStack()
+            stack.enter_context(patch.object(os, 'geteuid', return_value=0))
+            stack.enter_context(patch.object(lane, '_require_live_settings', return_value=True))
+            stack.enter_context(patch.object(om_core, 'require_host', return_value=None))
+            stack.enter_context(patch.object(om_core, 'as_owner', side_effect=lambda cmd: cmd))
+            return stack
+
+        # 1. Pre-lock guard checks: non-root and unreadable live settings.
+        with patch.object(os, 'geteuid', return_value=1000):
+            self.assertEqual(lane.restore_pod_manual('tx-any')['code'], 'recovery_root_required')
+        with patch.object(os, 'geteuid', return_value=0), patch.object(lane, '_require_live_settings', return_value=False):
+            self.assertEqual(lane.restore_pod_manual('tx-any')['code'], 'settings_unreadable')
+
+        # 2. Wrong transaction_id, missing snapshot, and active non-pod_restore RESTORE all refuse.
+        rel = _build_verified_installed_release(
+            self.root / 'rel-guard', version='0.6.915', commit='e' * 40, tree='f' * 40, manifest_digest='1' * 64,
+        )
+        shutil.copytree(rel, self.installed)
+        _chmod_dirs(self.installed)
+        rec_no_snap = self._base_record('tx-nosnap', status='COMPLETE')
+        rec_no_snap['snapshot'] = None
+        rec_no_snap['restorable'] = False
+        lane.save(rec_no_snap)
+        with _root_ctx():
+            self.assertEqual(lane.restore_pod_manual('tx-wrong')['code'], 'recovery_transaction_mismatch')
+            self.assertEqual(lane.restore_pod_manual('tx-nosnap')['code'], 'no_pod_snapshot')
+
+        rec_restore_ex = self._base_record('tx-restoring', status='RESTORE')
+        rec_restore_ex['restore'] = {'step': 'exchange', 'state': 'restore_intent_recorded'}
+        rec_restore_ex['pod'] = {'snapshot_path': str(self.rollback / 'pod-tx-restoring'), 'state': 'waiting_restore'}
+        lane.save(rec_restore_ex)
+        with _root_ctx():
+            self.assertEqual(lane.restore_pod_manual('tx-restoring')['code'], 'restore_in_progress')
+
+        # 3. Crash after pod.state='restored' before _finish(): retry restore-pod settles RESTORE -> FAILED_RESTORED.
+        home = self.root / 'home-guard'
+        home.mkdir()
+        env = _scrubbed_env(home)
+        _place_standalone_v1(home, version='0.23.115')
+        tx_id = '5' * 32
+        rec_u = self._base_record(tx_id, status='COMPLETE')
+        lane.save(rec_u)
+        with patch.object(lane, 'POD_PLACE_ENABLED', True):
+            lane.snapshot_pod_prior(rec_u, home=home, current_release_root=self.installed, env=env)
+            rec_u = lane.load()
+            rec_u.update(status='RESTORE', phase='RESTORE', restore={'step': 'pod_restore', 'state': 'restored_unaccepted'})
+            rec_u['pod'].update(state='restored', phase='done', in_flight_attempt_id=None)
+            lane.save(rec_u)
+            self.assertTrue(lane._pod_pending(lane.load()))
+            with _root_ctx():
+                settled = lane.restore_pod_manual(tx_id)
+            self.assertEqual(settled['code'], 'pod_restored')
+            self.assertEqual(settled['status'], 'FAILED_RESTORED')
+            after = lane.load()
+            self.assertEqual(after['status'], 'FAILED_RESTORED')
+            self.assertTrue(after['pod'].get('manual_restored_at'))
+            self.assertFalse(lane._pod_pending(after))
+            self.assertEqual(lane.resume_pod()['code'], 'no_pending_pod')
+            with _root_ctx():
+                self.assertEqual(lane.restore_pod_manual(tx_id)['code'], 'already_restored')
+
+        # 4. Negative rollback_dependencies(): non-interrupted HOLD, restorable=True interrupted HOLD,
+        #    and RESTORE with snapshot=None must all still raise Unreadable('unresolved_lane_snapshot').
+        for case, overrides in (
+            ('non_interrupted_hold', {'status': 'HOLD', 'phase': 'HOLD', 'interrupted': False, 'restorable': None, 'reason': 'apply_nonzero'}),
+            ('corrupted_restorable_interrupted_hold', {'status': 'HOLD', 'phase': 'HOLD', 'interrupted': True, 'restorable': True, 'reason': 'interrupted_forward'}),
+            ('restore_missing_snapshot', {'status': 'RESTORE', 'phase': 'RESTORE', 'interrupted': True, 'restorable': False, 'reason': ''}),
+        ):
+            with self.subTest(case=case):
+                bad = self._base_record('tx-bad-dep', status=overrides['status'])
+                bad.update(overrides, snapshot=None, restore=None)
+                lane.save(bad)
+                with self.assertRaisesRegex(lane.Unreadable, 'unresolved_lane_snapshot'):
+                    lane.rollback_dependencies(self.rollback)
 
 
 if __name__ == '__main__':
