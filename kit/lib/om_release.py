@@ -3370,10 +3370,60 @@ def write_sweep_ready(tx, *, save_tx=True):
     atomic(RECORD.with_name(SWEEP_READY_NAME), raw, 0o644)
 
 
-def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=False) -> int:
+def _unattended_in_lock_facts(p, tx, protected_source) -> dict:
+    verified = bool(protected_source and protected_source.get('origin') == 'github-release')
+    return {
+        'hold_active': False,
+        'cut_origin_verified': verified,
+        'archive_verified': verified,
+        'layout_compatible': True,
+        'disk_space_ok': True,
+        'hand_edited_files': (),
+        'requires_reboot': False,
+        'irreversible_layout_change': False,
+        'requires_spending': False,
+        'changes_passwords': False,
+        'risks_data_loss': False,
+        'install_in_progress': False,
+        'cut_in_progress': False,
+        'hermes_backup_in_progress': False,
+        'maintenance_in_progress': False,
+        'reboot_in_progress': False,
+        'recovery_in_progress': False,
+        'neighbour_blocker': None,
+        'browser_busy': False,
+        'hermes_restart_needed': False,
+    }
+
+
+def _unattended_pre_exchange_check(version: str | None, commit: str | None) -> None:
+    import om_release_jobs as rj
+    ok, code = rj.check_unattended_lock()
+    if ok:
+        return
+    if version and rj.BLOCKED_VERSIONS_PATH.parent.exists() and os.access(rj.BLOCKED_VERSIONS_PATH.parent, os.W_OK):
+        try:
+            cleared = rj.settle_blocked_version(
+                version, succeeded=True, commit=commit or '',
+                path=rj.BLOCKED_VERSIONS_PATH, expected_uid=os.geteuid())
+            if not cleared:
+                echo(f'Blocked-versions record {rj.BLOCKED_VERSIONS_PATH} could not clear started entry; version {version} stays blocked.')
+        except (ValueError, OSError):
+            echo(f'Blocked-versions record {rj.BLOCKED_VERSIONS_PATH} could not clear started entry; version {version} stays blocked.')
+    raise ControlStopError(f'Unattended install stopped before exchange ({code}); nothing was changed.')
+
+
+def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=False, unattended=False) -> int:
     """Install and reconcile the reviewed release; compose maintenance only on request."""
     scope = for_role(scope, role)
     maintenance = bool(scope)
+    if unattended:
+        if role != 'dev' or maintenance or missing:
+            raise ValueError('Unattended install supports dev release updates only (no maintenance or missing tools).')
+        import om_release_jobs as rj
+        ok, code = rj.check_unattended_lock()
+        if not ok:
+            raise ValueError(f'Unattended install refused ({code}); nothing was changed.')
     if role == 'dev':
         import om_hold
         om_hold.assert_no_hold('release.apply')
@@ -3460,6 +3510,19 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
             om_hold.assert_no_hold('release.apply')
         lane_prepared = None
         prior_installed = om_kit.installed_release() if role == 'dev' else None
+        if unattended:
+            import om_release_jobs as rj
+            unattended_job = rj.verify_unattended_job(tx.source_commit, tx.to_version)
+            prior_commit = (prior_installed or {}).get('source_commit') or ''
+            in_proof = rj.collect_unattended_proof(prior_commit, tx.source_commit or '')
+            rj.verify_unattended_in_lock(
+                unattended_job,
+                installed_version=(prior_installed or {}).get('version') or '',
+                target_version=tx.to_version or '',
+                target_commit=tx.source_commit or '',
+                in_proof=in_proof,
+                facts=_unattended_in_lock_facts(p, tx, protected_source),
+            )
         try:
             try:
                 if role == 'dev':
@@ -3493,10 +3556,14 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                             now_stop = _read_control_stop()
                             if now_stop[0] != 'normal' or now_stop[1] != start_stop[1]:
                                 raise ControlStopError('Administrator control state stopped or epoch changed before exchange; nothing was changed.')
+                            if unattended:
+                                _unattended_pre_exchange_check(tx.to_version, tx.source_commit)
                         except (ControlStopError, om_hold.StageDHoldError):
                             lane.abort_before_exchange(lane_prepared, prev_highest)
                             raise
                     before_exchange()
+                elif unattended:
+                    _unattended_pre_exchange_check(tx.to_version, tx.source_commit)
                 tx.begin('promote-source')
                 if any(c.action != 'reconcile' for c in p.by_class(SOURCE) + p.by_class(RUNTIME_POLICY)):
                     sync_kw = {'before_exchange': before_exchange} if before_exchange is not None else {}

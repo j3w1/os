@@ -1073,6 +1073,7 @@ def update_parser() -> argparse.ArgumentParser:
     ap.add_argument('--activate', action='store_true')
     ap.add_argument('--detach', action='store_true')
     ap.add_argument('--resume-job', metavar='JOB')
+    ap.add_argument('--unattended', action='store_true')
     ap.add_argument('--json', action='store_true')
     # Only these developer tools, at their newest, with this release's installers: no release, no Arch transaction.
     ap.add_argument('--only', type=_only)
@@ -1156,6 +1157,8 @@ def relaunch_argv(a, no_pull: bool = False) -> list:
         argv.append('--check-only')
     if a.tag:
         argv += ['--tag', a.tag]
+    if getattr(a, 'unattended', False):
+        argv.append('--unattended')
     if a.commit:
         # The handover answers it; a child that hands over again is told the same commit.
         argv += ['--commit', a.commit]
@@ -1380,6 +1383,8 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
             from omctl.cli import replace_process
             replace_process(root / 'bin/omctl', relaunch_argv(a, no_pull=True))
     if a.action == 'apply':
+        if getattr(a, 'unattended', False) and role != 'dev':
+            raise Refused('--unattended is only supported for dev host updates.')
         if role == 'dev':
             import om_hold
             om_hold.assert_no_hold('host.update.apply')
@@ -1418,7 +1423,8 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
     try:
         with release_lock if release_lock is not None else nullcontext():
             return _install_noted(root.parent, lambda: om_release.apply(
-                role, scope=scope, activate=a.activate, missing=a.missing))
+                role, scope=scope, activate=a.activate, missing=a.missing,
+                unattended=bool(getattr(a, 'unattended', False))))
     except InstallLockBusy as error:
         print(f'error: {error}', file=sys.stderr, flush=True)
         try:

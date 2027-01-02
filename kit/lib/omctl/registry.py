@@ -655,6 +655,7 @@ OPTION_HELP = {
     '--commit <sha>': 'Install only the full commit you reviewed. Without this option, root asks you to type the commit.',
     '--detach': 'Start the installation in a transient unit and mail the result to the caller’s bound Orca Run.',
     '--resume-job <job>': 'With a detached dev install, resume pending checks or service activation for the exact job and installed commit.',
+    '--unattended': 'Internal flag for an active unattended release job; refused when typed by hand or while automatic installs are off.',
     '--transaction <id>': 'Install lane recovery only: the exact transaction id from the recorded recovery command; recovery refuses any other.',
     '--only <tools>': 'Only these tools (comma-separated: claude, junie, agy, pnpm, codex, vercel, neonctl, '
                       'oh-my-zsh, hermes), at their newest, with the installed release\'s installers: no release, no '
@@ -847,7 +848,7 @@ HELP_OPTIONS = {
     ('host', 'update', 'plan'): ('--system', '--orca', '--all', '--missing', '--only <tools>', '--json',
                                  '--no-pull', '--commit <sha>'),
     ('host', 'update', 'apply'): ('--system', '--orca', '--all', '--missing', '--only <tools>', '--yes', '--activate',
-                                  '--pull', '--no-pull', '--commit <sha>', '--tag <v0.6.N>', '--check-only', '--detach', '--resume-job <job>'),
+                                  '--pull', '--no-pull', '--commit <sha>', '--tag <v0.6.N>', '--check-only', '--detach', '--resume-job <job>', '--unattended'),
     ('host', 'update', 'status'): ('--json',),
     ('host', 'update', 'integrity'): (),
     ('host', 'update', 'pins'): (),
