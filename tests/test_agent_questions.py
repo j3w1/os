@@ -578,13 +578,8 @@ class QuestionHookInstallTests(unittest.TestCase):
                 path.parent.mkdir(parents=True)
             owner = {'type': 'command', 'command': 'owner-check'}
             previous = dict(hook.settings()['hooks'][0], command=': ce-dev-managed-question-hook; /earlier/entrypoint')
-            # Exact unmarked command shipped in 4.6.196 (bd23a38).
-            legacy_command = ('if [ "${CE_DEV_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
-                              'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ "${CE_CONTEXT:-}" = coding ] '
-                              '|| [ -n "${CE_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
-                              '/usr/local/lib/ce-dev/bin/ce-agent-question-hook; fi')
-            legacy = dict(hook.settings()['hooks'][0], command=legacy_command)
-            group = dict(hook.settings(), hooks=[owner, previous, legacy])
+            current_old = dict(hook.settings()['hooks'][0], command=': om-managed-question-hook; /earlier/entrypoint')
+            group = dict(hook.settings(), hooks=[owner, previous, current_old])
             claude.write_text(json.dumps({'hooks': {'PreToolUse': [group]}}))
             codex.write_text('Keep this instruction.\nOS managed questions (#450): Earlier wording.\n'
                              'Keep this other instruction.\nOS managed questions (#450): Duplicate wording.\n')
