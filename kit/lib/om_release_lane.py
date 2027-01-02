@@ -1558,6 +1558,8 @@ def _run_pod_phase(
     )
     import om_pod_install
     if attempt is None:
+        if pod.get('in_flight_attempt_id'):
+            pod.update(state='unfinished', status_text='unfinished')
         aid = om_pod_install.new_attempt_id()
         pod.update(phase=phase, attempt_id=aid, in_flight_attempt_id=None, home=str(h_path),
                    current_release_root=str(r_path), env=env_d)
@@ -1614,8 +1616,11 @@ def _run_pod_phase(
         if lstate != 'good' or not _live_pod_matches(live, att, phase):
             return _pod_superseded_reply(live if lstate == 'good' else None, record)
         lpod = live['pod']
-        if lpod.get('in_flight_attempt_id') == att.get('attempt_id') and not _is_clean_prewrite_refusal(exc):
+        was_unfinished = lpod.get('state') == 'unfinished'
+        clean_prewrite = _is_clean_prewrite_refusal(exc)
+        if was_unfinished or (lpod.get('in_flight_attempt_id') == att.get('attempt_id') and not clean_prewrite):
             lpod.update(state='unfinished', phase=phase, status_text='unfinished',
+                        **({'in_flight_attempt_id': None} if clean_prewrite else {}),
                         first_deferred_at=(lpod.get('first_deferred_at') or iso_now().isoformat()),
                         blocker={'kind': 'unfinished', 'pid': None, 'name': None})
             code = 'unfinished'
@@ -1749,12 +1754,14 @@ def defer_pod(transaction, *, proc_root=pathlib.Path('/proc'), owner_uid=None, t
                     lstate2, record = read_record()
                     if lstate2 != 'good' or record.get('transaction_id') != transaction:
                         return _result(record if lstate2 == 'good' else None, 'recovery_state_invalid')
-                    if not _pod_pending(record):
-                        snap = (record.get('pod') or {}).get('snapshot_path') or 'none'
-                        return {**_result(record, 'pod_resumed'), 'pod': pod_status(record),
+                    pod = record.get('pod')
+                    if not isinstance(pod, dict):
+                        return _result(record, 'recovery_state_invalid')
+                    if not _pod_pending(record) and pod.get('state') in ('placed', 'restored'):
+                        snap = pod.get('snapshot_path') or 'none'
+                        return {**_result(record, 'pod_resumed', omit_recovery_command=True), 'pod': pod_status(record),
                                 'pod_result': retry_res.get('pod_result'),
                                 'summary': f'Retried Pod for transaction {transaction} and finished it cleanly; the lane is no longer waiting and the earlier Pod snapshot was kept at {snap}.'}
-                    pod = record['pod']
                 import om_pod_install
                 snap_path, home_val = pod.get('snapshot_path'), pod.get('home')
                 env_val = pod.get('env') if isinstance(pod.get('env'), dict) else {}
