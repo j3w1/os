@@ -322,7 +322,7 @@ class ConfirmListTests(unittest.TestCase):
         self.assertEqual(set(d.CONFIRM), {'dev.reboot', 'dev.orca.maintain', 'dev.system.maintain',
                                           'dev.release.install', 'dev.config.replace', 'dev.roles.start',
                                           'dev.roles.retire', 'dev.roles.resume', 'dev.roles.reestablish', 'dev.roles.switch',
-                                          'edge.release.install', 'owner.exec', 'admin.resolve', 'github.labels.delete'})
+                                          'edge.release.install', 'edge.release.undo', 'owner.exec', 'admin.resolve', 'github.labels.delete'})
         self.assertEqual((d.CONFIRM_LIMIT, d.CONFIRM_TAP_SECONDS, d.CONFIRM_PROPOSERS),
                          (3, 900, ('director', 'lead')))
 
