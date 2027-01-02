@@ -640,10 +640,11 @@ class UnattendedInstallerC1b1Tests(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 1, stdout=b'', stderr=b'')
             with patch.object(auto_proof, '_pod_tree_trusted', return_value=True), \
                     patch.object(auto_proof.c, 'as_owner', side_effect=lambda argv: argv):
-                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner))
-                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner, timeout=auto_proof.TIMEOUT + 100))
-                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner, timeout=0))
-                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner, timeout=float('nan')))
+                env = {'PATH': '/usr/bin'}
+                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner, env=env))
+                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner, env=env, timeout=auto_proof.TIMEOUT + 100))
+                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner, env=env, timeout=0))
+                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner, env=env, timeout=float('nan')))
             self.assertEqual(seen_runner_timeouts, [auto_proof.TIMEOUT, auto_proof.TIMEOUT])
 
 
