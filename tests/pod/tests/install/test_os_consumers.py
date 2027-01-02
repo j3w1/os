@@ -177,8 +177,10 @@ class RealOsConsumerTests(PodCase):
     def test_om_toolchain_verifies_real_kit_lib_pod_and_fails_when_package_missing(self):
         _ensure_os_lib_on_path()
         import om_toolchain as tc
+        from pod import installer as pod_installer
 
         pin = tc.pins(OS_ROOT / "kit")["pod"]
+        expected_digest = pod_installer.bundle_digest(POD_PACKAGE_ROOT)
         home = (self.tmp / "tc-home").resolve()
         placed = home / ".agents/skills/pod"
         shutil.copytree(POD_PACKAGE_ROOT, placed, ignore=shutil.ignore_patterns("__pycache__"))
@@ -187,13 +189,13 @@ class RealOsConsumerTests(PodCase):
         receipt.write_text(json.dumps({
             "schema": "pod-install/v1",
             "status": "installed",
-            "target": {"version": pin["version"], "digest": pin["bundle_digest"]},
+            "target": {"version": pin["version"], "digest": expected_digest},
         }), encoding="utf-8")
 
         with patch.object(tc, "HOME", home):
             material = tc.pod_material()
         self.assertEqual(material["version"], pin["version"])
-        self.assertEqual(material["bundle_digest"], pin["bundle_digest"])
+        self.assertEqual(material["bundle_digest"], expected_digest)
         self.assertEqual(len(material["blobs"]), 39)
         expected_version_blob = hashlib.sha1(
             b"blob " + str(len((POD_PACKAGE_ROOT / "VERSION").read_bytes())).encode() + b"\0"

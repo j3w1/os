@@ -1025,6 +1025,30 @@ POD_IMPORT_COMMIT = '27b88a53a33bd16c5dfcfee460bba7592db54d9e'
 POD_IMPORT_VERSION = '0.23.115'
 POD_IMPORT_DIGEST = '97e4d4abe7db92ff68573ae07f98301ab5aa83f61a55bea4ac0a07aa8bb574c8'
 POD_IMPORT_LICENSE_BLOB = 'c564043ce5df2c440ad5e9bce07deff942b21b27'
+#: Reviewed OS distribution edits over the frozen 39-file map (#469); the other 35 files remain byte-identical.
+POD_MANAGED_SOURCE_DIGEST = '88967c55d0f6c30b02744e29cb8ad2b89677492414610da95dd851e37bc8ae9e'
+POD_DISTRIBUTION_EDITS = {
+    '__init__.py': (
+        '778317a173ea75b9097547fc4ce0734cb489d2802ab01b08f7a523af2a1e1b59',
+        '4fe69bfa80048646bca8fa2e67c16a8c823f5514',
+        'Acquire shared .runtime.lock on direct import',
+    ),
+    'installer.py': (
+        'e19c10123cc62dea5e88826c75e73ab2de87b65fd1afa3166e3b62b0571c7c24',
+        '2ab32437ba42a5744a48a13e003392b87232e107',
+        'Dual os-pod-install/v1 receipt, managed-mode refusal, lazy urllib import, and OS repair advice',
+    ),
+    'maintenance.py': (
+        'e1795265a3f5ddba0e2daacfb6a842e32cbc8b5e91a0a6db5004cb77b52e6353',
+        '8d76983a13323ad54f7794b6991e16fb31000f1d',
+        'Doctor support for os-pod-install/v1 receipt, runtime lock check and OS repair advice',
+    ),
+    'scripts/pod.py': (
+        'debae0a00f0f53a541c80579a68018484b8d439649ffc7712d267f0d706b0d8e',
+        '491648ab3e467f050e9d40a470986c9c7b6b5e72',
+        'Acquire shared .runtime.lock before first import and emit OS repair advice when managed',
+    ),
+}
 POD_IMPORT_FILES = (
     ('SKILL.md', '100644', '100644', 'd999ad9b26552c44660e6867c38cdbcbe6136f960f60716b64a4a72ba2b9a084', '21b418a972831bcb2b5810b9b98b3609c33449a3'),
     ('VERSION', '120000', '100644', '890354a19195c9a92fbb849bb35cd4759edc014b442bac926a1683b2a2ec18f6', 'b92c33529ef0d165fbe25e45d90df647b417e42a'),
@@ -1065,6 +1089,13 @@ POD_IMPORT_FILES = (
     ('state.py', '100644', '100644', '59111ce7176b63779c31a16b362a61a6beace0eb7638cc84f3aea8e8d01e6150', '69a18486e2470443cd0695015b50a95b065bc4b0'),
     ('verifier.py', '100644', '100644', 'fdab1f4ed48253657124bb445593e615b2d66a3939cc0dd4d0a582e74c30e6ab', '53ddaa37366c8cf9ca76fc5314d81d455c40d7f6'),
     ('yamlsubset.py', '100644', '100644', '4d957c35ce05e1c5c968928ea87ca6fcb6442c572c5ee9d32b350ca1d78846c2', '3652880243484acd7bbc653acf4be030b5e50f35'),
+)
+
+
+POD_EFFECTIVE_FILES = tuple(
+    (rel, src_mode, dst_mode, *POD_DISTRIBUTION_EDITS[rel][:2]) if rel in POD_DISTRIBUTION_EDITS
+    else (rel, src_mode, dst_mode, sha256, blob)
+    for rel, src_mode, dst_mode, sha256, blob in POD_IMPORT_FILES
 )
 
 
@@ -1178,12 +1209,16 @@ class PodImportTests(unittest.TestCase):
             'bundle_digest': POD_IMPORT_DIGEST,
         })
 
-        _verify_imported_pod_tree(ROOT / 'kit/lib/pod', POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+        _verify_imported_pod_tree(ROOT / 'kit/lib/pod', POD_EFFECTIVE_FILES, POD_MANAGED_SOURCE_DIGEST, POD_IMPORT_VERSION)
+        self.assertEqual(set(POD_DISTRIBUTION_EDITS), {'__init__.py', 'installer.py', 'maintenance.py', 'scripts/pod.py'})
+        self.assertEqual(len(POD_IMPORT_FILES) - len(POD_DISTRIBUTION_EDITS), 35)
         self.assertFalse((ROOT / 'kit/lib/pod/VERSION').is_symlink())
         self.assertTrue((ROOT / 'kit/lib/pod/VERSION').is_file())
 
         notice = (ROOT / 'NOTICE.md').read_text(encoding='utf-8')
-        for phrase in ('j3w1/pod', POD_IMPORT_COMMIT, POD_IMPORT_VERSION, 'kit/lib/pod/', 'MIT license'):
+        for phrase in ('j3w1/pod', POD_IMPORT_COMMIT, POD_IMPORT_VERSION, 'kit/lib/pod/', 'MIT license',
+                       'kit/lib/pod/__init__.py', 'kit/lib/pod/installer.py',
+                       'kit/lib/pod/maintenance.py', 'kit/lib/pod/scripts/pod.py'):
             self.assertIn(phrase, notice)
         license_bytes = (ROOT / 'LICENSE').read_bytes()
         license_blob = hashlib.sha1(b'blob ' + str(len(license_bytes)).encode() + b'\0' + license_bytes).hexdigest()
@@ -1202,14 +1237,14 @@ class PodImportTests(unittest.TestCase):
                 mode, blob, _stage = meta.decode('ascii').split(' ')
                 rel = path_b.decode('utf-8').removeprefix('kit/lib/pod/')
                 tracked[rel] = (mode, blob)
-            expected_git = {rel: (dest_mode, blob) for rel, _, dest_mode, _, blob in POD_IMPORT_FILES}
+            expected_git = {rel: (dest_mode, blob) for rel, _, dest_mode, _, blob in POD_EFFECTIVE_FILES}
             self.assertEqual(tracked, expected_git)
 
     def test_imported_pod_comparison_fails_on_extra_missing_changed_mode_or_redirected_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp) / 'pod'
             shutil.copytree(ROOT / 'kit/lib/pod', base, ignore=shutil.ignore_patterns('__pycache__'))
-            _verify_imported_pod_tree(base, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+            _verify_imported_pod_tree(base, POD_EFFECTIVE_FILES, POD_MANAGED_SOURCE_DIGEST, POD_IMPORT_VERSION)
 
             def copy_fresh(name):
                 target = pathlib.Path(tmp) / name
@@ -1220,30 +1255,30 @@ class PodImportTests(unittest.TestCase):
             extra = copy_fresh('extra')
             (extra / 'NOTES.txt').write_text('extra\n', encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'extra file'):
-                _verify_imported_pod_tree(extra, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+                _verify_imported_pod_tree(extra, POD_EFFECTIVE_FILES, POD_MANAGED_SOURCE_DIGEST, POD_IMPORT_VERSION)
 
             # Missing file
             missing = copy_fresh('missing')
             (missing / 'bundle.py').unlink()
             with self.assertRaisesRegex(ValueError, 'missing files'):
-                _verify_imported_pod_tree(missing, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+                _verify_imported_pod_tree(missing, POD_EFFECTIVE_FILES, POD_MANAGED_SOURCE_DIGEST, POD_IMPORT_VERSION)
 
             # Changed content
             changed = copy_fresh('changed')
             (changed / 'bundle.py').write_bytes((changed / 'bundle.py').read_bytes() + b'\n')
             with self.assertRaisesRegex(ValueError, 'changed content'):
-                _verify_imported_pod_tree(changed, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+                _verify_imported_pod_tree(changed, POD_EFFECTIVE_FILES, POD_MANAGED_SOURCE_DIGEST, POD_IMPORT_VERSION)
 
             # Changed mode (removing execute bit on scripts/pod.py and adding execute bit on cli.py)
             no_exec = copy_fresh('no_exec')
             os.chmod(no_exec / 'scripts/pod.py', 0o644)
             with self.assertRaisesRegex(ValueError, 'changed mode'):
-                _verify_imported_pod_tree(no_exec, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+                _verify_imported_pod_tree(no_exec, POD_EFFECTIVE_FILES, POD_MANAGED_SOURCE_DIGEST, POD_IMPORT_VERSION)
 
             added_exec = copy_fresh('added_exec')
             os.chmod(added_exec / 'cli.py', 0o755)
             with self.assertRaisesRegex(ValueError, 'changed mode'):
-                _verify_imported_pod_tree(added_exec, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+                _verify_imported_pod_tree(added_exec, POD_EFFECTIVE_FILES, POD_MANAGED_SOURCE_DIGEST, POD_IMPORT_VERSION)
 
             # Redirected file (symlink pointing to identical bytes)
             outside = pathlib.Path(tmp) / 'outside'
@@ -1253,7 +1288,7 @@ class PodImportTests(unittest.TestCase):
             (redirected_file / 'VERSION').unlink()
             (redirected_file / 'VERSION').symlink_to(outside / 'VERSION')
             with self.assertRaisesRegex(ValueError, 'redirected entry'):
-                _verify_imported_pod_tree(redirected_file, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+                _verify_imported_pod_tree(redirected_file, POD_EFFECTIVE_FILES, POD_MANAGED_SOURCE_DIGEST, POD_IMPORT_VERSION)
 
             # Redirected directory (symlink pointing to identical directory contents)
             shutil.copytree(base / 'models', outside / 'models')
@@ -1261,19 +1296,19 @@ class PodImportTests(unittest.TestCase):
             shutil.rmtree(redirected_dir / 'models')
             (redirected_dir / 'models').symlink_to(outside / 'models', target_is_directory=True)
             with self.assertRaisesRegex(ValueError, 'redirected entry'):
-                _verify_imported_pod_tree(redirected_dir, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+                _verify_imported_pod_tree(redirected_dir, POD_EFFECTIVE_FILES, POD_MANAGED_SOURCE_DIGEST, POD_IMPORT_VERSION)
 
             # Redirected __pycache__ directory
             redirected_cache = copy_fresh('redirected_cache')
             (redirected_cache / '__pycache__').symlink_to(outside, target_is_directory=True)
             with self.assertRaisesRegex(ValueError, 'redirected entry'):
-                _verify_imported_pod_tree(redirected_cache, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+                _verify_imported_pod_tree(redirected_cache, POD_EFFECTIVE_FILES, POD_MANAGED_SOURCE_DIGEST, POD_IMPORT_VERSION)
 
             # Redirected root directory
             redirected_root = pathlib.Path(tmp) / 'redirected_root'
             redirected_root.symlink_to(base, target_is_directory=True)
             with self.assertRaisesRegex(ValueError, 'redirected'):
-                _verify_imported_pod_tree(redirected_root, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+                _verify_imported_pod_tree(redirected_root, POD_EFFECTIVE_FILES, POD_MANAGED_SOURCE_DIGEST, POD_IMPORT_VERSION)
 
     def test_existing_launcher_profile_question_and_ordinary_imports_reach_installed_pod(self):
         import om_core

@@ -22,11 +22,13 @@ import sys
 import tarfile
 import tempfile
 import unicodedata
-import urllib.request
 
 SKILLS_CLI = "skills@1.7.0"
 SOURCE = "https://codeload.github.com/j3w1/pod/tar.gz/refs/heads/main"
 REINSTALL = "curl -fsSL https://raw.githubusercontent.com/j3w1/pod/main/install.sh | sh"
+OS_RECEIPT_SCHEMA = "os-pod-install/v1"
+OS_LAUNCHER_MARKER = "# os-pod-launcher/v1"
+OS_REPAIR = "sudo omctl host update apply"
 LAUNCHER_MARKER = "# pod-launcher/v1"
 PATH_START = "# >>> pod path >>>"
 PATH_END = "# <<< pod path <<<"
@@ -99,9 +101,11 @@ def _failure(message: str, code: int) -> None:
     cause = ("Inspect the unrelated pod command" if "unrelated pod command" in message else
              "Inspect the reported path" if "foreign" in message or "redirected" in message else
              "Resolve the reported cause")
+    next_step = (f"Next: Repair or update Pod via OS: {OS_REPAIR}"
+                 if ("managed by OS" in message or is_os_managed()) else f"Next: {cause}, then rerun: {REINSTALL}")
     for line in (_clean(message),
                  f"State: {state} Existing agent sessions and workers are unchanged.",
-                 f"Next: {cause}, then rerun: {REINSTALL}",
+                 next_step,
                  f"Exit code: {code}"):
         print("pod-install: " + line, file=sys.stderr, flush=True)
 
@@ -196,6 +200,23 @@ def receipt_path() -> Path:
     return _data_home(Path.home()) / "install.json"
 
 
+def _valid_os_release(value: object) -> bool:
+    return (isinstance(value, dict) and bool(re.fullmatch(r"\d+\.\d+\.\d+", str(value.get("version", ""))))
+            and all(re.fullmatch(r"[0-9a-f]{40}", str(value.get(k, ""))) for k in ("commit", "tree"))
+            and bool(re.fullmatch(r"[0-9a-f]{64}", str(value.get("manifest_digest", "")))))
+
+
+def is_os_managed(path: Path | None = None) -> bool:
+    """Whether the receipt marks OS ownership (independent of skill discovery)."""
+    try:
+        target = receipt_path() if path is None else path
+        value = (json.loads(target.read_text(encoding="utf-8"))
+                 if not target.is_symlink() and target.is_file() and target.stat().st_size <= 64 * 1024 else None)
+    except (InstallError, OSError, UnicodeError, ValueError):
+        return False
+    return isinstance(value, dict) and (value.get("schema") == OS_RECEIPT_SCHEMA or value.get("managed_by") == "os")
+
+
 def read_receipt(path: Path) -> dict | None:
     if path.is_symlink():
         raise InstallError(1, "Installation receipt is redirected")
@@ -209,7 +230,11 @@ def read_receipt(path: Path) -> dict | None:
         raise InstallError(1, "Installation receipt is unreadable") from exc
     target = value.get("target") if isinstance(value, dict) else None
     previous = value.get("previous") if isinstance(value, dict) else None
-    if (not isinstance(value, dict) or value.get("schema") != "pod-install/v1"
+    schema = value.get("schema") if isinstance(value, dict) else None
+    valid_schema = (schema == "pod-install/v1"
+                    or (schema == OS_RECEIPT_SCHEMA and value.get("managed_by") == "os"
+                        and _valid_os_release(value.get("os_release"))))
+    if (not isinstance(value, dict) or not valid_schema
             or value.get("status") not in ("installing", "installed") or not isinstance(target, dict)
             or not re.fullmatch(r"\d+\.\d+\.\d+", str(target.get("version", "")))
             or not re.fullmatch(r"[0-9a-f]{64}", str(target.get("digest", "")))
@@ -293,6 +318,8 @@ def _preflight(stage: Path, paths: dict[str, Path], template: bytes) -> None:
     if sys.version_info.releaselevel != "final":
         raise InstallError(1, "A stable CPython (not a prerelease) is required; install the latest stable one, "
                               "then rerun the installer")
+    if is_os_managed(paths["data"] / "install.json"):
+        raise InstallError(2, f"Pod is managed by OS; repair or update it via OS: {OS_REPAIR}")
     if shutil.which("npx") is None or shutil.which("node") is None:
         raise InstallError(1, "Node and npx are required")
     _refuse_redirected(paths)
@@ -535,6 +562,8 @@ def install(stage: Path) -> int:
             raise InstallError(1, "Another Pod installer is running") from exc
         receipt_file = paths["data"] / "install.json"
         receipt = read_receipt(receipt_file)
+        if receipt and receipt.get("schema") == OS_RECEIPT_SCHEMA:
+            raise InstallError(2, f"Pod is managed by OS; repair or update it via OS: {OS_REPAIR}")
         _say("Bundle: validating source")
         target = {"version": _version(source_bundle), "digest": _check_bundle(stage)}
         canonical, claude_link = paths["canonical"], paths["claude"] / "skills/pod"
@@ -607,6 +636,9 @@ def _extract(archive: Path, destination: Path) -> Path:
 
 def update() -> int:
     """Download the current source and run its own installer, exactly as the one-shot script does."""
+    if is_os_managed():
+        raise InstallError(2, f"Pod is managed by OS; repair or update it via OS: {OS_REPAIR}")
+    import urllib.request
     source = os.environ.get("POD_INSTALL_SOURCE", SOURCE)
     if not source.startswith(("https://", "file://", "http://127.0.0.1:", "http://localhost:")):
         raise InstallError(2, "POD_INSTALL_SOURCE must be HTTPS, file, or local loopback HTTP")
