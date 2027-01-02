@@ -3715,7 +3715,7 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                                 lane.abort_before_exchange(lane_prepared, prev_highest)
                             raise
                     before_exchange()
-                    if lane.POD_PLACE_ENABLED:
+                    if lane_prepared is not None and lane.POD_PLACE_ENABLED:
                         owner_env, owner_uid, owner_gid, lock_ver = _pod_lane_context()
                         try:
                             lane.snapshot_pod_prior(

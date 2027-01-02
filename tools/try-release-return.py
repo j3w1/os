@@ -1735,6 +1735,9 @@ def run_in_container(cases: list[str]) -> int:
     rehearsal_dir = None
     need_rehearsal = bool(set(cases) & {'pod-return', 'exact-pair-switch'})
     if need_rehearsal:
+        # Match .github/workflows/pr.yml recovery job: Ubuntu 24.04 runners enable /dev/zram0 swap,
+        # which fails om_settings disk.swap=false validation inside real v0.6.643 install.sh.
+        subprocess.run(['sudo', 'swapoff', '-a'], check=True, timeout=30)
         rehearsal_dir = _prepare_rehearsal_bundle(ROOT)
 
     docker_cmd = [

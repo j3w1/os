@@ -240,6 +240,8 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
         self.stack.enter_context(patch.object(om_machine_update, 'note_release'))
         self.stack.enter_context(patch.object(om_machine_update, 'candidate_state', return_value=None))
         self.stack.enter_context(patch.object(om_machine_update, 'lock_status', return_value={'status': 'CURRENT'}))
+        self.stack.enter_context(patch.object(rel.lane, 'INSTALL_LANE_ENABLED', False))
+        self.stack.enter_context(patch.object(rel.lane, 'POD_PLACE_ENABLED', False))
         self.isolate_dev_host()
         # changed_paths' default KIT was bound at import, before the fixture existed.
         changed_paths = inst.changed_paths

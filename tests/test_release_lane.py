@@ -2607,10 +2607,11 @@ class ReleaseLanePodReturnA2Tests(unittest.TestCase):
         tx_id = 'a' * 32
         rec = self._base_record(tx_id, status='COMPLETE')
         lane.save(rec)
-        # Dormant by default.
-        with self.assertRaisesRegex(lane.LaneHold, 'pod_place_disabled'):
-            lane.snapshot_pod_prior(rec, home=self.home, current_release_root=self.installed, env={})
-        self.assertEqual(lane.resume_pod()['code'], 'pod_place_disabled')
+        # Dormant when POD_PLACE_ENABLED is False.
+        with patch.object(lane, 'POD_PLACE_ENABLED', False):
+            with self.assertRaisesRegex(lane.LaneHold, 'pod_place_disabled'):
+                lane.snapshot_pod_prior(rec, home=self.home, current_release_root=self.installed, env={})
+            self.assertEqual(lane.resume_pod()['code'], 'pod_place_disabled')
 
         # Explicit home, current_release_root, and env are required (refuse when any is missing or relative).
         with patch.object(lane, 'POD_PLACE_ENABLED', True):

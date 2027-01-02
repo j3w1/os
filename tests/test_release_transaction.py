@@ -144,6 +144,11 @@ class Harness:
         self.orca_incomplete = e(patch.object(om_orca_update, 'incomplete', return_value=False))
         e(patch.object(rel, 'retired_preflight'))      # reads root-owned files: RetiredKeyPreflightTests
         e(patch.object(rel, 'RECORD', self.record))
+        import om_release_lane as _lane
+        if _lane.RECORD == pathlib.Path('/var/lib/om/release-lane.json'):
+            e(patch.object(_lane, 'INSTALL_LANE_ENABLED', False))
+        if rel.HOME == om_core.HOME:
+            e(patch.object(_lane, 'POD_PLACE_ENABLED', False))
         self.mocks['prune_rollbacks'] = e(patch.object(om_retention, 'prune_rollbacks', return_value={
             'removed': [], 'bytes_removed': 0, 'blocked': []}))
         e(patch.object(rel, 'CONFIG', pathlib.Path(self.t.name)/'config.json'))
