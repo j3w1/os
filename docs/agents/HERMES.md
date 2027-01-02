@@ -1125,7 +1125,7 @@ The decrypted copy is checked before it is used, and the staged files again befo
 | Databases | `integrity_check` fails |
 | Search | Full-text search does not return each of up to five known messages, spread over the whole history, for its own longest plain word |
 | Lineage | A session names a parent that does not exist, a chain loops, or a message has no session |
-| Result | A staged file or preserved login/pairing differs from its source or has another mode, `cron/jobs.json` is not the empty store, or an active waiting-delivery store remains outside `cron/restored-inert/` |
+| Result | A staged file or preserved login/pairing differs from its source or has an unexpected owner-only mode (`0600`/`0700`), `cron/jobs.json` is not the empty store, or an active waiting-delivery store remains outside `cron/restored-inert/` |
 
 The queries come from the data itself, never from a model, and the output is counts, message ids
 and digests, never a message, a title or a session id. If Hermes's own markers say its search index

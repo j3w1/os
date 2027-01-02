@@ -1194,7 +1194,7 @@ class StagedLiveRestoreTests(ImportFixtureCase):
         self.assertEqual((self.live_home / 'platforms/pairing/p.json').read_text(), 'OM-SENTINEL-PAIR-3')
         self.assertEqual((self.live_home / 'platforms/whatsapp/session/creds.json').read_text(), '{"wa":"OM-SENTINEL-WA-8"}')
         mut_ctl = [c[:2] for c in self.ctl_calls if c[:2] != ['systemctl', 'is-enabled']]
-        self.assertEqual(mut_ctl, [['systemctl', 'disable'], ['systemctl', 'stop'], ['systemctl', 'enable'], ['systemctl', 'start']])
+        self.assertEqual(mut_ctl, [['systemctl', 'disable'], ['systemctl', 'stop'], ['systemctl', 'start'], ['systemctl', 'enable']])
         self.assertTrue(self.service_enabled)
         self.assertEqual(len(self.pause_calls), 1)
         state = json.loads(pr.live_restore_state_path().read_text())
@@ -1531,20 +1531,34 @@ class StagedLiveRestoreTests(ImportFixtureCase):
         self.assertEqual(json.loads(pr.live_restore_state_path().read_text())['stage'], 'done')
 
     def test_disabled_unit_stays_disabled_and_unknown_service_state_fails_closed(self):
-        # a1.1: unknown active/enabled states fail closed before mutation; originally disabled stays disabled.
-        folder = self.workstation_probe(self.prepare())
-        self.service_state_override = 'unknown'
-        with self.assertRaisesRegex(pr.Refused, 'service state is unknown'):
-            self.run_import(folder, target='live', apply=True)
-        self.assertFalse(pr.live_restore_state_path().exists())
-        self.service_state_override = None
+        # a1.1, a2.2, a2.11, a2.12: transitional/unknown states, runtime-only enablement, and unreadable
+        # mountinfo fail closed before mutation; originally disabled stays disabled.
+        for bad_state in ('unknown', 'deactivating', 'activating', 'reloading'):
+            with self.subTest(bad_state=bad_state):
+                folder = self.workstation_probe(self.prepare())
+                self.service_state_override = bad_state
+                with self.assertRaisesRegex(pr.Refused, 'transitional or unknown state'):
+                    self.run_import(folder, target='live', apply=True)
+                self.assertFalse(pr.live_restore_state_path().exists())
+                self.service_state_override = None
 
-        folder2 = self.workstation_probe(self.prepare())
-        self.enabled_state_override = 'garbage-state\n'
-        with self.assertRaisesRegex(pr.Refused, 'enablement state is unknown'):
-            self.run_import(folder2, target='live', apply=True)
+        for bad_enabled in ('garbage-state\n', 'enabled-runtime\n'):
+            with self.subTest(bad_enabled=bad_enabled.strip()):
+                folder2 = self.workstation_probe(self.prepare())
+                self.enabled_state_override = bad_enabled
+                with self.assertRaisesRegex(pr.Refused, 'enablement state is unsupported or unknown'):
+                    self.run_import(folder2, target='live', apply=True)
+                self.assertFalse(pr.live_restore_state_path().exists())
+                self.enabled_state_override = None
+
+        # a2.11: unreadable mountinfo fails closed before mutation.
+        folder_m = self.workstation_probe(self.prepare())
+        with patch.object(pathlib.Path, 'read_text', side_effect=OSError('no proc')):
+            with self.assertRaisesRegex(pr.Refused, 'Cannot read /proc/self/mountinfo'):
+                pr._check_home_mount()
+        self.assertTrue(pr.transport())
         self.assertFalse(pr.live_restore_state_path().exists())
-        self.enabled_state_override = None
+        del folder_m
 
         self.service_enabled = False
         self.service_active = True
@@ -1558,7 +1572,8 @@ class StagedLiveRestoreTests(ImportFixtureCase):
         self.assertTrue(self.service_active)
 
     def test_exec_condition_skipped_start_does_not_commit_done_or_prune_previous(self):
-        # a1.5: zero exit from systemctl start with inactive unit stays at paused, keeps older prev, and retries cleanly.
+        # a1.5 + a2.9: zero exit from systemctl start with inactive unit stays at paused, keeps unit disabled
+        # and older prev intact, and retries cleanly.
         older_prev = self.live_parent / '.hermes-restore-previous-000000000001'
         older_prev.mkdir()
         (older_prev / 'marker').write_text('keep')
@@ -1568,11 +1583,13 @@ class StagedLiveRestoreTests(ImportFixtureCase):
             self.run_import(folder, target='live', apply=True)
         state = json.loads(pr.live_restore_state_path().read_text())
         self.assertEqual(state['stage'], 'paused')
+        self.assertFalse(self.service_enabled, 'failed start leaves unit disabled')
         self.assertTrue(older_prev.exists(), 'older previous copy is not pruned until start is verified')
         self.start_stays_inactive = False
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(pr.restore_continue(True), 0)
         self.assertEqual(json.loads(pr.live_restore_state_path().read_text())['stage'], 'done')
+        self.assertTrue(self.service_enabled)
         self.assertFalse(older_prev.exists())
 
     def test_credentials_refreshed_during_shutdown_and_tampered_stage_before_continue(self):
@@ -1588,24 +1605,26 @@ class StagedLiveRestoreTests(ImportFixtureCase):
         self.assertEqual((self.live_home / 'auth.json').read_text(), '{"t": "OM-SENTINEL-REFRESHED-TOKEN"}')
         self.assertEqual((self.live_home / 'platforms/pairing/new-pair.json').read_text(), 'OM-SENTINEL-NEW-PAIR')
 
-        # a1.3: tampered staged candidate before --continue is refused (never promoted).
-        self.tearDown()
-        self.setUp()
+        # a1.3 + a2.5: tampered SOUL.md OR tampered .op.env before --continue is refused (never promoted).
+        for rel, content in (('SOUL.md', 'TAMPERED AFTER STAGING\n'), ('.op.env', 'INJECTED=1\n')):
+            with self.subTest(tampered=rel):
+                self.tearDown()
+                self.setUp()
 
-        def stop_fail(cmd):
-            if cmd[:2] == ['systemctl', 'stop']:
-                raise RuntimeError('stop failed')
-        self.ctl_hook = stop_fail
-        folder2 = self.workstation_probe(self.prepare())
-        with self.assertRaises(pr.Refused):
-            self.run_import(folder2, target='live', apply=True)
-        self.ctl_hook = None
-        state = json.loads(pr.live_restore_state_path().read_text())
-        staged = pathlib.Path(state['staged_path'])
-        (staged / 'SOUL.md').write_text('TAMPERED AFTER STAGING\n')
-        with self.assertRaisesRegex(pr.Refused, 'changed since verification'):
-            pr.restore_continue(True)
-        self.assertEqual((self.live_home / 'SOUL.md').read_text(), 'Live newer Hermes soul.\n')
+                def stop_fail(cmd):
+                    if cmd[:2] == ['systemctl', 'stop']:
+                        raise RuntimeError('stop failed')
+                self.ctl_hook = stop_fail
+                folder2 = self.workstation_probe(self.prepare())
+                with self.assertRaises(pr.Refused):
+                    self.run_import(folder2, target='live', apply=True)
+                self.ctl_hook = None
+                state = json.loads(pr.live_restore_state_path().read_text())
+                staged = pathlib.Path(state['staged_path'])
+                (staged / rel).write_text(content)
+                with self.assertRaisesRegex(pr.Refused, 'changed since verification'):
+                    pr.restore_continue(True)
+                self.assertEqual((self.live_home / 'SOUL.md').read_text(), 'Live newer Hermes soul.\n')
 
     def test_rollback_moves_admin_epoch_and_refuses_when_epoch_cannot_move(self):
         # a1.6: rollback replacing live home bumps admin epoch and refuses if bump fails.
@@ -1646,15 +1665,33 @@ class StagedLiveRestoreTests(ImportFixtureCase):
         with self.assertRaisesRegex(pr.Refused, 'protected folder or login path is a symlink'):
             self.run_import(folder2, target='live', apply=False)
 
-        # a1.11: zero and unknown waiting-message counts reported explicitly.
-        self.assertIn('0 job(s), 0 waiting message(s)', '\n'.join(pr.copy_lines({
-            'files': 1, 'links': 0, 'databases': 0, 'kept': 0, 'jobs': 0, 'waiting': 0, 'probe': None})))
-        self.assertIn('unknown job(s), unknown waiting message(s)', '\n'.join(pr.copy_lines({
-            'files': 1, 'links': 0, 'databases': 0, 'kept': 2, 'jobs': None, 'waiting': None, 'probe': None})))
+        # a1.11 + a2.7 + a2.8: real SQLite deliveries.db fixtures exercising 0, known waiting, unsupported
+        # schema (no state/status column), and unrecognized state values -> unknown (None).
+        for label, ddl, rows, want in (
+                ('empty table', 'CREATE TABLE deliveries (id TEXT, state TEXT)', [], 0),
+                ('sent only', 'CREATE TABLE deliveries (id TEXT, state TEXT)', [('d1', 'sent'), ('d2', 'delivered')], 0),
+                ('queued and done', 'CREATE TABLE deliveries (id TEXT, status TEXT)', [('d1', 'queued'), ('d2', 'sent'), ('d3', 'retry')], 2),
+                ('unsupported schema', 'CREATE TABLE deliveries (id TEXT, delivered_at TEXT)', [('d1', '2026-01-01')], None),
+                ('unknown state value', 'CREATE TABLE deliveries (id TEXT, state TEXT)', [('d1', 'mystery')], None),
+                ('missing table', 'CREATE TABLE other (id TEXT)', [('x',)], None)):
+            with self.subTest(deliveries=label):
+                db_path = self.base / ('deliv-' + label.replace(' ', '-') + '.db')
+                con = sqlite3.connect(db_path)
+                con.execute(ddl)
+                if rows:
+                    marks = ','.join('?' for _ in rows[0])
+                    con.executemany('INSERT INTO ' + ddl.split()[2] + ' VALUES (' + marks + ')', rows)
+                con.commit()
+                con.close()
+                got = st.count_waiting_messages(db_path)
+                self.assertEqual(got, want)
+                line = '\n'.join(pr.copy_lines({'files': 1, 'links': 0, 'databases': 1, 'kept': 1, 'jobs': 0, 'waiting': got, 'probe': None}))
+                expect = 'unknown waiting message(s)' if want is None else str(want) + ' waiting message(s)'
+                self.assertIn(expect, line)
 
     def test_hard_kill_and_rollback_interruptions_from_exact_on_disk_boundaries(self):
-        # a1.4 + a1.13: exact on-disk state after abrupt SIGKILL (no exception handler) + rollback interruptions.
-        def seed_staged(rebuilt=False):
+        # a1.4 + a1.13 + a2.1-a2.4 + a2.6 + a2.8: every journal-state table row from exact on-disk state.
+        def seed_staged(rebuilt=False, stage='stopped'):
             self.tearDown()
             self.setUp()
             if rebuilt:
@@ -1669,17 +1706,76 @@ class StagedLiveRestoreTests(ImportFixtureCase):
             counts = st.stage_live_copy(clone, self.owner, staged, self.live_home if not rebuilt else None)
             state = {
                 'schema_version': 1, 'id': op_id, 'revision': self.revision, 'digest': '0' * 64,
-                'stage': 'stopped', 'staged_path': str(staged), 'previous_path': str(prev),
+                'stage': stage, 'staged_path': str(staged), 'previous_path': str(prev),
                 'had_previous_home': not rebuilt, 'was_active': not rebuilt, 'was_enabled': not rebuilt,
-                'hold_active': not rebuilt, 'epoch': None,
-                'candidate_digest': counts['candidate_digest'], 'inert_folder': counts['inert_folder'], 'counts': counts,
+                'epoch': None, 'candidate_digest': counts['candidate_digest'],
+                'inert_folder': counts['inert_folder'], 'counts': counts,
             }
             self.service_active = False
             self.service_enabled = False
             pr._write_live_state(state)
             return state, staged, prev
 
-        # Hard-kill boundaries on both running and rebuilt servers, recovered by --continue and --rollback.
+        # Row 1 (a2.1): lost disable write — was_enabled=True, unit already disabled on disk, stage still 'staged'.
+        for action in ('continue', 'rollback'):
+            with self.subTest(lost_disable_write=action):
+                seed_staged(rebuilt=False, stage='staged')
+                self.service_active = True
+                self.service_enabled = False  # systemctl disable already ran before crash!
+                if action == 'continue':
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(pr.restore_continue(True), 0)
+                    self.assertTrue(self.service_enabled, 'boot enablement reconciled and restored')
+                    self.assertTrue(self.service_active)
+                else:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(pr.restore_rollback(True), 0)
+                    self.assertTrue(self.service_enabled, 'boot enablement reconciled and restored on rollback')
+                    self.assertTrue(self.service_active)
+
+        # a2.2: deactivating transitional state on --continue refuses before swap.
+        seed_staged(rebuilt=False, stage='stopped')
+        self.service_state_override = 'deactivating'
+        with self.assertRaisesRegex(pr.Refused, 'transitional or unknown state'):
+            pr.restore_continue(True)
+        self.service_state_override = None
+
+        # a2.3: source layout mismatch — missing parked previous on retry at parked_old, or appeared live home on rebuild.
+        state, staged, prev = seed_staged(rebuilt=False, stage='parked_old')
+        shutil.rmtree(self.live_home)  # live moved away, prev missing!
+        with self.assertRaisesRegex(pr.Refused, 'parked previous Hermes folder is missing'):
+            pr.restore_continue(True)
+        state, staged, prev = seed_staged(rebuilt=True, stage='stopped')
+        self.live_home.mkdir()  # unexpected live home appeared on rebuilt server!
+        with self.assertRaisesRegex(pr.Refused, 'live Hermes folder appeared on this rebuilt server'):
+            pr.restore_continue(True)
+
+        # a2.4: rebuilt server credential injection into staged candidate before --continue is refused.
+        state, staged, prev = seed_staged(rebuilt=True, stage='stopped')
+        (staged / 'auth.json').write_text('{"injected": true}')
+        with self.assertRaisesRegex(pr.Refused, 'Unexpected login or pairing entry'):
+            pr.restore_continue(True)
+
+        # a2.6: missing live directory at paused or rollback_swapped refuses without committing or pruning.
+        state, staged, prev = seed_staged(rebuilt=False, stage='paused')
+        os.rename(self.live_home, prev)  # live disappeared, prev exists
+        with self.assertRaisesRegex(pr.Refused, 'restored live Hermes folder is missing'):
+            pr.restore_continue(True)
+        self.assertEqual(json.loads(pr.live_restore_state_path().read_text())['stage'], 'paused')
+        self.assertTrue(prev.exists())
+
+        state, staged, prev = seed_staged(rebuilt=False, stage='rollback_swapped')
+        discard = self.live_parent / '.hermes-restore-stage-112233445566'
+        discard.mkdir()
+        state.update(rollback_from='done', rollback_discard_path=str(discard))
+        pr._write_live_state(state)
+        shutil.rmtree(self.live_home)  # live disappeared at rollback_swapped!
+        with self.assertRaisesRegex(pr.Refused, 'live Hermes folder is missing during rollback'):
+            pr.restore_rollback(True)
+        self.assertTrue(discard.exists(), 'discard copy is not deleted when live dir is missing')
+        self.assertEqual(json.loads(pr.live_restore_state_path().read_text())['stage'], 'rollback_swapped')
+
+        # Hard-kill boundaries (Rows 3, 4, 6, 7) on both running and rebuilt servers.
         for rebuilt in (False, True):
             for boundary in ('after_park', 'after_swap'):
                 for action in ('continue', 'rollback'):
@@ -1688,14 +1784,12 @@ class StagedLiveRestoreTests(ImportFixtureCase):
                         if boundary == 'after_park':
                             if not rebuilt:
                                 os.rename(self.live_home, prev)
-                            # SIGKILL before writing parked_old: live-restore.json still says 'stopped'.
                         else:
                             if not rebuilt:
                                 os.rename(self.live_home, prev)
                             state['stage'] = 'parked_old'
                             pr._write_live_state(state)
                             os.rename(staged, self.live_home)
-                            # SIGKILL before writing swapped: live-restore.json still says 'parked_old'.
                         if action == 'continue':
                             with contextlib.redirect_stdout(io.StringIO()):
                                 self.assertEqual(pr.restore_continue(True), 0)
@@ -1714,10 +1808,12 @@ class StagedLiveRestoreTests(ImportFixtureCase):
                             self.assertEqual(self.service_enabled, not rebuilt)
                             self.assertEqual(json.loads(pr.live_restore_state_path().read_text())['stage'], 'rolled_back')
 
-        # Rollback interrupted at EVERY rollback boundary (including post-swap failed restart) is retryable,
-        # and --continue refuses while rollback is in progress.
+        # Rollback interrupted at EVERY rollback boundary (Rows 11-16, including actual rollback_stopped with
+        # live already moved to discard, and post-swap failed restart), with --continue refused throughout.
         real_rename = os.rename
-        for rb_fault in ('rb_stop', 'rb_park_new', 'rb_move_prev', 'rb_after_move_prev_kill', 'rb_start_fail', 'rb_start_exec_skip'):
+        real_ws = pr._write_live_state
+        for rb_fault in ('rb_stop', 'rb_park_new', 'rb_after_park_new_kill', 'rb_move_prev',
+                         'rb_after_move_prev_kill', 'rb_start_fail', 'rb_start_exec_skip'):
             with self.subTest(rb_fault=rb_fault):
                 self.tearDown()
                 self.setUp()
@@ -1728,10 +1824,11 @@ class StagedLiveRestoreTests(ImportFixtureCase):
                     self.ctl_hook = lambda cmd: (_ for _ in ()).throw(RuntimeError('stop boom')) if cmd[:2] == ['systemctl', 'stop'] else None
                 elif rb_fault == 'rb_park_new':
                     stack.enter_context(patch.object(os, 'rename', side_effect=lambda s, d: (_ for _ in ()).throw(OSError('park boom')) if pathlib.Path(s) == self.live_home else real_rename(s, d)))
+                elif rb_fault == 'rb_after_park_new_kill':
+                    stack.enter_context(patch.object(pr, '_write_live_state', side_effect=lambda doc: (_ for _ in ()).throw(OSError('kill after park_new')) if doc.get('stage') == 'rollback_parked_new' else real_ws(doc)))
                 elif rb_fault == 'rb_move_prev':
                     stack.enter_context(patch.object(os, 'rename', side_effect=lambda s, d: (_ for _ in ()).throw(OSError('prev boom')) if pathlib.Path(d) == self.live_home else real_rename(s, d)))
                 elif rb_fault == 'rb_after_move_prev_kill':
-                    real_ws = pr._write_live_state
                     stack.enter_context(patch.object(pr, '_write_live_state', side_effect=lambda doc: (_ for _ in ()).throw(OSError('kill after prev move')) if doc.get('stage') == 'rollback_swapped' else real_ws(doc)))
                 elif rb_fault == 'rb_start_fail':
                     self.ctl_hook = lambda cmd: (_ for _ in ()).throw(RuntimeError('start boom')) if cmd[:2] == ['systemctl', 'start'] else None
@@ -1741,6 +1838,11 @@ class StagedLiveRestoreTests(ImportFixtureCase):
                     pr.restore_rollback(True)
                 self.ctl_hook = None
                 self.start_stays_inactive = False
+                if rb_fault == 'rb_after_park_new_kill':
+                    cur = json.loads(pr.live_restore_state_path().read_text())
+                    self.assertEqual(cur['stage'], 'rollback_stopped')
+                    self.assertFalse(self.live_home.exists())
+                    self.assertTrue(pathlib.Path(cur['rollback_discard_path']).is_dir())
                 # --continue MUST refuse while rollback is in progress.
                 with self.assertRaisesRegex(pr.Refused, 'rollback is already in progress'):
                     pr.restore_continue(True)

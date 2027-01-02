@@ -1456,9 +1456,9 @@ def recover_main(do_apply) -> int:
     return import_prepare(commit, repo=repo)
 
 
-RUNNING = ('active', 'activating', 'reloading')
-INACTIVE = ('inactive', 'dead', 'deactivating', 'failed')
-ENABLED_STATES = ('enabled', 'enabled-runtime', 'disabled', 'static', 'indirect', 'masked', 'not-found')
+RUNNING = ('active',)
+INACTIVE = ('inactive', 'dead', 'failed')
+ENABLED_STATES = ('enabled', 'disabled', 'static', 'indirect', 'masked', 'not-found')
 LIVE_STAGE_RE = re.compile(r'\.hermes-restore-stage-[0-9a-f]{12}\Z')
 LIVE_PREV_RE = re.compile(r'\.hermes-restore-previous-[0-9a-f]{12}\Z')
 LIVE_RESTORE_MARGIN = 32 * 1024 * 1024
@@ -1525,9 +1525,12 @@ def _require_no_unfinished_live_restore():
 
 def _read_mountinfo() -> str:
     try:
-        return pathlib.Path('/proc/self/mountinfo').read_text(encoding='utf-8', errors='replace')
+        raw = pathlib.Path('/proc/self/mountinfo').read_text(encoding='utf-8', errors='replace')
     except OSError:
-        return ''
+        raise Refused('Cannot read /proc/self/mountinfo to verify mount identity; nothing was changed.') from None
+    if not raw.strip():
+        raise Refused('Mount table is empty; cannot verify mount identity; nothing was changed.')
+    return raw
 
 
 def _mount_points() -> set[str]:
@@ -1564,7 +1567,8 @@ def _unit_active() -> bool:
         return True
     if cur in INACTIVE:
         return False
-    raise Refused('Hermes service state is unknown (' + (cur or 'empty') + '); refusing live restore.')
+    raise Refused('Hermes service is in transitional or unknown state (' + (cur or 'empty')
+                  + '); wait for it to settle and retry.')
 
 
 def _unit_enabled() -> bool:
@@ -1572,39 +1576,41 @@ def _unit_enabled() -> bool:
     lines = (p.stdout or '').strip().splitlines()
     val = lines[0].strip() if lines else ''
     if val not in ENABLED_STATES:
-        raise Refused('Hermes service enablement state is unknown; refusing live restore.')
-    return val in ('enabled', 'enabled-runtime')
+        raise Refused('Hermes service enablement state is unsupported or unknown; refusing live restore.')
+    return val == 'enabled'
+
+
+def _require_live_dir(why: str):
+    if not os.path.lexists(hp.HERMES_HOME) or hp.HERMES_HOME.is_symlink() or not hp.HERMES_HOME.is_dir():
+        raise Refused(why)
 
 
 def _establish_hold_and_stop(state: dict):
-    """Establish a verified persistent hold (disable if enabled) and stop Hermes before moving any home."""
+    """Establish a verified persistent hold (disable if enabled) and require a settled stopped state."""
     if _unit_enabled():
         run(['systemctl', 'disable', hp.UNIT], timeout=60)
         if _unit_enabled():
             raise Refused('Could not disable ' + hp.UNIT + ' before moving Hermes state; nothing was moved.')
-        state['hold_active'] = True
-        _write_live_state(state)
     if _unit_active():
         run(['systemctl', 'stop', hp.UNIT], timeout=120)
         if _unit_active():
-            raise Refused('Hermes did not stop cleanly; refusing to move Hermes state.')
+            raise Refused('Hermes did not reach a settled stopped state; wait for it to settle and retry.')
 
 
 def _restore_service(state: dict):
-    """Restore original unit enablement and start Hermes if it was running, verifying it comes up active."""
+    """Start Hermes first (verifying active) if it was running, then re-enable if originally enabled."""
     import om_hermes_update as upd
-    if state.get('was_enabled') and state.get('hold_active'):
-        run(['systemctl', 'enable', hp.UNIT], timeout=60)
-        if not _unit_enabled():
-            raise Refused('Could not re-enable ' + hp.UNIT + '; recovery remains retryable.')
-        state['hold_active'] = False
-        _write_live_state(state)
-    if state.get('was_active') and os.path.lexists(hp.HERMES_HOME):
+    if state.get('was_active'):
+        _require_live_dir('The live Hermes folder is missing; cannot start Hermes. Inspect ' + str(hp.HOME) + '.')
         run(['systemctl', 'start', hp.UNIT], timeout=120)
         cur = str((upd.running() or {}).get('state') or '').strip()
         if cur != 'active':
             raise Refused('Hermes did not come up active after start (unit state: ' + (cur or 'unknown')
-                          + '); recovery remains retryable.')
+                          + '); Hermes stays disabled and recovery remains retryable.')
+    if state.get('was_enabled') and not _unit_enabled():
+        run(['systemctl', 'enable', hp.UNIT], timeout=60)
+        if not _unit_enabled():
+            raise Refused('Could not re-enable ' + hp.UNIT + '; recovery remains retryable.')
 
 
 def _run_live_preflight(copy_bytes: int) -> dict:
@@ -1670,7 +1676,9 @@ def _verify_live_stage(staged: pathlib.Path, state: dict, source_home: pathlib.P
     props = hp.hardening() + ['BindPaths=' + str(staged), 'PrivateNetwork=yes']
     argv = ['/usr/bin/python3', '-I', str(INSTALLED / 'bin/om-assist-state'), 'verify-live-stage',
             str(staged), expected, str(inert_folder), str(inert_kept)]
-    if source_home is not None and os.path.lexists(source_home):
+    if source_home is not None:
+        if not os.path.lexists(source_home) or source_home.is_symlink() or not source_home.is_dir():
+            raise Refused('The expected source Hermes folder is missing or invalid; inspect ' + str(hp.HOME) + '.')
         props.append('BindReadOnlyPaths=' + str(source_home))
         argv.append(str(source_home))
     env = {'LANG': 'C.UTF-8', 'PATH': '/usr/bin', 'USER': hp.USER, 'LOGNAME': hp.USER, 'HOME': '/tmp'}
@@ -1768,14 +1776,22 @@ def _advance_live_restore(state: dict) -> int:
         if stage == 'stopped':
             _check_home_mount()
             _establish_hold_and_stop(state)
-            src = hp.HERMES_HOME if state.get('had_previous_home') else None
+            had_prev = bool(state.get('had_previous_home'))
+            if had_prev:
+                _require_live_dir('The expected live Hermes folder is missing; inspect ' + str(hp.HOME) + ' or run --rollback apply.')
+                src = hp.HERMES_HOME
+            else:
+                if os.path.lexists(hp.HERMES_HOME):
+                    raise Refused('A live Hermes folder appeared on this rebuilt server during restore; inspect '
+                                  + str(hp.HOME) + ' and run --rollback apply.')
+                src = None
             ver = _verify_live_stage(staged, state, src)
             counts = dict(state.get('counts') or {}, credentials_preserved=ver['credentials_preserved'],
                           jobs=ver['jobs'], waiting=ver['waiting'])
             state['counts'] = counts
             _write_live_state(state)
             verified_in_run = True
-            if os.path.lexists(hp.HERMES_HOME):
+            if had_prev:
                 if os.path.lexists(prev):
                     raise Refused('The previous-home destination already exists; inspect ' + str(hp.HOME) + '.')
                 os.rename(hp.HERMES_HOME, prev)
@@ -1784,14 +1800,16 @@ def _advance_live_restore(state: dict) -> int:
             stage = 'parked_old'
         if stage == 'parked_old':
             _establish_hold_and_stop(state)
+            had_prev = bool(state.get('had_previous_home'))
+            if os.path.lexists(hp.HERMES_HOME):
+                raise Refused('The live Hermes path reappeared before swap; inspect ' + str(hp.HOME) + '.')
+            if had_prev and (not os.path.lexists(prev) or prev.is_symlink() or not prev.is_dir()):
+                raise Refused('The parked previous Hermes folder is missing; inspect ' + str(hp.HOME) + ' before continuing.')
             if not verified_in_run:
-                src = prev if state.get('had_previous_home') else None
-                ver = _verify_live_stage(staged, state, src)
+                ver = _verify_live_stage(staged, state, prev if had_prev else None)
                 state['counts'] = dict(state.get('counts') or {}, credentials_preserved=ver['credentials_preserved'],
                                        jobs=ver['jobs'], waiting=ver['waiting'])
                 _write_live_state(state)
-            if os.path.lexists(hp.HERMES_HOME):
-                raise Refused('The live Hermes path reappeared before swap; inspect ' + str(hp.HOME) + '.')
             if not staged.is_dir() or staged.is_symlink():
                 raise Refused('The staged restore folder is missing; run --rollback apply to restore the previous Hermes.')
             os.rename(staged, hp.HERMES_HOME)
@@ -1800,6 +1818,7 @@ def _advance_live_restore(state: dict) -> int:
             stage = 'swapped'
         if stage == 'swapped':
             _establish_hold_and_stop(state)
+            _require_live_dir('The swapped live Hermes folder is missing; inspect ' + str(hp.HOME) + ' or run --rollback apply.')
             rc, _out, _err = upd.as_hermes(hp.guarded(hp.CURRENT, [hp.CURRENT / 'venv/bin/hermes', 'pause']),
                                            timeout=60, extra=['PrivateNetwork=yes'])
             if rc:
@@ -1810,6 +1829,7 @@ def _advance_live_restore(state: dict) -> int:
             _write_live_state(state)
             stage = 'paused'
         if stage == 'paused':
+            _require_live_dir('The restored live Hermes folder is missing; inspect ' + str(hp.HOME) + ' or run --rollback apply.')
             _restore_service(state)
             state['stage'] = 'done'
             _write_live_state(state)
@@ -1864,7 +1884,6 @@ def live_restore_apply(clone: pathlib.Path, identity: str, revision: str, digest
                 'had_previous_home': os.path.lexists(hp.HERMES_HOME),
                 'was_active': was_active,
                 'was_enabled': was_enabled,
-                'hold_active': False,
                 'epoch': epoch,
                 'candidate_digest': staged_counts.get('candidate_digest'),
                 'inert_folder': staged_counts.get('inert_folder'),
@@ -1984,6 +2003,10 @@ def restore_rollback(do_apply: bool) -> int:
                 _write_live_state(state)
                 stage = 'rollback_swapped'
             if stage == 'rollback_swapped':
+                if had_prev:
+                    _require_live_dir('The live Hermes folder is missing during rollback recovery; inspect ' + str(hp.HOME) + '.')
+                elif os.path.lexists(hp.HERMES_HOME):
+                    raise Refused('A live Hermes folder reappeared while undoing a rebuild; inspect ' + str(hp.HOME) + '.')
                 _restore_service(state)
                 if os.path.lexists(staged):
                     shutil.rmtree(staged, ignore_errors=True)

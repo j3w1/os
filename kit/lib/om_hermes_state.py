@@ -1294,11 +1294,14 @@ def count_jobs(path: pathlib.Path):
     return len(jobs) if isinstance(jobs, list) else None
 
 
+_WAITING_DELIVERY_STATES = ('queued', 'pending', 'waiting', 'retry', 'retrying', 'scheduled')
 _DONE_DELIVERY_STATES = ('sent', 'delivered', 'completed', 'done', 'failed', 'cancelled', 'canceled', 'dead')
+_KNOWN_DELIVERY_STATES = set(_WAITING_DELIVERY_STATES) | set(_DONE_DELIVERY_STATES)
 
 
 def count_waiting_messages(path: pathlib.Path) -> int | None:
-    """Waiting/queued records in an inactive cron/deliveries.db, or None when unreadable or unknown schema."""
+    """Waiting/queued records in an inactive cron/deliveries.db, or None when unreadable,
+    missing a state/status column, or holding unrecognized state values."""
     try:
         con = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)
     except sqlite3.Error:
@@ -1308,13 +1311,15 @@ def count_waiting_messages(path: pathlib.Path) -> int | None:
             return None
         cols = {row[1].lower() for row in con.execute('PRAGMA table_info(deliveries)')}
         state_col = 'state' if 'state' in cols else ('status' if 'status' in cols else None)
-        if state_col:
-            marks = ','.join('?' for _ in _DONE_DELIVERY_STATES)
-            row = con.execute('SELECT COUNT(*) FROM deliveries WHERE LOWER(COALESCE(' + state_col
-                              + ", '')) NOT IN (" + marks + ')', _DONE_DELIVERY_STATES).fetchone()
-        else:
-            row = con.execute('SELECT COUNT(*) FROM deliveries').fetchone()
-        return int(row[0]) if row else 0
+        if not state_col:
+            return None
+        waiting = 0
+        for raw_state, count in con.execute('SELECT LOWER(COALESCE(' + state_col + ", '')), COUNT(*) FROM deliveries GROUP BY 1"):
+            if raw_state not in _KNOWN_DELIVERY_STATES:
+                return None
+            if raw_state in _WAITING_DELIVERY_STATES:
+                waiting += int(count)
+        return waiting
     except sqlite3.Error:
         return None
     finally:
@@ -1693,7 +1698,7 @@ def _non_cred_digest(staged: pathlib.Path) -> str:
 
     h = hashlib.sha256()
     for p, rel in walk(staged, stop):
-        if _is_credential_rel(rel) or rel == '.op.env':
+        if _is_credential_rel(rel):
             continue
         if p.is_symlink():
             row = ['L', rel, os.readlink(p)]
@@ -1762,17 +1767,37 @@ def stage_live_copy(payload: pathlib.Path, identity: str, staged: pathlib.Path,
             'candidate_digest': verified['candidate_digest'], 'credentials_preserved': creds}
 
 
+def _assert_no_rebuild_credentials(staged: pathlib.Path):
+    """On a rebuilt server (no source home), only the empty 0600 .env mount placeholder may exist
+    under credential rules; any login, pairing, or non-empty .env is refused."""
+    def stop(_err):
+        raise Said('A folder in the staged Hermes home could not be verified on rebuild')
+
+    for p, rel in walk(staged, stop):
+        if not _is_credential_rel(rel):
+            continue
+        if rel != '.env' or p.is_symlink():
+            raise Said('Unexpected login or pairing entry found in staged home on rebuild')
+        st_f = os.lstat(p)
+        if not stat.S_ISREG(st_f.st_mode) or st_f.st_size != 0 or stat.S_IMODE(st_f.st_mode) != 0o600:
+            raise Said('Unexpected .env content or mode in staged home on rebuild')
+
+
 def verify_live_stage(staged: pathlib.Path, expected_digest: str, inert_folder: str | None, inert_kept: int,
                       source_home: pathlib.Path | None = None) -> dict:
-    """Reconcile credentials against the stopped source home and re-verify the staged candidate
-    (digest, protected layout, inert stores, and safety scan) right before swap."""
+    """Reconcile credentials against the stopped source home (or enforce empty rebuild set) and
+    re-verify the staged candidate (digest, protected layout, inert stores, and safety scan) before swap."""
     if not os.path.lexists(staged) or staged.is_symlink() or not staged.is_dir():
         raise Said('The staged restore folder is missing or is not a folder')
     _check_protected_layout(staged)
     creds = 0
-    if source_home is not None and os.path.lexists(source_home):
+    if source_home is not None:
+        if not os.path.lexists(source_home) or source_home.is_symlink() or not source_home.is_dir():
+            raise Said('The expected source Hermes folder for credential sync is missing')
         _clear_staged_credentials(staged)
         creds = _copy_credentials(source_home, staged)
+    else:
+        _assert_no_rebuild_credentials(staged)
     ensure_mount_points(staged)
     verified = _verify_staged_candidate(staged, inert_folder, inert_kept)
     if verified['candidate_digest'] != expected_digest:
