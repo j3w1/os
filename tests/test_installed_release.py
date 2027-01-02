@@ -699,7 +699,7 @@ class OrdinaryBlockedVersionsC1b2aTests(unittest.TestCase):
             uid = os.getuid()
             # 1. Ordinary apply with missing record creates it and succeeds (also when prior Transaction exists).
             with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
-                    patch.object(om_kit, 'installed_release', return_value={'version': '2.17.0', 'commit': 'a' * 40}), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.17.0', 'commit': 'a' * 40}), \
                     Harness(a_plan([SOURCE_CHANGE])) as harness:
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
@@ -713,7 +713,7 @@ class OrdinaryBlockedVersionsC1b2aTests(unittest.TestCase):
             # 2. Successful hand-started apply frees the exact target version while leaving other entries intact.
             rj.record_blocked_version('2.16.0', status='failed', path=blocked, expected_uid=uid)
             with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
-                    patch.object(om_kit, 'installed_release', return_value={'version': '2.15.0', 'commit': 'c' * 40}), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.0', 'commit': 'c' * 40}), \
                     Harness(a_plan([SOURCE_CHANGE])):
                 self.assertEqual(om_release.apply('dev'), 0)
             entries = rj.read_blocked_versions(blocked, expected_uid=uid)['entries']
@@ -723,7 +723,7 @@ class OrdinaryBlockedVersionsC1b2aTests(unittest.TestCase):
             # 3. Damaged blocked-versions record never fails an ordinary hand-started apply.
             blocked.write_text('{damaged', encoding='utf-8')
             with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
-                    patch.object(om_kit, 'installed_release', return_value={'version': '2.15.1', 'commit': 'b' * 40}), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'commit': 'b' * 40}), \
                     Harness(a_plan([SOURCE_CHANGE])):
                 buf2 = io.StringIO()
                 with contextlib.redirect_stdout(buf2):
