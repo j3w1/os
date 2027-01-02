@@ -141,7 +141,12 @@ class RuleTests(unittest.TestCase):
     """The rule against the files of this repository."""
 
     def setUp(self):
-        self.paths = [line.split('  ', 1)[1] for line in (ROOT / 'SHA256SUMS').read_text().splitlines()]
+        if (ROOT / '.git').exists():
+            raw = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode('utf-8')
+            self.paths = [p for p in raw.split('\0') if p and p != 'SHA256SUMS']
+        else:
+            self.paths = [line.split('  ', 1)[1] for line in (ROOT / 'SHA256SUMS').read_text().splitlines()]
+        self.assertTrue(self.paths)
 
     def test_the_settings_run_exactly_the_tested_command(self):
         line = re.search(r'(?m)^review_risk:\s*(.*)$', (ROOT / '.pod/config.yaml').read_text())
