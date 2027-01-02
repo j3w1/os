@@ -766,7 +766,9 @@ class PodInstallPoD4Tests(unittest.TestCase):
             home.mkdir()
             env = _scrubbed_env(home)
             rel = _build_verified_installed_release(root / 'rel', version='0.6.670')
-            om_pod_install.place(rel, home=home, env=env)
+            fake_proc = root / 'proc'
+            fake_proc.mkdir()
+            om_pod_install.place(rel, home=home, env=env, proc_root=fake_proc)
             rt_lock = home / '.local/share/pod/.runtime.lock'
 
             # Case A: Exclusive lock held briefly -> launcher and direct-import drill wait, then see post-swap bytes.
@@ -1011,12 +1013,14 @@ class PodSnapshotAndRestoreA1aTests(unittest.TestCase):
     """#494 PR A1a: prior Pod snapshot, solo-group guard, receipt-schema order, later-edit guard and offline restore."""
 
     def test_a1b_pod_install_helpers_and_cli_have_no_os_callers_yet(self):
+        import om_release_lane
+        self.assertFalse(om_release_lane.POD_PLACE_ENABLED, 'POD_PLACE_ENABLED must stay False until explicit activation')
         pod_dir = (ROOT / 'kit/lib/pod').resolve()
-        self_file = (ROOT / 'kit/lib/om_pod_install.py').resolve()
+        allowed = {(ROOT / 'kit/lib/om_pod_install.py').resolve(), (ROOT / 'kit/lib/om_release_lane.py').resolve()}
         watched = {'place', 'snapshot_prior', 'restore_prior', 'place_as_owner', 'restore_as_owner', 'main'}
         callers = []
         for path in sorted((ROOT / 'kit/lib').rglob('*.py')) + [p for p in sorted((ROOT / 'kit/bin').iterdir()) if p.is_file()]:
-            if '__pycache__' in path.parts or path.resolve().is_relative_to(pod_dir) or path.resolve() == self_file:
+            if '__pycache__' in path.parts or path.resolve().is_relative_to(pod_dir) or path.resolve() in allowed:
                 continue
             text = path.read_text(encoding='utf-8')
             if path.suffix != '.py' and not (text.splitlines()[:1] and 'python' in text.splitlines()[0]):
@@ -1029,13 +1033,13 @@ class PodSnapshotAndRestoreA1aTests(unittest.TestCase):
                         callers.append(f'{path.relative_to(ROOT)}:{node.lineno}')
                     elif isinstance(fn, ast.Name) and fn.id in watched and 'om_pod_install' in text:
                         callers.append(f'{path.relative_to(ROOT)}:{node.lineno}')
-        self.assertEqual(callers, [], 'Pod install helpers/CLI must stay dormant until A2: ' + ', '.join(callers))
+        self.assertEqual(callers, [], 'Only dormant om_release_lane may wire om_pod_install helpers: ' + ', '.join(callers))
         cli_hits = []
         for base in (ROOT / 'kit', ROOT / '.github/workflows'):
             if not base.is_dir():
                 continue
             for path in sorted(base.rglob('*')):
-                if not path.is_file() or '__pycache__' in path.parts or path.resolve().is_relative_to(pod_dir) or path.resolve() == self_file:
+                if not path.is_file() or '__pycache__' in path.parts or path.resolve().is_relative_to(pod_dir) or path.resolve() in allowed:
                     continue
                 try:
                     raw = path.read_text(encoding='utf-8')
@@ -1047,7 +1051,7 @@ class PodSnapshotAndRestoreA1aTests(unittest.TestCase):
                         cli_hits.append(str(path.relative_to(ROOT)))
                 elif 'om_pod_install' in raw:
                     cli_hits.append(str(path.relative_to(ROOT)))
-        self.assertEqual(cli_hits, [], 'No kit file or workflow may invoke om_pod_install as a program before A2: ' + ', '.join(cli_hits))
+        self.assertEqual(cli_hits, [], 'No other kit file or workflow may invoke om_pod_install as a program: ' + ', '.join(cli_hits))
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             home = root / 'home'

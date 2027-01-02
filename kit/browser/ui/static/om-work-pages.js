@@ -35,7 +35,7 @@ const PLACE_LINKS = Object.freeze([
 
 const ROLE_GLYPHS = Object.freeze([
   [/^director\b/i, '★', 'the Director'],
-  [/^(?:coordinator|operator)\b/i, '◎', 'the Coordinator'],
+  [/^(?:coordinator|operator|orchestrator)\b/i, '◎', 'the Coordinator'],
   [/^analyst\b/i, '△', 'the Analyst'],
   [/^builder\b/i, '⚒', 'the Builder'],
   [/^scout\b/i, '⌕', 'the Scout'],
