@@ -102,8 +102,6 @@ def _is_str_collection(value) -> bool:
             and all(isinstance(item, str) and bool(item.strip()) for item in value))
 
 
-import re
-
 _MODE_OID = re.compile(r'[0-7]{6} [0-9a-f]{40}\Z')
 
 

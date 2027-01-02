@@ -116,10 +116,16 @@ def validate_proof(data, installed: str, target: str, protected_files) -> dict |
     return data
 
 def read_deep_review_proof(repo, installed: str, target: str, protected_files, *, runner=None,
-                           lib_dir: str = INSTALLED_LIB, expected_uid: int = 0, env: dict | None = None) -> dict | None:
+                           lib_dir: str = INSTALLED_LIB, expected_uid: int = 0, env: dict | None = None,
+                           timeout: float | None = None) -> dict | None:
     if (not _hex40(installed) or not _hex40(target) or not isinstance(protected_files, (list, tuple, set, frozenset))
             or not all(isinstance(p, str) and bool(p.strip()) for p in protected_files)
             or not _pod_tree_trusted(pathlib.Path(lib_dir), expected_uid)): return None
+    eff_timeout = TIMEOUT if timeout is None else timeout
+    if type(eff_timeout) not in (int, float) or not (0 < eff_timeout <= TIMEOUT):
+        if type(eff_timeout) not in (int, float) or eff_timeout <= 0 or eff_timeout != eff_timeout:
+            return None
+        eff_timeout = TIMEOUT
     wanted = sorted(set(protected_files))
     if env is None:
         try: home = pwd.getpwnam(c.OWNER).pw_dir
@@ -128,7 +134,7 @@ def read_deep_review_proof(repo, installed: str, target: str, protected_files, *
     else: child_env = dict(env)
     args = ['/usr/bin/python3', '-I', '-B', '-c', _CHILD_PROGRAM, str(lib_dir), str(repo), installed, target, json.dumps(wanted)]
     try: done = (subprocess.run if runner is None else runner)(
-        c.as_owner(args), cwd='/', env=child_env, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
+        c.as_owner(args), cwd='/', env=child_env, stdin=subprocess.DEVNULL, capture_output=True, timeout=eff_timeout)
     except (OSError, subprocess.SubprocessError): return None
     if done.returncode != 0 or not done.stdout or len(done.stdout) > MAX_OUTPUT: return None
     try: return validate_proof(json.loads(done.stdout.decode('utf-8'), object_pairs_hook=_no_dups), installed, target, wanted)

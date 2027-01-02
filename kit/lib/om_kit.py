@@ -1080,7 +1080,6 @@ def update_parser() -> argparse.ArgumentParser:
     ap.add_argument('--commit', type=_full_commit)
     ap.add_argument('--tag', type=_release_tag)
     ap.add_argument('--check-only', action='store_true')
-    ap.add_argument('--unattended', action='store_true', help=argparse.SUPPRESS)
     pull = ap.add_mutually_exclusive_group()
     pull.add_argument('--pull', action='store_true')
     pull.add_argument('--no-pull', action='store_true')
@@ -1160,8 +1159,6 @@ def relaunch_argv(a, no_pull: bool = False) -> list:
     if a.commit:
         # The handover answers it; a child that hands over again is told the same commit.
         argv += ['--commit', a.commit]
-    if getattr(a, 'unattended', False):
-        argv.append('--unattended')
     return argv
 
 
@@ -1421,8 +1418,7 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
     try:
         with release_lock if release_lock is not None else nullcontext():
             return _install_noted(root.parent, lambda: om_release.apply(
-                role, scope=scope, activate=a.activate, missing=a.missing,
-                unattended=bool(getattr(a, 'unattended', False))))
+                role, scope=scope, activate=a.activate, missing=a.missing))
     except InstallLockBusy as error:
         print(f'error: {error}', file=sys.stderr, flush=True)
         try:
