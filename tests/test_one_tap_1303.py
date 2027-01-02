@@ -1006,7 +1006,7 @@ class TestPodImplementHold479(unittest.TestCase):
     def _run_preflight_with_subprocess(self, run_mock):
         with tempfile.TemporaryDirectory() as tmp:
             store = _make_store(tmp)
-            with patch.object(om.os, 'geteuid', return_value=1000), \
+            with patch.object(om.os, 'geteuid', return_value=om.os.getuid() or 1), \
                  patch.object(om.subprocess, 'run', run_mock), \
                  patch.object(om, '_pod_holds', return_value=({}, {})), \
                  patch.object(om, '_maint_pod_hold_record', return_value=None), \
