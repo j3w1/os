@@ -5,6 +5,7 @@ All fixtures are synthetic/mocked; nothing touches live Orca, Telegram, or syste
 import support  # noqa: F401
 
 import contextlib
+import json
 import pathlib
 import subprocess
 import sys
@@ -974,6 +975,150 @@ class TestA1ContractRegressions(unittest.TestCase):
         self.assertIsNotNone(adm.announcement(no_reboot_op))
         failed_op = dict(base_op, state='failed', verdict='install failed', steps=[{'n': 1}])
         self.assertIsNotNone(adm.announcement(failed_op))
+
+
+class TestPodImplementHold479(unittest.TestCase):
+    """#479: _read_pod_implement_hold reads `pod config --json` and reports unreadable/unexpected answers."""
+
+    @staticmethod
+    def _pod_config_payload(*, status='ok', role_holds=()):
+        return {
+            'path': '/home/j3w1/.config/pod/config.yaml',
+            'capabilities': {'folder_no_delivery': True},
+            'status': status,
+            'enabled': ['antigravity/gemini-4-neon/medium'],
+            'preferred': None,
+            'pinned': None,
+            'merge_authorization': 'coordinator',
+            'review_cap': 2,
+            'review_auto_round': True,
+            'review_agents': ['codex', 'antigravity', 'claude'],
+            'paused_agents': [],
+            'soft_drained_agents': [],
+            'role_holds': list(role_holds),
+            'max_active_workers': 24,
+            'max_active_workers_by_role': {'implement': 16, 'review': 8},
+            'default_profiles': {'implement': 'build-fast', 'review': 'review-fast', 'investigate': 'scout'},
+            'profiles': {},
+            'authorization_verifier': 'configured',
+        }
+
+    def _run_preflight_with_subprocess(self, run_mock):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            with patch.object(om.os, 'geteuid', return_value=1000), \
+                 patch.object(om.subprocess, 'run', run_mock), \
+                 patch.object(om, '_pod_holds', return_value=({}, {})), \
+                 patch.object(om, '_maint_pod_hold_record', return_value=None), \
+                 patch.object(om, '_check_hermes_blocked', return_value=None), \
+                 patch.object(seat_report, 'check_seats_startable', return_value={
+                     'ok': True, 'unstartable': [], 'errors': [], 'model_drifted': [], 'inactive': [],
+                 }):
+                return om.preflight_drain_window(store, now=1000.0)
+
+    def test_c1_hold_appears_and_no_hold_omits_notice_using_real_command_words(self):
+        import om_core
+        import om_hermes_broker as hb
+
+        held_payload = self._pod_config_payload(
+            role_holds=[{'role': 'implement', 'owner': 'j3w1', 'reason': 'maintenance freeze'}],
+        )
+        run_held = Mock(return_value=subprocess.CompletedProcess(
+            args=[om_core.pod_bin(), 'config', '--json'],
+            returncode=0,
+            stdout=json.dumps(held_payload),
+            stderr='',
+        ))
+        res_held = self._run_preflight_with_subprocess(run_held)
+        self.assertTrue(res_held['ok'])
+        self.assertEqual(run_held.call_args.args[0], [om_core.pod_bin(), 'config', '--json'])
+        self.assertNotIn('models', run_held.call_args.args[0])
+        hold_notices = [n for n in res_held['notices'] if n['code'] == 'pod_implement_hold']
+        self.assertEqual(len(hold_notices), 1)
+        self.assertIn('held by j3w1: maintenance freeze', hold_notices[0]['detail'])
+
+        # Without an implement hold (empty role_holds or only a review hold): no notice.
+        for holds in ([], [{'role': 'review', 'owner': 'j3w1', 'reason': 'review pause'}]):
+            run_clear = Mock(return_value=subprocess.CompletedProcess(
+                args=[om_core.pod_bin(), 'config', '--json'],
+                returncode=0,
+                stdout=json.dumps(self._pod_config_payload(role_holds=holds)),
+                stderr='',
+            ))
+            res_clear = self._run_preflight_with_subprocess(run_clear)
+            self.assertTrue(res_clear['ok'])
+            self.assertEqual(run_clear.call_args.args[0], [om_core.pod_bin(), 'config', '--json'])
+            self.assertEqual([n for n in res_clear['notices'] if n['code'] == 'pod_implement_hold'], [])
+
+        # Root execution uses confined owner_unit with hb.pod_command('config', '--json') and kind='observe'.
+        owner_unit_mock = Mock(return_value=(0, json.dumps(held_payload).encode('utf-8'), b''))
+        with patch.object(om.os, 'geteuid', return_value=0), \
+             patch.object(hb, 'owner_unit', owner_unit_mock):
+            detail = om._read_pod_implement_hold()
+        self.assertIsNotNone(detail)
+        self.assertIn('held by j3w1: maintenance freeze', detail)
+        argv = owner_unit_mock.call_args.args[0]
+        self.assertEqual(argv, hb.pod_command('config', '--json'))
+        self.assertEqual(argv[-2:], ['config', '--json'])
+        self.assertNotIn('models', argv)
+        self.assertEqual(owner_unit_mock.call_args.kwargs.get('kind'), 'observe')
+
+    def test_c2_error_timeout_and_unexpected_answers_report_could_not_be_read(self):
+        import om_core
+        import om_hermes_broker as hb
+        import om_pod_reads
+
+        cases = [
+            ('nonzero_exit', Mock(return_value=subprocess.CompletedProcess(
+                args=[om_core.pod_bin(), 'config', '--json'], returncode=2, stdout='', stderr='boom'))),
+            ('timeout', Mock(side_effect=subprocess.TimeoutExpired(
+                cmd=[om_core.pod_bin(), 'config', '--json'], timeout=15))),
+            ('os_error', Mock(side_effect=OSError('pod missing'))),
+            ('empty_stdout', Mock(return_value=subprocess.CompletedProcess(
+                args=[om_core.pod_bin(), 'config', '--json'], returncode=0, stdout='', stderr=''))),
+            ('malformed_json', Mock(return_value=subprocess.CompletedProcess(
+                args=[om_core.pod_bin(), 'config', '--json'], returncode=0, stdout='{bad json', stderr=''))),
+            ('duplicate_key', Mock(return_value=subprocess.CompletedProcess(
+                args=[om_core.pod_bin(), 'config', '--json'], returncode=0,
+                stdout='{"status":"ok","role_holds":[],"role_holds":[]}', stderr=''))),
+            ('non_object_json', Mock(return_value=subprocess.CompletedProcess(
+                args=[om_core.pod_bin(), 'config', '--json'], returncode=0, stdout='[]', stderr=''))),
+            ('status_invalid', Mock(return_value=subprocess.CompletedProcess(
+                args=[om_core.pod_bin(), 'config', '--json'], returncode=0,
+                stdout=json.dumps(self._pod_config_payload(status='invalid', role_holds=[])), stderr=''))),
+            ('status_absent', Mock(return_value=subprocess.CompletedProcess(
+                args=[om_core.pod_bin(), 'config', '--json'], returncode=0,
+                stdout=json.dumps(self._pod_config_payload(status='absent', role_holds=[])), stderr=''))),
+            ('missing_role_holds', Mock(return_value=subprocess.CompletedProcess(
+                args=[om_core.pod_bin(), 'config', '--json'], returncode=0,
+                stdout=json.dumps({'status': 'ok'}), stderr=''))),
+            ('malformed_role_hold_entry', Mock(return_value=subprocess.CompletedProcess(
+                args=[om_core.pod_bin(), 'config', '--json'], returncode=0,
+                stdout=json.dumps(self._pod_config_payload(role_holds=[{'role': 'implement'}])), stderr=''))),
+            ('oversized_output', Mock(return_value=subprocess.CompletedProcess(
+                args=[om_core.pod_bin(), 'config', '--json'], returncode=0,
+                stdout='{"status":"ok","role_holds":[],"pad":"' + ('a' * om_pod_reads.LIMIT) + '"}', stderr=''))),
+        ]
+        for label, run_mock in cases:
+            with self.subTest(case=label):
+                res = self._run_preflight_with_subprocess(run_mock)
+                self.assertTrue(res['ok'])
+                hold_notices = [n for n in res['notices'] if n['code'] == 'pod_implement_hold']
+                self.assertEqual(len(hold_notices), 1, label)
+                self.assertIn('could not be read', hold_notices[0]['detail'].lower(), label)
+
+        # Root execution errors/timeouts also report "could not be read".
+        for label, exc in (
+            ('root_timeout', subprocess.TimeoutExpired(cmd=['pod', 'config', '--json'], timeout=15)),
+            ('root_cleanup_unknown', hb.ReadCleanupUnknown('unit-1')),
+            ('root_refusal', hb.Refusal('denied', 'denied')),
+        ):
+            with self.subTest(case=label), \
+                 patch.object(om.os, 'geteuid', return_value=0), \
+                 patch.object(hb, 'owner_unit', side_effect=exc):
+                detail = om._read_pod_implement_hold()
+                self.assertIsNotNone(detail, label)
+                self.assertIn('could not be read', detail.lower(), label)
 
 
 if __name__ == '__main__':
