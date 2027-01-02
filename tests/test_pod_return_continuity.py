@@ -535,13 +535,28 @@ class PodReturnContinuityTests(unittest.TestCase):
         self.assertEqual(self.orca()['starts'], 2)
         self.assertEqual(len(self.orca()['workers']), 2)
 
-        # Re-upgrade old -> new: state across both jobs remains consistent with zero duplicates.
+        # Interruption AFTER durable append before reply: finish a1 and run `pod accept` discarding its reply
+        # (simulating caller killed after durable append to issue-5.jsonl before reading stdout), then swap old -> new
+        # and repeat both `pod accept a1` and `pod dispatch --retry a1` — proving `already: True` and ZERO duplicate entries!
+        self.finish(ret1['task'], {'outcome': 'succeeded', 'summary': 'investigated'})
+        subprocess.run(
+            [str(self.launcher), 'accept', '-o', 'issue-5', 'a1', '--json'],
+            cwd=self.repo, env=self.pod_env(), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60,
+        )
+        entries_after_append = len(self.entries('issue-5'))
+
+        # Re-upgrade old -> new: sibling + issue-5 durable state stay consistent; repeating accept/retry appends 0 entries.
         self.upgrade_to_new('d' * 32)
         self.assertEqual([e['text'] for e in self.entries('sibling') if e.get('fact') == 'decision'],
                          ['Sibling decided on 0.6.901'])
         self.assertEqual([e['text'] for e in self.entries('issue-5') if e.get('fact') == 'decision'],
                          ['Use single durable decision'])
-        self.assertTrue(self.pod('dispatch', '-o', 'issue-5', '--retry', 'a1')['already'])
+        rep_accept = self.pod('accept', '-o', 'issue-5', 'a1')
+        self.assertEqual((rep_accept['already'], rep_accept['decision']), (True, 'read'))
+        self.assertEqual(len(self.entries('issue-5')), entries_after_append)
+        rep_retry = self.pod('dispatch', '-o', 'issue-5', '--retry', 'a1')
+        self.assertTrue(rep_retry['already'])
+        self.assertEqual(len(self.entries('issue-5')), entries_after_append)
         self.assertEqual(self.orca()['starts'], 2)
 
     # =========================================================================
@@ -629,26 +644,64 @@ class PodReturnContinuityTests(unittest.TestCase):
         self.assertEqual(gclosed['code'], 'gate_closed')
         self.assertEqual(self.gh()['statuses'][commit1]['Pod gate']['state'], 'failure')
 
-        # 4c. Read-back merge + comment + close across return (lost merge reply, lost comment reply, failed close).
+        # 4c. Read-back merge_unknown + comment + already-closed issue across OS+Pod swaps:
+        # Step 1: On NEW_VER, `gh pr merge` merges PR #7 remotely then loses reply AND immediate `pr view` fails -> merge_unknown.
         self.review_once('pass', objective='issue-5', profile='review-deep')
         rec3 = self.upgrade_to_new('3' * 32)
-        self.set_gh(lose_merge_reply=True, lost=['issue comment'], fail=['issue close'])
-        delivered = self.pod('deliver', '-o', 'issue-5')
-        self.assertEqual((delivered['merged'], delivered['state']), (commit2, 'closed'))
+        gh_real = self.fake_bin / 'gh.real'
+        shutil.copy2(self.fake_bin / 'gh', gh_real)
+        marker5 = self.root / 'merged-5'
+        self._write_exec(
+            self.fake_bin / 'gh',
+            f'#!/bin/sh\n'
+            f'if [ -e {shlex.quote(str(marker5))} ]; then exit 1; fi\n'
+            f'if [ "$1 $2" = "pr merge" ]; then {shlex.quote(str(gh_real))} "$@"; touch {shlex.quote(str(marker5))}; exit 1; fi\n'
+            f'exec {shlex.quote(str(gh_real))} "$@"\n',
+        )
+        try:
+            m5_err = self.pod('deliver', '-o', 'issue-5', code=2)
+        finally:
+            shutil.copy2(gh_real, self.fake_bin / 'gh')
+            marker5.unlink(missing_ok=True)
+        self.assertEqual(m5_err['code'], 'merge_unknown')
         self.assertEqual((self.gh()['merges'], self.gh()['merge_attempts']), (1, 1))
-        self.assertEqual((len(self.gh()['comments']), self.gh().get('closes', 0)), (1, 0))
+        self.assertEqual(self.gh()['prs']['7']['state'], 'MERGED')
 
-        # Return to old, clear close failure, finish via `pod record --note` -> closes once, no 2nd comment/merge.
+        # Step 2: Return new -> old with unsettled merge_unknown intent.
+        # Wrap `gh issue close` so close succeeds remotely (state=CLOSED, closes=1) then exits 1 (lost close reply),
+        # and also lose the `issue comment` reply. Retrying `pod deliver` on OLD_VER must settle merge via read-back
+        # without a 2nd merge, settle comment via read-back without a 2nd comment, and report unfinished close.
         self.return_to_old(rec3)
-        self.set_gh(lose_merge_reply=False, lost=[], fail=[])
-        fin = self.pod('record', '-o', 'issue-5', '--note', 'finish after return')
-        self.assertEqual(fin['ended']['issue'], 'closed')
+        self.set_gh(lost=['issue comment'], fail=[])
+        self._write_exec(
+            self.fake_bin / 'gh',
+            f'#!/bin/sh\n'
+            f'if [ "$1 $2" = "issue close" ]; then {shlex.quote(str(gh_real))} "$@"; exit 1; fi\n'
+            f'exec {shlex.quote(str(gh_real))} "$@"\n',
+        )
+        try:
+            delivered = self.pod('deliver', '-o', 'issue-5')
+        finally:
+            shutil.copy2(gh_real, self.fake_bin / 'gh')
+        self.assertEqual((delivered['merged'], delivered['state']), (commit2, 'closed'))
+        self.assertIn('did not close', delivered['ended']['unfinished'])
+        self.assertEqual((self.gh()['merges'], self.gh()['merge_attempts']), (1, 1))
+        self.assertEqual((len(self.gh()['comments']), self.gh()['closes']), (1, 1))
+        self.assertEqual(self.gh()['issues']['5']['state'], 'CLOSED')
+
+        # Step 3: Swap old -> new and finish via `pod record --note` -> reads back CLOSED issue ('already closed')
+        # without calling `gh issue close` a 2nd time!
+        self.set_gh(lost=[], fail=[])
+        self.upgrade_to_new('a' * 32)
+        fin = self.pod('record', '-o', 'issue-5', '--note', 'finish after lost close')
+        self.assertEqual(fin['ended']['issue'], 'already closed')
         gh_final = self.gh()
         self.assertEqual((gh_final['merges'], gh_final['merge_attempts'], gh_final['edits'],
                           len(gh_final['comments']), gh_final['closes']), (1, 1, 1, 1, 1))
 
-        # 4d. Double-merge counter-test:
-        # Prove that Pod's PR merge read-back is what prevents calling `gh pr merge` twice after a lost reply.
+        # 4d. Double-merge counter-test (non-mutating):
+        # Keep PR #8 MERGED as untouched remote ground truth in gh.json, and wrap ONLY `gh pr view`
+        # to hide MERGED -> prove removing read-back triggers a 2nd `gh pr merge` attempt against the MERGED PR!
         self._git(self.repo, 'fetch', '-q', 'origin', 'main')
         self._git(self.repo, 'checkout', '-q', '-b', 'work-m', 'origin/main')
         self.issue(6, 'Double merge counter-test', ISSUE_BODY)
@@ -657,10 +710,8 @@ class PodReturnContinuityTests(unittest.TestCase):
         self.review_once('pass', objective='issue-6', profile='review-deep')
         self.pod('record', '-o', 'issue-6', '--met', 'c1', '--why', 'ok')
         self.pull_request(8, head=cm, branch='work-m')
+        self.pod('record', '-o', 'issue-6', '--pr', '8')
         self.set_gh(land=None)
-        # First merge succeeds remotely, reply is lost AND immediate pr view fails -> merge_unknown.
-        gh_real = self.fake_bin / 'gh.real'
-        shutil.copy2(self.fake_bin / 'gh', gh_real)
         marker = self.root / 'merged-once'
         self._write_exec(
             self.fake_bin / 'gh',
@@ -669,21 +720,36 @@ class PodReturnContinuityTests(unittest.TestCase):
             f'if [ "$1 $2" = "pr merge" ]; then {shlex.quote(str(gh_real))} "$@"; touch {shlex.quote(str(marker))}; exit 1; fi\n'
             f'exec {shlex.quote(str(gh_real))} "$@"\n',
         )
-        merr = self.pod('deliver', '-o', 'issue-6', code=2)
+        try:
+            merr = self.pod('deliver', '-o', 'issue-6', code=2)
+        finally:
+            shutil.copy2(gh_real, self.fake_bin / 'gh')
+            marker.unlink(missing_ok=True)
         self.assertEqual(merr['code'], 'merge_unknown')
-        self.assertEqual(self.gh()['merge_attempts'], 2)  # 1 from issue-5 + 1 from issue-6
-        shutil.copy2(gh_real, self.fake_bin / 'gh')
-        marker.unlink()
-        # Now REMOVE merge read-back protection by hiding MERGED state (reporting OPEN on pr view)
-        # -> Pod settles intent as not merged and calls `gh pr merge` a 2nd time!
-        st = self.gh()
-        st['prs']['8']['state'] = 'OPEN'
-        st['prs']['8']['mergedAt'] = None
-        st['prs']['8']['mergeCommit'] = None
-        self.gh_file.write_text(json.dumps(st), encoding='utf-8')
-        self.pod('deliver', '-o', 'issue-6')
-        self.assertEqual(self.gh()['merge_attempts'], 3)  # proves removing read-back triggers 2nd merge attempt
-        self.assertEqual(self.gh()['merges'], 3)
+        self.assertEqual((self.gh()['merges'], self.gh()['merge_attempts']), (2, 2))
+        self.assertEqual(self.gh()['prs']['8']['state'], 'MERGED')
+
+        # Wrap ONLY `gh pr view` to lie that PR #8 is still OPEN while gh.json stays MERGED:
+        self._write_exec(
+            self.fake_bin / 'gh',
+            f'#!{sys.executable}\n'
+            f'import json, subprocess, sys\n'
+            f'proc = subprocess.run([{str(gh_real)!r}, *sys.argv[1:]], stdin=sys.stdin, capture_output=True, text=True)\n'
+            f'out = proc.stdout\n'
+            f'if sys.argv[1:3] == ["pr", "view"] and proc.returncode == 0 and out.strip():\n'
+            f'    doc = json.loads(out); doc.update(state="OPEN", mergedAt=None, mergeCommit=None); out = json.dumps(doc) + "\\n"\n'
+            f'if out: sys.stdout.write(out)\n'
+            f'if proc.stderr: sys.stderr.write(proc.stderr)\n'
+            f'raise SystemExit(proc.returncode)\n',
+        )
+        try:
+            dup_m = self.pod('deliver', '-o', 'issue-6', code=2)
+        finally:
+            shutil.copy2(gh_real, self.fake_bin / 'gh')
+        self.assertEqual(dup_m['code'], 'merge_refused')
+        self.assertEqual(self.gh()['prs']['8']['state'], 'MERGED')  # remote ground truth never rewritten
+        self.assertEqual(self.gh()['merge_attempts'], 3)  # proves removing pr-view read-back attempts a 2nd merge on MERGED PR
+        self.assertEqual(self.gh()['merges'], 2)
 
         # 4e. Double-comment counter-test:
         # Prove that Pod's issue-comment read-back (gate._update_issue reading `gh issue view` comments)
@@ -746,14 +812,15 @@ class PodReturnContinuityTests(unittest.TestCase):
         self.assertTrue(any('a1 review not read' in a for a in st['assignments']))
         self.assertEqual([w['value'] for w in st['waits']], ['owner-hold'])
 
-        # Distinguish DELIVERY (Orca has worker result) from CONSUMPTION (Pod log still unread until accept).
+        # Distinguish DELIVERY (Pod queries Orca and sees a1 finished, not accepted) from CONSUMPTION
+        # (review_rounds.failed remains 0 until `pod accept` consumes the report into the durable log).
         self.finish(started['task'], {
             'outcome': 'succeeded', 'verdict': 'fail',
             'findings': [{'path': 'src/a.py', 'required': True, 'text': 'Fix a.'}],
             'summary': 'fail 1',
         })
-        st_delivered = self.pod('status', '--local', '-o', 'issue-5')
-        self.assertTrue(any('a1 review not read' in a for a in st_delivered['assignments']))
+        st_delivered = self.pod('status', '-o', 'issue-5')
+        self.assertTrue(any('a1 review finished, not accepted' in a for a in st_delivered['assignments']), st_delivered['assignments'])
         self.assertEqual(st_delivered['review_rounds']['failed'], 0)  # delivered != consumed
         self.pod('accept', '-o', 'issue-5', 'a1')
         self.assertEqual(self.pod('status', '--local', '-o', 'issue-5')['review_rounds']['failed'], 1)
@@ -799,6 +866,8 @@ class PodReturnContinuityTests(unittest.TestCase):
         self.pod('record', '-o', 'issue-5', '--authorize', '--words', 'merge c1')
         rec = self.upgrade_to_new('6' * 32)
         self.return_to_old(rec)
+        chk_c1 = self.pod('deliver', '--check', '-o', 'issue-5')
+        self.assertTrue((chk_c1['pass'], chk_c1['authorized']) == (True, True), chk_c1)
         self.assertEqual(self.pod('record', '-o', 'issue-5', '--authorize', code=2)['code'], 'person_decides')
 
         # Reject STALE consent after head moves.
