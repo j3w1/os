@@ -1,5 +1,6 @@
 [Unit]
 Description=Hourly root-owned disk hygiene (paccache, /tmp and ended Claude sessions' scratch)
+RequiresMountsFor=/home
 [Service]
 Type=oneshot
 User=root

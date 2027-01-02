@@ -104,7 +104,7 @@ SETTINGS: tuple[Setting, ...] = (
     S('backups', 'branch', 'name', 'Git branch used for encrypted backups.' + _INACTIVE, 'main', 'git branch name', _P['branch']),
     S('backups', 'age_recipient', 'text', 'Public age recipient (age1...) for encrypting backups.' + _INACTIVE, '', 'age1 public key or empty', _P['age'], allow_empty=True),
     S('passwords', 'enabled', 'bool', 'Enable the password manager broker.' + _INACTIVE, False, 'true or false'),
-    S('passwords', 'environment', 'choice', 'Password manager environment.' + _INACTIVE, 'prod', 'prod, staging or dev', choices=('prod', 'staging', 'dev')),
+    S('passwords', 'environment', 'choice', 'Password manager environment used when a new binding is made (sudo omctl secrets password-manager); an existing binding keeps its own. dev is refused as the primary one.', 'prod', 'prod, staging or dev', choices=('prod', 'staging', 'dev')),
     S('secrets', 'main_project', 'name', 'Ordinary vault project name. Must match the existing secrets catalog.',
       'example', 'lowercase label up to 63 characters', _LABEL),
     S('accounts', 'doctl_context', 'name', 'DigitalOcean CLI sign-in context.',

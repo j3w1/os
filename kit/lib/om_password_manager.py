@@ -910,7 +910,7 @@ class Operation:
         # The controller accepts a certificate exception only for the agent whose tab shows it, so that is an agent's.
         agents = self.principal in api.AGENTS or (self.principal == api.CONTROLLER and self.op == 'pm.cert')
         self.store.reserve = pms.AGENT_RESERVE if agents else pms.OWNER_RESERVE
-        self.partition = self.alias = self.project_id = None
+        self.partition = self.remote_environment = self.alias = self.project_id = None
         self.facts = {}
         self.marked_change = False           # a pm.sync turned the account's mark on or off
 
@@ -982,7 +982,8 @@ class Operation:
         self.alias = request['alias']
         if not isinstance(self.alias, str):
             raise s.Coded('refused', 'Invalid alias.')
-        self.project_id, self.partition = s.pm_binding(self.catalog, self.alias)
+        self.project_id, self.remote_environment = s.pm_binding(self.catalog, self.alias)
+        self.partition = pms.PARTITION_OF[self.alias]
         return getattr(self, 'op_' + self.op[3:])()
 
     # -- helpers --
@@ -1022,7 +1023,7 @@ class Operation:
 
     def vault(self, check=None):
         (check or self.check)()
-        v = Vault(self.client_factory(), self.catalog['endpoint'], self.project_id, self.partition)
+        v = Vault(self.client_factory(), self.catalog['endpoint'], self.project_id, self.remote_environment)
         v.open()
         return v
 
@@ -1076,7 +1077,7 @@ class Operation:
                 'accounts': [pms.view(a, counts) for a in pms.sorted_accounts(part)],
                 'proposals': pending, 'removed_count': len(part['removed']),
                 'backup': self.store.backup_state(document['generation'], document['store_id']),
-                'unresolved_writes': unresolved(self.project_id, self.partition),
+                'unresolved_writes': unresolved(self.project_id, self.remote_environment),
                 'base': 'present', 'foreign_keys': [], 'foreign_folders': []}
 
     def op_accounts(self):
@@ -1116,8 +1117,9 @@ class Operation:
             document = None
         bound = {}
         binding = self.catalog.get('password_manager') if self.catalog.get('schema_version') in (4, 5) else None
+        bound_aliases = s.pm_aliases(binding)
         for alias, partition in pms.PARTITION_OF.items():
-            bound[partition] = bool(binding) and partition in binding['environments']
+            bound[partition] = alias in bound_aliases
         audit = self.store.audit_summary()
         out = {'initialized': document is not None, 'store_id': None, 'generation': None,
                'partitions': {p: {'bound': bound[p], 'alias': next(a for a, q in pms.PARTITION_OF.items() if q == p),
@@ -2798,21 +2800,22 @@ def adopt(catalog, client_factory, *, store=None, check=None):
                            | set(part.get('purged', ())))
         body = None
     read = {}
-    for environment in binding['environments']:
-        vault = Vault(client_factory(), catalog['endpoint'], binding['project_id'], environment)
+    for alias, remote_environment in s.pm_aliases(binding).items():
+        partition = pms.PARTITION_OF[alias]
+        vault = Vault(client_factory(), catalog['endpoint'], binding['project_id'], remote_environment)
         try:
             vault.open()
-            read[environment] = read_environment(vault, known[environment], check)
+            read[partition] = read_environment(vault, known[partition], check)
         except (s.Refusal, OSError):
-            read[environment] = {'accounts': [], 'failed': [{'path': '/', 'reason': 'unavailable'}], 'unmanaged': [],
-                                 'complete': False, 'source': vault_source(vault)}
+            read[partition] = {'accounts': [], 'failed': [{'path': '/', 'reason': 'unavailable'}], 'unmanaged': [],
+                               'complete': False, 'source': vault_source(vault)}
     summary = {}
     with st.writing(create=True) as tx:
         # The store's size bound (4.5.0 review F7): adopted accounts take what room is left, and those that do not fit
         # are reported store_full, so the run ends incomplete instead of refusing everything at the commit.
         room = pms.MAX_STORE - len(pms.canonical(tx.body).encode('utf-8')) - ADOPTION_HEADROOM
-        for environment, found in read.items():
-            part = tx.partition(environment)
+        for partition, found in read.items():
+            part = tx.partition(partition)
             adopted = 0
             failed = list(found['failed'])
             for account in found['accounts']:
@@ -2840,12 +2843,12 @@ def adopt(catalog, client_factory, *, store=None, check=None):
                     k: v for k, v in previous.items() if k != 'at'}:
                 record['at'] = pms.iso(tx.now)
             part['adoption'] = record
-            summary[environment] = {'state': record['state'], 'adopted_now': adopted, 'adopted': record['adopted'],
-                                    'failed': len(failed), 'unmanaged': len(found['unmanaged'])}
+            summary[partition] = {'state': record['state'], 'adopted_now': adopted, 'adopted': record['adopted'],
+                                  'failed': len(failed), 'unmanaged': len(found['unmanaged'])}
         generation = tx.commit(force=tx.generation == 0)
-    for environment, item in summary.items():
+    for partition, item in summary.items():
         st.audit({'at': pms.iso(time.time()), 'principal': None, 'mode': 'CE PASSWORD MANAGER ADOPTION',
-                  'op': 'pm.adopt', 'partition': environment, 'outcome': item['state'],
+                  'op': 'pm.adopt', 'partition': partition, 'outcome': item['state'],
                   'counts': {k: item[k] for k in ('adopted_now', 'adopted', 'failed', 'unmanaged')}}, stream='changes')
     return {'generation': generation, 'partitions': summary, 'values_emitted': False}
 
@@ -2860,7 +2863,8 @@ def sync_notes(catalog, client_factory, *, check=None):
         operation = Operation({'operation': 'pm.sync'}, catalog, {'principal': None, 'mode': 'CE PASSWORD MANAGER NOTES'},
                               check or (lambda: None), client_factory, None)
         try:
-            operation.project_id, operation.partition = s.pm_binding(catalog, aliases[partition])
+            operation.project_id, operation.remote_environment = s.pm_binding(catalog, aliases[partition])
+            operation.partition = partition
             outcome = operation.sync_account(account_id, 'present')['outcome']
         except s.Refusal:
             outcome = 'refused'

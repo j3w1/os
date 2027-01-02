@@ -125,7 +125,8 @@ bold, quotes, folds, markers and spacing only:
 - The choices appear on the buttons. The asking agent's recommendation is marked with ★ on its button.
 - `Asks <project> <task> · <Workboard link>` is one italic line at the bottom.
 - Once settled, the card is edited to one line, `✅ Resolved: <answer>`, with the answer exactly as recorded
-  and escaped. A pending or unknown delivery stays on that line. A question its agent retired reads
+  and escaped. A pending or unknown delivery stays on that line. A card settled by a recorded away-mode
+  choice reads `✅ Resolved in away mode: <choice>`. A question its agent retired reads
   `✅ Resolved: directly in Orca`.
 
 Confirmation cards, decision results and legacy change-request receipts keep their result lines.

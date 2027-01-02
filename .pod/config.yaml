@@ -2,5 +2,6 @@ schema: pod-project/v1
 review: required
 merge_method: squash
 gate_status: main
+review_risk: python3 -I -c "$(git --no-replace-objects cat-file blob "$POD_BASE^{commit}:kit/lib/om_review_risk.py")" --pod
 required_checks:
   - PR checks passed
