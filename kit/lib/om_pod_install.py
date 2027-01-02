@@ -1067,6 +1067,46 @@ def _make_handshake_gate(fd_in: int, fd_out: int, attempt: dict | None, phase: s
         raise PodInstallError(str(msg.get('reason') or 'Host handshake refused placement'))
     return _gate
 
+def _dir_world_traversable(path: Path) -> bool:
+    cur = path.resolve()
+    while True:
+        try:
+            mode = cur.stat().st_mode
+        except OSError:
+            return False
+        if not (mode & 0o001):
+            return False
+        if cur.parent == cur:
+            return True
+        cur = cur.parent
+
+
+def _owner_helper_lib_dir(subcmd: str, spec: Mapping[str, object], attempt: Mapping[str, object] | None) -> Path:
+    """Choose a root-verified, owner-traversable lib directory matching this module's exact bytes."""
+    here = Path(__file__).resolve()
+    if os.geteuid() != 0 or _dir_world_traversable(here.parent):
+        return here.parent
+    want_sha = _sha256(here.read_bytes())
+    candidates: list[Path] = []
+    if subcmd == 'place' and isinstance(spec.get('release_root'), str):
+        candidates.append(Path(spec['release_root']) / 'lib')
+    if isinstance(attempt, Mapping) and isinstance(attempt.get('current_release_root'), str):
+        candidates.append(Path(attempt['current_release_root']) / 'lib')
+    candidates.append(Path('/usr/local/lib/om/lib'))
+    for cand in candidates:
+        target = cand / here.name
+        try:
+            st = target.lstat()
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or (st.st_mode & 0o022)
+                    or not _dir_world_traversable(cand)):
+                continue
+            if _sha256(target.read_bytes()) == want_sha:
+                return cand.resolve()
+        except OSError:
+            continue
+    return here.parent
+
+
 def _run_as_owner(
     subcmd: str, spec: dict[str, object], *, home: Path | None = None, env: Mapping[str, str] | None = None,
     python: Path | None = None, owner_uid: int | None = None, proc_root: Path = Path('/proc'),
@@ -1082,6 +1122,7 @@ def _run_as_owner(
     except OSError as exc: raise PodInstallError(f'Owner home unavailable: {exc}') from exc
     py = Path(getattr(sys, '_base_executable', None) or sys.executable) if python is None else Path(python)
     if not py.is_absolute() or not os.access(py, os.X_OK): raise PodInstallError(f'Python executable unavailable: {py}')
+    helper_lib = _owner_helper_lib_dir(subcmd, spec, norm_attempt)
     payload = {**spec, 'home': (str(home) if home is not None else None), 'env': env_sub,
                'owner_uid': owner_uid, 'attempt': norm_attempt, 'next_try': next_try}
     p_r, c_w = os.pipe(); c_r, p_w = os.pipe()
@@ -1094,7 +1135,7 @@ def _run_as_owner(
     try:
         cmd = [str(py), '-I', '-B', '-c',
                'import sys; sys.path.insert(0, sys.argv[1]); import om_pod_install; raise SystemExit(om_pod_install.main(sys.argv[2:]))',
-               str(Path(__file__).resolve().parent), subcmd, json.dumps(payload, sort_keys=True), str(c_r), str(c_w)]
+               str(helper_lib), subcmd, json.dumps(payload, sort_keys=True), str(c_r), str(c_w)]
         proc = subprocess.Popen(c.as_owner(cmd), cwd='/', stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 pass_fds=(c_r, c_w), text=True, env=(None if as_root else (dict(os.environ) if env is None else dict(env))))
         _close(c_r); _close(c_w)

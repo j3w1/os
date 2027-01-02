@@ -1382,7 +1382,8 @@ def apply_missing(kit, role) -> int:
     blocked = list(found['conflicts']) + ['not inspectable: ' + x for x in found['not_inspectable']]
     done, packages = [], []
     from om_network import query
-    if (found['packages'] and not found['package_blocked']) or found['tools']:
+    network_tools = [t for t in found['tools'] if t != 'pod']
+    if (found['packages'] and not found['package_blocked']) or network_tools:
         if not query()['healthy']:
             raise ValueError('DNS preflight failed; nothing was installed.')
     if found['packages'] and found['package_blocked']:
@@ -1437,7 +1438,7 @@ def apply_missing(kit, role) -> int:
                     elif tool == 'oh-my-zsh':
                         install_omz(pin['oh_my_zsh']['repo'], pin['oh_my_zsh']['commit'])
                     elif tool == 'pod':
-                        install_pod(pin)
+                        place_pod_from_os()
                     elif tool == 'orca':
                         with om_orca_update.management():
                             om_orca_update.install_pinned_release(pin['orca'], pin['orca_sha256'], pin['orca_size'])
@@ -1511,38 +1512,28 @@ def pod_installed() -> dict | None:
         return None
 
 
-def install_pod(pin):
-    """Pod at the pinned commit: a local archive of that commit, installed by that commit's own
-    installer, and accepted only when the actual authored bytes match the pinned bundle."""
-    import om_pod_install, shutil, tempfile
-    if om_pod_install.is_os_managed(HOME, env={}):
-        raise ValueError('Pod is managed by OS; repair or update it via OS: ' + om_pod_install.OS_REPAIR)
-    p = pin['pod']
-    stage = pathlib.Path(tempfile.mkdtemp(prefix='om-pod-'))
-    try:
-        os.chown(stage, *uidgid())
-        repo = stage / 'repo'
-        git = ['/usr/bin/git', '-C', str(repo)]
-        run(as_owner(['/usr/bin/git', 'init', '--quiet', str(repo)]), timeout=60)
-        run(as_owner([*git, 'fetch', '--quiet', '--depth', '1', p['repo'], p['commit']]), timeout=300)
-        if _command([*git, 'rev-parse', 'FETCH_HEAD^{commit}']) != p['commit']:
-            raise ValueError('Pod ' + p['commit'][:12] + ' could not be fetched exactly.')
-        run(as_owner([*git, 'archive', '--format=tar.gz', '--prefix=pod/', '-o', str(stage / 'pod.tar.gz'), p['commit']]),
-            timeout=120)
-        update_bytes((stage / 'pod.tar.gz').stat().st_size)
-        import subprocess
-        script = run(as_owner([*git, 'show', p['commit'] + ':install.sh']), timeout=60, stdout=subprocess.PIPE)
-        (stage / 'install.sh').write_text(script.stdout)
-        os.chown(stage / 'install.sh', *uidgid())
-        # The owner's CE environment, as in their shell: Pod links itself into CLAUDE_CONFIG_DIR and
-        # CODEX_HOME, and refuses their fallback ~/.claude, which CE makes a link to the former.
-        owner_env = [k + '=' + v for k, v in env_values().items()]
-        run(as_owner(['/usr/bin/env', *owner_env, 'POD_INSTALL_SOURCE=file://' + str(stage / 'pod.tar.gz'),
-                      '/usr/bin/sh', str(stage / 'install.sh')]), timeout=None)
-    finally:
-        shutil.rmtree(stage, ignore_errors=True)
-    from om_toolchain import verify_pod_pin
-    verify_pod_pin(p)
+def place_pod_from_os(release_root=None, *, home=None, env=None, proc_root=pathlib.Path('/proc')) -> dict:
+    """Place Pod offline from the verified installed OS release as the owner."""
+    import om_core, om_kit, om_pod_install
+    root = pathlib.Path(om_kit.INSTALLED if release_root is None else release_root)
+    target_home = HOME if home is None else pathlib.Path(home)
+    owner_env = (env_values() if target_home == om_core.HOME else {}) if env is None else env
+    rel = om_pod_install._read_installed_os_release(root)
+    attempt = {
+        'transaction_id': 'os-bootstrap',
+        'attempt_id': om_pod_install.new_attempt_id(),
+        'phase': 'place',
+        'current_release_root': str(root),
+        **({'expected_os_release': rel} if rel else {}),
+    }
+    res = om_pod_install.place_as_owner(
+        root, home=target_home, env=owner_env,
+        expected_release_owner_uid=(0 if os.geteuid() == 0 else None),
+        proc_root=proc_root, attempt=attempt,
+    )
+    if res.get('action') == 'superseded':
+        raise ValueError('OS-supplied Pod placement was superseded: ' + str(res.get('reason') or 'unknown'))
+    return res
 
 
 def pinned(kit):
@@ -1578,7 +1569,7 @@ def install_pinned(kit):
             raise ValueError('Orca is running. Drain and stop it before installing provider binaries.')
         _install_user_tools(resolved, kit, pinned=True)
         with update_progress('Pod'):
-            install_pod(json.loads((kit / 'templates/toolchain.json').read_text()))
+            place_pod_from_os()
         if not (om_orca_update.ROOT / 'current').exists():
             tools = resolved['tools']
             om_orca_update.install_pinned_release(tools['orca'], tools['orca_sha256'], tools['orca_size'])

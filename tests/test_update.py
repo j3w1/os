@@ -1358,6 +1358,7 @@ class DetachedInstallTests(unittest.TestCase):
             raise OSError('socket unavailable')
 
         with (patch.object(om_release, 'RECORD', path),
+              patch.object(om_release.lane, 'INSTALL_LANE_ENABLED', False),
               patch.object(self.jobs, 'management_lock', return_value=nullcontext()),
               patch.object(om_release, '_seat_admission_peer', return_value=pin),
               patch.object(om_release, 'read_release_receipt', side_effect=read_owned_fixture),
@@ -1441,6 +1442,7 @@ class DetachedInstallTests(unittest.TestCase):
                 om_release.write_sweep_ready(current)
 
         with (patch.object(om_release, 'RECORD', path),
+              patch.object(om_release.lane, 'INSTALL_LANE_ENABLED', False),
               patch.object(om_kit, 'INSTALLED_OWNER', self.jobs.os.getuid()),
               patch.object(om_kit, 'installed_release', return_value=installed),
               patch('om_installed_release.SweepEnv', return_value=env),
@@ -1551,6 +1553,7 @@ class DetachedInstallTests(unittest.TestCase):
         tx.services = {MAIN.unit('-controller'): {'state': 'restarted'}}
         path = self.root / 'transaction.json'
         with (patch.object(om_release, 'RECORD', path),
+              patch.object(om_release.lane, 'INSTALL_LANE_ENABLED', False),
               patch.object(self.jobs, 'management_lock', return_value=nullcontext()),
               patch('om_hold.assert_no_hold'),
               patch.object(self.jobs, '_installed_transaction', return_value={'id': tx.id}),

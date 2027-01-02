@@ -1012,14 +1012,25 @@ no maintenance/reboot, no irreversible `GENERATED_CONFIG` / `admin-migrate` / `r
 ### Clearing a `HOLD` vs continuing an existing `RESTORE`
 
 - **Settled readable `HOLD` (ordinarily `restore: null`; `HOLD boot_resume_exhausted` retains
-  `restore` for diagnosis):** Fix the underlying cause (for example restart a failed service or
-  remove a verified `.om-old-*` leftover). For `HOLD boot_resume_exhausted`, check which side of
-  the exchange is currently live (`/usr/local/lib/om/VERSION` and `/usr/local/lib/om/release.json`)
-  and repair any interrupted services or `/etc/om/settings.toml` before proceeding. Then re-run
-  `sudo omctl host update apply` (re-running on the same installed version skips `promote-source`,
-  archives the `HOLD`, re-runs the unified verdict on the installed copy, and writes
-  `release-sweep-ready.json` when it passes). Do **not** run `recover --transaction` on any settled
-  `HOLD` (`recover` refuses settled records and only runs on an active `RESTORE` record).
+  `restore` for diagnosis; with `AUTO_RETURN_ENABLED = False`, a verdict failure settles
+  `HOLD auto_return_disabled` with both `/var/lib/om/rollback/kit-<ns>` and
+  `/var/lib/om/rollback/pod-<id>` preserved):** A settled readable `HOLD` with no pending Pod wait
+  never blocks the next ordinary OS installation. Fix the underlying cause (for example restart a
+  failed service or remove a verified `.om-old-*` leftover; for `HOLD boot_resume_exhausted`, check
+  which side of the exchange is currently live via `/usr/local/lib/om/VERSION` and
+  `/usr/local/lib/om/release.json` and repair any interrupted services or `/etc/om/settings.toml`).
+  Then run the ordinary installation command:
+  - **Same installed version:** `sudo omctl host update apply` skips `promote-source`, archives the
+    `HOLD` into `/var/lib/om/rollback/release-lane-<id>.json`, re-runs the unified verdict on the
+    installed copy, and writes `release-sweep-ready.json` when it passes.
+  - **Next newer release:** `sudo omctl host update apply` (or the governed `dev.release.install`
+    operation via `omctl tasks operation request`) archives the settled `HOLD` in
+    `check_previous()` and proceeds with the new installation normally.
+  - **Stop after atomic exchange and before `bind()`:** `reconcile_interrupted()` / `check_previous()`
+    settles the `FORWARD` journal (`snapshot: null`) to `HOLD interrupted_forward`, which is archived
+    cleanly on the next ordinary `sudo omctl host update apply` without blocking rollback retention.
+  Do **not** run `recover --transaction` on any settled `HOLD` (`recover` refuses settled records and
+  only runs on an active `RESTORE` record).
 - **Active `RESTORE` (created only when automatic return saved a `RESTORE` intent and was
   interrupted or hit `lock_busy`):** Run the recorded command from the kept prior copy:
 
@@ -1031,6 +1042,31 @@ no maintenance/reboot, no irreversible `GENERATED_CONFIG` / `admin-migrate` / `r
   atomic exchange back to the prior copy if not yet swapped, reconciles aliases and affected
   active units, re-verifies prior identity and integrity, and settles `FAILED_RESTORED` (or
   `FAILED restore_failed`).
+- **Manual way back to the previous OS and Pod pair (offline, zero network):** Works from either
+  `COMPLETE` or a settled `HOLD` (including when `AUTO_RETURN_ENABLED = False` or returning to an
+  OS release that predates OS-supplied Pod), preserving `~/.config/pod/config.yaml` and
+  `~/.local/state/pod/` (all open jobs, waits, approvals and logs):
+  1. Restore the verified prior Pod snapshot from `/var/lib/om/rollback/pod-<id>` (if active Pod
+     callers hold the runtime lock, it defers cleanly without ending running work; re-run once
+     callers exit). Once restored, it records durable `state: restored` (`phase: done`) in
+     `/var/lib/om/release-lane.json` so the recurring root check (`resume_pod()`) will **not**
+     re-place the newer Pod before OS is returned:
+
+     ```bash
+     sudo python3 -I /usr/local/lib/om/lib/om_release_lane.py restore-pod --transaction <id>
+     ```
+
+  2. Restore the verified prior OS release offline using `repair_os` from
+     [When omctl itself is broken](#when-omctl-itself-is-broken):
+
+     ```bash
+     repair_os <PRIOR_FOLDER> <PRIOR_FULL_COMMIT>
+     ```
+
+  3. Verify the restored pair offline: `cat /usr/local/lib/om/VERSION`,
+     `sudo omctl host update integrity`, `pod --version`, `pod doctor --json`, and
+     `pod status --all --json`. A new Pod placement happens only on the next deliberate OS
+     installation.
 - **Urgent OS installation while Pod waits (`pod_placement_pending`):** An agent uses this only for
   an urgent repair on the word of the OS lead. When a waiting Pod (`waiting_place` or
   `waiting_restore`, with no in-flight attempt) blocks an urgent OS installation, clear the Pod wait

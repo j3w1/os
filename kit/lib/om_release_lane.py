@@ -46,10 +46,10 @@ else:
     from om_core import (BINDIR, INSTALLED, MANIFEST_FILE, RELEASE_FILE, ROLLBACK, VAR,
                          atomic, fsync_directory, iso_now, os_version_key)
 
-INSTALL_LANE_ENABLED = False
+INSTALL_LANE_ENABLED = True
 AUTO_RETURN_ENABLED = False
 BOOT_RESUME_ENABLED = False
-POD_PLACE_ENABLED = False
+POD_PLACE_ENABLED = True
 POD_WAIT_REPORT_SECONDS = 300
 POD_STATUS_WAITING_PLACE = 'Pod not placed yet'
 POD_STATUS_WAITING_RESTORE = 'OS is back, Pod not yet'
@@ -235,7 +235,8 @@ def rollback_dependencies(base):
                 (record['status'] == 'COMPLETE' and record.get('restorable') is False)
                 or (record['status'] == 'HOLD' and (
                     record.get('reason') == 'stopped_before_exchange'
-                    or record.get('restorable') is False))):
+                    or record.get('restorable') is False
+                    or (record.get('interrupted') is True and record.get('restorable') is not True)))):
             continue
         if not isinstance(snapshot, str) or snapshot != str(_snapshot(record, base=base)):
             raise Unreadable('unresolved_lane_snapshot')
@@ -1559,8 +1560,9 @@ def _pod_superseded_reply(live, fallback, pod_result=None) -> dict:
 def _run_pod_phase(
     record, phase: str, *, release_root=None, home=None, current_release_root=None, env=None,
     owner_uid=None, proc_root=pathlib.Path('/proc'), attempt=None, timeout: float = 60.0,
+    _allow_disabled: bool = False,
 ) -> dict:
-    if not POD_PLACE_ENABLED:
+    if not POD_PLACE_ENABLED and not _allow_disabled:
         raise LaneHold('pod_place_disabled')
     pod = record.get('pod')
     if not isinstance(pod, dict) or not pod.get('snapshot_path'):
@@ -1813,14 +1815,97 @@ def defer_pod(transaction, *, proc_root=pathlib.Path('/proc'), owner_uid=None, t
         raise
 
 
+def restore_pod_manual(transaction, *, proc_root=pathlib.Path('/proc'), owner_uid=None, timeout: float = 60.0) -> dict:
+    """Explicit offline operator restore of the retained prior Pod snapshot; recurring checks will not re-place."""
+    if os.geteuid() != 0:
+        return _result(code='recovery_root_required', omit_recovery_command=True)
+    if not _require_live_settings():
+        lstate, rec = read_record()
+        return _result(rec if lstate == 'good' else None, 'settings_unreadable', omit_recovery_command=True)
+    import om_pod_install, om_release
+    from om_core import HOSTS, require_host
+    require_host(HOSTS['dev'])
+    try:
+        with om_release.transaction_lock('dev'):
+            lstate, record = read_record()
+            if lstate == 'missing':
+                return _result(code='no_pod_snapshot', omit_recovery_command=True)
+            if lstate != 'good':
+                return _result(code='recovery_record_unreadable', omit_recovery_command=True)
+            if record['transaction_id'] != transaction:
+                return _result(record, 'recovery_transaction_mismatch', omit_recovery_command=True)
+            pod = record.get('pod')
+            if not isinstance(pod, dict) or not pod.get('snapshot_path'):
+                return {**_result(record, 'no_pod_snapshot', omit_recovery_command=True), 'pod': pod_status(record)}
+            if record.get('status') == 'RESTORE' and (record.get('restore') or {}).get('step') != 'pod_restore':
+                return {**_result(record, 'restore_in_progress', omit_recovery_command=True), 'pod': pod_status(record),
+                        'summary': f'Refused manual Pod restore for transaction {transaction} because OS recovery has not reached the Pod step yet.'}
+            snap = pod['snapshot_path']
+            if (pod.get('state') == 'restored' and pod.get('phase') == 'done'
+                    and not pod.get('in_flight_attempt_id') and pod.get('home')):
+                env_val = pod.get('env') if isinstance(pod.get('env'), dict) else {}
+                matched = om_pod_install.live_matches_known_copy(
+                    pathlib.Path(snap), home=pathlib.Path(pod['home']), env=env_val,
+                    expected_manifest_sha256=pod.get('snapshot_manifest_sha256'),
+                    expected_snapshot_uid=ROOT_UID, owner_uid=owner_uid,
+                )
+                if matched == 'prior':
+                    if record.get('status') in SETTLED:
+                        if not pod.get('manual_restored_at'):
+                            pod.update(status_text='pod_manually_restored', manual_restored_at=iso_now().isoformat())
+                            save(record)
+                        return {**_result(record, 'already_restored', omit_recovery_command=True), 'pod': pod_status(record),
+                                'summary': f'Prior Pod snapshot for transaction {transaction} is already restored from {snap}; recurring checks will not re-place the newer Pod.'}
+                    pod.update(state='restored', phase='done', status_text='pod_manually_restored',
+                               in_flight_attempt_id=None, first_deferred_at=None, blocker=None,
+                               manual_restored_at=(pod.get('manual_restored_at') or iso_now().isoformat()))
+                    if record.get('status') == 'RESTORE':
+                        _finish(record, 'FAILED_RESTORED', '')
+                    else:
+                        _finish(record, 'HOLD', 'pod_manually_restored')
+                    return {**_result(record, 'pod_restored', omit_recovery_command=True), 'pod': pod_status(record),
+                            'summary': f'Settled prior Pod restore for transaction {transaction} from {snap}; recurring checks will not re-place the newer Pod until the next deliberate OS installation.'}
+            res = _run_pod_phase(record, 'restore', proc_root=proc_root, owner_uid=owner_uid,
+                                 timeout=timeout, _allow_disabled=True)
+            if res.get('code') == 'pod_superseded':
+                return res
+            lstate2, live = read_record()
+            if lstate2 == 'good' and live.get('transaction_id') == transaction:
+                record = live
+            pstate = (res.get('pod') or {}).get('state')
+            if pstate == 'restored':
+                record['pod'].update(state='restored', phase='done', status_text='pod_manually_restored',
+                                     in_flight_attempt_id=None, first_deferred_at=None, blocker=None,
+                                     manual_restored_at=iso_now().isoformat())
+                if record.get('status') == 'RESTORE':
+                    _finish(record, 'FAILED_RESTORED', '')
+                elif record.get('status') not in SETTLED:
+                    _finish(record, 'HOLD', 'pod_manually_restored')
+                else:
+                    save(record)
+                return {**_result(record, 'pod_restored', omit_recovery_command=True), 'pod': pod_status(record),
+                        'pod_result': res.get('pod_result'),
+                        'summary': f'Restored prior Pod snapshot for transaction {transaction} offline from {snap}; recurring checks will not re-place the newer Pod until the next deliberate OS installation.'}
+            if pstate in ('waiting_restore', 'unfinished'):
+                return {**_result(record, pstate, omit_recovery_command=True), 'pod': pod_status(record),
+                        'pod_result': res.get('pod_result'),
+                        'summary': f'Pod restore for transaction {transaction} deferred ({pstate}); active Pod callers were not ended. Re-run restore-pod once active callers exit.'}
+            return {**_result(record, 'pod_restore_failed', omit_recovery_command=True), 'pod': pod_status(record),
+                    'summary': f'Failed to restore prior Pod snapshot for transaction {transaction}; inspect live Pod files and {snap}.'}
+    except (BlockingIOError, ValueError) as error:
+        if isinstance(error, BlockingIOError) or 'Another operation' in str(error) or 'management lock' in str(error):
+            return _result(code='lock_busy', omit_recovery_command=True)
+        raise
+
+
 def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description='Finish an existing dev kit restore from its retained forward kit.')
-    parser.add_argument('action', choices=('recover', 'boot-resume', 'defer-pod'))
+    parser.add_argument('action', choices=('recover', 'boot-resume', 'defer-pod', 'restore-pod'))
     parser.add_argument('--transaction')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
-    if args.action in ('recover', 'defer-pod'):
+    if args.action in ('recover', 'defer-pod', 'restore-pod'):
         if not args.transaction:
             parser.error(f'--transaction is required for {args.action}')
         if _SETTINGS_ERROR is not None:
@@ -1828,8 +1913,10 @@ def main(argv=None):
             result = _result(rec if lstate == 'good' else None, 'settings_unreadable', omit_recovery_command=True)
         elif args.action == 'recover':
             result = recover(args.transaction)
-        else:
+        elif args.action == 'defer-pod':
             result = defer_pod(args.transaction)
+        else:
+            result = restore_pod_manual(args.transaction)
     else:
         result = boot_resume()
     if args.json:
@@ -1845,6 +1932,8 @@ def main(argv=None):
             print('Recovery command: ' + result['recovery_command'])
     if args.action == 'defer-pod':
         return 0 if result['code'] in ('pod_deferred', 'pod_resumed', 'already_deferred') else 1
+    if args.action == 'restore-pod':
+        return 0 if result['code'] in ('pod_restored', 'already_restored') else 1
     if args.action == 'boot-resume':
         return 0 if (result['code'] in ('boot_resume_disabled', 'no_active_restore')
                      or (result['status'] in ('COMPLETE', 'FAILED_RESTORED') and not result['code'])) else 1
