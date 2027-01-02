@@ -625,7 +625,7 @@ class IssueDisplayNameTests(unittest.TestCase):
         import om_release_waits as rw
         from om_pod_reads import Row
 
-        self.assertEqual(names.COORDINATOR_TAB_PREFIXES, ('Coordinator', 'Operator'))
+        self.assertEqual(names.COORDINATOR_TAB_PREFIXES, ('Coordinator', 'Operator', 'Orchestrator'))
         self.assertEqual(names.tab_title('coordinator', model='gemini-4-neon', effort='medium'), 'Coordinator │ neon/med')
         for prefix in names.COORDINATOR_TAB_PREFIXES:
             for title in (f'{prefix} │ neon/med', f'{prefix} │ neon/med │ #42',
@@ -671,6 +671,58 @@ class IssueDisplayNameTests(unittest.TestCase):
              'orphaned': False, 'incarnationId': 'inc1', 'tabId': 'tab1', 'leafId': 'leaf1'},
             {'handle': 'term_dup', 'worktreePath': '/home/j3w1/worktrees/demo/issue-42', 'worktreeId': 'wt1',
              'title': 'Operator │ neon/med │ #42', 'executionHostId': 'local', 'connected': True,
+             'orphaned': False, 'incarnationId': 'inc2', 'tabId': 'tab2', 'leafId': 'leaf2'},
+        ]
+        bound = rw.bound_coordinators([row], worktrees, terminals, conn, blocked_runs=set())
+        dups = list(rw.unbound_duplicates([row], bound, worktrees, terminals, conn))
+        self.assertEqual(len(dups), 1)
+        self.assertIn('term_dup', dups[0]['detail'])
+
+    def test_orchestrator_tab_titles_and_duplicate_recovery_match_coordinator_and_operator(self):
+        import pathlib, re, sqlite3
+        import om_release_waits as rw
+        from om_pod_reads import Row
+
+        self.assertEqual(names.tab_title('coordinator', model='gemini-4-neon', effort='medium'), 'Coordinator │ neon/med')
+        for title in (
+            'Orchestrator │ neon/med',
+            'Orchestrator │ neon/med │ #42',
+            'Orchestrator │ neon/med │ #42 +1',
+            'Orchestrator │ neon/med │ #42 │ ⚑ oq-12345678',
+            'Orchestrator │ neon/med │ orchestration mail',
+            'Coordinator │ neon/med │ Orchestrator rename',
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(names.title_problems(title, 'coordinator', route='neon/med'), [])
+                self.assertTrue(names.is_standard_tab_title(title))
+        self.assertIn('repeats Orchestrator', names.title_problems(
+            'Orchestrator │ neon/med │ orchestrator fix', 'coordinator', route='neon/med'))
+        self.assertNotEqual(names.title_problems('Orchestration │ neon/med │ #42', 'coordinator', route='neon/med'), [])
+
+        repo_root = pathlib.Path(__file__).resolve().parents[1]
+        work_js = (repo_root / 'kit/browser/ui/static/om-work-pages.js').read_text(encoding='utf-8')
+        self.assertIn("[/^(?:coordinator|operator|orchestrator)\\b/i, '◎', 'the Coordinator']", work_js)
+
+        conn = sqlite3.connect(':memory:')
+        self.addCleanup(conn.close)
+        conn.row_factory = sqlite3.Row
+        conn.execute('CREATE TABLE runs (id TEXT, legacy INT, coordinator_handle TEXT, coordinator_pane_key TEXT)')
+        conn.execute("INSERT INTO runs VALUES ('run_bound', 0, 'term_bound', 'tab1:leaf1')")
+        row = Row(objective='issue-42', repository='j3w1/demo', worktree='/home/j3w1/worktrees/demo/issue-42',
+                  branch='agent/x', run='run_bound', target='main', opened='2026-12-01T00:00:00Z')
+        worktrees = [
+            {'path': '/home/j3w1/worktrees/demo/issue-42', 'worktreeId': 'wt1', 'hostId': 'local',
+             'isMainWorktree': False, 'linkedIssue': 42, 'linkedItems': [], 'agents': [
+                {'paneKey': 'tab1:leaf1', 'address': 'term_bound', 'hasLivePty': True},
+                {'paneKey': 'tab2:leaf2', 'address': 'term_dup', 'hasLivePty': True},
+            ]},
+        ]
+        terminals = [
+            {'handle': 'term_bound', 'worktreePath': '/home/j3w1/worktrees/demo/issue-42', 'worktreeId': 'wt1',
+             'title': 'Coordinator │ neon/med │ #42', 'executionHostId': 'local', 'connected': True,
+             'orphaned': False, 'incarnationId': 'inc1', 'tabId': 'tab1', 'leafId': 'leaf1'},
+            {'handle': 'term_dup', 'worktreePath': '/home/j3w1/worktrees/demo/issue-42', 'worktreeId': 'wt1',
+             'title': 'Orchestrator │ neon/med │ #42', 'executionHostId': 'local', 'connected': True,
              'orphaned': False, 'incarnationId': 'inc2', 'tabId': 'tab2', 'leafId': 'leaf2'},
         ]
         bound = rw.bound_coordinators([row], worktrees, terminals, conn, blocked_runs=set())

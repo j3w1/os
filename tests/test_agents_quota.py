@@ -778,7 +778,8 @@ class TestAgentsQuotaCommand(unittest.TestCase):
         )
         self.assertEqual(rep_stale['pools']['claude-max']['five_hour']['status'], 'UNKNOWN')
 
-        # 6) Cache clock refresh preserves explicit session: null vs omitted session key.
+        # 6) Cache clock refresh preserves explicit session: null vs omitted session key,
+        # and a1.1: a corrupted non-None malformed session in cache stays UNKNOWN (never coerced to no limit running).
         mixed = _fresh_orca_payload()
         mixed['result']['rateLimits']['claude']['session'] = None
         del mixed['result']['rateLimits']['codex']['session']
@@ -787,6 +788,12 @@ class TestAgentsQuotaCommand(unittest.TestCase):
         rep_refreshed = oq.build_quota_report(refreshed, _pod_config_payload(), now=NOW + 5)
         self.assertEqual(rep_refreshed['pools']['claude-max']['five_hour']['status'], 'no limit running')
         self.assertEqual(rep_refreshed['pools']['codex']['five_hour']['status'], 'UNKNOWN')
+
+        corrupted = oq.parse_rate_limits(_fresh_orca_payload(), now=NOW)
+        corrupted['providers']['claude']['session'] = {'used_percent': 'corrupt'}
+        corrupted_refreshed = oq._refresh_snapshot_clock(corrupted, now=NOW + 5, fresh_window_s=oq.FRESH_WINDOW_S)
+        rep_corrupted = oq.build_quota_report(corrupted_refreshed, _pod_config_payload(), now=NOW + 5)
+        self.assertEqual(rep_corrupted['pools']['claude-max']['five_hour']['status'], 'UNKNOWN')
 
     def test_conditional_and_plain_pauses_show_explicit_status_in_text_and_json(self):
         # Today's plain Codex pause (no paused_meta entry), a conditional pause on agy-claude,
@@ -871,6 +878,48 @@ class TestAgentsQuotaCommand(unittest.TestCase):
         self.assertIsNone(overlap['pools']['agy-gemini']['pause_condition'])
         self.assertEqual(overlap['pools']['agy-gemini']['pause_note'], 'plain pause, ends only by hand')
         self.assertIn('paused: yes (plain pause, ends only by hand)', oq.format_quota_report(overlap).splitlines()[2])
+
+    def test_moved_quota_rules_match_callers_on_edge_values(self):
+        import om_quota_handoff as qh
+        import om_telegram_relay as relay
+        from om_work import projection, status
+
+        # 1) pool_of + POOLS + AGY_POOLS shared from om_orca_quota into projection.
+        self.assertIs(projection.pool_of, oq.pool_of)
+        self.assertEqual(projection.POOLS, oq.POOLS)
+        self.assertEqual(projection.AGY_POOLS, oq.AGY_POOLS)
+        self.assertEqual(oq.pool_of('claude', 'claude-opus-5-6'), 'claude-max')
+        self.assertEqual(oq.pool_of('codex', 'gpt-6.3-astra'), 'codex')
+        self.assertEqual(oq.pool_of('antigravity', 'gemini-4-neon'), 'agy-gemini')
+        self.assertEqual(oq.pool_of('antigravity', 'claude-opus-5-5'), 'agy-claude')
+        self.assertEqual(oq.pool_of(None, ''), '')
+        self.assertEqual(oq.pool_of('unknown', 'model'), '')
+
+        # 2) validate_weekly_window shared from om_orca_quota into status._weekly_quota.
+        for pct, reset, expected in (
+            (0, NOW + 3600, {'used_percent': 0, 'resets_at': NOW + 3600}),
+            (100, NOW + 3600, {'used_percent': 100, 'resets_at': NOW + 3600}),
+            (None, NOW + 3600, None),
+            (50, None, None),
+            (-1, NOW + 3600, None),
+            (101, NOW + 3600, None),
+            (20, NOW - 1, None),
+            (20, NOW, None),
+            (20, NOW + oq.MAX_RESET_HORIZON_S + 1, None),
+        ):
+            self.assertEqual(oq.validate_weekly_window(pct, reset, NOW, NOW), expected)
+            self.assertEqual(status._weekly_quota(pct, reset, NOW, NOW), expected)
+
+        # 3) detect_quota_limit shared from om_quota_handoff into om_telegram_relay.
+        for sample, expected in (
+            (None, (False, None)),
+            ('normal reply', (False, None)),
+            ('usage limit is reached', (True, None)),
+            ('usage limit has been reached; resets in 2h 30m', (True, 9000)),
+            ('usage limit has been reached; resets in 0s', (True, None)),
+        ):
+            self.assertEqual(qh.detect_quota_limit(sample), expected)
+            self.assertEqual(relay.detect_quota_limit(sample), expected)
 
     def test_agents_main_guide_directs_quota_reads_to_omctl_agents_quota(self):
         guide = (ROOT / 'kit/templates/AGENTS.md').read_text(encoding='utf-8')

@@ -1394,18 +1394,15 @@ class QuotaHandoffTests(unittest.TestCase):
 
         now = 1_790_000_000.0
         # 1) Duplicated YAML helpers remain removed; CLI helpers accept PROVIDERS + AGY_POOLS and reject unknown targets.
-        for removed in ('read_pod_holds', 'read_soft_drained_agents', '_parse_pod_hold_argv', '_parse_yaml_blocks'):
+        for removed in ('read_pod_holds', 'read_soft_drained_agents', '_parse_pod_hold_argv', '_parse_yaml_blocks',
+                        'set_agent_drained', 'stop_then_commit', 'handoff_commit_message', '_default_git_runner'):
             self.assertFalse(hasattr(qh, removed), removed)
         pool_calls = []
         pool_runner = lambda argv: (pool_calls.append(argv), (0, b'ok', b''))[1]
-        self.assertTrue(qh.set_agent_drained('agy-gemini', runner=pool_runner)['ok'])
         self.assertTrue(qh.set_agent_paused('agy-claude', True, runner=pool_runner)['ok'])
         self.assertEqual(pool_calls, [
-            ['pod', 'models', '--drain', 'agy-gemini'],
             ['pod', 'models', '--pause', 'agy-claude'],
         ])
-        with self.assertRaises(ValueError):
-            qh.set_agent_drained('claude-max', runner=pool_runner)
 
         # 3) Default AGY config reader & hold runner route through Native(RELAY_PROJECT) as j3w1, never reading live config.
         captured = []
@@ -1969,42 +1966,6 @@ class QuotaHandoffTests(unittest.TestCase):
                 live_monitor.sweep()
             self.assertEqual(seen_now, [None], 'live Monitor.sweep() must pass now=None to read_quota()')
 
-    def test_stop_then_commit_works(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = pathlib.Path(tmp)
-            subprocess.run(['git', '-C', str(repo), 'init'], check=True, capture_output=True)
-            subprocess.run(['git', '-C', str(repo), 'config', 'user.email', 'test@example.test'], check=True)
-            subprocess.run(['git', '-C', str(repo), 'config', 'user.name', 'Test'], check=True)
-            tracked = repo / 'app.py'
-            tracked.write_text('x = 1\n')
-            subprocess.run(['git', '-C', str(repo), 'add', 'app.py'], check=True)
-            subprocess.run(['git', '-C', str(repo), 'commit', '-m', 'init'], check=True, capture_output=True)
-            tracked.write_text('x = 2\n')
-            (repo / 'scratch.untracked').write_text('do-not-commit\n')
-
-            # Refuses if worker is not idle.
-            refused = qh.stop_then_commit(repo, objective='wp31', from_agent='antigravity',
-                                          to_agent='codex', is_idle=lambda: False)
-            self.assertEqual((refused['ok'], refused['code']), (False, 'worker_not_idle'))
-
-            # Commits ONLY tracked changes when idle with cleanup callbacks and honest Handoff-State trailer.
-            cleaned = []
-            done = qh.stop_then_commit(repo, objective='wp31', from_agent='antigravity',
-                                       to_agent='codex', is_idle=lambda: True,
-                                       cleanup_callbacks=[lambda: cleaned.append('lease_released')],
-                                       test_runner=lambda _: True)
-            self.assertEqual(cleaned, ['lease_released'])
-            self.assertEqual(done['cleanups'], ['ok'])
-            self.assertTrue(done['ok'] and done['committed'])
-            self.assertEqual(done['handoff_state'], 'green')
-            self.assertIn('WIP(handoff): wp31 (antigravity -> codex)', done['message'])
-            self.assertIn('Handoff-State: green', done['message'])
-            # Untracked file was NOT committed.
-            show = subprocess.run(['git', '-C', str(repo), 'show', '--stat', '--format=%B', 'HEAD'],
-                                  check=True, capture_output=True, text=True).stdout
-            self.assertIn('app.py', show)
-            self.assertNotIn('scratch.untracked', show)
-
     def test_a31_pool_helpers_support_pool_keys_and_owner_semantics(self):
         """#752 a3.1 regression: helpers admit AGY pools while keeping manual unowned holds intact."""
         now = 1_790_000_000.0
@@ -2014,12 +1975,9 @@ class QuotaHandoffTests(unittest.TestCase):
 
         # 1) Pool-aware CLI helpers accept PROVIDERS + AGY_POOLS and reject invalid targets.
         for target in ('claude', 'codex', 'antigravity', 'agy-gemini', 'agy-claude'):
-            self.assertTrue(qh.set_agent_drained(target, runner=runner)['ok'])
             self.assertTrue(qh.set_agent_paused(target, True, runner=runner)['ok'])
             self.assertTrue(qh.set_agent_paused(target, False, runner=runner)['ok'])
         for bad_target in ('claude-max', 'unknown', ''):
-            with self.assertRaises(ValueError):
-                qh.set_agent_drained(bad_target, runner=runner)
             with self.assertRaises(ValueError):
                 qh.set_agent_paused(bad_target, True, runner=runner)
 
@@ -3845,6 +3803,19 @@ class TimerHygieneTests(unittest.TestCase):
         self.assertTrue(unit_calls[0][2])
         self.assertTrue(res_root['actions'][-1]['ok'])
         self.assertEqual(root_state['paused_agents'], [])
+
+        # a2.1 regression: corrupted non-dict records['conditional_pauses'] is replaced safely without raising.
+        corrupt_records = {'conditional_pauses': 'corrupt-not-a-dict'}
+        corrupt_pod = {
+            'path': str(qh.POD_CONFIG_DEFAULT), 'status': 'ok',
+            'paused_agents': ['codex'],
+            'paused_meta': {'codex': {'agent': 'codex', 'owner': None, 'reason': 'until agy-gemini at 10% left', 'until': None, 'ttl': None}},
+            'soft_drained_agents': [], 'soft_drained_meta': {},
+        }
+        qh.upkeep(admin, corrupt_records, None, agy_usage=snap(5.0, updated_at=now + 400), now=now + 410,
+                  pod_config_reader=lambda: corrupt_pod, runner=lambda argv: (0, b'ok', b''))
+        self.assertIsInstance(corrupt_records['conditional_pauses'], dict)
+        self.assertIn('codex', corrupt_records['conditional_pauses'])
 
 
 if __name__ == '__main__':
