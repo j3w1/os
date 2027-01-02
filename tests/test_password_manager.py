@@ -1627,22 +1627,24 @@ class Binding(unittest.TestCase):
 
     def test_unfit_settings_environments_refuse_before_any_write(self):
         cases = (
-            ('dev_primary', 'dev', False),
-            ('dev_with_dev', 'dev', True),
-            ('unknown', 'qa', False),
-            ('uppercase', 'DEV', False),
-            ('empty', '', False),
-            ('traversal', '../dev', False),
-            ('non_string', None, False),
+            ('dev_primary', 'dev', False, 'primary environment cannot be dev'),
+            ('dev_with_dev', 'dev', True, 'primary environment cannot be dev'),
+            ('unknown', 'qa', False, 'must be prod or staging'),
+            ('uppercase', 'DEV', False, 'must be prod or staging'),
+            ('empty', '', False, 'must be prod or staging'),
+            ('traversal', '../dev', False, 'must be prod or staging'),
+            ('non_string', None, False, 'must be prod or staging'),
         )
-        for label, primary, with_dev in cases:
+        for label, primary, with_dev, pattern in cases:
             settings = copy.deepcopy(setup.om_settings.fallback_values())
             settings['passwords']['environment'] = primary
             with self.subTest(label=label), \
                     patch.object(setup.om_settings, 'core_snapshot', return_value=settings), \
-                    patch.object(s, 'protected_json', side_effect=self.reader(v3())), \
-                    patch.object(setup, 'transact') as transact, self.assertRaises(s.Refusal):
+                    patch.object(s, 'protected_json', side_effect=self.reader(v3())) as reader, \
+                    patch.object(setup, 'transact') as transact, \
+                    self.assertRaisesRegex(s.Refusal, pattern):
                 setup.bind_password_manager(PROJECT, with_dev, True)
+            reader.assert_not_called()
             transact.assert_not_called()
 
     def test_local_web_address_rule_stays_dev_only(self):
@@ -1655,6 +1657,89 @@ class Binding(unittest.TestCase):
                         pm.checked_origin(origin, env)
                     with self.assertRaises(ValueError):
                         api.checked_origin(origin, env)
+
+    def test_staging_binding_runs_adopt_broker_ops_status_sync_notes_and_release_migration(self):
+        import om_pm_store as pms
+        import om_release
+        server = FakeInfisical(environments=('staging', 'dev'))
+        staging_account = server.account(DEMO_PARTS, env='staging', password='synthetic-staging-pw', note='staging-note')
+        server.account(('work', 'local', 'dev1'), env='dev', password='synthetic-dev-pw',
+                       origins=['http://localhost:8000'])
+        catalog = pm_catalog(('staging', 'dev'))
+        client_factory = lambda: FakeClient(server)
+        owner_ctx = {'principal': api.OWNER, 'mode': s.OWNER_MODES[0]}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = pathlib.Path(tmp)
+            st = pms.Store(state)
+            with patch.object(pm, 'STATE', state):
+                adopted = pm.adopt(catalog, client_factory, store=st)
+                self.assertEqual(adopted['partitions']['prod']['state'], 'complete')
+                self.assertEqual(adopted['partitions']['prod']['adopted'], 1)
+                self.assertEqual(adopted['partitions']['dev']['state'], 'complete')
+                self.assertEqual(adopted['partitions']['dev']['adopted'], 1)
+                body = st.body()
+                self.assertIn(staging_account['id'], body['partitions']['prod']['accounts'])
+                self.assertEqual(body['partitions']['prod']['adoption']['source']['environment'], 'staging')
+                status = pm.serve({'operation': 'pm.status'}, catalog, owner_ctx, lambda: None, client_factory)
+                self.assertTrue(status['partitions']['prod']['bound'])
+                self.assertTrue(status['partitions']['dev']['bound'])
+                tree = pm.serve({'operation': 'pm.tree', 'alias': 'password-manager'}, catalog, owner_ctx,
+                                lambda: None, client_factory)
+                self.assertEqual(tree['source']['partition'], 'prod')
+                self.assertEqual([a['id'] for a in tree['accounts']], [staging_account['id']])
+                got = pm.serve({'operation': 'pm.get', 'alias': 'password-manager',
+                                'account': staging_account['id'], 'field': 'PASSWORD'},
+                               catalog, owner_ctx, lambda: None, client_factory)
+                self.assertEqual(got['value'], 'synthetic-staging-pw')
+                # Localhost origin stays refused on password-manager even when bound to staging.
+                ui_ctx = {'principal': api.OWNER_UI, 'mode': s.OWNER_MODES[0]}
+                with self.assertRaises(s.Coded) as caught:
+                    pm.serve({'operation': 'pm.fill', 'alias': 'password-manager',
+                              'account': staging_account['id'], 'field': 'PASSWORD',
+                              'origin': 'http://localhost:8000'},
+                             catalog, ui_ctx, lambda: None, client_factory)
+                self.assertEqual(caught.exception.code, 'refused')
+                # sync_notes writes the unsynced note to the remote staging environment.
+                note_counts = pm.sync_notes(catalog, client_factory)
+                self.assertEqual((note_counts['synced'], note_counts['failed']), (1, 0))
+                self.assertIsNotNone(server.stored('/' + '/'.join(DEMO_PARTS), 'NOTE', env='staging'))
+            # Release migration adopts into a fresh store and names the remote environments in its status text.
+            fresh_state = state / 'release'
+            fresh_state.mkdir()
+            fresh_store = pms.Store(fresh_state)
+
+            def fake_run(argv, timeout=20):
+                if argv[:2] == ['systemctl', 'start']:
+                    pm.adopt(catalog, client_factory, store=fresh_store)
+                return 0, ''
+
+            with patch.object(pm, 'STATE', fresh_state):
+                outcome, text = om_release.migrate_password_manager(catalog=catalog, store=fresh_store, run=fake_run)
+            self.assertEqual(outcome, 'done')
+            self.assertIn('staging complete (1 adopted, 0 not adopted)', text)
+            self.assertIn('dev complete (1 adopted, 0 not adopted)', text)
+
+    def test_existing_prod_store_and_journal_read_unchanged(self):
+        import om_pm_store as pms
+        server = FakeInfisical(environments=('prod', 'dev'))
+        prod_account = server.account(DEMO_PARTS, env='prod', password='synthetic-prod-pw')
+        catalog = pm_catalog(('prod', 'dev'))
+        client_factory = lambda: FakeClient(server)
+        owner_ctx = {'principal': api.OWNER, 'mode': s.OWNER_MODES[0]}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = pathlib.Path(tmp)
+            st = pms.Store(state)
+            with patch.object(pm, 'STATE', state):
+                pm.adopt(catalog, client_factory, store=st)
+                journal = pm.Journal(PROJECT, 'prod')
+                opened = journal.start('set', ['/' + '/'.join(DEMO_PARTS)], field='PASSWORD')
+                tree = pm.serve({'operation': 'pm.tree', 'alias': 'password-manager'}, catalog, owner_ctx,
+                                lambda: None, client_factory)
+                self.assertEqual([a['id'] for a in tree['accounts']], [prod_account['id']])
+                self.assertEqual([e['id'] for e in tree['unresolved_writes']], [opened['id']])
+                status = pm.serve({'operation': 'pm.status'}, catalog, owner_ctx, lambda: None, client_factory)
+                self.assertTrue(status['partitions']['prod']['bound'])
+                self.assertTrue(status['partitions']['dev']['bound'])
 
 
 if __name__ == '__main__':

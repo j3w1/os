@@ -2968,7 +2968,8 @@ def migrate_password_manager(*, catalog=None, store=None, run=None, effect=None)
     if body is None:
         return 'warning', 'password manager adoption did not run (exit ' + str(code) + '): ' \
                           'sudo omctl secrets adopt apply'
-    states = {env: body['partitions'][env]['adoption'] for env in binding['environments']}
+    states = {remote_env: body['partitions'][om_pm_store.PARTITION_OF[alias]]['adoption']
+              for alias, remote_env in s.pm_aliases(binding).items()}
     done = ', '.join(env + ' ' + a['state'] + ' (' + str(a['adopted']) + ' adopted, ' + str(len(a['failed']))
                      + ' not adopted)' for env, a in states.items())
     if any(a['state'] != 'complete' for a in states.values()):
