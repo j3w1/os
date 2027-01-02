@@ -58,7 +58,6 @@ export function buildSystemPayload({ variant = 'default' } = {}) {
   const epoch1404 = chinaHmToEpoch('14:04');
 
   const devFx = FX.system.nodes.find(n => n.id === 'dev');
-  const edgeFx = FX.system.nodes.find(n => n.id === 'edge');
 
   const fxFindingsItems = FX.findings.items.map(it => {
     const label = FIXTURE_FINDING_LABELS[it.key];
@@ -97,7 +96,8 @@ export function buildSystemPayload({ variant = 'default' } = {}) {
       available: true,
       dev: devFx.release,
       orca: devFx.orca,
-      edge: edgeFx.release,
+      edge: '0.1.3',
+      edge_at: epoch1614,
     },
     agents: {
       available: true,
@@ -225,7 +225,7 @@ export function buildSystemPayload({ variant = 'default' } = {}) {
       checked: false,
       nodes: Object.fromEntries(['dev', 'edge', 'laptop-1', 'laptop-2', 'fold'].map(k => [k, { checked: false, online: null, last_seen: null }])),
     };
-    doc.releases = { available: false, dev: null, orca: null, edge: null };
+    doc.releases = { available: false, dev: null, orca: null, edge: null, edge_at: null };
     doc.agents = { available: false, working: null };
     doc.previews = { available: false, running_count: null };
     doc.monitor_findings = { available: false, status: 'stale', reason: 'stale', sweep_at: null, items: [], omitted: 0, incomplete: false };
@@ -340,11 +340,22 @@ function renderPages() {
   return JSON.parse(execFileSync('python3', ['-I', '-c', code, REPO_ROOT], { encoding: 'utf8' }));
 }
 
-export async function startServer({ env = process.env, port = 0, variant = 'default' } = {}) {
+export async function startServer({ env = process.env, port = 0, variant = 'default', deployment = null } = {}) {
   let payload = buildSystemPayload({ variant });
   let stopAvailable = true;
   let boardSnapshot = 'fresh';
-  const { pages, csp } = renderPages();
+  const rendered = renderPages();
+  const { csp } = rendered;
+  const escapeAttr = value => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const pages = deployment
+    ? Object.fromEntries(Object.entries(rendered.pages).map(([route, body]) => [
+      route,
+      body.replace(
+        /<meta name="om-deployment" content="[^"]*">/,
+        `<meta name="om-deployment" content="${escapeAttr(JSON.stringify(deployment))}">`,
+      ),
+    ]))
+    : rendered.pages;
   const hits = [];
   let kitSheet = null;
   let heldApi = null;
@@ -907,14 +918,14 @@ export async function runBehavior() {
           srv.setStopAvailable(true);
         }
 
-        // Click ce-edge node: drawer opens, URL updates to /system/ce-edge, D2 shows both versions with no behind count, cert words present.
+        // Click ce-edge node: drawer opens, URL updates to /system/ce-edge, shows independent gateway version without OS comparison or behind count, cert words present.
         await page.locator('[data-node-pick="edge"]').click();
         const edgeDrawer = await page.evaluate(() => ({
           path: location.pathname,
           text: document.querySelector('aside.drw')?.textContent.replace(/\s+/g, ' ') || '',
         }));
         if (edgeDrawer.path !== '/system/ce-edge') faults.push(`edge pick path ${edgeDrawer.path}`);
-        if (!edgeDrawer.text.includes('ce-edge 5.0.143 · dev 5.0.145')) faults.push(`D2 edge drawer text: ${edgeDrawer.text}`);
+        if (!edgeDrawer.text.includes('ce-edge 0.1.3') || edgeDrawer.text.includes('5.0.145')) faults.push(`edge drawer text: ${edgeDrawer.text}`);
         if (/behind/.test(edgeDrawer.text)) faults.push(`D2 behind leaked into edge drawer: ${edgeDrawer.text}`);
         if (!/valid for at least 14 more days.*judged 16:12/.test(edgeDrawer.text)) faults.push(`edge cert words: ${edgeDrawer.text}`);
 
@@ -1594,8 +1605,11 @@ async function runReadings() {
       const lines = [...node.querySelectorAll('text')];
       return { lines: lines.map(t => t.textContent), fits: inside(rect, svg) && lines.every(el => inside(el.getBoundingClientRect(), rect)) };
     });
-    if (!fit.fits || !fit.lines.includes('offline · seen 14:04') || !fit.lines.includes('5.0.143 / 5.0.145')) {
-      faults.push('390px edge node lost state, last seen or versions ' + JSON.stringify(fit));
+    const devText = await page.locator('[data-node-pick="dev"]').textContent();
+    if (!devText.includes('5.0.145')) faults.push('390px dev node lost its OS version: ' + devText);
+    if (!fit.fits || !fit.lines.includes('offline · seen 14:04') || !fit.lines.includes('0.1.3')
+        || fit.lines.some(line => line.includes('5.0.145'))) {
+      faults.push('390px edge node lost state, last seen or independent version ' + JSON.stringify(fit));
     }
     await edge.click();
     const certStatus = page.locator('aside.drw dd.hb-dd').first();
@@ -1762,6 +1776,323 @@ async function runServedIsolation({ socketPath, host, login, peer, keys, publish
   return { faults, report: { machineReadAndRefreshWhileHeld: true, renderedKeys: keys.length, faults: faults.length } };
 }
 
+async function runTopology() {
+  const faults = [];
+  const { chromium } = loadPlaywright();
+  const browser = await chromium.launch({ executablePath: chromiumExecutable() });
+  const trusted = { ...process.env, [FIXTURE_ENV_VAR]: 'test' };
+  const q = '?fixture=' + FIXTURE_VERSION;
+  const epoch1618 = FIXTURE_CLOCK.epochMs / 1000;
+  const isExpectedSseAbort = d =>
+    d.includes('/api/om/comms/stream?scope=links') && d.includes('net::ERR_ABORTED');
+  const viewports = [
+    ['narrow', [390, 844], 'top to bottom'],
+    ['middle', [768, 1024], 'top to bottom'],
+    ['wide', [1440, 900], 'left to right'],
+  ];
+  const baseDeployment = {
+    dev: 'hub-box',
+    workstations: ['ws-alpha', 'ws-beta'],
+    viewer: 'viewer.example.test',
+    preview: 'preview.example.test',
+    reservedLabels: [],
+    lanExample: '198.51.100.57',
+  };
+  const makePayload = (hasGateway, edge, edgeAt) => {
+    const doc = buildSystemPayload({ variant: 'default' });
+    doc.tailnet = {
+      checked: true,
+      nodes: {
+        dev: { checked: true, online: true, last_seen: epoch1618 },
+        ...(hasGateway ? { edge: { checked: true, online: true, last_seen: epoch1618 } } : {}),
+        'ws-alpha': { checked: true, online: true, last_seen: epoch1618 },
+        'ws-beta': { checked: true, online: false, last_seen: chinaHmToEpoch('14:04') },
+        fold: { checked: true, online: true, last_seen: epoch1618 },
+      },
+    };
+    doc.releases = { available: true, dev: '5.0.208', orca: '1.12.1', edge, edge_at: edgeAt };
+    return doc;
+  };
+  const probeTopology = page => page.evaluate(() => {
+    const svg = document.querySelector('.topo-svg');
+    const privRect = svg?.querySelector('[data-topo-zone="private"]')?.getBoundingClientRect() || null;
+    const pubRect = svg?.querySelector('[data-topo-zone="public"]')?.getBoundingClientRect() || null;
+    const viewerG = svg?.querySelector('[data-topo-node="viewer"]');
+    const previewsG = svg?.querySelector('[data-topo-node="previews"]');
+    const edgeG = svg?.querySelector('[data-node-pick="edge"]');
+    const devG = svg?.querySelector('[data-node-pick="dev"]');
+    const box = g => g?.querySelector('rect')?.getBoundingClientRect() || null;
+    const inside = (a, b) => Boolean(a && b && a.left >= b.left - 0.5 && a.right <= b.right + 0.5 && a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5);
+    const overlaps = (a, b) => Boolean(a && b && a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5);
+    const nodeGroups = [...(svg?.querySelectorAll('g[transform]') || [])].filter(g => g.querySelector(':scope > rect.n'));
+    const nodeRects = nodeGroups.map(g => g.querySelector(':scope > rect.n').getBoundingClientRect());
+    let anyOverlap = false;
+    for (let i = 0; i < nodeRects.length; i++) {
+      for (let j = i + 1; j < nodeRects.length; j++) {
+        if (overlaps(nodeRects[i], nodeRects[j])) anyOverlap = true;
+      }
+    }
+    const textFits = nodeGroups.every(g => {
+      const r = g.querySelector(':scope > rect.n').getBoundingClientRect();
+      return [...g.querySelectorAll(':scope > text')].every(t => inside(t.getBoundingClientRect(), r));
+    });
+    const viewerBox = box(viewerG);
+    const previewsBox = box(previewsG);
+    const edgeBox = box(edgeG);
+    return {
+      aria: svg?.getAttribute('aria-label') || '',
+      hasPrivate: Boolean(privRect),
+      hasPublic: Boolean(pubRect),
+      hasEdge: Boolean(edgeG),
+      hasPreviews: Boolean(previewsG),
+      hasDevViewerLink: Boolean(svg?.querySelector('[data-topo-link="dev-viewer"]')),
+      hasDevEdgeLink: Boolean(svg?.querySelector('[data-topo-link="dev-edge"]')),
+      hasEdgePreviewsLink: Boolean(svg?.querySelector('[data-topo-link="edge-previews"]')),
+      viewerInPrivate: inside(viewerBox, privRect),
+      viewerInPublic: overlaps(viewerBox, pubRect),
+      edgeInPrivate: inside(edgeBox, privRect),
+      previewsInPublic: inside(previewsBox, pubRect),
+      viewerText: viewerG?.textContent.replace(/\s+/g, ' ').trim() || '',
+      edgeText: edgeG?.textContent.replace(/\s+/g, ' ').trim() || '',
+      devText: devG?.textContent.replace(/\s+/g, ' ').trim() || '',
+      anyOverlap,
+      textFits,
+      sideBars: svg?.querySelectorAll('rect[width="3"]').length || 0,
+      overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+    };
+  });
+
+  try {
+    // 1. With gateway: fresh, old (hours & days), and missing readings across narrow, middle, wide.
+    {
+      const srv = await startServer({ env: trusted, deployment: { ...baseDeployment, edge: 'gw-box' } });
+      try {
+        const cases = [
+          ['fresh', '0.1.4', epoch1618 - 300, '0.1.4', false, 'gw-box 0.1.4'],
+          ['old-hours', '0.1.4', epoch1618 - 3 * 3600, '0.1.4 · 3 h ago', true, 'gw-box 0.1.4 · 3 h ago'],
+          ['old-days', '0.1.4', epoch1618 - 2 * 86400, '0.1.4 · 2 d ago', true, 'gw-box 0.1.4 · 2 d ago'],
+          ['missing', null, null, 'not collected', false, 'not collected'],
+        ];
+        for (const [vpName, screen, orient] of viewports) {
+          for (const [caseName, ver, at, wantEdge, wantAge, wantDrawer] of cases) {
+            srv.setPayload(makePayload(true, ver, at));
+            const { ctx, page, diag } = await openPage(browser, srv.baseUrl, screen, '/system' + q);
+            try {
+              const tag = `with-gw/${vpName}/${caseName}`;
+              const info = await probeTopology(page);
+              if (!info.hasPrivate || !info.hasPublic || !info.hasEdge || !info.hasPreviews) {
+                faults.push(`${tag}: missing zone or node: ${JSON.stringify(info)}`);
+              }
+              if (!info.viewerInPrivate || info.viewerInPublic || !info.hasDevViewerLink) {
+                faults.push(`${tag}: viewer not in private zone attached to dev: ${JSON.stringify(info)}`);
+              }
+              if (!info.edgeInPrivate || !info.previewsInPublic || !info.hasDevEdgeLink || !info.hasEdgePreviewsLink) {
+                faults.push(`${tag}: gateway or previews zone/link wrong: ${JSON.stringify(info)}`);
+              }
+              if (!info.viewerText.includes('https://viewer.example.test') || !info.viewerText.includes('wildcard certificate')) {
+                faults.push(`${tag}: viewer box missing address or certificate line: ${info.viewerText}`);
+              }
+              if (!info.devText.includes('5.0.208')) faults.push(`${tag}: dev box missing OS version: ${info.devText}`);
+              if (!info.edgeText.includes(wantEdge) || info.edgeText.includes('5.0.208')) {
+                faults.push(`${tag}: gateway box expected ${wantEdge} without OS version, got ${info.edgeText}`);
+              }
+              if (!wantAge && /\bago\b/.test(info.edgeText)) {
+                faults.push(`${tag}: unexpected age on non-old reading: ${info.edgeText}`);
+              }
+              if (info.anyOverlap || !info.textFits || info.overflowX || info.sideBars !== 0) {
+                faults.push(`${tag}: overlap/clip/overflow/sideBars: ${JSON.stringify(info)}`);
+              }
+              if (caseName === 'fresh' && vpName === 'wide') {
+                const hasEdgeFinding = await page.locator('[data-finding="edge/reboot-pending"]').count();
+                if (hasEdgeFinding !== 1) faults.push(`${tag}: expected edge/reboot-pending finding with gateway`);
+              }
+              if (!info.aria.includes(orient) || !info.aria.includes('Private tailnet') || !info.aria.includes('private viewer')
+                  || !info.aria.includes('gateway') || !info.aria.includes('Public internet: previews through the gateway')) {
+                faults.push(`${tag}: aria-label mismatch: ${info.aria}`);
+              }
+              // Open gateway detail drawer on wide and narrow to verify c2 & c3 there too.
+              if (vpName !== 'middle') {
+                await page.locator('[data-node-pick="edge"]').click();
+                const drawerText = await page.locator('aside.drw').textContent();
+                if (!drawerText.includes(wantDrawer) || drawerText.includes('5.0.208')) {
+                  faults.push(`${tag}: gateway drawer expected ${wantDrawer} without OS version, got ${drawerText}`);
+                }
+                if (!wantAge && /\bago\b/.test(drawerText)) {
+                  faults.push(`${tag}: gateway drawer showed age on non-old reading: ${drawerText}`);
+                }
+              }
+              for (const d of diag.all().filter(x => !isExpectedSseAbort(x))) faults.push(`${tag}: ${d}`);
+            } finally {
+              await ctx.close();
+            }
+          }
+        }
+        // Point B: online gateway with an edge/ FAIL finding must show cross + red in both narrow and wide layouts.
+        {
+          const failDoc = makePayload(true, '0.1.4', epoch1618 - 300);
+          const nginx = failDoc.monitor_findings.items.find(it => it.key === 'edge/nginx');
+          if (nginx) Object.assign(nginx, { level: 'FAIL', detail: 'inactive', words: 'nginx service · inactive' });
+          srv.setPayload(failDoc);
+          for (const [vpName, screen] of [['narrow', [390, 844]], ['wide', [1440, 900]]]) {
+            const { ctx, page, diag } = await openPage(browser, srv.baseUrl, screen, '/system' + q);
+            try {
+              const failCheck = await page.evaluate(() => {
+                const edgeG = document.querySelector('[data-node-pick="edge"]');
+                const cross = edgeG?.querySelector('use[data-sg="danger"]');
+                const redText = [...(edgeG?.querySelectorAll('text.ns') || [])].find(t => t.getAttribute('fill') === '#f07178');
+                return {
+                  hasRedCross: Boolean(cross && cross.getAttribute('fill') === '#f07178'),
+                  redText: redText?.textContent || '',
+                  sideBars: document.querySelectorAll('.topo-svg rect[width="3"]').length,
+                };
+              });
+              if (!failCheck.hasRedCross || !failCheck.redText.includes('0.1.4') || failCheck.sideBars !== 0) {
+                faults.push(`edge-fail/${vpName}: expected red cross + red version line without side bars, got ${JSON.stringify(failCheck)}`);
+              }
+              for (const d of diag.all().filter(x => !isExpectedSseAbort(x))) faults.push(`edge-fail/${vpName}: ${d}`);
+            } finally {
+              await ctx.close();
+            }
+          }
+        }
+        // Verify latency chips stay on their links and touch neither viewer, gateway, nor hub in online and offline states across narrow and wide layouts.
+        for (const [edgeState, online] of [['online', true], ['offline', false]]) {
+          const latDoc = makePayload(true, '0.1.4', epoch1618 - 300);
+          if (!online) {
+            latDoc.tailnet.nodes.edge = { checked: true, online: false, last_seen: chinaHmToEpoch('14:04') };
+          }
+          srv.setPayload(latDoc);
+          srv.setLatencyEvents([
+            ['latency_snapshot', {
+              type: 'snapshot', status: 'ok', reason: '', ts: epoch1618,
+              interval_s: 2, warn_ms: 150, max_samples: 150,
+              links: {
+                'ws-alpha': { key: 'ws-alpha', label: 'ws-alpha', name: 'ws-alpha ↔ dev', state: 'live', current_ms: 12, last_ok_ms: 12, last_ok_at: epoch1618, reason: '', samples: [12, 12] },
+                'ws-beta': { key: 'ws-beta', label: 'ws-beta', name: 'ws-beta ↔ dev', state: 'offline', current_ms: null, last_ok_ms: null, last_ok_at: null, reason: 'timeout', samples: [null] },
+                fold: { key: 'fold', label: 'phone', name: 'phone ↔ dev', state: 'live', current_ms: 28, last_ok_ms: 28, last_ok_at: epoch1618, reason: '', samples: [28, 28] },
+                edge: online
+                  ? { key: 'edge', label: 'gw-box', name: 'dev ↔ gw-box', state: 'live', current_ms: 4, last_ok_ms: 4, last_ok_at: epoch1618, reason: '', samples: [4, 4] }
+                  : { key: 'edge', label: 'gw-box', name: 'dev ↔ gw-box', state: 'offline', current_ms: null, last_ok_ms: null, last_ok_at: null, reason: 'timeout', samples: [null] },
+              },
+            }],
+          ]);
+          for (const [vpName, screen] of [['narrow', [390, 844]], ['wide', [1440, 900]]]) {
+            const { ctx, page, diag } = await openPage(browser, srv.baseUrl, screen, '/system' + q);
+            try {
+              await page.waitForSelector('.lat-chip[data-lat-link="edge"]', { timeout: 3000 });
+              const chipOk = await page.evaluate(() => {
+                const svg = document.querySelector('.topo-svg')?.getBoundingClientRect();
+                const chip = document.querySelector('.lat-chip[data-lat-link="edge"]')?.getBoundingClientRect();
+                const viewer = document.querySelector('[data-topo-node="viewer"] rect.n')?.getBoundingClientRect();
+                const edgeBox = document.querySelector('[data-node-pick="edge"] rect.n')?.getBoundingClientRect();
+                const hubBox = document.querySelector('[data-node-pick="dev"] rect.n')?.getBoundingClientRect();
+                const inside = (a, b) => Boolean(a && b && a.left >= b.left - 1 && a.right <= b.right + 1 && a.top >= b.top - 1 && a.bottom <= b.bottom + 1);
+                const touches = (a, b) => Boolean(a && b && a.left < b.right + 0.5 && a.right > b.left - 0.5 && a.top < b.bottom + 0.5 && a.bottom > b.top - 0.5);
+                return {
+                  inSvg: inside(chip, svg),
+                  hitsViewer: touches(chip, viewer),
+                  hitsEdge: touches(chip, edgeBox),
+                  hitsHub: touches(chip, hubBox),
+                  count: document.querySelectorAll('.lat-chip[data-lat-link]').length,
+                };
+              });
+              if (!chipOk.inSvg || chipOk.hitsViewer || chipOk.hitsEdge || chipOk.hitsHub || chipOk.count !== 4) {
+                faults.push(`latency/${edgeState}/${vpName}: chip placement failed: ${JSON.stringify(chipOk)}`);
+              }
+              for (const d of diag.all().filter(x => !isExpectedSseAbort(x))) faults.push(`latency/${edgeState}/${vpName}: ${d}`);
+            } finally {
+              await ctx.close();
+            }
+          }
+        }
+      } finally {
+        await srv.close();
+      }
+    }
+
+    // 2. Without gateway: no public zone, no empty hole, no loose line, viewer stays in private zone attached to dev,
+    // and edge/* monitor findings are omitted from Needs a look (count, status, empty state).
+    {
+      const srv = await startServer({ env: trusted, deployment: { ...baseDeployment, edge: '' } });
+      try {
+        const noGwDoc = makePayload(false, null, null);
+        noGwDoc.monitor_findings.items.push({
+          key: 'edge/reachable', level: 'UNKNOWN', detail: 'not observed: gateway not configured',
+          words: 'gateway reachability · not observed: gateway not configured',
+          judged_at: noGwDoc.monitor_findings.sweep_at,
+        });
+        srv.setPayload(noGwDoc);
+        for (const [vpName, screen, orient] of viewports) {
+          const { ctx, page, diag } = await openPage(browser, srv.baseUrl, screen, '/system' + q);
+          try {
+            const tag = `no-gw/${vpName}`;
+            const info = await probeTopology(page);
+            if (!info.hasPrivate || info.hasPublic || info.hasEdge || info.hasPreviews) {
+              faults.push(`${tag}: unexpected public zone, gateway or previews: ${JSON.stringify(info)}`);
+            }
+            if (!info.viewerInPrivate || !info.hasDevViewerLink || info.hasDevEdgeLink || info.hasEdgePreviewsLink) {
+              faults.push(`${tag}: viewer/link geometry wrong without gateway: ${JSON.stringify(info)}`);
+            }
+            if (!info.viewerText.includes('https://viewer.example.test') || !info.viewerText.includes('wildcard certificate')) {
+              faults.push(`${tag}: viewer box missing address or certificate line: ${info.viewerText}`);
+            }
+            if (info.anyOverlap || !info.textFits || info.overflowX || info.sideBars !== 0) {
+              faults.push(`${tag}: overlap/clip/overflow/sideBars: ${JSON.stringify(info)}`);
+            }
+            if (!info.aria.includes(orient) || !info.aria.includes('Private tailnet') || !info.aria.includes('private viewer')
+                || /gateway|Public internet|previews/i.test(info.aria)) {
+              faults.push(`${tag}: aria-label mismatch without gateway: ${info.aria}`);
+            }
+            const needsCheck = await page.evaluate(() => ({
+              edgeCards: document.querySelectorAll('[data-finding^="edge/"]').length,
+              totalCards: document.querySelectorAll('[data-finding]').length,
+              needsAttr: document.querySelector('[data-sys-needs]')?.dataset.needsLook || '',
+              barStatus: document.querySelector('.utb-status')?.textContent.trim() || '',
+            }));
+            if (needsCheck.edgeCards !== 0 || needsCheck.totalCards !== 2 || needsCheck.needsAttr !== '2'
+                || !needsCheck.barStatus.includes('2 need a look')) {
+              faults.push(`${tag}: edge/* findings leaked into Needs a look: ${JSON.stringify(needsCheck)}`);
+            }
+            for (const d of diag.all().filter(x => !isExpectedSseAbort(x))) faults.push(`${tag}: ${d}`);
+          } finally {
+            await ctx.close();
+          }
+        }
+        // Without a gateway and with only edge/* actionable findings, Needs a look must say nothing needs a look.
+        const noGwClear = makePayload(false, null, null);
+        noGwClear.monitor_findings.items = [
+          { key: 'dev/disk:/', level: 'PASS', detail: '45.0% used', words: 'disk space on / · 45.0% used', judged_at: noGwClear.monitor_findings.sweep_at },
+          { key: 'edge/reachable', level: 'UNKNOWN', detail: 'not observed', words: 'gateway reachability · not observed', judged_at: noGwClear.monitor_findings.sweep_at },
+          { key: 'edge/reboot-pending', level: 'INFO', detail: 'reboot when convenient', words: 'reboot for a new kernel · reboot when convenient', judged_at: noGwClear.monitor_findings.sweep_at },
+        ];
+        srv.setPayload(noGwClear);
+        const { ctx, page, diag } = await openPage(browser, srv.baseUrl, [1440, 900], '/system' + q);
+        try {
+          const clearCheck = await page.evaluate(() => ({
+            edgeCards: document.querySelectorAll('[data-finding^="edge/"]').length,
+            needsAttr: document.querySelector('[data-sys-needs]')?.dataset.needsLook || '',
+            needsText: document.querySelector('[data-sys-needs]')?.textContent.replace(/\s+/g, ' ') || '',
+            barStatus: document.querySelector('.utb-status')?.textContent.trim() || '',
+          }));
+          if (clearCheck.edgeCards !== 0 || clearCheck.needsAttr !== 'clear'
+              || !clearCheck.needsText.includes('Nothing needs a look')
+              || !clearCheck.barStatus.includes('nothing needs a look')) {
+            faults.push(`no-gw/clear: expected Nothing needs a look, got ${JSON.stringify(clearCheck)}`);
+          }
+          for (const d of diag.all().filter(x => !isExpectedSseAbort(x))) faults.push(`no-gw/clear: ${d}`);
+        } finally {
+          await ctx.close();
+        }
+      } finally {
+        await srv.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+  return { faults, report: { viewports: viewports.length, gatewayCases: 4, noGateway: true, faults: faults.length } };
+}
+
 const cmd = process.argv[2] || '';
 let result;
 if (cmd === 'layout') result = await runLayout();
@@ -1773,9 +2104,10 @@ else if (cmd === 'align-machine') result = await runAlign(['machine']);
 else if (cmd === 'first-paint') result = await runFirstPaint();
 else if (cmd === 'behavior') result = await runBehavior();
 else if (cmd === 'readings') result = await runReadings();
+else if (cmd === 'topology') result = await runTopology();
 else if (cmd === 'served-isolation') result = await runServedIsolation(JSON.parse(process.argv[3]));
 else {
-  console.error('usage: node tests/ui/system.mjs <layout[-system|-machine]|align[-system|-machine]|first-paint|behavior|readings|served-isolation>');
+  console.error('usage: node tests/ui/system.mjs <layout[-system|-machine]|align[-system|-machine]|first-paint|behavior|readings|topology|served-isolation>');
   process.exit(2);
 }
 

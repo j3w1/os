@@ -48,7 +48,8 @@ def _om_doc(now, *, include_releases=True, working=3):
             ] if working else [{'node': 'b', 'status': 'idle'}],
             'releases': [
                 {'id': 'dev', 'product': 'OS', 'version': '5.0.208'},
-                {'id': 'edge', 'product': 'OS', 'version': '5.0.206'},
+                {'id': 'ce-edge 0.1.3', 'product': 'ce-edge', 'version': '0.1.3',
+                 'at': dt.datetime.fromtimestamp(now - 120, dt.timezone.utc).isoformat()},
             ] if include_releases else [],
             'build': [{
                 'stale': False,
@@ -354,7 +355,7 @@ class TailscaleOmAndMonitorFindingsTests(unittest.TestCase):
             om_path.write_text(json.dumps(_om_doc(now, working=4)))
             res = system_view.read_om_system(om_path, now=now + 5)
             self.assertEqual(res['releases'], {
-                'available': True, 'dev': '5.0.208', 'orca': '1.12.1', 'edge': '5.0.206',
+                'available': True, 'dev': '5.0.208', 'orca': '1.12.1', 'edge': '0.1.3', 'edge_at': now - 120.0,
             })
             self.assertNotIn('edge_behind', res['releases'])
             self.assertEqual(res['agents'], {'available': True, 'working': 4})
@@ -363,7 +364,55 @@ class TailscaleOmAndMonitorFindingsTests(unittest.TestCase):
             # Expired om.json suppresses releases and agents.
             expired = system_view.read_om_system(om_path, now=now + 605)
             self.assertFalse(expired['releases']['available'])
+            self.assertIsNone(expired['releases']['edge_at'])
             self.assertFalse(expired['agents']['available'])
+
+    def test_om_edge_release_reads_ce_edge_row_and_ignores_os_edge_rows(self):
+        now = 1796390280.0
+        with tempfile.TemporaryDirectory() as tmp:
+            om_path = pathlib.Path(tmp) / 'om.json'
+
+            # Old OS-product edge rows without a ce-edge row must report edge as missing, never the OS version.
+            os_only = _om_doc(now, working=2)
+            os_only['board']['releases'] = [
+                {'id': 'dev', 'product': 'OS', 'version': '5.0.208'},
+                {'id': 'edge', 'product': 'OS', 'version': '5.0.206'},
+            ]
+            os_only['board']['build'][0]['release_history'] = {
+                'current': {
+                    'dev': {'state': 'verified', 'version': '5.0.208'},
+                    'edge': {'state': 'verified', 'version': '5.0.206'},
+                },
+            }
+            om_path.write_text(json.dumps(os_only))
+            res_os_only = system_view.read_om_system(om_path, now=now + 5)
+            self.assertEqual(res_os_only['releases'], {
+                'available': True, 'dev': '5.0.208', 'orca': '1.12.1', 'edge': None, 'edge_at': None,
+            })
+
+            # Fresh and old ce-edge rows preserve the observation timestamp.
+            old_at = now - 3 * 3600
+            old_doc = _om_doc(now, working=2)
+            old_doc['board']['releases'] = [
+                {'id': 'OS 5.0.208', 'product': 'OS', 'version': '5.0.208', 'dev': 'Installed'},
+                {'id': 'ce-edge 0.1.4', 'product': 'ce-edge', 'version': '0.1.4',
+                 'at': dt.datetime.fromtimestamp(old_at, dt.timezone.utc).isoformat()},
+            ]
+            om_path.write_text(json.dumps(old_doc))
+            res_old = system_view.read_om_system(om_path, now=now + 5)
+            self.assertEqual(res_old['releases']['edge'], '0.1.4')
+            self.assertEqual(res_old['releases']['edge_at'], old_at)
+
+            # Raw unknown ce-edge row reports missing version and timestamp.
+            missing_doc = _om_doc(now, working=2)
+            missing_doc['board']['releases'] = [
+                {'id': 'dev', 'product': 'OS', 'version': '5.0.208'},
+                {'id': 'edge', 'product': 'ce-edge', 'version': '', 'read': 'unknown', 'at': ''},
+            ]
+            om_path.write_text(json.dumps(missing_doc))
+            res_missing = system_view.read_om_system(om_path, now=now + 5)
+            self.assertIsNone(res_missing['releases']['edge'])
+            self.assertIsNone(res_missing['releases']['edge_at'])
 
     def test_workstation_names_reuse_om_core(self):
         self.assertEqual(system_view.WORKSTATION_NAMES, om_core.WORKSTATIONS)
@@ -1139,7 +1188,11 @@ class SystemAPITests(browser.Harness):
         self.assertTrue(doc['tailnet']['checked'])
         self.assertTrue(doc['tailnet']['nodes']['fold']['online'])
         self.assertFalse(doc['tailnet']['nodes']['laptop-2']['online'])
-        self.assertEqual(doc['releases'], {'available': True, 'dev': '5.0.208', 'orca': '1.12.1', 'edge': '5.0.206'})
+        self.assertEqual(
+            {k: v for k, v in doc['releases'].items() if k != 'edge_at'},
+            {'available': True, 'dev': '5.0.208', 'orca': '1.12.1', 'edge': '0.1.3'},
+        )
+        self.assertAlmostEqual(doc['releases']['edge_at'], now - 120.0, places=3)
         self.assertEqual(doc['agents'], {'available': True, 'working': 5})
         self.assertEqual(doc['previews']['running_count'], 2)
         self.assertTrue(doc['monitor_findings']['available'])

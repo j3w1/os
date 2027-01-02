@@ -635,28 +635,57 @@ def _extract_releases(published: dict) -> dict:
         if isinstance(row, dict) and isinstance(row.get('id'), str)
     }
 
-    def current_fact(host: str) -> str | None:
+    def current_dev() -> str | None:
         for row in all_catalog_rows:
-            if row.get('product') == 'OS' and row.get(host) == 'now':
+            if row.get('product') == 'OS' and row.get('dev') == 'now':
                 ver = _valid_release_version(row.get('version'))
                 if ver:
                     return ver
         for src in fresh_build_sources:
             hist = src.get('release_history')
             current = hist.get('current') if isinstance(hist, dict) and isinstance(hist.get('current'), dict) else {}
-            fact = current.get(host)
+            fact = current.get('dev')
             if isinstance(fact, dict) and fact.get('state') in ('verified', 'observed'):
                 ver = _valid_release_version(fact.get('version'))
                 if ver:
                     return ver
         if board_build.get('stale') is not True:
-            row = board_rel_by_id.get(host)
+            row = board_rel_by_id.get('dev')
             if isinstance(row, dict):
-                return _valid_release_version(row.get('version'))
+                ver = _valid_release_version(row.get('version'))
+                if ver:
+                    return ver
+            for row in board_releases:
+                if isinstance(row, dict) and row.get('product') == 'OS':
+                    ver = _valid_release_version(row.get('version'))
+                    if ver:
+                        return ver
         return None
 
-    dev_ver = current_fact('dev')
-    edge_ver = current_fact('edge')
+    def current_edge() -> tuple[str | None, float | None]:
+        for section, build in ((board, board_build), (rel_tab, rel_tab_build), (rel_hist_tab, rel_hist_build)):
+            if build.get('stale') is True:
+                continue
+            rows = section.get('releases')
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict) or row.get('product') != 'ce-edge':
+                    continue
+                if row.get('read') and row.get('read') != 'observed by edge.health':
+                    continue
+                ver = _valid_release_version(row.get('version'))
+                if ver:
+                    return ver, _parse_iso_epoch(row.get('at'))
+        for row in all_catalog_rows:
+            if row.get('product') == 'ce-edge' and row.get('edge') == 'now':
+                ver = _valid_release_version(row.get('version'))
+                if ver:
+                    return ver, _parse_iso_epoch(row.get('at'))
+        return None, None
+
+    dev_ver = current_dev()
+    edge_ver, edge_at = current_edge()
     orca_ver = None
     for row in all_catalog_rows:
         if row.get('product') == 'Orca' and row.get('dev') == 'now':
@@ -671,6 +700,7 @@ def _extract_releases(published: dict) -> dict:
         'dev': dev_ver,
         'orca': orca_ver,
         'edge': edge_ver,
+        'edge_at': edge_at,
     }
 
 
@@ -681,7 +711,7 @@ def read_om_system(om_path: pathlib.Path, *, now: float | None = None) -> dict:
     published = projection.read_published(om_path, now=now)
     if published is None or published.get('expired') is True:
         return {
-            'releases': {'available': False, 'dev': None, 'orca': None, 'edge': None},
+            'releases': {'available': False, 'dev': None, 'orca': None, 'edge': None, 'edge_at': None},
             'agents': {'available': False, 'working': None},
         }
     board = published.get('board')
@@ -1549,12 +1579,14 @@ class SystemView:
                     raw = read_om()
                     if isinstance(raw, dict):
                         rel = raw.get('releases') if isinstance(raw.get('releases'), dict) else {}
+                        edge_ver = _valid_release_version(rel.get('edge'))
                         return {
                             'releases': {
                                 'available': bool(rel.get('available')),
                                 'dev': _valid_release_version(rel.get('dev')),
                                 'orca': _valid_release_version(rel.get('orca')),
-                                'edge': _valid_release_version(rel.get('edge')),
+                                'edge': edge_ver,
+                                'edge_at': _parse_iso_epoch(rel.get('edge_at')) if edge_ver else None,
                             },
                             'agents': raw.get('agents') if isinstance(raw.get('agents'), dict) else {
                                 'available': False, 'working': None,
@@ -1565,7 +1597,7 @@ class SystemView:
             except Exception as error:
                 log.warning('System om.json read failed: %s', type(error).__name__)
                 return {
-                    'releases': {'available': False, 'dev': None, 'orca': None, 'edge': None},
+                    'releases': {'available': False, 'dev': None, 'orca': None, 'edge': None, 'edge_at': None},
                     'agents': {'available': False, 'working': None},
                 }
 
