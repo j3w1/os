@@ -488,5 +488,186 @@ class AutoInstallProofTests(unittest.TestCase):
         self.assertFalse(auto_proof._pod_tree_trusted(pathlib.Path('relative/lib'), os.getuid()))
 
 
+class UnattendedInstallerC1bTests(unittest.TestCase):
+    def test_blocked_versions_file_missing_damaged_foreign_writable_and_lifecycle(self):
+        import om_release_jobs as rj
+        import om_auto_install as ai
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            p = root / 'release-blocked-versions.json'
+            uid = os.getuid()
+
+            # 1. Missing file -> None (refuses unattended install, NOT "none blocked").
+            self.assertIsNone(rj.read_blocked_versions(p, expected_uid=uid))
+
+            # 2. Ordinary install creates empty file; valid empty file reads cleanly.
+            rj.ensure_blocked_versions_file(p)
+            self.assertEqual(rj.read_blocked_versions(p, expected_uid=uid)['failed'], ())
+            self.assertEqual(rj.read_blocked_versions(p, expected_uid=uid)['reversed'], ())
+
+            # 3. Damaged JSON -> None.
+            p.write_text('{bad json', encoding='utf-8')
+            self.assertIsNone(rj.read_blocked_versions(p, expected_uid=uid))
+
+            # 4. Foreign owner -> None.
+            p.write_text('{}', encoding='utf-8')
+            self.assertIsNone(rj.read_blocked_versions(p, expected_uid=uid + 1))
+
+            # 5. Group/world writable mode -> None; symlink -> None.
+            os.chmod(p, 0o664)
+            self.assertIsNone(rj.read_blocked_versions(p, expected_uid=uid))
+            os.chmod(p, 0o644)
+            link = root / 'link.json'
+            link.symlink_to(p)
+            self.assertIsNone(rj.read_blocked_versions(link, expected_uid=uid))
+
+            # 6. Pre-exchange 'started' blocks retries (simulates crash/power cut), settles to removed on success or 'failed' on error.
+            rj.record_blocked_version('0.6.10', status='started', commit='a' * 40, path=p, expected_uid=uid)
+            self.assertIn('0.6.10', rj.read_blocked_versions(p, expected_uid=uid)['failed'])
+            rj.settle_blocked_version('0.6.10', succeeded=True, path=p, expected_uid=uid)
+            self.assertEqual(rj.read_blocked_versions(p, expected_uid=uid)['failed'], ())
+
+            rj.record_blocked_version('0.6.11', status='started', commit='b' * 40, path=p, expected_uid=uid)
+            rj.settle_blocked_version('0.6.11', succeeded=False, commit='b' * 40, reason='boom', path=p, expected_uid=uid)
+            self.assertIn('0.6.11', rj.read_blocked_versions(p, expected_uid=uid)['failed'])
+            # Success settle never removes a 'failed' or 'reversed' entry.
+            rj.settle_blocked_version('0.6.11', succeeded=True, path=p, expected_uid=uid)
+            self.assertIn('0.6.11', rj.read_blocked_versions(p, expected_uid=uid)['failed'])
+
+            # 7. Reversed version recorded on return to older version.
+            rj.record_blocked_version('0.6.12', status='reversed', commit='c' * 40, path=p, expected_uid=uid)
+            self.assertIn('0.6.12', rj.read_blocked_versions(p, expected_uid=uid)['reversed'])
+
+            # 8. Mode+oid strings from om_auto_install_proof are accepted by om_auto_install._is_digest_map.
+            self.assertTrue(ai._is_digest_map({'kit/lib/a.py': '100644 ' + 'a' * 40}))
+            self.assertFalse(ai._is_digest_map({'kit/lib/a.py': 'bad value with spaces'}))
+
+    def test_start_unattended_notice_dedup_frozen_mode_and_proof_handling(self):
+        import om_admin_store as st
+        import om_release_jobs as rj
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            store = st.Store(root / 'admin', root / 'anchor/instance')
+            store.init()
+            store.set_installs('on', by='owner-card', reason='test', now=st.INSTALLS_ON_EARLIEST)
+            blocked = root / 'blocked.json'
+            notices = root / 'notices.json'
+            uid = os.getuid()
+            blob = '100644 ' + '1' * 40
+            good_proof = {
+                'ok': True, 'timed_out': False, 'risk_empty': False,
+                'protected': ('kit/lib/a.py',),
+                'changed_blobs': {'kit/lib/a.py': blob},
+                'reviewed_blobs': {'kit/lib/a.py': blob},
+                'waived_or_words': {},
+                'problems': ('unrelated damaged log in other-job',),
+            }
+
+            # Missing blocked file -> refused; notice deduplicated on second call.
+            r1 = rj.start_unattended('a' * 40, version='0.6.20', base_commit='b' * 40, base_version='0.6.19',
+                                     store=store, blocked_path=blocked, notice_path=notices, expected_uid=uid,
+                                     proof_data=good_proof, safe_swap_ready=True, submit_fn=lambda j: None)
+            self.assertEqual(r1['action'], 'refuse')
+            self.assertTrue(r1['notify'])
+            r2 = rj.start_unattended('a' * 40, version='0.6.20', base_commit='b' * 40, base_version='0.6.19',
+                                     store=store, blocked_path=blocked, notice_path=notices, expected_uid=uid,
+                                     proof_data=good_proof, safe_swap_ready=True, submit_fn=lambda j: None)
+            self.assertEqual(r2['action'], 'refuse')
+            self.assertFalse(r2['notify'])
+
+            # Program files changed but risk tool named none -> refused with notice.
+            rj.ensure_blocked_versions_file(blocked)
+            empty_risk = rj.collect_unattended_proof('b' * 40, 'a' * 40, changed_paths=('kit/lib/a.py',),
+                                                     risk_runner=lambda paths: ())
+            self.assertTrue(empty_risk['risk_empty'])
+
+            # Missing proof (e.g. deleted protected file -> reader returns None) -> plain 'no proof' refusal.
+            missing_proof = rj.collect_unattended_proof('b' * 40, 'a' * 40, changed_paths=('kit/lib/a.py',),
+                                                        risk_runner=lambda paths: ('kit/lib/a.py',),
+                                                        proof_reader=lambda *a, **k: None)
+            r_noproof = rj.start_unattended('a' * 40, version='0.6.21', base_commit='b' * 40, base_version='0.6.19',
+                                            store=store, blocked_path=blocked, notice_path=notices, expected_uid=uid,
+                                            proof_data=missing_proof, safe_swap_ready=True, submit_fn=lambda j: None)
+            self.assertEqual(r_noproof['action'], 'refuse')
+            self.assertTrue(any('no proof' in msg for _, msg in r_noproof['reasons']))
+
+            # Unrelated damaged-log problem is surfaced in proof_problems, does NOT refuse; job carries mode='unattended'.
+            submitted = []
+            with patch.object(rj, '_active', return_value=[]), \
+                    patch.object(rj, '_queue', side_effect=lambda k, c, r, **d: {'id': 'job-1', 'commit': c, 'run': r, **d}):
+                r_ok = rj.start_unattended('a' * 40, version='0.6.20', base_commit='b' * 40, base_version='0.6.19',
+                                           store=store, blocked_path=blocked, notice_path=notices, expected_uid=uid,
+                                           proof_data=good_proof, safe_swap_ready=True, submit_fn=submitted.append)
+            self.assertEqual(r_ok['action'], 'proceed')
+            self.assertEqual(r_ok['mode'], 'unattended')
+            self.assertEqual(submitted[0]['mode'], 'unattended')
+            self.assertEqual(r_ok['proof_problems'], ('unrelated damaged log in other-job',))
+
+    def test_verify_in_lock_timeout_stop_last_and_started_settlement(self):
+        import om_admin_store as st
+        import om_release as rel
+        import om_release_jobs as rj
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            store = st.Store(root / 'admin', root / 'anchor/instance')
+            store.init()
+            store.set_installs('on', by='owner-card', reason='test', now=st.INSTALLS_ON_EARLIEST)
+            blocked = root / 'blocked.json'
+            rj.ensure_blocked_versions_file(blocked)
+            uid = os.getuid()
+            blob = '100644 ' + '2' * 40
+            good_proof = {
+                'ok': True, 'timed_out': False, 'risk_empty': False,
+                'protected': ('kit/lib/a.py',),
+                'changed_blobs': {'kit/lib/a.py': blob},
+                'reviewed_blobs': {'kit/lib/a.py': blob},
+                'waived_or_words': {}, 'problems': (),
+            }
+
+            # Missing safe-swap lane -> refused before exchange.
+            with self.assertRaises(rel.ControlStopError):
+                rj.verify_in_lock(target_version='0.6.20', target_commit='a' * 40, base_version='0.6.19',
+                                  base_commit='b' * 40, lane_prepared=None, store=store,
+                                  blocked_path=blocked, expected_uid=uid, proof_data=good_proof)
+
+            # Over-limit in-lock proof -> refused before exchange.
+            with self.assertRaises(rel.ControlStopError):
+                rj.verify_in_lock(target_version='0.6.20', target_commit='a' * 40, base_version='0.6.19',
+                                  base_commit='b' * 40, lane_prepared=({'id': 'lane-1'},), store=store,
+                                  blocked_path=blocked, expected_uid=uid,
+                                  proof_data={'ok': False, 'timed_out': True, 'problems': ('timeout',)})
+
+            # Live Stop read as very last step before exchange: refuses and cleans up 'started'.
+            with self.assertRaises(rel.ControlStopError):
+                rj.verify_in_lock(target_version='0.6.20', target_commit='a' * 40, base_version='0.6.19',
+                                  base_commit='b' * 40, lane_prepared=({'id': 'lane-1'},), store=store,
+                                  blocked_path=blocked, expected_uid=uid, proof_data=good_proof,
+                                  live_stop_reader=lambda: ('stopped', True))
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['failed'], ())
+
+            # Passing in-lock check writes 'started' before exchange.
+            rj.verify_in_lock(target_version='0.6.20', target_commit='a' * 40, base_version='0.6.19',
+                              base_commit='b' * 40, lane_prepared=({'id': 'lane-1'},), store=store,
+                              blocked_path=blocked, expected_uid=uid, proof_data=good_proof)
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['0.6.20']['status'], 'started')
+
+    def test_nothing_in_kit_calls_start_unattended_and_ordinary_apply_default_is_false(self):
+        import inspect
+        import om_release as rel
+
+        kit_root = pathlib.Path(__file__).resolve().parents[1] / 'kit'
+        callers = []
+        for py in kit_root.rglob('*.py'):
+            text = py.read_text(encoding='utf-8')
+            for i, line in enumerate(text.splitlines(), 1):
+                if 'start_unattended(' in line and not line.lstrip().startswith('def '):
+                    callers.append(f'{py.relative_to(kit_root)}:{i}')
+        self.assertEqual(callers, [])
+        self.assertIs(inspect.signature(rel.apply).parameters['unattended'].default, False)
+
+
 if __name__ == '__main__':
     unittest.main()

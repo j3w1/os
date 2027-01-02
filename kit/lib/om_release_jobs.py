@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,12 +33,17 @@ JOB = re.compile(r'[0-9a-f]{40}-[0-9a-f]{32}\Z')
 INSTALL = '/usr/local/bin/omctl'
 PROJECT = 'os'
 FROZEN_MODULES = (
-    'om_admin_fam_pod', 'om_admin_store', 'om_agents', 'om_browser_instances',
+    'om_admin_fam_pod', 'om_admin_store', 'om_agents', 'om_auto_install',
+    'om_auto_install_proof', 'om_browser_instances',
     'om_core', 'om_installed_release', 'om_kit', 'om_owner_pts',
     'om_owner_requests', 'om_phone_cards', 'om_pod_reads', 'om_policy',
     'om_process_tree', 'om_project_contract', 'om_redact', 'om_release_lane',
-    'om_roles_thin', 'om_settings', 'om_telegram_relay',
+    'om_review_risk', 'om_roles_thin', 'om_settings', 'om_telegram_relay',
 )
+BLOCKED_VERSIONS_PATH = pathlib.Path('/var/lib/om/release-blocked-versions.json')
+AUTO_NOTICE_PATH = pathlib.Path('/var/lib/om/release-auto-notices.json')
+IN_LOCK_PROOF_TIMEOUT_S = 30.0
+_BLOCKED_STATUSES = frozenset({'started', 'failed', 'reversed'})
 
 
 class TransactionChanged(ValueError):
@@ -498,8 +504,10 @@ def _install(job):
         env.pop('OM_RELEASE_RETRY_BASE', None)
         if expected is not None:
             env['OM_RELEASE_RETRY_BASE'] = expected
-        rc = _execute(job, 'install', [INSTALL, 'host', 'update', 'apply', '--no-pull', '--commit', commit, '--yes'],
-                      env=env)
+        argv = [INSTALL, 'host', 'update', 'apply', '--no-pull', '--commit', commit, '--yes']
+        if job.get('mode') == 'unattended':
+            argv.append('--unattended')
+        rc = _execute(job, 'install', argv, env=env)
         if rc:
             job['child_exit'] = rc
             _install_failure(job, rc)
@@ -1038,6 +1046,283 @@ class LocalOrca:
 
         result = core.orca_run(run, '/usr/local/bin/orca-ide', (*words, '--environment', 'local'))
         return parse_orca(*result, orchestration=words[:1] == ('orchestration',))
+
+
+def _atomic_json_write(path: pathlib.Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp')
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(data, f, sort_keys=True, indent=2)
+            f.write('\n')
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def read_blocked_versions(path: pathlib.Path = BLOCKED_VERSIONS_PATH, *, expected_uid: int = 0) -> dict | None:
+    """Read /var/lib/om/release-blocked-versions.json fail-closed. Missing, damaged, foreign-owned or writable => None."""
+    try:
+        st_info = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st_info.st_mode) or st_info.st_uid != expected_uid or (st_info.st_mode & 0o022):
+        return None
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, 'r', encoding='utf-8') as f:
+            raw = json.loads(f.read(262144))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    failed, reversed_ = [], []
+    for ver, entry in raw.items():
+        if not isinstance(ver, str) or not isinstance(entry, dict) or entry.get('status') not in _BLOCKED_STATUSES:
+            return None
+        try:
+            core.os_version_key(ver)
+        except ValueError:
+            return None
+        (reversed_ if entry['status'] == 'reversed' else failed).append(ver)
+    return {'failed': tuple(sorted(failed)), 'reversed': tuple(sorted(reversed_)), 'entries': raw}
+
+
+def ensure_blocked_versions_file(path: pathlib.Path = BLOCKED_VERSIONS_PATH) -> None:
+    """Create an empty blocked-versions file on successful ordinary install if absent; never overwrite an existing file."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        _atomic_json_write(path, {})
+
+
+def record_blocked_version(version: str, *, status: str, commit: str = '', reason: str = '',
+                           path: pathlib.Path = BLOCKED_VERSIONS_PATH, expected_uid: int = 0) -> None:
+    if status not in _BLOCKED_STATUSES:
+        raise ValueError(f'Unknown blocked version status: {status}')
+    core.os_version_key(version)
+    cur = read_blocked_versions(path, expected_uid=expected_uid)
+    if cur is None:
+        if status == 'reversed' and not path.exists() and not path.is_symlink():
+            entries = {}
+        else:
+            raise ValueError('Blocked versions file is missing, damaged, or untrusted.')
+    else:
+        entries = dict(cur['entries'])
+    entries[version] = {'status': status, 'commit': str(commit)[:40], 'reason': str(reason)[:200], 'at': int(time.time())}
+    _atomic_json_write(path, entries)
+
+
+def settle_blocked_version(version: str, *, succeeded: bool, commit: str = '', reason: str = '',
+                           path: pathlib.Path = BLOCKED_VERSIONS_PATH, expected_uid: int = 0) -> None:
+    cur = read_blocked_versions(path, expected_uid=expected_uid)
+    if cur is None:
+        return
+    entries = dict(cur['entries'])
+    if succeeded:
+        if (entries.get(version) or {}).get('status') == 'started':
+            entries.pop(version, None)
+            _atomic_json_write(path, entries)
+    else:
+        entries[version] = {'status': 'failed', 'commit': str(commit)[:40], 'reason': str(reason)[:200], 'at': int(time.time())}
+        _atomic_json_write(path, entries)
+
+
+def record_auto_notice(version: str, code: str, message: str, *, path: pathlib.Path = AUTO_NOTICE_PATH) -> bool:
+    """Persist one notice per (version, code). Returns True on first sight, False on repeats."""
+    key = f'{version}:{code}'
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8')) if path.exists() and not path.is_symlink() else {}
+        if not isinstance(raw, dict):
+            raw = {}
+    except (OSError, UnicodeDecodeError, ValueError):
+        raw = {}
+    if key in raw:
+        return False
+    raw[key] = {'at': int(time.time()), 'message': str(message)[:240]}
+    if len(raw) > 200:
+        for old_k in sorted(raw, key=lambda k: (raw[k].get('at', 0) if isinstance(raw[k], dict) else 0))[:len(raw) - 200]:
+            raw.pop(old_k, None)
+    _atomic_json_write(path, raw)
+    return True
+
+
+def collect_unattended_proof(installed_commit: str, target_commit: str, *,
+                             repo_dir: pathlib.Path = pathlib.Path('/home/j3w1/dev/os'),
+                             timeout: float = IN_LOCK_PROOF_TIMEOUT_S,
+                             changed_paths=None, risk_runner=None, proof_reader=None) -> dict:
+    """Run risk classification and isolated Pod deep-review proof within one bounded timeout."""
+    import om_auto_install_proof as proof_mod
+    import om_review_risk as risk_mod
+
+    deadline = time.monotonic() + float(timeout)
+    if changed_paths is None:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            return {'ok': False, 'timed_out': True, 'problems': ('proof timeout before git diff',)}
+        try:
+            cp = subprocess.run(['git', '--no-replace-objects', '-C', str(repo_dir), 'diff', '--name-only',
+                                 f'{installed_commit}..{target_commit}'],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=rem, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return {'ok': False, 'timed_out': True, 'problems': ('git diff failed or timed out',)}
+        if cp.returncode != 0:
+            return {'ok': False, 'timed_out': False, 'problems': ('git diff failed',)}
+        changed_paths = tuple(p.strip() for p in cp.stdout.splitlines() if p.strip())
+    else:
+        changed_paths = tuple(changed_paths)
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        return {'ok': False, 'timed_out': True, 'problems': ('proof timeout before risk check',)}
+    protected = tuple(risk_runner(changed_paths) if risk_runner
+                      else (p for p in changed_paths if not risk_mod.is_light(p)))
+    program_changed = any(p.startswith(('kit/', '.github/workflows/', 'tools/')) or p.endswith('.py') for p in changed_paths)
+    if program_changed and not protected:
+        return {'ok': False, 'timed_out': False, 'risk_empty': True,
+                'problems': ('Program files changed but om_review_risk named no protected files.',)}
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        return {'ok': False, 'timed_out': True, 'problems': ('proof timeout before proof reader',)}
+    res = (proof_reader(repo_dir, installed_commit, target_commit, protected)
+           if proof_reader else proof_mod.read_deep_review_proof(
+               repo_dir, installed_commit, target_commit, protected))
+    if time.monotonic() > deadline:
+        return {'ok': False, 'timed_out': True, 'problems': ('in-lock proof exceeded time limit',)}
+    if res is None:
+        return {'ok': False, 'timed_out': False, 'risk_empty': False, 'protected': protected,
+                'changed_blobs': {}, 'reviewed_blobs': {}, 'waived_or_words': {},
+                'problems': ('Deep-review proof is missing or unreadable (no proof).',)}
+    waived = dict(res.get('waived_or_words') or {})
+    covered = dict(res.get('covered') or {})
+    changed_blobs = {**covered, **dict(res.get('uncovered') or {})}
+    reviewed_blobs = {k: v for k, v in covered.items() if k not in waived}
+    return {'ok': True, 'timed_out': False, 'risk_empty': False,
+            'protected': protected, 'changed_blobs': changed_blobs,
+            'reviewed_blobs': reviewed_blobs, 'waived_or_words': waived,
+            'problems': tuple(res.get('problems') or ())}
+
+
+def start_unattended(commit: str, *, version: str, base_commit: str, base_version: str,
+                     store=None, blocked_path: pathlib.Path = BLOCKED_VERSIONS_PATH,
+                     notice_path: pathlib.Path = AUTO_NOTICE_PATH, expected_uid: int = 0,
+                     proof_data: dict | None = None, safe_swap_ready: bool | None = None,
+                     inputs_overrides: dict | None = None, submit_fn=None) -> dict:
+    """Admit and launch a bounded unattended release install job. Nothing in kit/ calls this yet (Piece C2)."""
+    import om_admin_store as st
+    import om_auto_install as ai
+    import om_release_lane as lane
+
+    if not COMMIT.fullmatch(commit or ''):
+        raise ValueError('commit must be a 40-hex SHA1')
+    admin_store = store or st.Store()
+    try:
+        admin_state = admin_store.state()
+        installs_enabled = st.installs_on(admin_state)
+        stopped = admin_state.get('mode') != 'normal'
+    except (OSError, ValueError, st.StoreError):
+        installs_enabled, stopped = ai.UNKNOWN, ai.UNKNOWN
+    blocked = read_blocked_versions(blocked_path, expected_uid=expected_uid)
+    lane_ok = lane.INSTALL_LANE_ENABLED if safe_swap_ready is None else safe_swap_ready
+    proof = proof_data if proof_data is not None else collect_unattended_proof(base_commit, commit)
+    proof_problems = tuple(proof.get('problems', ()))
+    if proof.get('risk_empty') or not lane_ok:
+        code = 'risk_tool_empty' if proof.get('risk_empty') else 'safe_swap_unavailable'
+        msg = ('Program files changed but risk tool named no protected files.' if proof.get('risk_empty')
+               else 'Unattended install refused: safe-swap lane is not prepared.')
+        return {'action': 'refuse', 'reasons': ((code, msg),), 'notify': record_auto_notice(version, code, msg, path=notice_path),
+                'proof_problems': proof_problems}
+    kw = {
+        'stage': 'pre_download', 'installs_enabled': installs_enabled, 'stopped': stopped,
+        'installed_version': base_version, 'target_version': version,
+        'failed_versions': ai.UNKNOWN if blocked is None else blocked['failed'],
+        'reversed_versions': ai.UNKNOWN if blocked is None else blocked['reversed'],
+        'cut_verified': True, 'archive_verified': True, 'layout_compatible': True,
+        'hand_edited_files': (), 'low_disk_space': False,
+        'changed_files': proof['changed_blobs'] if proof.get('ok') else ai.UNKNOWN,
+        'protected_files': proof['protected'] if proof.get('ok') else ai.UNKNOWN,
+        'deep_reviewed_files': proof['reviewed_blobs'] if proof.get('ok') else ai.UNKNOWN,
+        'install_in_progress': bool(_active('install')), 'cut_in_progress': False,
+        'hermes_backup_in_progress': False, 'maintenance_in_progress': False,
+        'reboot_in_progress': False, 'recovery_in_progress': False,
+        'neighbour_blocker': None, 'browser_busy': False, 'hermes_restart_needed': False,
+    }
+    if inputs_overrides:
+        kw.update(inputs_overrides)
+    decision = ai.decide(ai.InstallInputs(**kw))
+    if decision.action != 'proceed':
+        primary = decision.reasons[0]
+        return {'action': decision.action, 'reasons': tuple((r.code, r.message) for r in decision.reasons),
+                'notify': record_auto_notice(version, primary.code, primary.message, path=notice_path),
+                'proof_problems': proof_problems}
+    job = _queue('install', commit, 'unattended', mode='unattended', target_version=version, base_commit=base_commit)
+    if submit_fn is not None:
+        submit_fn(job)
+    else:
+        _submit(job, action='run')
+    return {'action': 'proceed', 'job': job['id'], 'mode': job['mode'], 'notify': False, 'proof_problems': proof_problems}
+
+
+def verify_in_lock(*, target_version: str, target_commit: str, base_version: str, base_commit: str,
+                   lane_prepared, hand_edited_files=(), low_disk_space: bool = False, layout_compatible: bool = True,
+                   store=None, blocked_path: pathlib.Path = BLOCKED_VERSIONS_PATH, expected_uid: int = 0,
+                   timeout: float = IN_LOCK_PROOF_TIMEOUT_S, proof_data: dict | None = None,
+                   live_stop_reader=None) -> dict:
+    """In-lock unattended gate: re-runs blocked-versions, proof+risk (bounded timeout), decide(in_lock), writes 'started', and reads live Stop last."""
+    import om_admin_store as st
+    import om_auto_install as ai
+    from om_release import ControlStopError
+
+    if lane_prepared is None:
+        raise ControlStopError('Unattended install refused before exchange: safe-swap lane is not prepared.')
+    blocked = read_blocked_versions(blocked_path, expected_uid=expected_uid)
+    proof = proof_data if proof_data is not None else collect_unattended_proof(base_commit, target_commit, timeout=timeout)
+    if proof.get('timed_out'):
+        raise ControlStopError(f'Unattended install refused before exchange: in-lock proof exceeded {timeout:.0f}s limit.')
+    if proof.get('risk_empty'):
+        raise ControlStopError('Unattended install refused before exchange: program files changed but risk tool named none.')
+    admin_store = store or st.Store()
+    try:
+        admin_state = admin_store.state()
+        installs_enabled = st.installs_on(admin_state)
+        stopped = admin_state.get('mode') != 'normal'
+    except (OSError, ValueError, st.StoreError):
+        installs_enabled, stopped = ai.UNKNOWN, ai.UNKNOWN
+    decision = ai.decide(ai.InstallInputs(
+        stage='in_lock', installs_enabled=installs_enabled, stopped=stopped,
+        installed_version=base_version, target_version=target_version,
+        failed_versions=ai.UNKNOWN if blocked is None else blocked['failed'],
+        reversed_versions=ai.UNKNOWN if blocked is None else blocked['reversed'],
+        cut_verified=True, archive_verified=True, layout_compatible=layout_compatible,
+        hand_edited_files=tuple(hand_edited_files), low_disk_space=low_disk_space,
+        changed_files=proof['changed_blobs'] if proof.get('ok') else ai.UNKNOWN,
+        protected_files=proof['protected'] if proof.get('ok') else ai.UNKNOWN,
+        deep_reviewed_files=proof['reviewed_blobs'] if proof.get('ok') else ai.UNKNOWN,
+        install_in_progress=False, cut_in_progress=False, hermes_backup_in_progress=False,
+        maintenance_in_progress=False, reboot_in_progress=False, recovery_in_progress=False,
+        neighbour_blocker=None, browser_busy=False, hermes_restart_needed=False,
+    ))
+    if decision.action != 'proceed':
+        raise ControlStopError('Unattended install refused before exchange: ' + '; '.join(r.message for r in decision.reasons))
+    record_blocked_version(target_version, status='started', commit=target_commit,
+                           reason='unattended exchange started', path=blocked_path, expected_uid=expected_uid)
+    # Very last step before exchange: re-read live Stop and installs_on from the store.
+    try:
+        if live_stop_reader is not None:
+            mode_now, on_now = live_stop_reader()
+        else:
+            live_state = admin_store.state()
+            mode_now, on_now = live_state.get('mode'), st.installs_on(live_state)
+    except (OSError, ValueError, st.StoreError):
+        mode_now, on_now = None, False
+    if mode_now != 'normal' or not on_now:
+        settle_blocked_version(target_version, succeeded=True, path=blocked_path, expected_uid=expected_uid)
+        raise ControlStopError('Administrator control state stopped or automatic installs turned off right before exchange; nothing was changed.')
+    return {'proof_problems': tuple(proof.get('problems', ()))}
 
 
 if __name__ == '__main__':

@@ -102,10 +102,20 @@ def _is_str_collection(value) -> bool:
             and all(isinstance(item, str) and bool(item.strip()) for item in value))
 
 
+import re
+
+_MODE_OID = re.compile(r'[0-7]{6} [0-9a-f]{40}\Z')
+
+
+def _is_digest_value(v) -> bool:
+    if not isinstance(v, str) or not v or v != v.strip():
+        return False
+    return _MODE_OID.fullmatch(v) is not None or not any(ch.isspace() for ch in v)
+
+
 def _is_digest_map(value) -> bool:
     return (isinstance(value, dict)
-            and all(isinstance(k, str) and bool(k.strip())
-                    and isinstance(v, str) and bool(v) and v == v.strip() and not any(ch.isspace() for ch in v)
+            and all(isinstance(k, str) and bool(k.strip()) and _is_digest_value(v)
                     for k, v in value.items()))
 
 
@@ -221,7 +231,7 @@ def decide(inputs: InstallInputs) -> InstallDecision:
         reasons.append(Reason('refuse', 'protected_files_unknown', 'Protected file list is unknown.'))
     reviewed_ok = _is_digest_map(inputs.deep_reviewed_files)
     if not reviewed_ok:
-        reasons.append(Reason('refuse', 'deep_review_unknown', 'Deep-review coverage is unknown.'))
+        reasons.append(Reason('refuse', 'deep_review_unknown', 'Deep-review coverage is missing or unreadable (no proof).'))
     if changed_ok and protected_ok and reviewed_ok:
         uncovered = [
             path for path in sorted(set(inputs.protected_files))
