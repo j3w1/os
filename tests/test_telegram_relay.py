@@ -19533,7 +19533,7 @@ class ServiceRunSenderTests(unittest.TestCase):
             )
             director_row = {'role': 'director', 'state': 'running', 'run': 'run_dir_590'}
 
-            # 1) Happy path: real relay prefix request derives deterministic UUID5 retry_request and delivers with service:ce-dev.
+            # 1) Happy path: real relay prefix request derives deterministic UUID5 retry_request and delivers with service:om.
             calls = []
             expected_prefix_rid = fam_pod.request_id('tg:590:77', 'prefix-handover', fam_pod.SERVICE_SENDER)
             with patch.object(roles_thin, 'read_role', return_value=director_row), \
