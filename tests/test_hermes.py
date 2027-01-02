@@ -2392,6 +2392,91 @@ class SeedTests(unittest.TestCase):
         self.assertNotIn('scripts/om-digest.py', st.seed(self.templates, self.release)['seeded'])
         self.assertFalse((pathlib.Path(self.t.name) / 'om-digest.py').exists(), 'a linked folder is never written through')
 
+    def test_retired_legacy_digest_shim_is_removed_only_when_exact_ordinary_file(self):
+        scripts = self.home / 'scripts'
+        scripts.mkdir(parents=True)
+        legacy = scripts / 'ce-om-digest.py'
+        legacy.write_text(st.DIGEST_SHIM_TEXT)
+
+        first = st.seed(self.templates, self.release)
+        self.assertIn('scripts/ce-om-digest.py', first['removed'])
+        self.assertNotIn('scripts/ce-om-digest.py', first['kept'])
+        self.assertNotIn('scripts/ce-om-digest.py', first['seeded'])
+        self.assertFalse(legacy.exists())
+        self.assertTrue((scripts / 'om-digest.py').is_file())
+
+        # Second start does not recreate or re-report it.
+        second = st.seed(self.templates, self.release)
+        self.assertNotIn('scripts/ce-om-digest.py', second['removed'])
+        self.assertNotIn('scripts/ce-om-digest.py', second['kept'])
+        self.assertFalse(legacy.exists())
+
+    def test_retired_legacy_digest_shim_leaves_modified_symlink_dir_and_linked_folder_untouched(self):
+        scripts = self.home / 'scripts'
+        scripts.mkdir(parents=True)
+        legacy = scripts / 'ce-om-digest.py'
+
+        # 1. Modified ordinary file stays untouched and is reported in kept.
+        legacy.write_text(st.DIGEST_SHIM_TEXT + '# owner note\n')
+        res = st.seed(self.templates, self.release)
+        self.assertIn('scripts/ce-om-digest.py', res['kept'])
+        self.assertNotIn('scripts/ce-om-digest.py', res['removed'])
+        self.assertEqual(legacy.read_text(), st.DIGEST_SHIM_TEXT + '# owner note\n')
+        self.assertIsNone(st.under('scripts/ce-om-digest.py', st.EXCLUDED))
+        legacy.unlink()
+
+        # 2. Symlink pointing to exact OS shim bytes is never followed or unlinked.
+        outside = pathlib.Path(self.t.name) / 'outside-digest.py'
+        outside.write_text(st.DIGEST_SHIM_TEXT)
+        legacy.symlink_to(outside)
+        res = st.seed(self.templates, self.release)
+        self.assertIn('scripts/ce-om-digest.py', res['kept'])
+        self.assertNotIn('scripts/ce-om-digest.py', res['removed'])
+        self.assertTrue(legacy.is_symlink())
+        self.assertTrue(outside.is_file())
+        legacy.unlink()
+
+        # 3. Directory in its place stays untouched and is reported in kept.
+        legacy.mkdir()
+        res = st.seed(self.templates, self.release)
+        self.assertIn('scripts/ce-om-digest.py', res['kept'])
+        self.assertNotIn('scripts/ce-om-digest.py', res['removed'])
+        self.assertTrue(legacy.is_dir())
+        legacy.rmdir()
+
+        # 4. Symlinked scripts/ folder containing exact OS shim bytes is never unlinked through.
+        (scripts / 'om-digest.py').unlink()
+        scripts.rmdir()
+        linked_target = pathlib.Path(self.t.name) / 'linked-scripts'
+        linked_target.mkdir()
+        target_file = linked_target / 'ce-om-digest.py'
+        target_file.write_text(st.DIGEST_SHIM_TEXT)
+        scripts.symlink_to(linked_target)
+        res = st.seed(self.templates, self.release)
+        self.assertIn('scripts/ce-om-digest.py', res['kept'])
+        self.assertNotIn('scripts/ce-om-digest.py', res['removed'])
+        self.assertTrue(target_file.is_file())
+
+    def test_retired_legacy_digest_shim_read_oserror_never_aborts_seed(self):
+        import errno
+        scripts = self.home / 'scripts'
+        scripts.mkdir(parents=True)
+        legacy = scripts / 'ce-om-digest.py'
+        legacy.write_text(st.DIGEST_SHIM_TEXT)
+        legacy_ino = legacy.stat().st_ino
+        real_read = os.read
+
+        def fail_legacy_read(fd, n):
+            if os.fstat(fd).st_ino == legacy_ino:
+                raise OSError(errno.EIO, 'read failed')
+            return real_read(fd, n)
+
+        with patch.object(st.os, 'read', side_effect=fail_legacy_read):
+            res = st.seed(self.templates, self.release)
+        self.assertIn('scripts/ce-om-digest.py', res['kept'])
+        self.assertNotIn('scripts/ce-om-digest.py', res['removed'])
+        self.assertTrue(legacy.is_file())
+
 
 class SkillHeaderTests(unittest.TestCase):
     """Hermes reads a skill's header as YAML and drops the skill when its platforms list does not parse (4.1.0

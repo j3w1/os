@@ -1889,12 +1889,22 @@ def _extract_run_id(reply: dict | None) -> str | None:
     return run_id if isinstance(run_id, str) and RUN.fullmatch(run_id) else None
 
 
+_RETIRED_RUN_MESSAGE = (
+    'The retained Run is retired or ended. Inspect the seat and reconcile or retire it before starting a new one.'
+)
+
+
+def _is_ended_run(run) -> bool:
+    return (isinstance(run, dict)
+            and (any(str(run.get(key)).lower() in _ENDED_RUN_STATES for key in ('state', 'status'))
+                 or any(run.get(key) for key in _ENDED_RUN_STAMPS)))
+
+
 def _role_run_binding(run, run_id):
     if (not isinstance(run, dict) or run.get('id') != run_id or 'coordinator_handle' not in run
             or type(run.get('legacy')) not in (int, bool) or run['legacy'] != 0
             or type(run.get('consumer_generation')) is not int or run['consumer_generation'] < 0
-            or any(str(run.get(key)).lower() in _ENDED_RUN_STATES for key in ('state', 'status'))
-            or any(run.get(key) for key in _ENDED_RUN_STAMPS)):
+            or _is_ended_run(run)):
         return None
     holder = run['coordinator_handle']
     if holder is not None and not (isinstance(holder, str) and HANDLE.fullmatch(holder)):
@@ -1919,29 +1929,72 @@ def _foreign_run_holder(holder, recorded_handle):
 
 def _retained_run(adapter, record, *, runtime=None, outgoing=False, replacement=None, bring_back=False,
                   exit_proof=None, vanished_exit=False, allow_forward_generation=False,
-                  expected_generation=None, released=False):
+                  expected_generation=None, released=False, allow_untagged_missing=False):
     """Read the retained Run. With `released`, the holder's tab is proven closed: Orca then frees the Run and raises
-    its generation, so a later generation is accepted while nobody holds the Run (#1287)."""
+    its generation, so a later generation is accepted while nobody holds the Run (#1287). With
+    `allow_untagged_missing`, a `run_not_found` reply without `_meta` is accepted only when complete terminal
+    inventories read before and after it name the exact same runtime (#524)."""
     from om_admin_fam_pod import _reply_runtime
 
     run_id = record.get('run')
     if not isinstance(run_id, str) or not RUN.fullmatch(run_id):
         raise RoleProblem('held', 'run_unverified', 'The role has no valid retained Run ID.')
+    before_rows = None
+    before_rt = None
+    if allow_untagged_missing:
+        try:
+            before_rows, before_rt = _rebind_inventory(adapter, runtime)
+        except RoleProblem as problem:
+            if problem.code == 'rebind_runtime_changed':
+                raise RoleProblem('held', 'rebind_runtime_changed',
+                                  'The Orca runtime changed between reads; send the same request again.') from None
+            raise
     reply = _local_role_call(adapter, 'orchestration', 'run-show', '--id', run_id)
     observed = _reply_runtime(reply)
-    if not observed or (runtime is not None and observed != runtime):
-        raise RoleProblem('held', 'run_runtime_unverified', 'Orca did not prove the Run and terminal inventory runtime.')
-    binding = _role_run_binding(_native_field(reply, 'run'), run_id)
-    missing = reply.get('ok') is False and reply.get('code') == 'run_not_found'
-    if binding is None and not missing:
-        raise RoleProblem('held', 'run_unverified', 'Orca did not prove an active Run, its holder and its generation.')
-    rows, _ = _rebind_inventory(adapter, observed)
+    missing = reply.get('ok') is False and reply.get('outage') is not True and reply.get('code') == 'run_not_found'
+    if allow_untagged_missing and missing:
+        if '_meta' in reply and observed != before_rt:
+            raise RoleProblem('held', 'rebind_runtime_changed' if observed else 'run_runtime_unverified',
+                              'The Orca runtime changed between reads; send the same request again.')
+        try:
+            rows, observed = _rebind_inventory(adapter, before_rt)
+        except RoleProblem as problem:
+            if problem.code == 'rebind_runtime_changed':
+                raise RoleProblem('held', 'rebind_runtime_changed',
+                                  'The Orca runtime changed between reads; send the same request again.') from None
+            raise
+        binding = None
+    else:
+        if not observed or (runtime is not None and observed != runtime):
+            msg = ('The Orca runtime changed between reads; send the same request again.'
+                   if allow_untagged_missing and observed and runtime is not None and observed != runtime
+                   else 'Orca did not prove the Run and terminal inventory runtime.')
+            raise RoleProblem('held', 'run_runtime_unverified', msg)
+        if allow_untagged_missing and observed != before_rt:
+            raise RoleProblem('held', 'rebind_runtime_changed',
+                              'The Orca runtime changed between reads; send the same request again.')
+        run_obj = _native_field(reply, 'run')
+        binding = _role_run_binding(run_obj, run_id)
+        if binding is None and not missing:
+            if _is_ended_run(run_obj):
+                raise RoleProblem('held', 'run_unverified', _RETIRED_RUN_MESSAGE)
+            raise RoleProblem('held', 'run_unverified', 'Orca did not prove an active Run, its holder and its generation.')
+        try:
+            rows, _ = _rebind_inventory(adapter, observed)
+        except RoleProblem as problem:
+            if allow_untagged_missing and problem.code == 'rebind_runtime_changed':
+                raise RoleProblem('held', 'rebind_runtime_changed',
+                                  'The Orca runtime changed between reads; send the same request again.') from None
+            raise
     old = record.get('terminal')
+    inventories = (before_rows, rows) if before_rows is not None else (rows,)
+    for inv in inventories:
+        inv_pane = inv.get(old)
+        if (inv_pane is not None and (not _exact_role_pane(inv_pane, record) or (inv_pane['connected'] and not outgoing))
+                or any(row['connected'] and row['worktreePath'] == record['worktree']
+                       and row['handle'] not in (old, (replacement or {}).get('terminal')) for row in inv.values())):
+            raise RoleProblem('held', 'role_pane_conflict', 'A live or unproved pane occupies the role or its previous handle.')
     pane = rows.get(old)
-    if (pane is not None and (not _exact_role_pane(pane, record) or (pane['connected'] and not outgoing))
-            or any(row['connected'] and row['worktreePath'] == record['worktree']
-                   and row['handle'] not in (old, (replacement or {}).get('terminal')) for row in rows.values())):
-        raise RoleProblem('held', 'role_pane_conflict', 'A live or unproved pane occupies the role or its previous handle.')
     if bring_back:
         _bring_back_exit(adapter, runtime=observed, record=record, pane=pane, exit_proof=exit_proof,
                          vanished_exit=vanished_exit)
@@ -2061,15 +2114,20 @@ def _bind_run(adapter, existing, draft, snapshot, remember, *, guard=None, dispa
     return expected[1]
 
 
-def _create_replacement_run(adapter, existing, draft, runtime, remember, *, role, project, guard=None):
+def _create_replacement_run(adapter, existing, draft, runtime, remember, *, role, project, guard=None,
+                            allow_untagged_missing=False, check_exit=False):
     from om_admin_fam_pod import _reply_runtime
 
     terminal = draft['terminal']
     current, _ = _rebind_read(adapter, 'orchestration', 'run-current', '--from', terminal, runtime=runtime)
     if 'run' not in current or current['run'] is not None:
         raise RoleProblem('held', 'run_conflict', 'The new pane already has a Run binding or its binding is unreadable.')
-    if _retained_run(adapter, existing, runtime=runtime, replacement=draft) != (runtime, None):
-        raise RoleProblem('held', 'run_binding_changed', 'The retained Run state changed before replacement creation.')
+    if _retained_run(adapter, existing, runtime=runtime, replacement=draft, bring_back=check_exit,
+                     allow_untagged_missing=allow_untagged_missing) != (runtime, None):
+        raise RoleProblem('held', 'run_binding_changed',
+                          'The retained Run appeared before replacement creation; send the same request again.'
+                          if allow_untagged_missing
+                          else 'The retained Run state changed before replacement creation.')
 
     words = ('orchestration', 'run-create', '--from', terminal, '--objective', label(role, project))
     reply = _local_role_call(adapter, *words, write=True, guard=guard)
@@ -7438,10 +7496,12 @@ def _diagnose_parked_lead_run(adapter, existing: dict, project: str, action: str
                 raise RoleProblem('held', 'run_not_found', 'The retained Run is gone. Inspect the tab in Orca.')
         raise _parked_lead_run_problem(project, missing=True)
     if check_live and action == 'resume' and reply.get('ok') is True:
-        binding = _role_run_binding(_native_field(reply, 'run'), existing['run'])
+        run_obj = _native_field(reply, 'run')
+        binding = _role_run_binding(run_obj, existing['run'])
         if binding is None:
             raise RoleProblem('held', 'run_unverified',
-                              'Orca did not prove an active Run, its holder and its generation.')
+                              _RETIRED_RUN_MESSAGE if _is_ended_run(run_obj)
+                              else 'Orca did not prove an active Run, its holder and its generation.')
         if conflict := _foreign_run_holder(binding[0], existing['terminal']):
             raise RoleProblem('held', 'run_holder_unverified', conflict)
         raise _parked_lead_run_problem(project, missing=False)
@@ -7676,6 +7736,8 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
             _present_live_role(writes_checked(adapter, card_check or effect_check), existing, live, route)
             return _result(action, role, project, existing, code='already_running', native_state='live')
     cross_runtime_bring_back = None
+    parked_lead_resume_missing = False
+    launch_action = action
     listed_tab = False
     vanished_running = False
     vanished_proved = False
@@ -7684,28 +7746,62 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
     cross_boot = bool(existing and not same_boot
                       and UUID_RE.fullmatch(str(existing.get('boot_id')))
                       and UUID_RE.fullmatch(str(st.boot_id())))
+    parked_lead_resume = bool(action == 'resume' and role == 'lead' and existing and existing['state'] == 'parked')
     if (action in ('resume', 'bring-back') and existing and outgoing_shell is None
             and existing['state'] in ('running', 'parked', 'retired')
             and (same_boot or (cross_boot and (
                 (action == 'bring-back' and card_check is None and existing['state'] in ('running', 'parked', 'retired'))
-                or (action == 'resume' and role == 'lead' and existing['state'] == 'parked'))))
+                or parked_lead_resume)))
             and existing.get('host') == 'local'
             and (existing.get('worktree'), existing.get('branch')) == (place['worktree'], place['branch'])
-            and existing.get('requested_route') == existing.get('effective_route') == route
+            and (existing.get('requested_route') == existing.get('effective_route') == route or parked_lead_resume)
             and HANDLE.fullmatch(str(existing.get('terminal'))) and RUN.fullmatch(str(existing.get('run')))
             and SESSION.fullmatch(str(existing.get('provider_session')))):
         try:
             from om_admin_fam_pod import _reply_runtime
 
+            before_rows = None
+            before_rt = None
+            if parked_lead_resume:
+                before_rows, before_rt = _rebind_inventory(adapter)
             reply = _local_role_call(adapter, 'orchestration', 'run-show', '--id', existing['run'])
             runtime = _reply_runtime(reply)
-            _diagnose_parked_lead_run(adapter, existing, project, action, reply, runtime, require_inventory=True)
+            missing_run = (reply.get('ok') is False and reply.get('outage') is not True
+                           and reply.get('code') == 'run_not_found')
+            if parked_lead_resume and missing_run:
+                if '_meta' in reply and runtime != before_rt:
+                    raise RoleProblem('held', 'rebind_runtime_changed' if runtime else 'run_runtime_unverified',
+                                      'The Orca runtime changed between reads; send the same request again.')
+                try:
+                    after_rows, after_rt = _rebind_inventory(adapter, before_rt)
+                except RoleProblem as problem:
+                    if problem.code == 'rebind_runtime_changed':
+                        raise RoleProblem('held', 'rebind_runtime_changed',
+                                          'The Orca runtime changed between reads; send the same request again.') from None
+                    raise
+                if any(existing['terminal'] in inv
+                       or any(row['worktreePath'] == existing['worktree'] for row in inv.values())
+                       for inv in (before_rows, after_rows)):
+                    raise RoleProblem('held', 'run_not_found', 'The retained Run is gone. Inspect the tab in Orca.')
+                parked_lead_resume_missing = True
+                launch_action = 'reestablish'
+                cross_runtime_bring_back = after_rt
+                runtime = None
+            else:
+                if parked_lead_resume:
+                    if runtime and runtime != before_rt:
+                        raise RoleProblem('held', 'rebind_runtime_changed',
+                                          'The Orca runtime changed between reads; send the same request again.')
+                    if not runtime:
+                        raise RoleProblem('held', 'run_runtime_unverified',
+                                          'Orca did not prove the retained Run runtime.')
+                _diagnose_parked_lead_run(adapter, existing, project, action, reply, runtime, require_inventory=True)
             if action == 'bring-back' and not runtime:
                 raise RoleProblem('held', 'run_runtime_unverified', 'Orca did not prove the retained Run runtime.')
             if runtime and runtime != existing.get('orca_runtime'):
                 rows, _ = _rebind_inventory(adapter, runtime)
-                # Across boots, resume can diagnose a parked lead but cannot adopt a tab.
-                diagnose_only = cross_boot and action == 'resume'
+                # Across boots (or a route change), resume can diagnose a parked lead but cannot adopt a tab.
+                diagnose_only = action == 'resume' and (cross_boot or existing.get('effective_route') != route)
                 if existing['terminal'] in rows:
                     if diagnose_only:
                         raise _rebind_hold('old_pane_unverified', 'The previous handle is still listed. Inspect the tab in Orca.')
@@ -7843,13 +7939,14 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                 attempt = _RoleLaunch(records, role, project, existing, card_check)
                 saved = _launch_first_card_role(attempt, adapter, draft, words)
             else:
-                saved = _launch_role(action, role, project, records, adapter, existing, place, route,
+                saved = _launch_role(launch_action, role, project, records, adapter, existing, place, route,
                                      card_check=card_check, retained_session=retained_session,
                                      outgoing_shell=outgoing_shell, outgoing_provider=outgoing_provider,
                                      cross_runtime=cross_runtime_bring_back,
                                      effect_check=effect_check, vanished_running=vanished_running, vanished_proved=vanished_proved,
                                      fresh_session=fresh_session, listed_tab=listed_tab,
-                                     allow_forward_generation=allow_forward_generation, operation_id=operation_id)
+                                     allow_forward_generation=allow_forward_generation, operation_id=operation_id,
+                                     parked_lead_resume_missing=parked_lead_resume_missing)
         except RoleProblem as problem:
             latest = None
             with contextlib.suppress(OSError, ValueError, st.StoreError):
@@ -7859,13 +7956,21 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
     presented = writes_checked(adapter, card_check or effect_check)
     _sidebar_best_effort(presented, saved, status='in-progress')
     _lead_parent_best_effort(presented, saved)
-    restart_message = (
-        'Restarted with the same settings and conversation. '
-        'Session-only wakes cannot be read from outside and are not preserved across a restart.'
-        if action == 'restart' else None
-    )
+    if action == 'restart':
+        result_message = (
+            'Restarted with the same settings and conversation. '
+            'Session-only wakes cannot be read from outside and are not preserved across a restart.'
+        )
+    elif parked_lead_resume and not first:
+        result_message = (
+            'Started fresh: the old work list was gone, so the old conversation does not continue.'
+            if parked_lead_resume_missing
+            else 'Continued the old conversation.'
+        )
+    else:
+        result_message = None
     return _result(action, role, project, saved, code='started', native_state='live', effective_route=route,
-                   **({'message': restart_message} if restart_message else {}))
+                   **({'message': result_message} if result_message else {}))
 
 
 def _present_live_role(adapter, record, pane, route):
@@ -8426,7 +8531,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
                  effect_check=None, before_create=None,
                  vanished_running: bool = False, vanished_proved: bool = False, fresh_session: bool = False,
                  allow_forward_generation: bool = False, recovery: bool = False, listed_tab: bool = False,
-                 deadline=None, operation_id=None):
+                 deadline=None, operation_id=None, parked_lead_resume_missing: bool = False):
     from om_admin_fam_pod import _reply_runtime
 
     if existing.get('worktree') != place['worktree'] or existing.get('host') != 'local':
@@ -8455,13 +8560,16 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
                            'handle': existing['terminal'], 'absent': True}
             vanished_proved = released = True
     # A listed old tab needs the same exact exit readback as a bring-back card, through Run use.
-    check_exit = bring_back or listed_tab
+    check_exit = bring_back or listed_tab or parked_lead_resume_missing
     snapshot = _retained_run(adapter, existing, runtime=target_runtime, outgoing=outgoing,
                              bring_back=check_exit and not outgoing, vanished_exit=vanished_running,
                              allow_forward_generation=allow_forward_generation or (bring_back and action != 'restart'),
-                             released=released)
+                             released=released, allow_untagged_missing=parked_lead_resume_missing)
     runtime, binding = snapshot
     replace_run = binding is None
+    if parked_lead_resume_missing and not replace_run:
+        raise RoleProblem('held', 'run_binding_changed',
+                          'The retained Run appeared on the second read; send the same request again.')
     if replace_run and action != 'reestablish':
         if role == 'lead' and existing.get('state') == 'parked':
             raise _parked_lead_run_problem(project, missing=True)
@@ -8469,14 +8577,14 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
 
     def check_launch_workspace():
         if (confirmed_reboot or cross_runtime is not None or vanished_running or vanished_proved
-                or (action == 'restart' and exit_proof is not None)):
+                or parked_lead_resume_missing or (action == 'restart' and exit_proof is not None)):
             panes, tabs = _role_tabs(adapter, runtime, existing['worktree'])
             if panes or tabs:
                 raise _rebind_hold('ambiguous', 'The reserved role workspace still has a listed pane or tab.')
         # A saved exit says nothing about a later resume elsewhere. Check even if Orca dropped
         # the old tab, both now and just before creation, never after the replacement starts.
         if prior_boot == boot and (action == 'bring-back' or vanished_running or vanished_proved
-                                   or (action == 'restart' and exit_proof is not None)):
+                                   or parked_lead_resume_missing or (action == 'restart' and exit_proof is not None)):
             if not _prove_session_absent(existing, shell=outgoing_shell):
                 raise _rebind_hold('process_unverified',
                                    'The previous standing-role session or handle is not positively absent.')
@@ -8539,15 +8647,18 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
         current = _retained_run(adapter, existing, runtime=runtime, bring_back=check_exit,
                                 exit_proof=exit_proof, vanished_exit=vanished_running,
                                 expected_generation=None if replace_run else (
-                                    (binding[1], binding[1] + 1) if closed_here else binding[1]))
+                                    (binding[1], binding[1] + 1) if closed_here else binding[1]),
+                                allow_untagged_missing=parked_lead_resume_missing)
         if current[1] != binding:
             # Closing the holder's own tab frees its Run, and Orca raises the generation by exactly one for it.
             freed = [(None, binding[1])] if outgoing and binding[0] == existing.get('terminal') else []
             if freed and closed_here:
                 freed.append((None, binding[1] + 1))
             if current[1] not in freed:
-                raise RoleProblem('held', 'run_binding_changed',
-                                  'The Run holder or generation changed before pane creation.')
+                msg = ('The retained Run appeared before launch; send the same request again.'
+                       if replace_run and parked_lead_resume_missing
+                       else 'The Run holder or generation changed before pane creation.')
+                raise RoleProblem('held', 'run_binding_changed', msg)
             binding = current[1]
         check_launch_workspace()
         return current
@@ -8607,6 +8718,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
     if replace_run:
         draft['run'], draft['run_generation'] = _create_replacement_run(
             adapter, existing, draft, runtime, attempt.remember_effect, role=role, project=project, guard=guard,
+            allow_untagged_missing=parked_lead_resume_missing, check_exit=check_exit,
         )
     else:
         draft['run'] = existing['run']
