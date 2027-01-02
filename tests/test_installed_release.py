@@ -783,7 +783,7 @@ class OrdinaryBlockedVersionsC1b2aTests(unittest.TestCase):
                     patch.object(inst, 'sync_source'), \
                     patch.object(inst, 'write_completions'), \
                     patch.object(om_kit, 'integrity', return_value=([], False)), \
-                    patch.object(om_release, 'browser_controller_restarts', return_value=[]), \
+                    patch.object(om_release, 'browser_controller_restarts', return_value={}), \
                     patch.object(om_kit, 'installed_release', side_effect=[
                         {'state': 'ok', 'version': '2.17.0', 'source_commit': 'e' * 40},
                         {'state': 'ok', 'version': '2.16.0', 'source_commit': 'f' * 40},
