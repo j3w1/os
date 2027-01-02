@@ -899,18 +899,18 @@ def release_plan(step, *, open_=None) -> dict:
 
 
 def plan_auto_install_on(args, ctx) -> dict:
+    import math
     import om_admin_store as st
     if args != {}:
         raise PlanError('args', 'dev.release.auto_install_on accepts no caller-supplied arguments.')
-    now = (ctx or {}).get('now')
-    if (time.time() if now is None else now) < st.INSTALLS_ON_EARLIEST:
+    now = time.time() if (ctx or {}).get('now') is None else ctx['now']
+    if type(now) not in (int, float) or not math.isfinite(float(now)) or now < st.INSTALLS_ON_EARLIEST:
         raise PlanError('too_early', 'Automatic installs cannot be turned on before Jan 11 (China time).')
-    store = (ctx or {}).get('store')
-    if store is not None:
-        if store.foreign():
-            raise PlanError('foreign', 'Store is foreign (restored or copied); installs cannot be turned on.')
-        if store.state().get('mode') != 'normal':
-            raise PlanError('stopped', 'Administration is stopped; resume before turning installs on.')
+    store = (ctx or {}).get('store') or st.Store()
+    if store.foreign():
+        raise PlanError('foreign', 'Store is foreign (restored or copied); installs cannot be turned on.')
+    if store.state().get('mode') != 'normal':
+        raise PlanError('stopped', 'Administration is stopped; resume before turning installs on.')
     return {'installs': 'on'}
 
 

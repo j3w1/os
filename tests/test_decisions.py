@@ -666,5 +666,64 @@ class AutoInstallOnCardTests(unittest.TestCase):
             self.assertTrue(st.installs_on(store.state()))
             self.assertEqual(store.state()['installs']['by'], 'owner-card')
 
+            # Stopped mode and foreign store both refuse and leave installs OFF.
+            store.set_installs('off', by='owner', reason='reset', now=st.INSTALLS_ON_EARLIEST)
+            store.set_mode('stopped', by='owner', reason='test-stop')
+            with self.assertRaises(fam_dev.PlanError):
+                fam_dev.plan_auto_install_on({}, {'store': store, 'now': st.INSTALLS_ON_EARLIEST})
+            with self.assertRaises(fam_dev.StepError):
+                fam_dev.auto_install_on({'op': 'op-3', 'args': {}}, store=store, now=st.INSTALLS_ON_EARLIEST)
+            self.assertFalse(st.installs_on(store.state()))
+            store.set_mode('normal', by='owner', reason='test-resume')
+
+            with patch.object(store, 'foreign', return_value=True):
+                with self.assertRaises(fam_dev.PlanError):
+                    fam_dev.plan_auto_install_on({}, {'store': store, 'now': st.INSTALLS_ON_EARLIEST})
+                with self.assertRaises(fam_dev.StepError):
+                    fam_dev.auto_install_on({'op': 'op-4', 'args': {}}, store=store, now=st.INSTALLS_ON_EARLIEST)
+            self.assertFalse(st.installs_on(store.state()))
+
+            # Non-finite now fails closed in planner; non-empty args rejected by confirm_row.
+            for bad_now in (float('nan'), float('inf')):
+                with self.assertRaises(fam_dev.PlanError):
+                    fam_dev.plan_auto_install_on({}, {'store': store, 'now': bad_now})
+            self.assertIsNone(d.confirm_row('dev.release.auto_install_on', {'extra': 1}))
+
+            # Real Admin admission & effect_binding refuse non-card peer, DIRECTOR_DUTY, and stale/invalidated queued cards.
+            import om_admin as adm
+            import om_admin_callers as callers
+            clock_now = [st.INSTALLS_ON_EARLIEST]
+            admin = adm.Admin(store, wall=lambda: clock_now[0])
+            with self.assertRaises(callers.Refused):
+                callers._scope(admin, cap, {}, {
+                    'caller': {'role': 'director', 'target': {'project': 'os'}},
+                    'authority': {'duty': callers.DIRECTOR_DUTY},
+                })
+            with self.assertRaises(adm.Refusal) as ctx:
+                admin._admit(cap, {}, 'owner', {'kind': 'owner'}, 'ref-nocard', {})
+            self.assertEqual(ctx.exception.code, 'confirm_card')
+
+            with self.assertRaises(adm.Refusal) as ctx:
+                admin.effect_binding(cap, {'id': 'op-5', 'capability': cap.id, 'args': {}, 'actor': 'owner', 'epoch': 1})
+            self.assertEqual(ctx.exception.code, 'confirm_card')
+
+            reqs = q.Requests(store, clock=lambda: clock_now[0])
+            card_row = dict(approved, epoch=store.state()['epoch'], created_at=clock_now[0] - 60.0, answered_at=clock_now[0])
+            reqs._save(card_row)
+            queued_op = {'id': 'op-6', 'capability': cap.id, 'args': {}, 'actor': 'owner-card',
+                         'epoch': store.state()['epoch'], 'source': {'id': card_row['id']}, 'steps': []}
+            admin.effect_binding(cap, queued_op)
+            # Stale queued card (past CONFIRM_TAP_SECONDS) is refused before effect starts.
+            clock_now[0] += d.CONFIRM_TAP_SECONDS + 1.0
+            with self.assertRaises(adm.Refusal) as ctx:
+                admin.effect_binding(cap, queued_op)
+            self.assertEqual(ctx.exception.code, 'card_stale')
+            # Invalidated/refused queued card is refused before effect starts.
+            clock_now[0] = st.INSTALLS_ON_EARLIEST
+            reqs._save(dict(card_row, confirm_refused='withdrawn'))
+            with self.assertRaises(adm.Refusal) as ctx:
+                admin.effect_binding(cap, queued_op)
+            self.assertEqual(ctx.exception.code, 'card_changed')
+
 if __name__ == '__main__':
     unittest.main()
