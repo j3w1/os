@@ -7676,7 +7676,7 @@ class Monitor:
         """Read exact Run deliveries in a single Orca snapshot. No body or subject enters a notice."""
         import om_lead_asks as asks
         from om_admin_fam_git import repo_of
-        from om_admin_fam_pod import SERVICE_SENDER
+        from om_admin_fam_pod import SERVICE_SENDERS
         from om_pod_reads import _in
         from om_release_waits import bound_run_panes
         from om_resume_stopped import _holder_runs_elsewhere
@@ -7705,8 +7705,8 @@ class Monitor:
             db.execute('BEGIN')
             unread = [dict(m) for run in names for m in db.execute(
                 "SELECT id, run_id, from_handle, type, created_at FROM messages WHERE run_id=? AND to_handle=? "
-                "AND delivery_contract='current_delivery' AND read=0 AND from_handle!=? ORDER BY sequence",
-                (run, 'run:' + run, SERVICE_SENDER))]
+                "AND delivery_contract='current_delivery' AND read=0 AND from_handle NOT IN (?, ?) ORDER BY sequence",
+                (run, 'run:' + run, *SERVICE_SENDERS))]
             if not unread:
                 return {}
             holders = dict(db.execute('SELECT id, coordinator_handle FROM runs WHERE legacy=0'))
@@ -10622,7 +10622,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
     @staticmethod
     def answer_alert_receipt(native, row, send, *, deadline=None):
         """Reconcile the exact frozen Watch send before allowing a different destination."""
-        from om_admin_fam_pod import SERVICE_SENDER, _sha
+        from om_admin_fam_pod import SERVICE_SENDERS, _sha
 
         rid = send['retry_request']
         if deadline is not None:
@@ -10658,7 +10658,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         expected_run_ok = (message.get('run_id') in (None, row['to'].removeprefix('run:'))
                            if row['to'].startswith('run:') else True)
         if (isinstance(message.get('id'), str) and message['id'].strip()
-                and message.get('from_handle') == SERVICE_SENDER and message.get('to_handle') == row['to']
+                and message.get('from_handle') in SERVICE_SENDERS and message.get('to_handle') == row['to']
                 and expected_run_ok
                 and message.get('subject') == row['subject'] and isinstance(message.get('body'), str)
                 and _sha(message['body']) == send['text_sha256']):
@@ -10668,7 +10668,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
     def watch_mail(self, native, key, row, save, final, gone, *, cancel_on_uncertain=False, deadline=None,
                    charge_before_send=False, still_due=None):
         """One step for one `sending` wake/op mail row through direct root -> Run send (R3)."""
-        from om_admin_fam_pod import OUTAGE, SERVICE_SENDER, _sha, send_to_run
+        from om_admin_fam_pod import OUTAGE, SERVICE_SENDER, SERVICE_SENDERS, _sha, send_to_run
 
         expected_rid = watch_request(row['ref']) if isinstance(row.get('ref'), str) and row['ref'] else None
         existing = row.get('send')
@@ -10682,7 +10682,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         confirmed_mark = wake_mark if wake_mark is not None else sweep_mark
         dropped_mark = _wake_dropped_mark(wake_mark) if wake_mark is not None else sweep_dropped
         if isinstance(existing, dict) and existing:
-            if existing.get('sender') != SERVICE_SENDER:
+            if existing.get('sender') not in SERVICE_SENDERS:
                 # Pre-#590 legacy intent (no explicit service sender): read-only reconciliation by the same
                 # request ID. Changing --from changes Orca's request hash, so never replay or send anew.
                 rid = existing.get('retry_request')
@@ -10987,7 +10987,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             or key.startswith((FOLLOW_UP_PREFIX, 'lead-ask:'))
         )
         outcome = send_to_run(native, row['to'], row['subject'], row['body'], retry_request=send['retry_request'],
-                              sender_handle=SERVICE_SENDER,
+                              sender_handle=send['sender'],
                               **({'wake': True} if wake_handoff else {}),
                               **({'require_message_receipt': True} if (director_alert or receipt_wake) else {}),
                               **({'timeout': send_timeout} if send_timeout is not None else {}),
