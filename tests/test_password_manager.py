@@ -1704,18 +1704,19 @@ class Binding(unittest.TestCase):
                 self.assertEqual((note_counts['synced'], note_counts['failed']), (1, 0))
                 self.assertIsNotNone(server.stored('/' + '/'.join(DEMO_PARTS), 'NOTE', env='staging'))
             # Release migration adopts into a fresh store and names the remote environments in its status text.
-            fresh_state = state / 'release'
-            fresh_state.mkdir()
-            fresh_store = pms.Store(fresh_state)
+            with tempfile.TemporaryDirectory() as fresh_tmp:
+                fresh_state = pathlib.Path(fresh_tmp)
+                fresh_store = pms.Store(fresh_state)
 
-            def fake_run(argv, timeout=20):
-                if argv[:2] == ['systemctl', 'start']:
-                    pm.adopt(catalog, client_factory, store=fresh_store)
-                return 0, ''
+                def fake_run(argv, timeout=20):
+                    if argv[:2] == ['systemctl', 'start']:
+                        pm.adopt(catalog, client_factory, store=fresh_store)
+                    return 0, ''
 
-            with patch.object(pm, 'STATE', fresh_state):
-                outcome, text = om_release.migrate_password_manager(catalog=catalog, store=fresh_store, run=fake_run)
-            self.assertEqual(outcome, 'done')
+                with patch.object(pm, 'STATE', fresh_state):
+                    outcome, text = om_release.migrate_password_manager(
+                        catalog=catalog, store=fresh_store, run=fake_run)
+            self.assertEqual(outcome, 'done', text)
             self.assertIn('staging complete (1 adopted, 0 not adopted)', text)
             self.assertIn('dev complete (1 adopted, 0 not adopted)', text)
 
