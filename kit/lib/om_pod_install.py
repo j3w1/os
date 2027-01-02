@@ -163,28 +163,32 @@ def _valid_os_release(value: object) -> bool:
             and bool(_SHA256_RE.fullmatch(str(value.get('manifest_digest', '')))))
 
 
+def _parse_receipt_bytes(raw: bytes) -> dict:
+    try:
+        value = json.loads(raw.decode('utf-8'))
+    except (UnicodeError, ValueError) as exc:
+        raise PodInstallError(f'Installation receipt is unreadable: {exc}') from exc
+    if not isinstance(value, dict):
+        raise PodInstallError('Installation receipt has an unsupported schema')
+    target, prev, schema = value.get('target'), value.get('previous'), value.get('schema')
+    ok = (schema == LEGACY_RECEIPT_SCHEMA
+          or (schema == RECEIPT_SCHEMA and value.get('managed_by') == 'os' and _valid_os_release(value.get('os_release'))))
+    if (not ok or value.get('status') not in ('installing', 'installed') or not isinstance(target, dict)
+            or not _VER_RE.fullmatch(str(target.get('version', ''))) or not _SHA256_RE.fullmatch(str(target.get('digest', '')))
+            or (prev is not None and (not isinstance(prev, dict) or not _SHA256_RE.fullmatch(str(prev.get('digest', '')))))):
+        raise PodInstallError('Installation receipt has an unsupported schema')
+    return value
+
+
 def read_receipt(path: Path) -> dict | None:
     if path.is_symlink():
         raise PodInstallError(f'Installation receipt is redirected: {path}')
     if not path.exists():
         return None
     try:
-        value = json.loads(_read_regular_nofollow(path).decode('utf-8'))
-    except (OSError, UnicodeError, ValueError, PodInstallError) as exc:
+        return _parse_receipt_bytes(_read_regular_nofollow(path))
+    except OSError as exc:
         raise PodInstallError(f'Installation receipt is unreadable: {exc}') from exc
-    if not isinstance(value, dict):
-        raise PodInstallError('Installation receipt has an unsupported schema')
-    target, prev, schema = value.get('target'), value.get('previous'), value.get('schema')
-    ok = (schema == LEGACY_RECEIPT_SCHEMA
-          or (schema == RECEIPT_SCHEMA and value.get('managed_by') == 'os'
-              and _valid_os_release(value.get('os_release'))))
-    if (not ok or value.get('status') not in ('installing', 'installed')
-            or not isinstance(target, dict) or not _VER_RE.fullmatch(str(target.get('version', '')))
-            or not _SHA256_RE.fullmatch(str(target.get('digest', '')))
-            or (prev is not None and (not isinstance(prev, dict)
-                                      or not _SHA256_RE.fullmatch(str(prev.get('digest', '')))))):
-        raise PodInstallError('Installation receipt has an unsupported schema')
-    return value
 
 
 def is_os_managed(home: Path | None = None, *, env: Mapping[str, str] | None = None) -> bool:
@@ -427,19 +431,16 @@ def _result(action: str, verified: dict, paths: dict[str, Path], launcher_digest
             'paths': {k: str(v) for k, v in paths.items()}, 'lock_boundaries': dict(LOCK_BOUNDARIES), 'preferences': prefs}
 
 
-def _sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+def _sha256(data: bytes) -> str: return hashlib.sha256(data).hexdigest()
+def _json_bytes(obj: object) -> bytes: return (json.dumps(obj, sort_keys=True, indent=2) + '\n').encode('utf-8')
 
 
 def receipt_order_key(receipt: Mapping | None) -> tuple[int, str]:
     """Compare Pod receipts by schema (`pod-install/v1` vs `os-pod-install/v1`), never by version number."""
-    if receipt is None:
-        return (0, '')
+    if receipt is None: return (0, '')
     schema = receipt.get('schema') if isinstance(receipt, Mapping) else None
-    if schema == LEGACY_RECEIPT_SCHEMA:
-        return (1, 'legacy')
-    if schema == RECEIPT_SCHEMA and receipt.get('managed_by') == 'os':
-        return (2, 'os')
+    if schema == LEGACY_RECEIPT_SCHEMA: return (1, 'legacy')
+    if schema == RECEIPT_SCHEMA and receipt.get('managed_by') == 'os': return (2, 'os')
     raise PodInstallError(f'Unsupported receipt schema for comparison: {schema!r}')
 
 
@@ -450,8 +451,8 @@ def _verify_solo_owner_group(owner_uid: int, gid: int) -> None:
         others = [u.pw_name for u in pwd.getpwall() if u.pw_gid == gid and u.pw_uid != owner_uid]
     except (KeyError, OSError) as exc:
         raise PodInstallError(f'Cannot verify owner group {gid} membership: {exc}') from exc
-    if any(m != pw.pw_name for m in gr.gr_mem) or others:
-        raise PodInstallError(f'Refuse group-readable snapshot: group {gr.gr_name} ({gid}) has other members')
+    if (pw.pw_gid != gid and pw.pw_name not in gr.gr_mem) or any(m != pw.pw_name for m in gr.gr_mem) or others:
+        raise PodInstallError(f'Refuse group-readable snapshot: group {gr.gr_name} ({gid}) is not solo owner group')
 
 
 def _artifacts_match(paths: dict[str, Path], bundle_digest: str, link_target: str, launcher_digest: str) -> bool:
@@ -460,6 +461,7 @@ def _artifacts_match(paths: dict[str, Path], bundle_digest: str, link_target: st
                 and paths['claude_link'].is_symlink() and os.readlink(paths['claude_link']) == link_target
                 and paths['claude_link'].resolve(strict=False) == paths['canonical'].resolve(strict=False)
                 and not paths['launcher'].is_symlink() and paths['launcher'].is_file()
+                and os.access(paths['launcher'], os.X_OK)
                 and _sha256(_read_regular_nofollow(paths['launcher'], limit=64 * 1024)) == launcher_digest)
     except (OSError, PodInstallError):
         return False
@@ -477,8 +479,7 @@ def _commit_placement(
     """One locked exchange path for both `place()` and `restore_prior()`: stage, lock, swap, verify, receipt last."""
     hook = interrupt_hook or (lambda _step: None)
     for key in ('install_lock', 'runtime_lock'):
-        if paths[key].exists():
-            _lock_exclusive(paths[key], paths[key].name)
+        if paths[key].exists(): _lock_exclusive(paths[key], paths[key].name)
     _check_active_callers(paths, owner_uid=owner_uid, proc_root=proc_root)
     stage_root = stage_pod = install_fd = runtime_fd = None
     try:
@@ -496,24 +497,27 @@ def _commit_placement(
             om_install.fsync_tree(stage_pod)
             if _optional_digest(stage_pod) != bundle_digest:
                 raise PodInstallError('Staged Pod bundle digest mismatch')
-            if validate_stage is not None:
-                validate_stage(stage_root, stage_pod)
+            if validate_stage is not None: validate_stage(stage_root, stage_pod)
         paths['data'].mkdir(parents=True, exist_ok=True, mode=0o700)
         install_fd = _lock_exclusive(paths['install_lock'], '.install.lock', create=True)
         runtime_fd = _lock_exclusive(paths['runtime_lock'], '.runtime.lock', create=True)
         _check_active_callers(paths, owner_uid=owner_uid, proc_root=proc_root)
         short_result, interim_bytes, final_bytes, finish_result = prepare_under_lock()
-        if short_result is not None:
-            return short_result
-        if files is None:
-            for key, is_dir in (('launcher', False), ('claude_link', False), ('canonical', True), ('receipt', False)):
-                p = paths[key]
-                if is_dir and p.is_dir():
-                    shutil.rmtree(p); om_install.fsync_directory(p.parent)
-                elif not is_dir and (p.exists() or p.is_symlink()):
-                    p.unlink(); om_install.fsync_directory(p.parent)
-        else:
+        if short_result is not None: return short_result
+        if interim_bytes:
             hook('before_installing_receipt'); _atomic_bytes(paths['receipt'], interim_bytes, mode=0o600); hook('after_installing_receipt')
+        if files is None:
+            if paths['canonical'].is_dir():
+                trash = paths['canonical'].parent / f'.pod-remove-{os.getpid()}-{time.time_ns()}'
+                os.rename(paths['canonical'], trash); om_install.fsync_directory(paths['canonical'].parent); shutil.rmtree(trash, ignore_errors=True)
+            hook('after_bundle_swap')
+            for key, step in (('claude_link', 'after_link_write'), ('launcher', 'after_launcher_write')):
+                if paths[key].exists() or paths[key].is_symlink():
+                    paths[key].unlink(); om_install.fsync_directory(paths[key].parent)
+                hook(step)
+            if any(paths[k].exists() or paths[k].is_symlink() for k in ('canonical', 'claude_link', 'launcher')):
+                raise PodInstallError('Pod removal verification failed before removing receipt')
+        else:
             if paths['canonical'].exists():
                 om_install.exchange_dirs(stage_pod, paths['canonical']); shutil.rmtree(stage_pod, ignore_errors=True)
             else:
@@ -521,17 +525,20 @@ def _commit_placement(
             om_install.fsync_directory(paths['canonical'].parent); hook('after_bundle_swap')
             _atomic_symlink(paths['claude_link'], link_target); hook('after_link_write')
             _atomic_bytes(paths['launcher'], launcher_bytes, mode=0o755); hook('after_launcher_write')
-            if post_launcher is not None:
-                post_launcher()
+            if post_launcher is not None: post_launcher()
             if not _artifacts_match(paths, bundle_digest, link_target, launcher_digest):
                 raise PodInstallError('Pod verification failed after swap before final receipt write')
-            hook('before_final_receipt'); _atomic_bytes(paths['receipt'], final_bytes, mode=0o600); hook('after_final_receipt')
+        hook('before_final_receipt')
+        if files is None:
+            if paths['receipt'].exists() or paths['receipt'].is_symlink():
+                paths['receipt'].unlink(); om_install.fsync_directory(paths['receipt'].parent)
+        else:
+            _atomic_bytes(paths['receipt'], final_bytes, mode=0o600)
+        hook('after_final_receipt')
     finally:
         for fd in (runtime_fd, install_fd):
-            if fd is not None:
-                os.close(fd)
-        if stage_root is not None:
-            shutil.rmtree(stage_root, ignore_errors=True)
+            if fd is not None: os.close(fd)
+        if stage_root is not None: shutil.rmtree(stage_root, ignore_errors=True)
     return finish_result()
 
 
@@ -578,7 +585,8 @@ def place(
             return _result('current', verified, paths, launcher_digest, cur, 'kept'), b'', b'', lambda: {}
         prev = ({'version': cur['target']['version'], 'digest': cur['target']['digest'], 'schema': cur['schema']}
                 if cur and cur.get('status') == 'installed' else (cur.get('previous') if cur else None))
-        st['first'] = cur is None or (cur.get('status') == 'installing' and (cur.get('first') is True or cur.get('previous') is None))
+        st['first'] = cur is None or (cur.get('status') == 'installing' and not cur.get('restoring')
+                                      and (cur.get('first') is True or cur.get('previous') is None))
         rec = {'schema': RECEIPT_SCHEMA, 'managed_by': 'os', 'status': 'installing', 'previous': prev,
                'target': {'version': verified['version'], 'digest': verified['bundle_digest']},
                'os_release': verified['os_release'], 'upstream': verified['upstream'], **({'first': True} if st['first'] else {}),
@@ -586,8 +594,7 @@ def place(
                'launcher': str(paths['launcher']), 'launcher_digest': launcher_digest, 'updated_at': datetime.now(timezone.utc).isoformat()}
         final = {k: v for k, v in rec.items() if k != 'first'} | {'status': 'installed'}
         st['record'] = final
-        return (None, (json.dumps(rec, sort_keys=True, indent=2) + '\n').encode(),
-                (json.dumps(final, sort_keys=True, indent=2) + '\n').encode(), _finish)
+        return None, _json_bytes(rec), _json_bytes(final), _finish
 
     def _seed_prefs() -> None:
         cfg = paths['config'] / 'config.yaml'
@@ -626,27 +633,26 @@ def snapshot_prior(
     dest: Path, *, home: Path | None = None, env: Mapping[str, str] | None = None,
     owner_uid: int | None = None, owner_gid: int | None = None, machine_lock_version: str | None = None,
 ) -> dict:
-    """Verify and retain prior Pod bundle, launcher, link, receipt and machine version before any change.
-
-    Dormant helper (no production caller yet). Uses 0750/0640 root:owner_gid only after verifying the group holds
-    only the owner; refuses otherwise. Non-root callers write 0700/0600 owner-only.
-    """
+    """Verify and retain prior Pod state offline (dormant until A1b); root uses 0750/0640 only for solo owner group."""
     dest = Path(dest)
-    if dest.exists() or dest.is_symlink():
-        raise PodInstallError(f'Snapshot destination already exists: {dest}')
+    if not dest.is_absolute() or any(p.is_symlink() for p in (dest, *dest.parents)) or dest.exists():
+        raise PodInstallError(f'Snapshot destination is invalid, redirected or already exists: {dest}')
     paths = resolve_paths(home, env=os.environ if env is None else env)
     _refuse_redirected(paths)
     home_st, as_root = paths['home'].stat(), (os.geteuid() == 0)
     uid, gid = (home_st.st_uid if owner_uid is None else owner_uid), (home_st.st_gid if owner_gid is None else owner_gid)
     if as_root:
         _verify_solo_owner_group(uid, gid)
-    receipt = read_receipt(paths['receipt'])
+    if paths['receipt'].is_symlink():
+        raise PodInstallError(f'Installation receipt is redirected: {paths["receipt"]}')
+    rbytes = _read_regular_nofollow(paths['receipt']) if paths['receipt'].exists() else None
+    receipt = _parse_receipt_bytes(rbytes) if rbytes is not None else None
     dest.parent.mkdir(parents=True, exist_ok=True)
     stage = dest.parent / f'.pod-snap-{os.getpid()}-{time.time_ns()}'
     stage.mkdir(mode=0o700)
     try:
         if receipt is None:
-            if any(paths[k].exists() or paths[k].is_symlink() for k in ('canonical', 'claude_link', 'launcher')):
+            if any(paths[k].exists() or paths[k].is_symlink() for k in ('canonical', 'claude_link', 'launcher', 'receipt')):
                 raise PodInstallError('Refuse snapshot of unowned Pod files without a verified receipt')
             meta = {'schema': SNAPSHOT_SCHEMA, 'present': False, 'receipt_schema': None, 'version': None, 'os_release': None,
                     'bundle_digest': None, 'launcher_sha256': None, 'claude_link_target': None, 'receipt_sha256': None,
@@ -658,29 +664,34 @@ def snapshot_prior(
             bdigest, clink = bundle_digest_from_map(raw), paths['claude_link']
             if bdigest != receipt['target']['digest']:
                 raise PodInstallError('Prior Pod bundle digest disagrees with receipt')
-            if not clink.is_symlink() or clink.resolve(strict=False) != paths['canonical'].resolve(strict=False):
+            if not clink.is_symlink() or (clink.parent / (link_target := os.readlink(clink))).resolve(strict=False) != paths['canonical'].resolve(strict=False):
                 raise PodInstallError('Prior Pod Claude skill link is missing or redirected')
-            lbytes, rbytes = _read_regular_nofollow(paths['launcher'], limit=64 * 1024), _read_regular_nofollow(paths['receipt'])
+            lbytes = _read_regular_nofollow(paths['launcher'], limit=64 * 1024)
             lsha, exp_lsha = _sha256(lbytes), receipt.get('launcher_digest')
             if (isinstance(exp_lsha, str) and lsha != exp_lsha) or (
                     not isinstance(exp_lsha, str) and b'pod-launcher' not in lbytes and LAUNCHER_MARKER.encode() not in lbytes):
                 raise PodInstallError('Prior Pod launcher disagrees with receipt or is foreign')
+            try:
+                unchanged = (not paths['receipt'].is_symlink() and paths['receipt'].exists()
+                             and _read_regular_nofollow(paths['receipt']) == rbytes
+                             and clink.is_symlink() and os.readlink(clink) == link_target)
+            except (OSError, PodInstallError):
+                unchanged = False
+            if not unchanged:
+                raise PodInstallError('Prior Pod changed during snapshot')
             for rel, data in sorted(raw.items()):
                 fp = stage / 'bundle' / rel; fp.parent.mkdir(parents=True, exist_ok=True); fp.write_bytes(data)
             (stage / 'launcher').write_bytes(lbytes); (stage / 'receipt.json').write_bytes(rbytes)
-            meta = {'schema': SNAPSHOT_SCHEMA, 'present': True, 'receipt_schema': receipt['schema'],
-                    'version': receipt['target']['version'], 'os_release': receipt.get('os_release'),
-                    'bundle_digest': bdigest, 'launcher_sha256': lsha, 'claude_link_target': os.readlink(clink),
+            meta = {'schema': SNAPSHOT_SCHEMA, 'present': True, 'receipt_schema': receipt['schema'], 'version': receipt['target']['version'],
+                    'os_release': receipt.get('os_release'), 'bundle_digest': bdigest, 'launcher_sha256': lsha, 'claude_link_target': link_target,
                     'receipt_sha256': _sha256(rbytes), 'machine_lock_version': machine_lock_version,
                     'file_digests': {rel: _sha256(d) for rel, d in sorted(raw.items())},
                     'bytes_total': len(lbytes) + len(rbytes) + sum(len(d) for d in raw.values())}
-        mbytes = (json.dumps(meta, sort_keys=True, indent=2) + '\n').encode('utf-8')
-        (stage / 'snapshot.json').write_bytes(mbytes)
+        mbytes = _json_bytes(meta); (stage / 'snapshot.json').write_bytes(mbytes)
         dmode, fmode = (0o750, 0o640) if as_root else (0o700, 0o600)
-        for cur, _dirs, fnames in os.walk(stage, followlinks=False):
-            for p, mode in [(Path(cur), dmode), *((Path(cur) / f, fmode) for f in fnames)]:
-                if as_root:
-                    os.chown(p, 0, gid)
+        for cur, _dirs, fnames in os.walk(stage, topdown=False, followlinks=False):
+            for p, mode in [*((Path(cur) / f, fmode) for f in fnames), (Path(cur), dmode)]:
+                if as_root: os.chown(p, 0, gid)
                 os.chmod(p, mode)
         om_install.fsync_tree(stage); os.rename(stage, dest); om_install.fsync_directory(dest.parent)
     except BaseException:
@@ -694,6 +705,8 @@ def verify_snapshot(
 ) -> dict:
     """Verify a retained prior Pod snapshot offline (permissions, solo-owner group, digests, receipt and bundle)."""
     root, checked_gids = Path(snapshot_dir), set()
+    if not root.is_absolute() or any(p.is_symlink() for p in (root, *root.parents)):
+        raise PodInstallError(f'Unsafe prior Pod snapshot path: {root}')
 
     def _safe(path: Path, *, is_dir: bool = False) -> None:
         try:
@@ -701,7 +714,7 @@ def verify_snapshot(
         except OSError as exc:
             raise PodInstallError(f'Prior Pod snapshot unavailable: {path}') from exc
         if (stat.S_ISLNK(st.st_mode) or not (stat.S_ISDIR(st.st_mode) if is_dir else stat.S_ISREG(st.st_mode))
-                or st.st_mode & 0o027 or (expected_root_uid is not None and st.st_uid != expected_root_uid)):
+                or st.st_mode & 0o7027 or (expected_root_uid is not None and st.st_uid != expected_root_uid)):
             raise PodInstallError(f'Unsafe prior Pod snapshot entry: {path}')
         if st.st_mode & 0o050 and st.st_gid not in checked_gids:
             if expected_owner_uid is None:
@@ -709,8 +722,7 @@ def verify_snapshot(
             _verify_solo_owner_group(expected_owner_uid, st.st_gid); checked_gids.add(st.st_gid)
 
     _safe(root, is_dir=True); _safe(root / 'snapshot.json')
-    mbytes = _read_regular_nofollow(root / 'snapshot.json', limit=512 * 1024)
-    msha = _sha256(mbytes)
+    mbytes = _read_regular_nofollow(root / 'snapshot.json', limit=512 * 1024); msha = _sha256(mbytes)
     if expected_manifest_sha256 is not None and msha != expected_manifest_sha256:
         raise PodInstallError('Prior Pod snapshot manifest digest mismatch')
     try:
@@ -723,14 +735,11 @@ def verify_snapshot(
         raise PodInstallError('Prior Pod snapshot contains unexpected or missing top-level entries')
     if not meta['present']:
         return {'meta': meta, 'manifest_sha256': msha, 'files': {}, 'launcher_bytes': b'', 'receipt_bytes': b'', 'receipt': None}
-    for name in ('launcher', 'receipt.json'):
-        _safe(root / name)
-    for cur, dirs, fnames in os.walk(root / 'bundle', followlinks=False):
+    for name in ('launcher', 'receipt.json'): _safe(root / name)
+    _safe(root / 'bundle', is_dir=True)
+    for cur, dirs, fnames in os.walk(root / 'bundle', onerror=om_install._raise_walk_error, followlinks=False):
         _safe(Path(cur), is_dir=True)
-        for dname in dirs:
-            _safe(Path(cur) / dname, is_dir=True)
-        for fname in fnames:
-            _safe(Path(cur) / fname)
+        for p, d in [*((Path(cur) / n, True) for n in dirs), *((Path(cur) / n, False) for n in fnames)]: _safe(p, is_dir=d)
     files = _walk_pod_tree(root / 'bundle', strict_modes=False)
     raw = {rel: data for rel, (data, _) in files.items()}
     lbytes, rbytes, link_target = _read_regular_nofollow(root / 'launcher', limit=64 * 1024), _read_regular_nofollow(root / 'receipt.json'), meta.get('claude_link_target')
@@ -738,9 +747,11 @@ def verify_snapshot(
             or _sha256(lbytes) != meta.get('launcher_sha256') or _sha256(rbytes) != meta.get('receipt_sha256')
             or not isinstance(link_target, str) or not link_target or '\x00' in link_target):
         raise PodInstallError('Prior Pod snapshot digest or link metadata mismatch')
-    receipt = read_receipt(root / 'receipt.json')
-    if (not receipt or receipt.get('status') != 'installed' or receipt.get('schema') != meta.get('receipt_schema')
-            or receipt['target']['version'] != meta.get('version') or receipt['target']['digest'] != meta['bundle_digest']):
+    receipt = _parse_receipt_bytes(rbytes)
+    if (receipt.get('status') != 'installed' or receipt.get('schema') != meta.get('receipt_schema')
+            or receipt['target']['version'] != meta.get('version') or receipt['target']['digest'] != meta['bundle_digest']
+            or receipt.get('os_release') != meta.get('os_release')
+            or (receipt.get('launcher_digest') is not None and receipt['launcher_digest'] != meta.get('launcher_sha256'))):
         raise PodInstallError('Prior Pod snapshot receipt inconsistent')
     return {'meta': meta, 'manifest_sha256': msha, 'files': files, 'launcher_bytes': lbytes, 'receipt_bytes': rbytes, 'receipt': receipt}
 
@@ -783,12 +794,7 @@ def restore_prior(
     owner_uid: int | None = None, proc_root: Path = Path('/proc'),
     interrupt_hook: Callable[[str], None] | None = None,
 ) -> dict:
-    """Restore a verified prior Pod snapshot offline via the shared `_commit_placement` exchange path.
-
-    Has no production caller and no CLI command until A1b adds the attempt identity and `as_owner` handshake.
-    Restores the exact prior receipt only after the complete matching bundle, link and launcher are verified,
-    and leaves `config.yaml`, logs, approvals and waits untouched.
-    """
+    """Restore a verified prior Pod snapshot offline via `_commit_placement` (dormant until A1b), preserving preferences/state."""
     if os.geteuid() == 0:
         raise PodInstallError('Pod restore must run as the owner, never as root')
     paths = resolve_paths(home, env=os.environ if env is None else env)
@@ -810,14 +816,18 @@ def restore_prior(
         if _matches_snapshot(paths, snap):
             return {'action': 'already_restored', **base_res}, b'', b'', lambda: {}
         _check_no_later_edit(paths, snap, allowed_d, allowed_l)
-        if not meta['present']:
+        dummy_os = {'version': '0.0.0', 'commit': '0' * 40, 'tree': '0' * 40, 'manifest_digest': '0' * 64}
+        cur = read_receipt(paths['receipt']) if not meta['present'] else None
+        if not meta['present'] and cur is None:
             return None, b'', b'', lambda: {'action': 'restored', **base_res}
-        interim = {'schema': RECEIPT_SCHEMA, 'managed_by': 'os', 'status': 'installing', 'restoring': True,
-                   'target': {'version': meta['version'], 'digest': meta['bundle_digest']},
-                   'os_release': meta['os_release'] or {'version': '0.0.0', 'commit': '0' * 40, 'tree': '0' * 40, 'manifest_digest': '0' * 64},
-                   'launcher_digest': meta['launcher_sha256'], 'updated_at': datetime.now(timezone.utc).isoformat()}
-        return (None, (json.dumps(interim, sort_keys=True, indent=2) + '\n').encode(),
-                snap['receipt_bytes'], lambda: {'action': 'restored', **base_res})
+        prev = ((cur.get('previous') or {'version': cur['target']['version'], 'digest': cur['target']['digest'], 'schema': cur['schema']})
+                if not meta['present'] else {'version': meta['version'], 'digest': meta['bundle_digest'], 'schema': meta['receipt_schema']})
+        interim = {'schema': RECEIPT_SCHEMA, 'managed_by': 'os', 'status': 'installing', 'restoring': True, 'previous': prev,
+                   'target': (cur['target'] if not meta['present'] else {'version': meta['version'], 'digest': meta['bundle_digest']}),
+                   'os_release': ((cur.get('os_release') if not meta['present'] else meta['os_release']) or dummy_os),
+                   'launcher_digest': (cur.get('launcher_digest') if not meta['present'] else meta['launcher_sha256']),
+                   'updated_at': datetime.now(timezone.utc).isoformat()}
+        return None, _json_bytes(interim), (snap['receipt_bytes'] if meta['present'] else b''), lambda: {'action': 'restored', **base_res}
 
     return _commit_placement(
         paths, files=(snap['files'] if meta['present'] else None), bundle_digest=meta['bundle_digest'],
