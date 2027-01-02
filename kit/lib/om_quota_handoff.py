@@ -25,12 +25,17 @@ import subprocess
 import time
 
 import om_core as c
-from om_orca_quota import MAX_RESET_HORIZON_S
+from om_orca_quota import (
+    AGY_POOLS,
+    FRESH_WINDOW_S,
+    MAX_RESET_HORIZON_S,
+    POOLS,
+    PROVIDERS,
+    TIME_FORWARD_SKEW,
+)
 
-PROVIDERS = ('claude', 'codex', 'antigravity')
 METERED_PROVIDERS = ('claude',)
-AGY_POOLS = ('agy-gemini', 'agy-claude')
-WEEKLY_RESET_POOLS = ('claude-max', 'codex', 'agy-gemini', 'agy-claude')
+WEEKLY_RESET_POOLS = POOLS
 HOLD_TARGETS = PROVIDERS + AGY_POOLS
 AGY_HOLD_OWNER = 'ce-quota'
 AGY_DRAIN_REASON = 'quota drain'
@@ -328,13 +333,6 @@ def apply_agy_refusals(assessments: dict, records, *, now: float) -> None:
             info.update(stage='hard_handoff', remaining_percent=0.0, weekly_remaining_percent=0.0, refused_at=row['at'])
 
 
-def allow_fallback(provider: str, role: str, assessment: dict | None) -> bool:
-    """Whether a quota assessment permits fallback, independently of actual Pod holds."""
-    if provider == 'codex' or not isinstance(assessment, dict):
-        return True
-    return assessment.get('stage') != 'hard_handoff'
-
-
 def can_auto_handoff(objective_handoffs: int) -> bool:
     """Cap automatic cross-provider handoffs at MAX_AUTO_HANDOFFS_PER_OBJECTIVE (2)."""
     return type(objective_handoffs) is int and 0 <= objective_handoffs < MAX_AUTO_HANDOFFS_PER_OBJECTIVE
@@ -366,68 +364,6 @@ def _clean_text(value, limit: int = 400) -> str:
     raw = value.decode(errors='replace') if isinstance(value, (bytes, bytearray)) else str('' if value is None else value)
     cleaned = ''.join(ch if ch.isprintable() else ' ' for ch in raw)
     return sanitize(cleaned)[0].strip()[:limit]
-
-
-def manual_agy_handoff(admin, records, *, action: str = 'pause', reason: str = 'owner_request',
-                       to_agent: str = 'codex', worktrees=(), runner=None, now=None,
-                       git_runner=None, test_runner=None, pool: str = 'antigravity') -> dict:
-    """Explicit manual owner fallback for Antigravity or one of its pools (j3w1/os#586, #752).
-
-    Executes only when explicitly requested by j3w1 (e.g. 'prepare agy handoff, agy is at 1%'):
-    - `pool` defaults to `'antigravity'` for backward compatibility and also accepts `'agy-gemini'`
-      or `'agy-claude'`.
-    - `action='drain'`: runs `pod models --drain <pool>` (no new dispatches for that target).
-    - `action='pause'`: runs `pod models --pause <pool>` and checkpoints any supplied idle
-      worktrees via zero-token `stop_then_commit` (`WIP(handoff)`).
-    Never guesses AGY quota from refusals or runs cooldown probes.
-    """
-    if action not in ('drain', 'pause'):
-        raise ValueError("manual_agy_handoff action must be 'drain' or 'pause'.")
-    if pool not in ('antigravity', *AGY_POOLS):
-        raise ValueError(f"manual_agy_handoff pool must be 'antigravity' or one of {AGY_POOLS!r}.")
-    now = time.time() if now is None else float(now)
-    pod_result = (set_agent_drained(pool, runner=runner) if action == 'drain'
-                  else set_agent_paused(pool, True, runner=runner))
-    checkpoints = []
-    if pod_result['ok']:
-        episode = f'manual-{action}:{pool}:{int(now)}'
-        record = {
-            'episode': episode,
-            'stage': 'drained' if action == 'drain' else 'paused',
-            'trigger': 'manual',
-            'reason': str(reason)[:120],
-            'at': now,
-            'resets_at': None,
-        }
-        if pool in AGY_POOLS:
-            record['pool'] = pool
-        _update_paused_providers(
-            records,
-            lambda data, target=pool, rec=record: data.setdefault('paused_providers', {}).__setitem__(target, rec),
-        )
-        note = (f'OS manually {"soft-drained" if action == "drain" else "paused"} {pool} '
-                f'(owner trigger: {str(reason)[:80]}).')
-        _notify(admin, episode, note)
-        if action == 'pause':
-            for item in worktrees or ():
-                if not isinstance(item, dict) or not item.get('worktree'):
-                    continue
-                cp = stop_then_commit(
-                    item['worktree'],
-                    objective=item.get('objective') or 'work',
-                    from_agent=pool,
-                    to_agent=item.get('to_agent') or to_agent,
-                    is_idle=item.get('is_idle'),
-                    test_runner=item.get('test_runner', test_runner),
-                    git_runner=git_runner,
-                    cleanup_callbacks=item.get('cleanup_callbacks') or (),
-                    reason=f'manual_agy_handoff:{reason}',
-                    summary=item.get('summary') or '',
-                )
-                checkpoints.append({'worktree': str(item['worktree']),
-                                    'objective': item.get('objective') or 'work', **cp})
-    return {'ok': pod_result['ok'], 'agent': pool, 'pool': pool, 'action': action, 'trigger': 'manual',
-            'pod': pod_result, 'checkpoints': checkpoints}
 
 
 def read_paused_agents(config_path: pathlib.Path | str | None = None) -> list[str]:
@@ -492,17 +428,6 @@ def set_agent_paused(agent: str, paused: bool, *, runner=None, pod_bin: str = 'p
     argv = [pod_bin, 'models', flag, agent]
     rc, out, err = (runner or _default_pod_runner)(argv)
     return {'ok': rc == 0, 'agent': agent, 'paused': paused, 'argv': argv, 'rc': rc,
-            'stdout': (out.decode(errors='replace') if isinstance(out, bytes) else str(out))[:400],
-            'stderr': (err.decode(errors='replace') if isinstance(err, bytes) else str(err))[:400]}
-
-
-def set_agent_drained(agent: str, *, runner=None, pod_bin: str = 'pod') -> dict:
-    """Enter Stage 1 soft drain (no new dispatches) for a provider or AGY pool via `pod models --drain <agent>`."""
-    if agent not in HOLD_TARGETS:
-        raise ValueError(f'Unsupported target for drain: {agent!r}')
-    argv = [pod_bin, 'models', '--drain', agent]
-    rc, out, err = (runner or _default_pod_runner)(argv)
-    return {'ok': rc == 0, 'agent': agent, 'drained': True, 'argv': argv, 'rc': rc,
             'stdout': (out.decode(errors='replace') if isinstance(out, bytes) else str(out))[:400],
             'stderr': (err.decode(errors='replace') if isinstance(err, bytes) else str(err))[:400]}
 
@@ -1588,10 +1513,117 @@ def _reconcile_agy_pools(admin, records, assessments: dict, *, now: float, hold_
     }
 
 
+_CONDITIONAL_PAUSE_POOLS = frozenset(POOLS)
+_CONDITIONAL_PAUSE_RE = re.compile(
+    r'^until (claude-max|codex|agy-gemini|agy-claude) at ([1-9][0-9]?)% left$', re.ASCII,
+)
+
+
+def parse_conditional_pause_reason(reason) -> dict | None:
+    """Parse exact whole-reason conditional pause: 'until <pool> at <1..99>% left' (weekly remainder)."""
+    m = _CONDITIONAL_PAUSE_RE.fullmatch(reason) if isinstance(reason, str) else None
+    if not m:
+        return None
+    return {'pool': m.group(1), 'threshold_percent': float(int(m.group(2))), 'reason': reason, 'window': 'weekly'}
+
+
+def _default_conditional_unpause_runner(target: str, *, reason: str, owner: str | None = None) -> dict:
+    from om_admin_fam_pod import Native, RELAY_PROJECT
+    return Native(RELAY_PROJECT).pod_conditional_unpause(target, reason=reason, owner=owner)
+
+
+def _weekly_pool_readings(assessments: dict | None, snap, now: float) -> dict[str, tuple[float, float]]:
+    def _num(v, lo: float, hi: float, *, strict_lo: bool = False):
+        if type(v) not in (int, float) or not math.isfinite(v):
+            return None
+        return float(v) if (lo < v <= hi if strict_lo else lo <= v <= hi) else None
+    out: dict[str, tuple[float, float]] = {}
+    pools = snap.get('pools') if isinstance(snap, dict) and snap.get('schema') == 'ce-orca-quota/v1' and snap.get('ok') is True else None
+    if isinstance(pools, dict):
+        for pool in _CONDITIONAL_PAUSE_POOLS:
+            e = pools.get(pool)
+            w = e.get('weekly') if isinstance(e, dict) and e.get('state') == 'ok' and e.get('available') is True and e.get('stale') is False else None
+            reset_ok = isinstance(w, dict) and w.get('expired') is not True and (w.get('resets_at') is None or _num(w.get('resets_at'), now, math.inf, strict_lo=True) is not None)
+            rem = _num(w.get('remaining_percent'), 0.0, 100.0) if reset_ok else None
+            obs = _num(e.get('updated_at'), now - FRESH_WINDOW_S, now + TIME_FORWARD_SKEW, strict_lo=True) if rem is not None else None
+            if obs is not None:
+                out[pool] = (rem, obs)
+    for key, pool, req_win in (('claude', 'claude-max', 'seven_day'), ('codex', 'codex', None),
+                               ('agy-gemini', 'agy-gemini', 'weekly'), ('agy-claude', 'agy-claude', 'weekly')):
+        info = assessments.get(key) if isinstance(assessments, dict) and pool not in out else None
+        if isinstance(info, dict) and info.get('stage', 'unknown') != 'unknown' and (not req_win or info.get('window') == req_win):
+            reset_ok = info.get('resets_at') is None or _num(info.get('resets_at'), now, math.inf, strict_lo=True) is not None
+            rem = _num(info.get('weekly_remaining_percent'), 0.0, 100.0) if reset_ok else None
+            obs = _num(info.get('observed_at'), now - FRESH_WINDOW_S, now + TIME_FORWARD_SKEW, strict_lo=True) if rem is not None else None
+            if obs is not None:
+                out[pool] = (rem, obs)
+    return out
+
+
+def _reconcile_conditional_pauses(admin, records, holds: dict | None, readings: dict[str, tuple[float, float]], *,
+                                  read_holds, runner, now: float) -> tuple[list[dict], dict | None]:
+    if not isinstance(holds, dict) or not holds.get('ok'):
+        return [], holds
+    raw_cp = _read_records_snapshot(records).get('conditional_pauses')
+    tracked = dict(raw_cp) if isinstance(raw_cp, dict) else {}
+    meta = holds.get('paused_meta') or {}
+    active = {t: (meta[t], c) for t in (holds.get('paused_agents') or ())
+              if t in _CONDITIONAL_PAUSE_POOLS and isinstance(meta.get(t), dict)
+              and (c := parse_conditional_pause_reason(meta[t].get('reason'))) is not None}
+    for old in [t for t in tracked if t not in active]:
+        _update_paused_providers(records, lambda d, t=old: (d.get('conditional_pauses') or {}).pop(t, None) if isinstance(d.get('conditional_pauses'), dict) else None)
+    actions, latest = [], holds
+    for target, (hold, cond) in active.items():
+        owner, prev = hold.get('owner'), tracked.get(target)
+        seen_at = prev.get('seen_at') if isinstance(prev, dict) else None
+        if not (isinstance(prev, dict) and prev.get('reason') == hold['reason'] and prev.get('owner') == owner
+                and type(seen_at) in (int, float) and math.isfinite(seen_at)):
+            def _set_seen(d, t=target, r=hold['reason'], o=owner, ts=now):
+                cp = d.get('conditional_pauses')
+                if not isinstance(cp, dict):
+                    cp = {}
+                    d['conditional_pauses'] = cp
+                cp[t] = {'reason': r, 'owner': o, 'seen_at': ts}
+            _update_paused_providers(records, _set_seen)
+            continue
+        reading = readings.get(cond['pool'])
+        if reading is None or reading[1] <= float(seen_at) or reading[0] > cond['threshold_percent']:
+            continue
+        before = read_holds()
+        live = (before.get('paused_meta') or {}).get(target) if isinstance(before, dict) and before.get('ok') else None
+        if not (isinstance(before, dict) and before.get('ok') and target in before['paused_agents']
+                and isinstance(live, dict) and live.get('reason') == hold['reason'] and live.get('owner') == owner):
+            continue
+        try:
+            if callable(runner):
+                ok = runner(['pod', 'models', '--unpause', target] + (['--owner', owner] if owner else []))[0] == 0
+                code_hint = None
+            else:
+                res = _default_conditional_unpause_runner(target, reason=hold['reason'], owner=owner)
+                if isinstance(res, dict) and res.get('code') == 'hold_changed':
+                    continue
+                ok, code_hint = bool(isinstance(res, dict) and res.get('ok')), None
+        except Exception:
+            ok, code_hint = False, 'unpause_failed'
+        after = read_holds()
+        latest = after if isinstance(after, dict) and after.get('ok') else latest
+        ended = ok and isinstance(after, dict) and after.get('ok') and target not in after['paused_agents']
+        if ended:
+            _update_paused_providers(records, lambda d, t=target: (d.get('conditional_pauses') or {}).pop(t, None) if isinstance(d.get('conditional_pauses'), dict) else None)
+        actions.append({'action': 'unpause', 'target': target, 'trigger': 'conditional_pause', 'condition': cond['reason'],
+                        'pool': cond['pool'], 'ok': ended,
+                        **({'remaining_percent': reading[0]} if ended else {'code': code_hint or ('unpause_failed' if not ok else 'readback_unclear')})})
+        _notify(admin, f"cond-unpause:{target}:{int(now)}" if ended else f"cond-unpause-err:{target}:{hold['reason']}",
+                f"Ended conditional pause on {target} ({cond['reason']} weekly; read {reading[0]:g}% left)." if ended
+                else f"Could not confirm ending conditional pause on {target} ({cond['reason']} weekly); left as is for this round.")
+    return actions, latest
+
+
 def reconcile_paused_agents(admin, records, assessments: dict, *, paused_now=None,
                             runner=None, now=None, config_path=None,
                             pod_config_reader=None, agy_hold_runner=None,
-                            overlay_end_runner=None, _extra_weekly_pools=None) -> dict:
+                            overlay_end_runner=None, _extra_weekly_pools=None,
+                            _quota_snapshot=None) -> dict:
     """Reconcile Claude's two-stage holds and AGY's exact-zero pauses.
 
     Pod readback verifies AGY ownership before transitions and after mutations.
@@ -1686,6 +1718,10 @@ def reconcile_paused_agents(admin, records, assessments: dict, *, paused_now=Non
                 if ours and result['ok']:
                     _notify(admin, f'undrain:{provider}:{int(resets_at or now)}', f'OS resumed provider {provider}.')
             elif is_paused:
+                meta = (initial_holds.get('paused_meta') or {}).get(provider) if isinstance(initial_holds, dict) else None
+                if isinstance(meta, dict) and (parse_conditional_pause_reason(meta.get('reason')) is not None
+                                               or (not tracked and (meta.get('reason') or meta.get('owner')))):
+                    continue
                 tracked_reset = tracked.get('resets_at') if tracked else None
                 reset_due = type(tracked_reset) in (int, float) and now >= tracked_reset
                 own_pause = bool(tracked) and tracked.get('stage') == 'paused'
@@ -1745,6 +1781,18 @@ def reconcile_paused_agents(admin, records, assessments: dict, *, paused_now=Non
         if paused_now is None and isinstance(last_holds, dict) and last_holds.get('ok'):
             paused = [a for a in last_holds['paused_agents'] if a in HOLD_TARGETS]
             soft_drained = [a for a in last_holds['soft_drained_agents'] if a in HOLD_TARGETS]
+    else:
+        last_holds = None
+    cond_holds = last_holds if isinstance(last_holds, dict) and last_holds.get('ok') else (None if metered_mutated else initial_holds)
+    if cond_holds is None and paused_now is None and config_path is None and (has_agy or callable(pod_config_reader)):
+        cond_holds = _read_holds()
+    cond_actions, final_holds = _reconcile_conditional_pauses(
+        admin, records, cond_holds, _weekly_pool_readings(assessments, _quota_snapshot, now),
+        read_holds=_read_holds, runner=runner, now=now)
+    actions.extend(cond_actions)
+    if paused_now is None and isinstance(final_holds, dict) and final_holds.get('ok'):
+        paused = [a for a in final_holds['paused_agents'] if a in HOLD_TARGETS]
+        soft_drained = [a for a in final_holds['soft_drained_agents'] if a in HOLD_TARGETS]
 
     active_overlay_runner = overlay_end_runner if callable(overlay_end_runner) else None
     overlay_ends = _deliver_pending_reset_overlays(records, overlay_runner=active_overlay_runner, now=now)
@@ -1794,6 +1842,7 @@ def upkeep(admin, records=None, quota=None, *, codex_usage=None, agy_usage=None,
         admin, records, assessments, paused_now=paused_now, runner=runner, now=now,
         config_path=config_path, pod_config_reader=pod_config_reader, agy_hold_runner=agy_hold_runner,
         overlay_end_runner=overlay_end_runner, _extra_weekly_pools=extra_weekly_pools,
+        _quota_snapshot=agy_usage,
     )
     return {'assessments': assessments, **reconciled, **({'agy_log': agy_log} if agy_log is not None else {})}
 
@@ -1805,111 +1854,6 @@ def _notify(admin, dedupe_key: str, text: str) -> None:
         admin.relay({'v': 1, 'op': 'notice.send', 'dedupe_key': dedupe_key[:128], 'text_html': html.escape(text)})
     except (OSError, ValueError, AttributeError):
         pass
-
-
-def select_rescue_lead(role_rows, starving_agent: str) -> dict | None:
-    """Choose a running Lead/Director on a DIFFERENT provider than `starving_agent` (FA-17)."""
-    candidates = []
-    for row in role_rows or ():
-        if not isinstance(row, dict) or row.get('state') != 'running' or row.get('pending'):
-            continue
-        if row.get('role') not in ('lead', 'director'):
-            continue
-        route = row.get('requested_route') or {}
-        agent = route.get('agent') if isinstance(route, dict) else None
-        if agent and agent != starving_agent:
-            candidates.append(row)
-    if not candidates:
-        return None
-    candidates.sort(key=lambda r: (0 if r.get('role') == 'lead' else 1, str(r.get('project') or '')))
-    return candidates[0]
-
-
-def handoff_commit_message(objective: str, from_agent: str, to_agent: str, *,
-                           state: str = 'red', reason: str = 'quota_handoff', summary: str = '') -> str:
-    """Format the non-model WIP(handoff) commit message with Handoff-State trailer (FA-17)."""
-    if state not in ('red', 'green'):
-        raise ValueError("Handoff-State must be 'red' or 'green'.")
-    clean_obj = ' '.join(str(objective or 'work').split())[:80]
-    subject = f'WIP(handoff): {clean_obj} ({from_agent} -> {to_agent})'
-    lines = [subject, '']
-    if summary and summary.strip():
-        lines.append(summary.strip()[:400])
-        lines.append('')
-    lines.extend([
-        f'Handoff-Reason: {reason}',
-        f'Handoff-From: {from_agent}',
-        f'Handoff-To: {to_agent}',
-        f'Handoff-State: {state}',
-    ])
-    return '\n'.join(lines) + '\n'
-
-
-def _default_git_runner(worktree, args):
-    proc = subprocess.run(['git', '-C', str(worktree), *args], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
-    return proc.returncode, proc.stdout, proc.stderr
-
-
-def stop_then_commit(worktree: pathlib.Path | str, *, objective: str, from_agent: str, to_agent: str,
-                     is_idle, test_runner=None, git_runner=None, cleanup_callbacks=(),
-                     reason: str = 'quota_handoff', summary: str = '') -> dict:
-    """Non-model stop-then-commit WIP(handoff) checkpoint (FA-17).
-
-    1. Confirms the worker terminal is idle before touching git (prevents two writers in one worktree).
-    2. Runs optional cleanup callbacks (e.g. releasing browser_lease / reaping child helpers on 0%/refused).
-    3. Inspects tracked changes only (untracked scratch/secret files are never staged).
-    4. Optionally runs `test_runner(worktree)` to record an honest `Handoff-State: green|red` trailer.
-    5. Commits tracked changes with zero model tokens so a successor on `to_agent` can resume cleanly.
-    """
-    if not callable(is_idle) or not is_idle():
-        return {'ok': False, 'code': 'worker_not_idle', 'committed': False}
-    cleanups = []
-    for callback in cleanup_callbacks or ():
-        if not callable(callback):
-            continue
-        try:
-            callback()
-            cleanups.append('ok')
-        except Exception as exc:
-            cleanups.append('error:' + type(exc).__name__)
-    git = (lambda *args: _default_git_runner(worktree, args)) if git_runner is None else (
-        lambda *args: git_runner(worktree, list(args)))
-    rc, status_out, err = git('status', '--porcelain', '--untracked-files=no')
-    if rc != 0:
-        return {'ok': False, 'code': 'git_status_failed', 'committed': False,
-                'detail': err[:200], 'cleanups': cleanups}
-    tracked_files = [line[3:].strip() for line in status_out.splitlines() if len(line) > 3]
-    if not tracked_files:
-        rc_head, head_out, _ = git('rev-parse', 'HEAD')
-        return {'ok': True, 'committed': False, 'state': 'clean',
-                'head': head_out.strip() if rc_head == 0 else None, 'files': [], 'cleanups': cleanups}
-    handoff_state = 'red'
-    if callable(test_runner):
-        try:
-            handoff_state = 'green' if bool(test_runner(worktree)) else 'red'
-        except Exception:
-            handoff_state = 'red'
-    rc_add, _, err_add = git('add', '-u')
-    if rc_add != 0:
-        return {'ok': False, 'code': 'git_add_failed', 'committed': False,
-                'detail': err_add[:200], 'cleanups': cleanups}
-    message = handoff_commit_message(objective, from_agent, to_agent, state=handoff_state,
-                                     reason=reason, summary=summary)
-    rc_commit, _, err_commit = git('commit', '--no-verify', '-m', message)
-    if rc_commit != 0:
-        return {'ok': False, 'code': 'git_commit_failed', 'committed': False,
-                'detail': err_commit[:200], 'cleanups': cleanups}
-    rc_head, head_out, _ = git('rev-parse', 'HEAD')
-    return {
-        'ok': True,
-        'committed': True,
-        'head': head_out.strip() if rc_head == 0 else None,
-        'handoff_state': handoff_state,
-        'files': tracked_files,
-        'cleanups': cleanups,
-        'message': message,
-    }
 
 
 _AGY_INDIVIDUAL_QUOTA_BANNER = re.compile(

@@ -5024,7 +5024,11 @@ class Relay:
             lines.append(html.escape(what_line))
             lines.append('Orca keeps running.')
         elif cap == 'dev.reboot':
-            if what_line == 'Restarts dev.':
+            from om_neighbour_restart import NO_ANSWER_CONSEQUENCE, split_no_answer_consequence
+            if split_no_answer_consequence(args.get('consequence'))[0]:
+                lines.append(html.escape(what_line))
+                lines.append(html.escape(NO_ANSWER_CONSEQUENCE))
+            elif what_line == 'Restarts dev.':
                 lines.append('Restarts dev. Everything comes back by itself.')
             else:
                 lines.append(html.escape(what_line))

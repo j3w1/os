@@ -130,8 +130,8 @@ jobs:
         with:
           persist-credentials: false
       - *python
-      - name: Prove release hold, frozen lead alert, automatic return, and bounded boot resume
-        run: python3 -B tools/try-release-return.py --case box4 --case box5 --case box7
+      - name: Prove release hold, frozen lead alert, automatic return, bounded boot resume, and Pod return
+        run: python3 -B tools/try-release-return.py --case box4 --case box5 --case box7 --case pod-return
 
   browser_file_dialog:
     name: Browser file dialogs in Arch container
@@ -159,10 +159,12 @@ jobs:
               python3 -B /work/tools/try-browser-file-dialog.py
             '
       - name: Prove Save page as cause and temporary-context download events with real Chromium (#429)
+        timeout-minutes: 5
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends xvfb xdotool openbox
+          apt_opts=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=3)
+          sudo apt-get "${apt_opts[@]}" update
+          sudo apt-get "${apt_opts[@]}" install --yes --no-install-recommends xvfb xdotool openbox
           python3 -B tools/try-browser-file-dialog.py --save-page-as
 
   hermes_windows:

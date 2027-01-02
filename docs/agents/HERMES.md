@@ -925,10 +925,27 @@ sudo omctl host hermes preserve apply
 | OS's guide, `skills/ce-operator/` | Never preserved: it is the installed release's, mounted read-only; a restore keeps its empty mount point, and OS's helper units run without the mount |
 
 **What `preserve apply` does.** It pauses only Hermes for a consistent capture and resumes it
-before uploading. Nothing on GitHub is readable: the four parts are age-encrypted, and the manifest,
+before uploading. Nothing on `main` is readable: the four parts are age-encrypted, and the manifest,
 the commit and the messages name no file, folder, database or link. It commits without force, uploads the encrypted objects and reads them back
 from a fresh clone. An unchanged state makes no commit. Remote edits, a lost push answer, storage
 over the cap and an incomplete capture all stop safely without advancing `main`.
+
+- **Reading copy (`readable` branch).** Only after the encrypted backup is pushed, read back,
+  recorded, reported finished and its management lock released, `preserve apply` updates a
+  reading-only copy of the notes (`SOUL.md`, `memories/`, personal or edited `skills/`, `hooks/`,
+  `scripts/`, `cron/jobs.json` and `config.yaml.sanitized`) on branch `readable` of the same
+  private repository. The backup branch must never be `readable`. A restore never uses the
+  `readable` branch, and any fault or timeout in the reading copy warns and never stops, changes or
+  delays a backup or a restore. Unmodified shipped skill files are not shown; both paths (file and
+  folder names) and exact UTF-8 content are checked with `om_redact.sanitize`, and anything
+  flagged, non-UTF-8, oversized or causing a check error is not shown. The copy ends with one
+  counts-only line (`shown`, `shipped not shown`, `not shown by the check`) and puts no file names
+  in logs or errors. Nothing readable is published unless GitHub confirms directly before the push
+  that the repository is private. Pushes are normal without force: deleted or newly held-back files
+  disappear from the newest commit, while older versions stay in the `readable` branch's Git
+  history. The temporary working folder and its `.git` data live in memory under
+  `/run/om-hermes-readable`, are removed after every run or stop, and any leftover is cleared
+  before the next run starts.
 
 - **What cannot be read stops it.** A file, a folder or a database that is unreadable, busy or damaged, or that a
   restore would refuse, stops the backup before a commit. The message gives the number; the names are in
@@ -967,11 +984,10 @@ over the cap and an incomplete capture all stop safely without advancing `main`.
 
 - `skills/.bundled_manifest` and `.om-seed.json` are preserved as they are, so after a restore Hermes
   and OS still know which skills are unmodified, changed or deleted.
-- A new preservation has `schema_version` 3; `restore` and `recover` also read version 2, the earlier form with
-  readable files. `recover` walks past an older one, and stops at a newer one and asks you to update OS, as
-  0.6.634 and older do at a version 3 copy. Exporting one needs the current `Export-HermesRestore.ps1` on
-  each workstation. The repository's
-  RESTORE.md, rewritten by every publish, carries the import steps.
+- A preservation has `schema_version` 3 (encrypted four-part form). `restore` and `recover` accept
+  version 3 only; `recover` walks past older versions (including retired version 2) and stops at any newer
+  version to ask you to update OS. Exporting a backup needs the current `Export-HermesRestore.ps1` on each
+  workstation. The repository's RESTORE.md, rewritten by every publish, carries the import steps.
 
 **The recovery identity never comes to this machine.** You decrypt on your workstation and import the result
 here, re-encrypted to a key that exists for one import only. `sudo omctl host hermes restore
@@ -1011,28 +1027,44 @@ sudo omctl host hermes restore --import ~/hermes-export --target scratch apply  
    `EXPORT.json` SHA-256 it prints with the exporting workstation's. The key stays.
 5. `--target scratch apply` imports into `/home/om-hermes-preserve/scratch/ID/home`, in a unit that
    sees only the clone and that folder: never the live home, no network, and Hermes keeps running.
-   The checks run on the result. A version 3 copy stays there: the next import refuses until you removed it, and
-   prints the command. A version 2 copy stays until the next scratch import.
+   The checks run on the result. The copy stays there: the next scratch import refuses until you remove
+   it, and prints the command.
 
-Once an import `apply` has decrypted with the transport key, the key is destroyed, whatever happens
-next; a further import needs `--import-prepare` and a new export.
+Once an import `apply` (`--target scratch apply` or `--target live apply`) has decrypted with the transport
+key, the key is destroyed, whatever happens next; a further `apply` needs `--import-prepare` and a new export.
+Previews (without `apply`) keep the transport key.
 
-**Replacing the live state with a version 3 copy** is a case for the OS lead:
-[Put a restored copy in place](#put-a-restored-copy-in-place). `--target live` refuses it before anything changes.
+**Replacing the live state (`--target live`):** use `--target live` directly (after a preview, which keeps the
+key), or run `--import-prepare` and export again if you already ran `--target scratch apply`:
 
-**Replacing the live state with a version 2 copy:** prepare and export again, then
-`sudo omctl host hermes restore --import ~/hermes-export --target live apply`. It asks
-`RESTORE-HERMES` and keeps a rollback copy in `/home/om-hermes-preserve/restore-rollback/ID`. It leaves Hermes paused (schedules and new Telegram turns) until you run `hermes resume`
-inside chat. Sign in and pair again if needed. A failure leaves Hermes stopped and disabled, and
-`sudo omctl host hermes status` shows the hold.
+```bash
+sudo omctl host hermes restore --import ~/hermes-export --target live         # preview + live preflight (keeps key)
+sudo omctl host hermes restore --import ~/hermes-export --target live apply   # RESTORE-HERMES (consumes key)
+```
 
-A version 2 copy left out unmodified skill files; the restore rebuilds them from the installed releases, and
-the import preview says when a release no longer holds the recorded bytes:
-- a Hermes file it ships in another version comes from the installed release, and Hermes treats
-  those named skills as yours until `omctl host hermes chat -- skills reset NAME --restore`
-  (which also replaces any edit of yours in that skill);
-- an OS file in another version needs nothing: OS's seeding records it at the next start;
-- a file no release ships any more is counted, named and not restored.
+All preflight checks (open chats, export, decryption, shapes, links, candidate safety scan, free space,
+mount/bind-mount identity, live-home readability, and non-symlink safety on `cron` and login/pairing paths)
+run before anything changes; any refusal leaves the live Hermes untouched. With `apply` (after `RESTORE-HERMES`),
+OS stages and verifies a complete copy beside the running Hermes, records the state file first
+(`/var/lib/om/hermes/live-restore.json`), establishes a verified hold and stops Hermes, reconciles current
+logins and pairings from the stopped source and re-verifies the staged candidate digest and inert stores,
+atomically swaps the live home with the staged copy, pauses Hermes, and restores original unit enablement and
+running state (verifying Hermes comes up active before committing).
+
+The previous Hermes stays complete beside the live home (`/home/om-hermes/.hermes-restore-previous-ID`)
+until you remove it or run another live restore.
+
+- **Go back to the previous Hermes (after completion or any interruption):**
+  `sudo omctl host hermes restore --rollback` previews first; rolling back a completed restore warns that it
+  deletes the restored Hermes and everything written since the restore time, and
+  `sudo omctl host hermes restore --rollback apply` asks for typed confirmation (`ROLLBACK-HERMES`).
+- **Continue an interrupted live restore:**
+  `sudo omctl host hermes restore --continue apply`
+
+Any interruption after stopping leaves Hermes stopped and disabled so a half-state never starts on reboot,
+and `sudo omctl host hermes status` shows the hold. Works both on a running server and on a rebuilt server
+with no existing Hermes home. The first real live restore on the production server gets its own owner
+decision card before running.
 
 **Without the Windows helper.** The export is `age -d -i IDENTITY FILE | age -r RECIPIENT -o OUT` for each
 `payload/*.tar.zst.age` of the revision, plus `EXPORT.json`. Any machine where you hold the identity
@@ -1093,25 +1125,27 @@ which replaces the key of a manual export you have not imported yet: that export
 
 ### Put a restored copy in place
 
-A version 3 copy stays in its new folder. Putting it into the live Hermes is a case for the OS lead until the safe
-command of [#337](https://github.com/j3w1/os/issues/337) is here. Do not move folders by hand: logins and pairings
-are in no backup, and a wrong order of steps can lose them.
+Use `sudo omctl host hermes restore --import ~/hermes-export --target live apply` (see above). Do not move
+folders by hand: logins and pairings are in no backup, and `--target live apply` preserves them, checks
+every file before swapping, keeps the previous Hermes complete beside the live one, and provides
+`sudo omctl host hermes restore --rollback apply` to go back. The first real live restore on the production
+server gets its own owner decision card first.
 
 <a id="what-a-restore-proves-before-it-replaces-anything"></a>
 
 ### What a restore proves
 
-The decrypted copy is checked before it is used, and the restored files again after:
+The decrypted copy is checked before it is used, and the staged files again before the atomic swap:
 
 | Check | Fails when |
 |---|---|
 | Plaintext | A component's digest differs from the manifest; a member is not where, or not as many as, the manifest says; a path repeats; a member is a credential path (`.env`, `auth.json`, …) a restore keeps |
-| Shape (version 3) | The folder is not new and empty, the manifest has another field, a path lies below a file or a link, or a link names a credential |
-| Readable tree (version 2) | A file is missing, extra, or not at its recorded digest |
-| Databases | `integrity_check` fails, or in a version 2 copy the row digest differs |
+| Shape | The staging folder is not new and empty, the manifest has another field, a path lies below a file or a link, or a link names a credential or collides with a folder |
+| Live preflight | `cron` or a login/pairing path in the live home is a symlink, any file or folder in the live home cannot be read, the home is on another mount, or free space is below the staged copy + 32 MiB margin |
+| Databases | `integrity_check` fails |
 | Search | Full-text search does not return each of up to five known messages, spread over the whole history, for its own longest plain word |
 | Lineage | A session names a parent that does not exist, a chain loops, or a message has no session |
-| Result | A restored file differs from the decrypted one or has another mode, `cron/jobs.json` is not the empty store, or, in a version 2 copy, the restored `state.db` answers the search and lineage checks differently from the candidate |
+| Result | A staged file or preserved login/pairing differs from its source or has an unexpected owner-only mode (`0600`/`0700`), `cron/jobs.json` is not the empty store, or an active waiting-delivery store remains outside `cron/restored-inert/` |
 
 The queries come from the data itself, never from a model, and the output is counts, message ids
 and digests, never a message, a title or a session id. If Hermes's own markers say its search index
@@ -1123,11 +1157,12 @@ the result says that the check did not pass. Resuming a real session is proven l
 
 A restored home never runs anything from before. `cron/jobs.json` and the cron delivery queue
 (`cron/deliveries.db`) move to `cron/restored-inert/N/`, a new N each restore, and `cron/jobs.json`
-is the empty store again. The restore prints how many jobs it kept; re-create deliberately what you
-still want. A restore never revives monitoring. The protected environment's mount points (`.env`,
-`.op.env`, `profiles/`) are recreated as `om-hermes`, for a version 3 copy by the next start. If the administrator is
-set up, a live restore of a version 2 copy first moves its epoch, so no operation requested before the restore starts
-after it; if the epoch cannot move, nothing is restored.
+is the empty store again. The restore prints counts of archived jobs and waiting messages separately;
+re-create deliberately what you still want. A restore never revives monitoring. The protected
+environment's mount points (`.env`, `.op.env`, `profiles/`, `skills/ce-operator/`) are set up as
+`om-hermes` during staging. If the administrator is set up, both `--target live apply` and a
+`--rollback apply` that replaces a live home first move its epoch, so no operation requested before
+the replacement starts after it; if the epoch cannot move, nothing is replaced.
 
 ### When the disk fills or GitHub refuses
 
@@ -1185,11 +1220,13 @@ sudo omctl host hermes recover apply      # with the key: the transport key and 
    the configured `state_repo`. Run that command from an owner shell. Use the repository and
    revocation instructions printed by `recover` to identify and remove the old machine's key,
    which can still write.
-2. Run `recover apply` again. It finds the latest preservation on `main`, prepares the transport key
+2. Run `recover apply` again. It finds the latest version 3 preservation on `main`, prepares the transport key
    and prints the `Export-HermesRestore.ps1` command for that revision. Export on your workstation, copy the
-   folder here and [import it](#restore-decrypt-on-laptop-1-import-here) with `--target scratch`. `recover` ends
-   there; [the next step](#put-a-restored-copy-in-place) is a case for the OS lead. An older copy of version 2 goes in with
-   `--target live`, after preparing and exporting again.
+   folder here, and [import it](#restore-decrypt-on-laptop-1-import-here): preview (without `apply`, which
+   keeps the key), then apply into live Hermes with
+   `sudo omctl host hermes restore --import <folder> --target live apply` (or inspect in scratch first with
+   `--target scratch apply`, then run `--import-prepare` and export again before `--target live apply`).
+   Legacy version 2 backups are retired and refused.
 3. Sign Codex in again and store the Telegram bot token with `telegram apply`: they are never
    preserved.
 

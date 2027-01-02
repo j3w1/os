@@ -12398,6 +12398,85 @@ class RetainedRunReassociation1165Tests(unittest.TestCase):
         self.assertIn('another Run', item['message'])
         self.assertEqual(self.orca.runs['run_other'], other)
 
+    def test_standing_seat_returns_from_closed_objective_run_and_stays_on_open_objective_run(self):
+        """#405 c3: seat repair returns a standing seat from a closed objective Run, never from an open one."""
+        home = self.root / 'home'
+        obj_dir = home / '.local' / 'state' / 'pod' / 'objectives' / 'j3w1--os'
+        obj_dir.mkdir(parents=True)
+
+        def write_log(name, entries):
+            path = obj_dir / f'{name}.jsonl'
+            path.write_text(''.join(json.dumps(entry) + '\n' for entry in entries), encoding='utf-8')
+            return path
+
+        def seat_on_objective(obj_run):
+            self.setUp()
+            # Register obj_run first so run-current returns obj_run while standing Run still names HANDLE.
+            self.orca.run(obj_run, self.HANDLE, pane_key='tab1:leaf1')
+            self.orca.run(self.RUN, self.HANDLE, pane_key='tab1:leaf1')
+            self.registry.register(self.RUN, self.HANDLE)
+
+        open_entries = [
+            {'kind': 'objective', 'id': 'issue-901', 'repository': 'j3w1/os',
+             'worktree': self.record['worktree'], 'run': 'run_obj-open', 'at': '2027-01-02T00:00:00Z'},
+            {'kind': 'criterion', 'id': 'c1', 'state': 'open', 'at': '2027-01-02T00:00:01Z'},
+        ]
+        log_path = write_log('issue-901', open_entries)
+        clean_env = {k: v for k, v in os.environ.items() if k not in ('POD_STATE_HOME', 'XDG_STATE_HOME')}
+        with patch.object(rt.c, 'HOME', home), patch.dict(os.environ, clean_env, clear=True):
+            # 1. Open objective: seat stays where it is, zero run-use calls.
+            seat_on_objective('run_obj-open')
+            self.untouched(self.recover(), 'run_current_mismatch')
+            self.assertEqual(self.orca.runs['run_obj-open']['coordinator_handle'], self.HANDLE)
+
+            # 2. Closed objective (dropped): seat repair returns seat to its standing Run.
+            write_log('issue-901', [
+                *open_entries,
+                {'kind': 'objective', 'dropped': True, 'at': '2027-01-02T00:05:00Z'},
+            ])
+            seat_on_objective('run_obj-open')
+            item = self.recover()
+            self.assertEqual((item['status'], item['fenced'], item['associated']), ('back', True, True), item)
+            self.bound()
+
+            # 3. Closed objective (merged): seat repair also returns seat to its standing Run.
+            log_path.unlink()
+            write_log('issue-902', [
+                {'kind': 'objective', 'id': 'issue-902', 'repository': 'j3w1/os',
+                 'worktree': self.record['worktree'], 'run': 'run_obj-merged', 'at': '2027-01-02T00:00:00Z'},
+                {'kind': 'criterion', 'id': 'c1', 'state': 'met', 'at': '2027-01-02T00:04:00Z'},
+                {'kind': 'effect', 'id': 'e1', 'effect': 'merge', 'phase': 'intent', 'at': '2027-01-02T00:04:30Z'},
+                {'kind': 'effect', 'id': 'e1', 'effect': 'merge', 'phase': 'outcome', 'merged': True,
+                 'at': '2027-01-02T00:05:00Z'},
+            ])
+            seat_on_objective('run_obj-merged')
+            item = self.recover()
+            self.assertEqual((item['status'], item['fenced'], item['associated']), ('back', True, True), item)
+            self.bound()
+
+            # 4. Regression for a1.2: a clean Orca run-use refusal holds without setting bind_unproved,
+            # so a subsequent recovery pass can still succeed.
+            seat_on_objective('run_obj-merged')
+            self.orca.before[('orchestration', 'run-use')] = lambda _: self.orca.refuse('run_use_denied')
+            refused_item = self.recover()
+            self.assertEqual((refused_item['status'], refused_item['code'], refused_item.get('bind_unproved')),
+                             ('held', 'run_current_mismatch', None), refused_item)
+            self.assertIn('run_use_denied', refused_item['message'])
+            del self.orca.before[('orchestration', 'run-use')]
+            retry_item = self.recover()
+            self.assertEqual((retry_item['status'], retry_item['fenced'], retry_item['associated']),
+                             ('back', True, True), retry_item)
+
+            # 5. Regression for a1.3: a standing Run naming this handle with a different pane key stays held.
+            seat_on_objective('run_obj-merged')
+            self.orca.runs[self.RUN]['coordinator_pane_key'] = 'tab9:leaf9'
+            self.untouched(self.recover(), 'run_current_mismatch')
+
+            # 6. Malformed Pod log in objectives dir fails closed: seat stays where it is.
+            (obj_dir / 'bad-log.jsonl').write_text('{not-json\n', encoding='utf-8')
+            seat_on_objective('run_obj-merged')
+            self.untouched(self.recover(), 'run_current_mismatch')
+
     def test_a_reply_without_its_run_field_is_unread_not_unbound(self):
         self.orca.run(self.RUN, None)
         for reply in (lambda _: self.orca.reply(), lambda _: self.orca.refuse('runtime_unavailable'),
@@ -13024,6 +13103,98 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             self.assertNotIn('sidebar_parent', rec3)
             self.assertEqual(self.acme_lead_row['parentWorktreeId'], other_row['id'])
             self.assertIn('The worktree has another Orca parent', err.getvalue())
+
+    def test_reconcile_preview_names_lead_and_proposed_sidebar_parent_without_moving(self):
+        """#405 c1: reconcile preview names the lead row and its proposed sidebar parent without moving it."""
+        self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
+        rows = {
+            str(self.global_dir): self.global_dir_row,
+            str(self.acme_lead): self.acme_lead_row,
+        }
+        boot = '12345678-1234-4234-8234-123456789abc'
+        process = {'pid': 301, 'start_ticks': '700'}
+        with self._cfg_patch()[0], self._cfg_patch()[1], patch.object(rt.st, 'boot_id', return_value=boot):
+            native = self._native('acme', rows, runtime_id='rt-1')
+            res = rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
+                               agent='claude', model='claude-sonnet-5-6', effort='medium')
+            self.assertEqual(res['code'], 'started')
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+
+            rec = rt.RoleRecords(self.store).change('lead', 'acme', lambda row: row.update(
+                state='running', pending=None, boot_id=boot, orca_runtime='rt-1',
+                pane_key='tab-1:leaf-1', incarnation='inc-1', provider_process=process, run_generation=1))
+            native.pane.update(handle=rec['terminal'], incarnationId='inc-1', tabId='tab-1', leafId='leaf-1',
+                               connected=True, orphaned=False, executionHostId='local',
+                               worktreePath=rec['worktree'])
+            native.runs[rec['run']] = {
+                'id': rec['run'], 'legacy': 0, 'coordinator_handle': rec['terminal'],
+                'consumer_generation': 1, 'coordinator_pane_key': 'tab-1:leaf-1',
+            }
+
+            # Create acme's protected Director so reconcile apply will move acme lead under acme Director.
+            self._make_linked_worktree(self.acme_dir, 'orca/ce-director')
+            rows[str(self.acme_dir)] = self.acme_dir_row
+            seen = {'process': process, 'handle': rec['terminal'], 'pane_key': 'tab-1:leaf-1'}
+            orig_orca = native.orca
+
+            def with_terminal_and_run(*words, write=False, timeout=30):
+                if words[:2] == ('terminal', 'show'):
+                    native.calls.append((words, write))
+                    return {'ok': True, '_meta': {'runtimeId': 'rt-1'}, 'result': {'terminal': dict(native.pane)}}
+                if words[:2] in (('orchestration', 'run-show'), ('orchestration', 'run-current')):
+                    native.calls.append((words, write))
+                    return {'ok': True, '_meta': {'runtimeId': 'rt-1'}, 'result': {'run': dict(native.runs[rec['run']])}}
+                return orig_orca(*words, write=write, timeout=timeout)
+
+            def run_reconcile(*words):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(rt.main(['lead', 'acme', 'reconcile', *words]), 0)
+                return out.getvalue()
+
+            with (patch.object(native, 'orca', side_effect=with_terminal_and_run),
+                  patch.object(rt.st, 'Store', return_value=self.store),
+                  patch.object(rt, 'Native', return_value=native),
+                  patch.object(rt, '_reconcile_process_observation', return_value=seen),
+                  patch.object(rt, '_check_role_process'),
+                  patch.object(rt, 'run_coordinator_handles', return_value=frozenset({rec['terminal']}))):
+                native.calls.clear()
+                plan = json.loads(run_reconcile('--json'))
+                text = run_reconcile()
+                self.assertEqual(plan['changes'], [])
+                self.assertEqual(plan['sidebar_parent'], {
+                    'lead': 'acme lead',
+                    'worktree': str(self.acme_lead),
+                    'parent': 'acme Director',
+                    'parent_worktree': str(self.acme_dir),
+                })
+                self.assertIn('acme lead', text)
+                self.assertIn('acme Director', text)
+                # Preview did not move the lead row or issue any write.
+                self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+                self.assertEqual([w for w, is_write in native.calls if is_write], [])
+
+                # Running CLI reconcile apply (rebind=True, reassociate=True) moves acme lead under acme Director.
+                applied = json.loads(run_reconcile('--json', 'apply'))
+                self.assertEqual(applied['sidebar_parent'], 'set to acme Director')
+                self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
+
+                # Follow-up preview reports no sidebar parent move.
+                after = json.loads(run_reconcile('--json'))
+                self.assertNotIn('sidebar_parent', after)
+                self.assertNotIn('sidebar_parent_unread', after)
+
+                # Unreadable sidebar parent is reported explicitly, never as "No field would change."
+                with patch.object(native, 'preview_lead_parent',
+                                  side_effect=ValueError('Orca did not prove whether acme Director exists.')):
+                    unread_plan = json.loads(run_reconcile('--json'))
+                    unread_text = run_reconcile()
+                self.assertNotIn('sidebar_parent', unread_plan)
+                self.assertEqual(unread_plan['sidebar_parent_unread'],
+                                 'Orca did not prove whether acme Director exists.')
+                self.assertIn('Sidebar parent: could not be read: Orca did not prove whether acme Director exists.',
+                              unread_text)
+                self.assertNotIn('No field would change.', unread_text)
 
     def test_dead_parent_counts_as_missing_and_unapplied_placement_warns_in_reconcile(self):
         import om_admin_fam_pod as fam
