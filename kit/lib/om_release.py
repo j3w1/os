@@ -84,6 +84,7 @@ OM_COMMS_AFFECTING = frozenset({
     'lib/om_work/link_latency.py',
     'lib/om_work/live_feed.py',
     'lib/om_work/projection.py',
+    'lib/om_orca_quota.py',
     'lib/om_browser_ui/system_view.py',
     'lib/om_roles_thin.py',
     'lib/om_admin_store.py',
@@ -97,6 +98,7 @@ OM_COMMS_CODE = (
     inst.DEST / 'lib/om_work/link_latency.py',
     inst.DEST / 'lib/om_work/live_feed.py',
     inst.DEST / 'lib/om_work/projection.py',
+    inst.DEST / 'lib/om_orca_quota.py',
     inst.DEST / 'lib/om_browser_ui/system_view.py',
     inst.DEST / 'lib/om_roles_thin.py',
     inst.DEST / 'lib/om_admin_store.py',
@@ -2847,16 +2849,27 @@ def recovery(role) -> int:
         raise ValueError('Source checkout failed release verification; nothing repaired.')
     require_host(HOSTS[role])
     with transaction_lock(role):
+        import om_kit
+        prior_installed = om_kit.installed_release() if role == 'dev' else None
         if role == 'dev':
             import om_hold
             om_hold.assert_no_hold('release.recovery')
         inst.sync_source(role)
         inst.write_completions()
-        import om_kit
         failures, partial = om_kit.integrity()
         source_bad = [f for f in failures if not f.startswith('Managed configuration changed')]
         if source_bad:
             raise ValueError('Control plane still fails integrity: ' + '; '.join(source_bad[:5]))
+        if role == 'dev':
+            import om_release_jobs as rj
+            if rj.BLOCKED_VERSIONS_PATH.parent.exists() and os.access(rj.BLOCKED_VERSIONS_PATH.parent, os.W_OK):
+                after_installed = om_kit.installed_release()
+                note = rj.reconcile_ordinary_blocked_versions(
+                    (prior_installed or {}).get('version'), (after_installed or {}).get('version'),
+                    prior_commit=(prior_installed or {}).get('source_commit') or '',
+                    path=rj.BLOCKED_VERSIONS_PATH, expected_uid=os.geteuid())
+                if note:
+                    echo(note)
     echo('\n✓ Control plane repaired.\n\nRun:\n  sudo omctl host update apply\n\nfor ordinary reconciliation.')
     if role == 'dev':
         for line in browser_controller_lines(browser_controller_restarts()):
@@ -3446,6 +3459,7 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
             import om_hold
             om_hold.assert_no_hold('release.apply')
         lane_prepared = None
+        prior_installed = om_kit.installed_release() if role == 'dev' else None
         try:
             try:
                 if role == 'dev':
@@ -3677,6 +3691,18 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                          '(re-runs the verdict on the installed candidate with no second exchange).')
                     code = max(code, 1)
             result_code = max(code, 1) if tx.pending_activation_unknown else code
+            deferred_verdict = (os.environ.get('OM_DETACHED_RELEASE') == '1'
+                                and (lane_prepared is not None or lane.INSTALL_LANE_ENABLED))
+            if (role == 'dev' and result_code == 0 and tx.status == 'complete'
+                    and not tx.pending_activation_unknown and not pending_recover and not deferred_verdict):
+                import om_release_jobs as rj
+                if rj.BLOCKED_VERSIONS_PATH.parent.exists() and os.access(rj.BLOCKED_VERSIONS_PATH.parent, os.W_OK):
+                    note = rj.reconcile_ordinary_blocked_versions(
+                        (prior_installed or {}).get('version'), tx.to_version,
+                        prior_commit=(prior_installed or {}).get('source_commit') or '',
+                        path=rj.BLOCKED_VERSIONS_PATH, expected_uid=os.geteuid())
+                    if note:
+                        echo(note)
         except BaseException:
             if lane_prepared is not None and os.environ.get('OM_DETACHED_RELEASE') != '1':
                 try:
@@ -3688,6 +3714,19 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
         res = lane.run_pending_recover(pending_recover[0])
         if res.get('status') == 'FAILED_RESTORED':
             echo(f"Automatic return restored prior version {((res.get('record') or {}).get('prior') or {}).get('version') or 'unknown'}.")
+            if role == 'dev' and tx.to_version:
+                import om_release_jobs as rj
+                if rj.BLOCKED_VERSIONS_PATH.parent.exists() and os.access(rj.BLOCKED_VERSIONS_PATH.parent, os.W_OK):
+                    try:
+                        with transaction_lock(role):
+                            settled = rj.settle_blocked_version(
+                                tx.to_version, succeeded=False,
+                                commit=tx.source_commit or '', reason='automatic_return',
+                                path=rj.BLOCKED_VERSIONS_PATH, expected_uid=os.geteuid())
+                        if not settled:
+                            echo(f'Blocked-versions record {rj.BLOCKED_VERSIONS_PATH} is unreadable; failed version {tx.to_version} remains unsettled.')
+                    except (ValueError, OSError):
+                        echo(f'Blocked-versions record {rj.BLOCKED_VERSIONS_PATH} could not be updated; failed version {tx.to_version} remains unsettled.')
         elif res.get('status') == 'RESTORE':
             echo(f"Automatic return left in RESTORE ({res.get('code') or 'recovery_incomplete'}). Recovery command: {res.get('recovery_command') or ''}")
         else:

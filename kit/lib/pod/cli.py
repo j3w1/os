@@ -196,7 +196,7 @@ def parser() -> argparse.ArgumentParser:
     one.add_argument("action", nargs="?", choices=("edit",))
     sub.add_parser("models", help="model routes and preferences", add_help=False)
     command("doctor", "Read-only installation and capability diagnostics.", objective=False)
-    sub.add_parser("update", help="update the installed bundle", add_help=False)
+    sub.add_parser("update", help="disabled (Pod is supplied by OS; use sudo omctl host update apply)", add_help=False)
     return top
 
 
