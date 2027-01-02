@@ -251,8 +251,11 @@ def main(argv=None):
         result = presentation_records(argv[1])
     elif len(argv) == 1 and argv[0] == 'terminal-cwds':
         result = terminal_cwds()
+    elif len(argv) == 2 and argv[0] == 'folder-procs':
+        import om_task_cleanup as tc
+        result = tc.folder_procs(argv[1])
     else:
-        raise ValueError('usage: om_cleanup_state.py role-reservations|presentation|terminal-cwds [PROJECT]')
+        raise ValueError('usage: om_cleanup_state.py role-reservations|presentation|terminal-cwds|folder-procs [ARG]')
     print(json.dumps(result, sort_keys=True))
     return 0
 
