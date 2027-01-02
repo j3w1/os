@@ -15,7 +15,6 @@ import stat
 import sys
 import time
 
-REINSTALL = "curl -fsSL https://raw.githubusercontent.com/j3w1/pod/main/install.sh | sh"
 OS_REPAIR = "sudo omctl host update apply"
 _RUNTIME_LOCK_FD = None
 # What must exist before the package can even report its own problems.
@@ -58,19 +57,7 @@ def _acquire_runtime_lock():
 
 
 def _repair_sentence(rerun=False):
-    xdg = os.environ.get("XDG_DATA_HOME")
-    base = xdg if xdg and os.path.isabs(xdg) else os.path.join(os.path.expanduser("~"), ".local", "share")
-    managed = False
-    try:
-        with os.fdopen(os.open(os.path.join(base, "pod", "install.json"), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC), "rb") as f:
-            data = f.read(65537)
-        value = json.loads(data.decode("utf-8")) if len(data) <= 65536 else None
-        managed = isinstance(value, dict) and (value.get("schema") == "os-pod-install/v1" or value.get("managed_by") == "os")
-    except (OSError, UnicodeError, ValueError):
-        pass
-    if managed:
-        return ("repair via OS: " if rerun else "Repair via OS: ") + OS_REPAIR
-    return ("rerun: " if rerun else "Reinstall it: ") + REINSTALL
+    return ("repair via OS: " if rerun else "Repair via OS: ") + OS_REPAIR
 
 
 def bundle_dir(script=None):

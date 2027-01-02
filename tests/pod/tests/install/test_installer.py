@@ -622,7 +622,8 @@ class UpdateAndRecoveryTests(InstallerCase):
             self.assertNotIn("Traceback", blocked.stderr)
             shown = blocked.stdout if "--json" in arguments else blocked.stderr
             self.assertIn("incomplete (missing installer.py)", shown)
-            self.assertIn("/main/install.sh", shown)
+            self.assertIn("sudo omctl host update apply", shown)
+            self.assertNotIn("install.sh", shown)
             if "--json" in arguments:
                 self.assertEqual(json.loads(blocked.stdout)["error"]["code"], "bundle_incomplete")
         self.installed()
