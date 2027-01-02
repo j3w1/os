@@ -9055,51 +9055,63 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
             reconcile_mail('install')
 
-    def _watch_pending_pod(self, state, now, *, native=None):
-        """Retry a pending Pod placement/restore via om_release_lane.resume_pod() and alert the OS lead once per wait."""
-        import om_release_lane as lane
-        if not lane.POD_PLACE_ENABLED:
+    @staticmethod
+    def _pending_pod_error_notice(exc: Exception, now) -> dict:
+        raw_msg = ' '.join(str(exc).split())
+        cleaned = re.sub(r'(?:~?/(?:[^\s\'",;:)\]]+))+', '<path>', raw_msg)[:120]
+        err_text = f'{type(exc).__name__}: {cleaned}' if cleaned else type(exc).__name__
+        key = st.digest(['pending-pod-error', err_text])[7:39]
+        subject = f'OS Watch: Pod retry error ({type(exc).__name__})'
+        body = '\n'.join((
+            'Release lane Pod retry raised an error during the monitor sweep.',
+            f'Error: {err_text}.',
+            'Next try: automatic retry on the next monitor sweep.',
+            'Inspect per docs/run/MAINTAIN.md.',
+        ))
+        return {'key': key, 'subject': subject, 'body': body, 'cooldown': 86400, 'queued_at': now}
+
+    @staticmethod
+    def _pending_pod_result_notice(res: dict) -> dict | None:
+        code = res.get('code')
+        if code in ('pod_place_disabled', 'no_pending_pod', 'lock_busy', 'pod_superseded'):
             return None
-        res = lane.resume_pod()
-        if not isinstance(res, dict) or res.get('code') in (
-                'pod_place_disabled', 'no_pending_pod', 'lock_busy', 'pod_superseded'):
-            return None
-        pod = res.get('pod')
-        if not isinstance(pod, dict) or not pod.get('pending'):
-            return None
+        pod = res.get('pod') if isinstance(res.get('pod'), dict) else {}
         pstate = str(pod.get('state') or '')
-        is_unfinished = (pstate == 'unfinished')
-        if not is_unfinished and not pod.get('escalate_to_lead'):
-            return {'status': 'waiting', 'state': pstate}
+        is_failed = (pstate == 'failed' or res.get('status') == 'FAILED' or code == 'pod_restore_failed')
+        is_unfinished = (not is_failed and bool(pod.get('pending')) and pstate == 'unfinished')
+        is_waiting = (not is_failed and not is_unfinished and bool(pod.get('pending')) and bool(pod.get('escalate_to_lead')))
+        if not (is_failed or is_unfinished or is_waiting):
+            return None
         tx_id = str(res.get('transaction_id') or '')
-        phase = str(pod.get('phase') or '')
-        kind = 'unfinished' if is_unfinished else 'waiting'
-        first_at = str(pod.get('first_deferred_at') or '')
-        wait_key = st.digest(['pending-pod', tx_id, phase, kind, first_at])[7:39]
-        reported = state.get('pod_wait_reported')
-        if isinstance(reported, dict) and wait_key in reported:
-            return {'status': 'already_reported', 'key': wait_key}
-        control = self.store.state()
-        if control.get('mode') != 'normal' or not control.get('setup') or self.store.foreign():
-            return {'status': 'control_inactive', 'key': wait_key}
-        quiet, _ = watch_quiet(self.store)
-        lead_run = self._dev_os_lead_run()
-        if not lead_run or lead_run in quiet:
-            return {'status': 'no_lead', 'key': wait_key}
+        tx_short = tx_id[:12] or 'unknown'
+        phase = str(pod.get('phase') or ('restore' if code == 'pod_restore_failed' else ''))
+        action = 'restore' if phase == 'restore' else 'placement'
         blocker = pod.get('blocker') if isinstance(pod.get('blocker'), dict) else {}
         detail = ' '.join(p for p in (
             str(blocker.get('kind') or ''),
             str(blocker.get('name') or ''),
             f'pid {blocker["pid"]}' if blocker.get('pid') is not None else '',
         ) if p)
-        status_note = str(pod.get('status_text') or pstate or 'pending')
+        status_note = str(pod.get('status_text') or res.get('reason') or code or pstate or 'pending')
         reason = f'{status_note} ({detail})' if detail else status_note
+        if is_failed:
+            key = st.digest(['pending-pod', tx_id, phase, 'failed', status_note])[7:39]
+            subject = f'OS Watch: Pod {action} failed (tx {tx_short})'
+            lines = [
+                f'Release lane Pod state: failed (phase: {phase or "unknown"}, transaction: {tx_id or "unknown"}).',
+                f'Reason: {reason}.',
+                'No further automatic retry will run for this transaction; inspect per docs/run/MAINTAIN.md.',
+            ]
+            return {'key': key, 'subject': subject, 'body': '\n'.join(lines), 'cooldown': None}
+        kind = 'unfinished' if is_unfinished else 'waiting'
+        first_at = str(pod.get('first_deferred_at') or '')
+        key = st.digest(['pending-pod', tx_id, phase, kind, first_at])[7:39]
         wait_s = int(pod.get('wait_seconds') or 0)
         next_try = str(pod.get('next_try') or 'automatic retry on the next monitor sweep')
         bypass_cmd = pod.get('urgent_bypass_command')
-        subject = (f'OS Watch: Pod placement unfinished (tx {tx_id[:12] or "unknown"})'
+        subject = (f'OS Watch: Pod {action} unfinished (tx {tx_short})'
                    if is_unfinished
-                   else f'OS Watch: Pod waiting {wait_s}s ({pstate}, tx {tx_id[:12] or "unknown"})')
+                   else f'OS Watch: Pod waiting {wait_s}s ({pstate}, tx {tx_short})')
         lines = [
             f'Release lane Pod state: {pstate} (phase: {phase or "unknown"}, transaction: {tx_id or "unknown"}).',
             f'Reason: {reason}.',
@@ -9110,25 +9122,96 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             lines.append(f'Urgent repair bypass (OS lead word only): {bypass_cmd.strip()}')
         else:
             lines.append('Urgent bypass is not directly available for this state; inspect per docs/run/MAINTAIN.md.')
-        from om_admin_fam_pod import Native, SERVICE_SENDER, send_to_run
-        outcome = send_to_run(
-            native or Native('os', store=self.store), lead_run, subject, '\n'.join(lines),
-            retry_request=watch_request('pending-pod:' + wait_key + ':' + lead_run),
-            sender_handle=SERVICE_SENDER, wake=True, timeout=OPERATION_MAIL_S,
-            task_deadline_ns=time.monotonic_ns() + OPERATION_MAIL_S * 1_000_000_000,
-        )
-        if outcome.get('state') != 'verified':
-            return {'status': 'send_failed', 'key': wait_key}
-        marks = state.get('pod_wait_reported')
-        if not isinstance(marks, dict):
-            marks = {}
-            state['pod_wait_reported'] = marks
-        marks[wait_key] = now
-        while len(marks) > 32:
-            del marks[min(marks, key=lambda k: marks[k] if isinstance(marks[k], (int, float)) else 0)]
+        return {'key': key, 'subject': subject, 'body': '\n'.join(lines), 'cooldown': None}
+
+    def _queue_pending_pod_notice(self, state, notice: dict, now) -> bool:
+        key = notice['key']
+        pending = state.get('pod_wait_pending')
+        if isinstance(pending, dict) and key in pending:
+            return False
+        reported = state.get('pod_wait_reported')
+        if isinstance(reported, dict) and key in reported:
+            last_at = reported[key]
+            cooldown = notice.get('cooldown')
+            if cooldown is None or (isinstance(last_at, (int, float)) and now - last_at < cooldown):
+                return False
+        if not isinstance(pending, dict):
+            pending = {}
+            state['pod_wait_pending'] = pending
+        pending[key] = {
+            'ref': secrets.token_hex(8),
+            'subject': notice['subject'],
+            'body': notice['body'],
+            'queued_at': notice.get('queued_at', now),
+        }
+        while len(pending) > 16:
+            del pending[min(pending, key=lambda k: (pending[k].get('queued_at', 0) if isinstance(pending[k], dict) else 0))]
         with contextlib.suppress(OSError, st.StoreError):
             self.save(state)
-        return {'status': 'reported', 'key': wait_key, 'to': lead_run}
+        return True
+
+    def _flush_pending_pod_notices(self, state, now, *, native=None):
+        pending = state.get('pod_wait_pending')
+        if not isinstance(pending, dict) or not pending:
+            return None
+        control = self.store.state()
+        if control.get('mode') != 'normal' or not control.get('setup') or self.store.foreign():
+            return {'status': 'control_inactive'}
+        quiet, _ = watch_quiet(self.store)
+        lead_run = self._dev_os_lead_run()
+        if not lead_run or lead_run in quiet:
+            return {'status': 'no_lead'}
+        from om_admin_fam_pod import Native, SERVICE_SENDER, send_to_run
+        runner = native or Native('os', store=self.store)
+        sent_keys, changed = [], False
+        for key in list(pending):
+            entry = pending.get(key)
+            if not isinstance(entry, dict) or not isinstance(entry.get('subject'), str) or not isinstance(entry.get('body'), str):
+                pending.pop(key, None)
+                changed = True
+                continue
+            ref = str(entry.get('ref') or key)
+            outcome = send_to_run(
+                runner, lead_run, entry['subject'], entry['body'],
+                retry_request=watch_request('pending-pod:' + ref + ':' + lead_run),
+                sender_handle=SERVICE_SENDER, wake=True, timeout=OPERATION_MAIL_S,
+                task_deadline_ns=time.monotonic_ns() + OPERATION_MAIL_S * 1_000_000_000,
+            )
+            if outcome.get('state') == 'verified' or outcome.get('code') == 'request_mismatch':
+                pending.pop(key, None)
+                marks = state.get('pod_wait_reported')
+                if not isinstance(marks, dict):
+                    marks = {}
+                    state['pod_wait_reported'] = marks
+                marks[key] = now
+                while len(marks) > 32:
+                    del marks[min(marks, key=lambda k: marks[k] if isinstance(marks[k], (int, float)) else 0)]
+                sent_keys.append(key)
+                changed = True
+        if not pending:
+            state.pop('pod_wait_pending', None)
+        if changed:
+            with contextlib.suppress(OSError, st.StoreError):
+                self.save(state)
+        return {'status': 'reported' if sent_keys else 'send_failed', 'keys': sent_keys, 'to': lead_run}
+
+    def _watch_pending_pod(self, state, now, *, native=None):
+        """Retry a pending Pod placement/restore via om_release_lane.resume_pod() and alert the OS lead."""
+        import om_release_lane as lane
+        if not lane.POD_PLACE_ENABLED:
+            return None
+        notice, res = None, None
+        try:
+            res = lane.resume_pod()
+        except Exception as exc:
+            notice = self._pending_pod_error_notice(exc, now)
+        if notice is None and isinstance(res, dict):
+            notice = self._pending_pod_result_notice(res)
+        if notice is not None:
+            self._queue_pending_pod_notice(state, notice, now)
+        if state.get('pod_wait_pending'):
+            return self._flush_pending_pod_notices(state, now, native=native)
+        return None
 
     def _watch_delivery_pressure(self, epoch):
         import pwd
