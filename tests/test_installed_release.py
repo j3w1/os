@@ -861,10 +861,11 @@ class UnattendedLockAndGateC1b2b2Tests(unittest.TestCase):
             return self._foreign
 
         def state(self):
-            st = {'mode': self._mode}
+            import om_admin_store as st
+            out = {'mode': self._mode}
             if self._installs == 'on':
-                st['installs'] = {'state': 'on', 'since': '2027-01-11T00:00:00+08:00', 'by': 'owner-card'}
-            return st
+                out['installs'] = {'state': 'on', 'since': st.INSTALLS_ON_EARLIEST, 'by': 'owner-card'}
+            return out
 
     def _good_facts(self):
         return {
@@ -931,13 +932,14 @@ class UnattendedLockAndGateC1b2b2Tests(unittest.TestCase):
                     om_release.apply('dev', unattended=True)
 
     def test_no_caller_of_start_unattended_in_kit(self):
-        kit_root = ROOT / 'kit'
+        repo_root = pathlib.Path(__file__).resolve().parents[1]
+        kit_root = repo_root / 'kit'
         hits = []
         for path in kit_root.rglob('*.py'):
             if path.name == 'om_release_jobs.py':
                 continue
             if 'start_unattended' in path.read_text(encoding='utf-8'):
-                hits.append(str(path.relative_to(ROOT)))
+                hits.append(str(path.relative_to(repo_root)))
         self.assertEqual(hits, [])
 
     def test_hand_typed_unattended_refused_and_job_binding_verified(self):
