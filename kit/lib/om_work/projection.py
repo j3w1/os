@@ -63,34 +63,17 @@ SLEEPING_DISPLAY_ROWS = 64
 SLEEPING_SCAN_CAP = 512
 USAGE_TAB_HEADROOM = 16 * 1024
 USAGE_TAB_BYTES = 512 * 1024 - USAGE_TAB_HEADROOM
-POOLS = ('claude-max', 'codex', 'agy-gemini', 'agy-claude')
-AGY_POOLS = ('agy-gemini', 'agy-claude')
+from om_orca_quota import AGY_POOLS, DEFAULT_CACHE_TTL_S as QUOTA_CACHE_TTL_S, POOLS, pool_of
 # Orca titles use short labels; accept full IDs for the same supported Antigravity routes.
 _AGY_TAB_MODELS = frozenset({
     'neon', 'helium', 'hydrogen', 'gemini-4-neon', 'gemini-helium', 'gemini-4-hydrogen',
     'opus', 'sonnet', 'haiku', 'fable', 'claude-opus-5-5', 'claude-sonnet-5-5',
 })
 USAGE_ISSUE_REF = '#759 (Usage quota card)'
-QUOTA_CACHE_TTL_S = 60.0
 
 
 def _dated(value) -> bool:
     return type(value) in (int, float) and value > 1_000_000_000
-
-
-def pool_of(agent: str | None, model: str | None = '') -> str:
-    """Resolve the explicit quota pool id from `(agent, model)` (FB-4, FB-19)."""
-    norm = om_agents.normalize(agent)
-    m = str(model or '').strip().lower()
-    if norm == 'claude':
-        return 'claude-max'
-    if norm == 'codex':
-        return 'codex'
-    if norm == 'antigravity':
-        if 'claude' in m or m.startswith(('opus', 'sonnet', 'haiku', 'fable')):
-            return 'agy-claude'
-        return 'agy-gemini'
-    return ''
 
 
 def pool_of_agent_row(agent: str, model: str, model_source: str) -> str:

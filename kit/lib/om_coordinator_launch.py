@@ -155,19 +155,19 @@ _OWNER_AFFIRMATIVE_RE = re.compile(
 )
 from om_orca_names import COORDINATOR_TAB_PREFIXES as _COORDINATOR_TAB_PREFIXES
 _COORDINATOR_WORD_PAT = '(?:' + '|'.join(re.escape(p.lower()) for p in _COORDINATOR_TAB_PREFIXES) + ')'
-_COORDINATOR_ROLE_RE = re.compile(rf'\b{_COORDINATOR_WORD_PAT}s?\b', re.I)
+_COORDINATOR_ROLE_RE = re.compile(rf'(?<![\w-]){_COORDINATOR_WORD_PAT}s?(?![\w-])', re.I)
 _COORDINATOR_SPEAKER_RE = re.compile(
-    rf'\b{_COORDINATOR_WORD_PAT}s?\b\s*(?:asks?|asking|says?|said|requests?|requesting|notes?|reports?|:)',
+    rf'(?<![\w-]){_COORDINATOR_WORD_PAT}s?(?![\w-])\s*(?:asks?|asking|says?|said|requests?|requesting|notes?|reports?|:)',
     re.I,
 )
 _COORDINATOR_TARGET_CLAUSE_RE = re.compile(
     r'(?:\b(?:switch(?:ing)?|chang(?:e|ing)|mov(?:e|ing)|replac(?:e|ing)|re-?route|routing|override|'
     r'pin(?:ning)?|put(?:ting)?|launch(?:ing)?|run(?:ning)?|escalat(?:e|ing)|set(?:ting)?|'
     r'approv(?:e|ed|ing)|confirm(?:ed|ing)?|authoriz(?:e|ed|ing))\s+'
-    rf'(?:(?:#[0-9]+|[a-z0-9._/-]+)\s+){{0,3}}{_COORDINATOR_WORD_PAT}s?\b|'
-    rf'\b{_COORDINATOR_WORD_PAT}(?:\'s|\u2019s)?\s+(?:route|model|seat|pane|switch|tier|session|job)\b|'
-    rf'\b{_COORDINATOR_WORD_PAT}s?\b\s+(?:to|on|onto|from|using|with|->|=>)\b|'
-    rf'\b(?:for|on)\s+(?:(?:#[0-9]+|[a-z0-9._/-]+)\s+){{0,3}}{_COORDINATOR_WORD_PAT}s?\b)',
+    rf'(?:(?:#[0-9]+|[a-z0-9._/-]+)\s+){{0,3}}(?<![\w-]){_COORDINATOR_WORD_PAT}s?(?![\w-])|'
+    rf'(?<![\w-]){_COORDINATOR_WORD_PAT}(?:\'s|\u2019s)?(?![\w-])\s+(?:route|model|seat|pane|switch|tier|session|job)\b|'
+    rf'(?<![\w-]){_COORDINATOR_WORD_PAT}s?(?![\w-])\s+(?:to|on|onto|from|using|with|->|=>)\b|'
+    rf'\b(?:for|on)\s+(?:(?:#[0-9]+|[a-z0-9._/-]+)\s+){{0,3}}(?<![\w-]){_COORDINATOR_WORD_PAT}s?(?![\w-]))',
     re.I,
 )
 _OTHER_ROLE_RE = re.compile(
@@ -204,7 +204,7 @@ _POD_ASSIGNMENT_DISPLAY_UNACCEPTED_RE = re.compile(
     r'(?:not read|finished, not accepted):',
 )
 _ROUTE_SWITCH_CUE_RE = re.compile(
-    rf'\b(?:route|switch|{_COORDINATOR_WORD_PAT}|model|neon|sol|astra|opus|sonnet|fable|terra|helium|hydrogen|codex|antigravity|claude)\b',
+    rf'(?:\b(?:route|switch|model|neon|sol|astra|opus|sonnet|fable|terra|helium|hydrogen|codex|antigravity|claude)\b|(?<![\w-]){_COORDINATOR_WORD_PAT}(?![\w-]))',
     re.I,
 )
 _CLOSED_RUN_STATES = frozenset({
