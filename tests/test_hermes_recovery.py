@@ -1927,7 +1927,7 @@ class StagedLiveRestoreTests(ImportFixtureCase):
             # TOCTOU: if a newer restore completes while waiting at the prompt, rollback refuses cleanly.
             def mutate_id_during_prompt(_msg, _phrase):
                 changed = json.loads(pr.live_restore_state_path().read_text())
-                changed['id'] = 'newerrestore'
+                changed['id'] = '000000000000' if changed['id'] != '000000000000' else '111111111111'
                 pr._write_live_state(changed)
 
             with patch.object(om_manage, 'confirm', side_effect=mutate_id_during_prompt), \

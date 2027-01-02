@@ -128,6 +128,7 @@ class PreserveRepoCase(unittest.TestCase):
         self.sources = {'hermes': base / 'release/src/skills', 'ce': base / 'kit/templates/hermes-seed/skills'}
         for root in self.sources.values():
             root.mkdir(parents=True)
+        e(patch.dict(st.SKILL_SOURCES, self.sources, clear=True))
         e(contextlib.redirect_stdout(io.StringIO()))
         self.settings = hp.validate_settings({'state_repo': 'j3w1/private-state', 'age_recipient': RECIPIENT, 'lfs_cap_bytes': 10 * 1024**2})
 
