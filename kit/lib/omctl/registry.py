@@ -408,11 +408,11 @@ REGISTRY = (
                         'again; restore --target scratch verifies an import in a root-only folder (--target live is '
                         'switched off until #398).'),
     CommandSpec(('host', 'admin'), 'OS operations: status, setup, controls and native receipts.',
-                args=(P('ACTION', 'status | capabilities | ops | show | setup | stop | resume | resolve | reconcile | '
-                        'probe | monitor',
-                        choices=('status', 'capabilities', 'ops', 'show', 'setup', 'stop', 'resume', 'resolve',
-                                 'reconcile', 'probe', 'monitor')),
-                      P('TARGET', 'The operation id (op-…) for show and resolve.', required=False),
+                args=(P('ACTION', 'status | capabilities | ops | show | setup | stop | resume | installs | resolve | '
+                        'reconcile | probe | monitor',
+                        choices=('status', 'capabilities', 'ops', 'show', 'setup', 'stop', 'resume', 'installs',
+                                 'resolve', 'reconcile', 'probe', 'monitor')),
+                      P('TARGET', 'The operation id (op-…) for show and resolve, or off for installs.', required=False),
                       P('OUTCOME', 'For resolve, the outcome established by native inspection.', required=False,
                         choices=('succeeded', 'failed'))),
                 delegate=_m('om_admin_cli'), json=True, root=None, apply=True,
@@ -762,6 +762,8 @@ OPTION_HELP = {
     '--evidence <dir>': 'With probe: also record the result as a new JSON file in this existing folder.',
     '--import-prepare': 'With restore: make the one-use transport key for an export on your workstation; prints only its recipient.',
     '--import <dir>': 'With restore: the folder Export-HermesRestore.ps1 wrote on your workstation, copied to this machine.',
+    '--continue': 'With restore: resume an interrupted --target live restore from its recorded state.',
+    '--rollback': 'With restore: put the kept previous Hermes home back in place after an interrupted or completed --target live restore.',
     '--payload <name>': 'With browser or secrets backup restore: the published backup to re-encrypt on your workstation (default: the newest).',
     '--import <file>': 'With browser or secrets backup restore: the file Export-BrowserRestore.ps1 wrote on your workstation, copied to this machine.',
     '--stdin': 'Read the value as the exact bytes of standard input; no newline is stripped (use printf \'%s\').',
@@ -796,7 +798,7 @@ OPTION_HELP = {
     '--writable <yes|no>': 'Whether the owner observed a Member write grant for this domain.',
     '--reference <text>': 'Nonsecret reference for the recorded grant, at most 256 characters.',
     '--with-dev': 'Also bind the dev environment, as the alias password-manager-dev.',
-    '--target <where>': 'With restore --import: scratch (a new folder; nothing live changes) or, for a version 2 copy only, live (RESTORE-HERMES).',
+    '--target <where>': 'With restore --import: scratch (a new folder; nothing live changes) or live (stages, verifies and swaps atomically after RESTORE-HERMES).',
 }
 
 # Every registry leaf has an entry, including plumbing that is visible in group
@@ -917,7 +919,7 @@ HELP_OPTIONS = {
     ('host', 'browser'): ('--instance <name>', '--json', '--controller', '--force', '--payload <name>', '--import-prepare', '--import <file>',
                           '--target <where>',),
     ('host', 'hermes'): ('--json', '--project <name>', '--task <name>', '--import-prepare', '--import <dir>',
-                         '--target <where>'),
+                         '--target <where>', '--continue', '--rollback'),
     ('host', 'admin'): ('--json', '--all', '--evidence <dir>'),
     ('host', 'limits'): (),
     ('host', 'db'): (),
@@ -1087,7 +1089,7 @@ ACTION_HELP = {
         'probe': (True, False, (), 'Renew current-boot boundary acceptance without restarting Hermes.'),
         'telegram': (True, False, (), 'Store the Telegram bot token root-only, from a hidden prompt.'),
         'preserve': (True, False, (), 'Publish encrypted Hermes state to the private state repository.'),
-        'restore': (True, False, ('--import-prepare', '--import <dir>', '--target <where>'),
+        'restore': (True, False, ('--import-prepare', '--import <dir>', '--target <where>', '--continue', '--rollback'),
                     'Restore Hermes state from one preserved revision, decrypted by the owner on your workstation and imported.'),
         'recover': (True, False, (), 'On a fresh machine: deploy key, then the transport key and your workstation export of the '
                     'latest preserved state.'),
@@ -1101,6 +1103,7 @@ ACTION_HELP = {
                   'up, once.'),
         'stop': (True, False, (), 'Stop all administration: nothing new starts, running work stops at a safe point.'),
         'resume': (True, False, (), 'Resume administration after a stop.'),
+        'installs': (True, False, (), 'Turn automatic OS installs off at once without a card (turning on requires j3w1\'s own card).'),
         'resolve': (True, False, (), 'Settle an unknown outcome as succeeded or failed, from what you checked natively.'),
         'reconcile': (True, False, (), 'Settle operations whose executor ended without a result.'),
         'probe': (False, True, ('--json', '--evidence <dir>'),
@@ -1804,8 +1807,10 @@ ACTION_NOTES = {
                     '/etc/om/hermes.json, then restart apply.',
         'preserve': 'Needs sudo, also for the plan. Manual only; pauses only om-hermes.service while capturing.',
         'restore': 'Needs sudo. The age identity never comes to this machine: --import-prepare makes a one-use '
-                   'transport key, machines/windows/Export-HermesRestore.ps1 re-encrypts to it on your workstation, and --import DIR '
-                   '--target scratch apply imports into an isolated home; --target live apply (version 2 copies only) asks RESTORE-HERMES.',
+                   'transport key, machines/windows/Export-HermesRestore.ps1 re-encrypts to it on your workstation, --import DIR '
+                   '--target scratch apply imports into an isolated home, and --import DIR --target live apply (RESTORE-HERMES) '
+                   'stages, verifies and swaps atomically while keeping the previous Hermes beside it (--continue apply resumes an '
+                   'interrupted swap; --rollback apply goes back).',
         'recover': 'Needs sudo. Without a deploy key, apply creates one and prints the gh commands to add it and '
                    'remove the old machine\'s; rerun it then. With a key, apply prepares the transport key and prints '
                    'the workstation export of the latest preserved revision.',
@@ -1823,6 +1828,7 @@ ACTION_NOTES = {
         'stop': 'Needs sudo, from any root shell (the VM console too). Nothing new starts; running work stops at its '
                 'next safe point, and a package or database transaction finishes first.',
         'resume': 'Needs sudo and your SSH terminal; see docs/agents/ROLES.md.',
+        'installs': 'Needs sudo. Only `installs off [apply]` is allowed here; turns automatic installs off at once without a card (turning on requires j3w1\'s own card).',
         'resolve': 'Needs sudo and your SSH terminal. Only an operation in state unknown; it frees its locks and runs '
                    'nothing.',
         'reconcile': 'Needs sudo. Marks a gone executor unknown, never success; starts and retries nothing.',

@@ -133,7 +133,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl host context` | Execution context: uid, NNP, cgroup, mounts. | `--json`, `--pid <number>`, `--check-sudo` | either |
 | `omctl host db` | Optional loopback development databases. (plan then `apply`) | — | sudo |
 | `omctl host disk` | Home data disk verification and handover retirement. (plan then `apply`) | — | sudo |
-| `omctl host hermes` | OM Hermes: the service, its chat and preservation. (plan then `apply`) | `--json`, `--project <name>`, `--task <name>`, `--import-prepare`, `--import <dir>`, `--target <where>` | either |
+| `omctl host hermes` | OM Hermes: the service, its chat and preservation. (plan then `apply`) | `--json`, `--project <name>`, `--task <name>`, `--import-prepare`, `--import <dir>`, `--target <where>`, `--continue`, `--rollback` | either |
 | `omctl host limits` | Shared workload slice limits. (plan then `apply`) | — | either |
 | `omctl host orca` | Orca lifecycle, policy, pairing and updates. (plan then `apply`) | `--json`, `--mobile` | either |
 | `omctl host rebuild` | How far this machine is from a finished rebuild, stage by stage. | `--role <role>`, `--json` | either |
@@ -2564,7 +2564,7 @@ Hermes home at a time); systemd restarts it when the chat ends.
 
 **ACTION=preserve** — Publish encrypted Hermes state to the private state repository. Plan, then apply. Needs sudo, also for the plan. Manual only; pauses only om-hermes.service while capturing.
 
-**ACTION=restore** — Restore Hermes state from one preserved revision, decrypted by the owner on your workstation and imported. Plan, then apply. Options: `--import-prepare`, `--import <dir>`, `--target <where>`. Needs sudo. The age identity never comes to this machine: --import-prepare makes a one-use transport key, machines/windows/Export-HermesRestore.ps1 re-encrypts to it on your workstation, and --import DIR --target scratch apply imports into an isolated home; --target live apply (version 2 copies only) asks RESTORE-HERMES.
+**ACTION=restore** — Restore Hermes state from one preserved revision, decrypted by the owner on your workstation and imported. Plan, then apply. Options: `--import-prepare`, `--import <dir>`, `--target <where>`, `--continue`, `--rollback`. Needs sudo. The age identity never comes to this machine: --import-prepare makes a one-use transport key, machines/windows/Export-HermesRestore.ps1 re-encrypts to it on your workstation, --import DIR --target scratch apply imports into an isolated home, and --import DIR --target live apply (RESTORE-HERMES) stages, verifies and swaps atomically while keeping the previous Hermes beside it (--continue apply resumes an interrupted swap; --rollback apply goes back).
 
 **ACTION=recover** — On a fresh machine: deploy key, then the transport key and your workstation export of the latest preserved state. Plan, then apply. Needs sudo. Without a deploy key, apply creates one and prints the gh commands to add it and remove the old machine's; rerun it then. With a key, apply prepares the transport key and prints the workstation export of the latest preserved revision.
 
@@ -2575,7 +2575,9 @@ Hermes home at a time); systemd restarts it when the chat ends.
 | `--task <name>` | With chat: the task worktree ~/worktrees/PROJECT/TASK (branch hermes/TASK). |
 | `--import-prepare` | With restore: make the one-use transport key for an export on your workstation; prints only its recipient. |
 | `--import <dir>` | With restore: the folder Export-HermesRestore.ps1 wrote on your workstation, copied to this machine. |
-| `--target <where>` | With restore --import: scratch (a new folder; nothing live changes) or, for a version 2 copy only, live (RESTORE-HERMES). |
+| `--target <where>` | With restore --import: scratch (a new folder; nothing live changes) or live (stages, verifies and swaps atomically after RESTORE-HERMES). |
+| `--continue` | With restore: resume an interrupted --target live restore from its recorded state. |
+| `--rollback` | With restore: put the kept previous Hermes home back in place after an interrupted or completed --target live restore. |
 
 **Examples**
 
@@ -2681,8 +2683,8 @@ Stop it at once with sudo omctl host admin stop apply, or /os_stop in Telegram.
 
 | Argument | Meaning |
 |---|---|
-| `ACTION` | status \| capabilities \| ops \| show \| setup \| stop \| resume \| resolve \| reconcile \| probe \| monitor Choices: status, capabilities, ops, show, setup, stop, resume, resolve, reconcile, probe, monitor. |
-| `TARGET` | The operation id (op-…) for show and resolve. Optional. |
+| `ACTION` | status \| capabilities \| ops \| show \| setup \| stop \| resume \| installs \| resolve \| reconcile \| probe \| monitor Choices: status, capabilities, ops, show, setup, stop, resume, installs, resolve, reconcile, probe, monitor. |
+| `TARGET` | The operation id (op-…) for show and resolve, or off for installs. Optional. |
 | `OUTCOME` | For resolve, the outcome established by native inspection. Optional. Choices: succeeded, failed. |
 
 **ACTION=status** — Setup, mode, epoch, operation counts and unknown outcomes. Read only. Supports JSON. Options: `--json`. Without sudo, the public redacted view; with sudo, also the operations whose outcome is unknown.
@@ -2698,6 +2700,8 @@ Stop it at once with sudo omctl host admin stop apply, or /os_stop in Telegram.
 **ACTION=stop** — Stop all administration: nothing new starts, running work stops at a safe point. Plan, then apply. Needs sudo, from any root shell (the VM console too). Nothing new starts; running work stops at its next safe point, and a package or database transaction finishes first.
 
 **ACTION=resume** — Resume administration after a stop. Plan, then apply. Needs sudo and your SSH terminal; see docs/agents/ROLES.md.
+
+**ACTION=installs** — Turn automatic OS installs off at once without a card (turning on requires j3w1's own card). Plan, then apply. Needs sudo. Only `installs off [apply]` is allowed here; turns automatic installs off at once without a card (turning on requires j3w1's own card).
 
 **ACTION=resolve** — Settle an unknown outcome as succeeded or failed, from what you checked natively. Plan, then apply. Needs sudo and your SSH terminal. Only an operation in state unknown; it frees its locks and runs nothing.
 

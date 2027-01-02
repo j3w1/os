@@ -182,6 +182,7 @@ def blocker(issue):
 
 
 WAITING_ISSUES_LIMIT = 1000
+WAITING_CROSS_REPO_LIMIT = 8
 # One read: every open number, and the texts only of the issues that carry a wait or hold label.
 WAITING_ISSUES_JQ = ('[.[] | [.labels[].name] as $labels | {number, title, labels: $labels, texts: (if any($labels[]; '
                      'ascii_downcase | startswith("wait:") or startswith("on-hold:")) then '
@@ -192,6 +193,7 @@ WAIT_LINE = re.compile(r'(?im)\b(Waits on|Recheck)\**:\**[ \t]*([^\n]*?)(?=\**\b
 WAIT_DATE = re.compile(r'\b(' + '|'.join(MONTHS) + r')[a-z]*\.? ([0-9]{1,2})\b(?:,? (20[0-9]{2})\b)?'
                        r'(?:(?:,| at)? ([0-9]{1,2}):([0-9]{2}))?', re.IGNORECASE)
 OTHER_REPO_ISSUE = re.compile(r'\b(?:PR|pull request|Orca|Pod|Hermes|theme) #[0-9]+', re.IGNORECASE)
+CROSS_REPO_ISSUE_REF = re.compile(r'(?<![\w/.-])([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)#([1-9][0-9]{0,6})\b')
 ISSUE_REF = re.compile(r'(?<![\w/])#([1-9][0-9]{0,6})\b')
 CHINA = dt.timezone(dt.timedelta(hours=8))
 
@@ -217,45 +219,81 @@ def _recheck_ends(line, written):
     return (at if hour else at + dt.timedelta(days=1)).timestamp()
 
 
-def waiting_issue_findings(issues, now):
-    """One line per waiting issue whose recheck date passed, whose blocker is closed, or that has no date (#1317).
+def _wait_refs(texts, repo_key=None):
+    newest = {}
+    for text in texts:
+        if not isinstance(text, dict) or not isinstance(text.get('body'), str) or (written := epoch(text.get('at'))) is None:
+            raise ValueError('issue text unreadable')
+        found = {}
+        for kind, value in WAIT_LINE.findall(text['body']):
+            found.setdefault(kind.lower(), []).append((value, written))
+        newest.update(found)
+    local_refs, cross_refs = set(), set()
+    for line, _ in newest.get('waits on', ()):
+        for repo, num in CROSS_REPO_ISSUE_REF.findall(line):
+            norm = repo.lower()
+            local_refs.add(int(num)) if repo_key and norm == repo_key else cross_refs.add((norm, int(num)))
+        local_refs.update(int(n) for n in ISSUE_REF.findall(OTHER_REPO_ISSUE.sub('', CROSS_REPO_ISSUE_REF.sub('', line))))
+    return newest.get('recheck', ()), sorted(local_refs), sorted(cross_refs)
 
-    The newest text with a Recheck line decides the date and the newest with a `Waits on` line the blocker. A blocker
-    is closed when its number is not among the open issues of this same read. Raises ValueError on an unreadable answer.
-    """
+
+def waiting_issue_blocker_states(issues, *, repository=None, external=None):
+    """Per-waiting-issue blocker states and cross-repo targets (#1317, #489)."""
     if (not isinstance(issues, list) or len(issues) >= WAITING_ISSUES_LIMIT
             or any(not isinstance(issue, dict) or type(issue.get('number')) is not int
                    or not isinstance(issue.get('title'), str) or not valid_labels(issue.get('labels'))
                    or not isinstance(issue.get('texts'), list) for issue in issues)):
         raise ValueError('issue list unreadable')
+    repo_key = repository.lower() if isinstance(repository, str) and repository else None
     numbers = {issue['number'] for issue in issues}
-    findings = []
+    max_open, ext, rows = (max(numbers) if numbers else 0), (external or {}), []
     for issue in sorted(issues, key=lambda item: item['number']):
         if not hold_or_wait_labels(issue['labels']):
             continue
-        newest = {}
-        for text in issue['texts']:
-            if (not isinstance(text, dict) or not isinstance(text.get('body'), str)
-                    or (written := epoch(text.get('at'))) is None):
-                raise ValueError('issue text unreadable')
-            found = {}
-            for kind, value in WAIT_LINE.findall(text['body']):
-                found.setdefault(kind.lower(), []).append((value, written))
-            newest.update(found)
-        reasons = []
-        dates = [(ends, line) for line, written in newest.get('recheck', ())
-                 if (ends := _recheck_ends(line, written)) is not None]
-        if not dates:
-            reasons.append('no recheck date')
-        elif min(dates)[0] <= now:
-            reasons.append('recheck date passed: ' + min(dates)[1].strip()[:80])
-        named = {int(number) for line, _ in newest.get('waits on', ())
-                 for number in ISSUE_REF.findall(OTHER_REPO_ISSUE.sub('', line))}
-        # A number above every open issue here belongs to another repository.
-        if named and max(named) <= max(numbers) and not named & numbers:
-            reasons.append('closed: ' + ', '.join(f'#{number}' for number in sorted(named)))
+        recheck, local_refs, cross_refs = _wait_refs(issue['texts'], repo_key)
+        closed = [(f'#{n}', None) for n in local_refs if n not in numbers and n <= max_open]
+        open_ = [f'#{n}' for n in local_refs if n in numbers]
+        unreadable = []
+        for repo, num in cross_refs:
+            ref = f'{repo}#{num}'
+            entry = ext.get((repo, num))
+            state, closed_at = entry if isinstance(entry, tuple) else (entry, None)
+            if state == 'closed':
+                closed.append((ref, closed_at))
+            elif state == 'open':
+                open_.append(ref)
+            elif state == 'unreadable':
+                unreadable.append(ref)
+        rows.append({'number': issue['number'], 'title': issue['title'], 'recheck': recheck, 'cross_refs': cross_refs,
+                     'closed': closed, 'open': open_, 'unreadable': unreadable,
+                     'all_refs': {f'#{n}' for n in local_refs} | {f'{r}#{n}' for r, n in cross_refs}})
+    return rows
+
+
+def waiting_issue_findings(issues, now, *, repository=None, external=None, reported_closed=None,
+                           reported_unreadable=None, include_dates=True, include_blockers=True):
+    """One line per waiting issue whose recheck date passed, whose blocker is closed, or that has no date (#1317, #489)."""
+    seen_closed, seen_unreadable, findings = (reported_closed or {}), (reported_unreadable or set()), []
+    for item in waiting_issue_blocker_states(issues, repository=repository, external=external):
+        num, reasons = item['number'], []
+        if include_dates:
+            dates = [(ends, line) for line, written in item['recheck'] if (ends := _recheck_ends(line, written)) is not None]
+            if not dates:
+                reasons.append('no recheck date')
+            elif min(dates)[0] <= now:
+                reasons.append('recheck date passed: ' + min(dates)[1].strip()[:80])
+        if include_blockers:
+            newly_closed = [ref for ref, ts in item['closed']
+                            if (num, ref) not in seen_closed or (ts is not None and isinstance(seen_closed, dict) and seen_closed.get((num, ref)) != ts)]
+            if newly_closed:
+                reasons.append('closed: ' + ', '.join(newly_closed))
+                if item['open']:
+                    reasons.append('still open: ' + ', '.join(item['open']))
+            newly_unreadable = [ref for ref in item['unreadable'] if (num, ref) not in seen_unreadable]
+            if newly_unreadable:
+                reasons.append('unreadable blocker: ' + ', '.join(newly_unreadable))
         if reasons:
-            findings.append(f"- #{issue['number']} ({issue['title'][:80]}): " + '; '.join(reasons))
+            findings.append(f"- #{num} ({item['title'][:80]}): " + '; '.join(reasons))
     return findings
 
 

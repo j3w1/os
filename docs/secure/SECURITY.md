@@ -1869,10 +1869,11 @@ two confined units so no unit ever holds both public internet access and gateway
   `--source-digest`), and validate archive structure before staging the verified bytes as
   `edge-archive`.
 - **Step 2 (credentialed gateway executor):** the `govx` unit receives `gateway-owner-key`,
-  `gateway-key`, and the staged `edge-archive` via `LoadCredential=`, with `IPAddressDeny=any` and
-  `IPAddressAllow` restricted to the pinned `edge.address` only. It re-verifies the staged bytes,
-  connects only to `edge.address` with the pinned `edge.host_key` and non-interactive `sudo -n`,
-  and runs the install inside a detached systemd unit on the gateway.
+  `gateway-key`, and (for install) the staged `edge-archive` via `LoadCredential=`, with
+  `IPAddressDeny=any` and `IPAddressAllow` restricted to the pinned `edge.address` only. It
+  connects only to `edge.address` with the pinned `edge.host_key` and non-interactive `sudo -n`.
+  `edge.release.undo` uses the same gateway-only `govx` confinement directly (no public internet
+  verifier step).
 - The three restricted gateway operations (`edge.health`, `edge.preview.list`, `edge.preview.remove`)
   never receive `gateway-owner-key` and remain unchanged.
 
