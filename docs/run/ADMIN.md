@@ -3551,6 +3551,7 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   follows and the os lead gets one mail (the Director, when it is the lead's own tab). While the limit is
   healthy, the automatic provider switch leaves such a coordinator alone, also after its menu was closed. After "continue automatically" was
   chosen the screen is another one: that seat waits for the date in the menu, also after a reset.
+- **Waiting issues.** Once a day from 09:00 China, Watch mails each running lead its waiting issues with passed or missing recheck dates; once an hour, day and night, it also mails each newly closed blocker (including `owner/repo#N`, naming any still-open blockers) without editing issues or starting work.
 
 The unread mail notice requires unread mail. An event whose recipient is parked, stopped,
 retired, done or cancelled, or that predates an administration Stop, is dropped: never held, never
