@@ -473,9 +473,12 @@ class AutoInstallProofTests(unittest.TestCase):
                 'kit/lib/open_at_merge.py': 'o0\n',
             }, 'base')
 
-            # 1. Job A (issue-480 shape): a1.1 on om_secrets.py marked fixed by om_release.py at merge c1_merge.
+            # 1. Job A (issue-480 squash-merge shape): a1 on branch fails with a1.1 on om_secrets.py;
+            #    a2 passes and marks a1.1 fixed via om_release.py; squash-merged to main at c1_merge.
+            self._git(repo, 'checkout', '-q', '-b', 'feat-a')
             c1_a1 = self._commit(repo, {'kit/lib/om_secrets.py': 's1\n', 'kit/lib/om_release.py': 'r1\n'}, 'jobA-a1')
-            c1_merge = self._commit(repo, {'kit/lib/om_release.py': 'r2\n'}, 'jobA-merge')
+            self._git(repo, 'checkout', '-q', '-')
+            c1_merge = self._commit(repo, {'kit/lib/om_secrets.py': 's1\n', 'kit/lib/om_release.py': 'r2\n'}, 'jobA-merge')
             self._write_log(obj_dir, 'obj-job-a', [
                 {'kind': 'objective', 'id': 'obj-job-a', 'target': 'main'},
                 {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-deep',
