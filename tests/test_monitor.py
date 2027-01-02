@@ -6396,7 +6396,7 @@ class WatchWaitingIssuesTests(WatchCase):
     def setUp(self):
         super().setUp()
         self.monitor._watch_pane_checks = True
-        self.issues, self.exit = [], 0
+        self.issues, self.issues_by_repo, self.exit = [], {}, 0
         self.gh, self.views, self.view_calls = [], {}, []
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
@@ -6422,7 +6422,8 @@ class WatchWaitingIssuesTests(WatchCase):
         if argv[:3] != ['gh', 'issue', 'list'] or '--jq' not in argv:
             return 1, b'', b''
         self.gh.append(argv)
-        return self.exit, json.dumps(self.issues).encode(), b''
+        repo = argv[argv.index('--repo') + 1] if '--repo' in argv else None
+        return self.exit, json.dumps(self.issues_by_repo.get(repo, self.issues)).encode(), b''
 
     def issue(self, number, *texts, labels=('wait:event',), title='Fixture'):
         self.issues.append({'number': number, 'title': title, 'labels': list(labels),
@@ -6622,21 +6623,84 @@ class WatchWaitingIssuesTests(WatchCase):
     def test_presend_reread_suppresses_ended_wait(self):
         old = '2026-12-24T04:00:00Z'
         night = self.DAY - 4 * 3600
-        self.issue(11, (old, 'Waits on: #5.\nRecheck: Mon, Jan 18'), title='Ended')
+        self.issue(11, (old, 'Waits on: #5 and stablyai/orca#79.\nRecheck: Mon, Jan 18'), title='Ended')
         self.issue(14, labels=('ready',), title='Open')
-        # Re-read shows the wait label was removed 30 seconds ago -> say nothing.
+        self.views[('stablyai/orca', 79)] = (
+            0, json.dumps({'number': 79, 'state': 'CLOSED', 'closedAt': '2027-01-01T00:00:00Z'}).encode(), b'')
+        # Re-read shows the wait label was removed 30 seconds ago -> say nothing (including cross-repo closedAt).
         self.views[('j3w1/fixture', 11)] = (0, json.dumps({
             'number': 11, 'state': 'OPEN', 'labels': [{'name': 'ready'}],
-            'body': 'Waits on: #5.\nRecheck: Mon, Jan 18', 'createdAt': old, 'comments': [],
+            'body': 'Waits on: #5 and stablyai/orca#79.\nRecheck: Mon, Jan 18', 'createdAt': old, 'comments': [],
         }).encode(), b'')
         self.assertEqual(self.at(night)['mailed'], 0)
         # Re-read shows the newest comment replaced Waits on -> say nothing.
         self.views[('j3w1/fixture', 11)] = (0, json.dumps({
             'number': 11, 'state': 'OPEN', 'labels': [{'name': 'wait:event'}],
-            'body': 'Waits on: #5.\nRecheck: Mon, Jan 18', 'createdAt': old,
+            'body': 'Waits on: #5 and stablyai/orca#79.\nRecheck: Mon, Jan 18', 'createdAt': old,
             'comments': [{'createdAt': '2027-01-04T00:00:00Z', 'body': 'Waits on: manual check.\nRecheck: Mon, Jan 18'}],
         }).encode(), b'')
         self.assertEqual(self.at(night + 3600)['mailed'], 0)
+
+    def test_cross_repo_budget_rotates_across_projects(self):
+        from om_priority import WAITING_CROSS_REPO_LIMIT
+        old = '2026-12-24T04:00:00Z'
+        night = self.DAY - 5 * 3600
+        self.roles.extend([
+            {'role': 'lead', 'project': 'alpha', 'state': 'running', 'run': 'run_alpha',
+             'terminal': 'term_alpha', 'worktree': self.FIXTURE + '/alpha'},
+            {'role': 'lead', 'project': 'beta', 'state': 'running', 'run': 'run_beta',
+             'terminal': 'term_beta', 'worktree': self.FIXTURE + '/beta'},
+        ])
+        self.lead.side_effect = lambda project: {'alpha': 'run_alpha', 'beta': 'run_beta'}.get(project)
+        alpha_refs = ' and '.join(f'other/alpha#{n}' for n in range(1, WAITING_CROSS_REPO_LIMIT + 1))
+        self.issues_by_repo['j3w1/alpha'] = [{'number': 10, 'title': 'A', 'labels': ['wait:upstream'],
+                                              'texts': [{'at': old, 'body': f'Waits on: {alpha_refs}\nRecheck: Mon, Jan 18'}]}]
+        self.issues_by_repo['j3w1/beta'] = [{'number': 20, 'title': 'B', 'labels': ['wait:upstream'],
+                                             'texts': [{'at': old, 'body': 'Waits on: other/beta#1\nRecheck: Mon, Jan 18'}]}]
+        for n in range(1, WAITING_CROSS_REPO_LIMIT + 1):
+            self.views[('other/alpha', n)] = (0, json.dumps({'number': n, 'state': 'OPEN'}).encode(), b'')
+        self.views[('other/beta', 1)] = (
+            0, json.dumps({'number': 1, 'state': 'CLOSED', 'closedAt': '2027-01-05T00:00:00Z'}).encode(), b'')
+        # Round 1 reads 8 (alpha's 8); Round 2 starts with beta's unread blocker and mails run_beta.
+        self.assertEqual(self.at(night)['mailed'], 0)
+        self.assertEqual(len(self.view_calls), WAITING_CROSS_REPO_LIMIT)
+        self.view_calls.clear()
+        self.assertEqual(self.at(night + 3600)['mailed'], 1)
+        self.assertEqual(self.view_calls[0], ('other/beta', 1))
+        self.assertEqual(self.outcome.call_args.args[1], 'run:run_beta')
+        self.assertIn('closed: other/beta#1', self.outcome.call_args.args[3])
+
+    def test_in_flight_waiting_rows_are_not_overwritten_or_duplicated(self):
+        old = '2026-12-24T04:00:00Z'
+        self.issue(10, (old, 'Waits on: x\nRecheck: Mon, Jan 4'), title='Passed')
+        self.issue(11, (old, 'Waits on: #5\nRecheck: Mon, Jan 18'), title='Unblocked')
+        self.issue(14, labels=('ready',), title='Open')
+        self.outcome.return_value = {'state': 'uncertain'}
+        # Daily row left in-flight on uncertain reply keeps its ref and waiting_marks on the next 5m sweep.
+        self.assertEqual(self.at(self.DAY)['mailed'], 0)
+        daily_key = 'waiting-issues:fixture:2027-01-05'
+        row1 = self.record()['rows'][daily_key]
+        self.assertEqual(len(self.gh), 1)
+        self.assertEqual(self.watch(300)['mailed'], 0)
+        row2 = self.record()['rows'][daily_key]
+        self.assertEqual(row2['ref'], row1['ref'])
+        self.assertEqual(row2['waiting_marks'], row1['waiting_marks'])
+        self.assertEqual(len(self.gh), 1)
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg-ok'}
+        self.assertEqual(self.watch(300)['mailed'], 1)
+        self.assertIn(daily_key, self.record()['seen'])
+        self.assertIn('waiting-issues:closed:fixture:11:#5', self.record()['seen'])
+        # Hourly blocker row left in-flight across 1 hour is not duplicated.
+        self.issue(12, (old, 'Waits on: #6\nRecheck: Mon, Jan 18'), title='Second')
+        self.outcome.return_value = {'state': 'uncertain'}
+        self.assertEqual(self.at(self.DAY + 3600)['mailed'], 0)
+        blocker_keys_1 = [k for k in self.record()['rows'] if k.startswith('waiting-issues:blocker:fixture:')]
+        self.assertEqual(len(blocker_keys_1), 1)
+        ref1 = self.record()['rows'][blocker_keys_1[0]]['ref']
+        self.assertEqual(self.at(self.DAY + 7200)['mailed'], 0)
+        blocker_keys_2 = [k for k in self.record()['rows'] if k.startswith('waiting-issues:blocker:fixture:')]
+        self.assertEqual(blocker_keys_2, blocker_keys_1)
+        self.assertEqual(self.record()['rows'][blocker_keys_2[0]]['ref'], ref1)
 
     def test_failed_or_late_read_delays_no_other_watch_mail(self):
         from om_peer import Refusal

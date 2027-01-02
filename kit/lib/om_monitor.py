@@ -8014,15 +8014,17 @@ class Monitor:
         except (RecordError, OSError, ValueError, st.StoreError):
             return
         read_errors = (OSError, ValueError, RecursionError, Refusal, subprocess.TimeoutExpired)
-        cross_cache, cross_reads = {}, 0
+        due_projects = []
         for project in projects:
             daily_key, hourly_key = f'waiting-issues:{project}:{day_str}', f'waiting-issues:hourly:{project}'
-            daily_due = local_day.hour >= 9 and daily_key not in watch['seen']
-            hourly_due = (last := watch['seen'].get(hourly_key)) is None or now - last >= 3600
+            in_flight_daily = daily_key in watch['rows']
+            in_flight_blocker = any(k.startswith(f'waiting-issues:blocker:{project}:') for k in watch['rows'])
+            daily_due = local_day.hour >= 9 and daily_key not in watch['seen'] and not in_flight_daily
+            hourly_due = ((last := watch['seen'].get(hourly_key)) is None or now - last >= 3600) and not in_flight_daily and not in_flight_blocker
             if not daily_due and not hourly_due:
                 continue
             if deadline is not None and deadline - time.monotonic() < 70:
-                return      # the mail Watch owes keeps its 50 s
+                break       # the mail Watch owes keeps its 50 s
             run = self._project_lead_run(project)
             if run is None or run in quiet:
                 continue
@@ -8047,26 +8049,27 @@ class Monitor:
                 elif hourly_due:
                     save('seen', hourly_key, now)
                 continue
-            if hourly_due:
-                targets = sorted({ref for item in initial for ref in item['cross_refs']},
-                                 key=lambda ref: (watch['seen'].get(f'waiting-issues:xread:{ref[0]}#{ref[1]}', 0), ref[0], ref[1]))
-                for repo, num in targets:
-                    if (repo, num) in cross_cache:
-                        continue
-                    if cross_reads >= WAITING_CROSS_REPO_LIMIT or (deadline is not None and deadline - time.monotonic() < 60):
-                        break
-                    cross_reads += 1
-                    save('seen', f'waiting-issues:xread:{repo}#{num}', now)
-                    try:
-                        rc, raw, _ = native.call(['gh', 'issue', 'view', str(num), '--repo', repo, '--json', 'number,state,closedAt'],
-                                                 timeout=6, bounded_read=True)
-                        data = json.loads(raw) if rc == 0 and len(raw) <= 64 * 1024 else None
-                        cross_cache[(repo, num)] = (
-                            (('closed', epoch(data.get('closedAt'))) if data['state'] == 'CLOSED' else ('open', None))
-                            if isinstance(data, dict) and data.get('number') == num and data.get('state') in ('OPEN', 'CLOSED')
-                            else ('unreadable', None))
-                    except read_errors:
-                        cross_cache[(repo, num)] = ('unreadable', None)
+            due_projects.append((project, run, repository, issues, initial, daily_key, hourly_key, daily_due, hourly_due))
+        cross_cache, cross_reads = {}, 0
+        all_targets = sorted(
+            {ref for _, _, _, _, initial, _, _, _, h_due in due_projects if h_due for item in initial for ref in item['cross_refs']},
+            key=lambda ref: (watch['seen'].get(f'waiting-issues:xread:{ref[0]}#{ref[1]}', 0), ref[0], ref[1]))
+        for repo, num in all_targets:
+            if cross_reads >= WAITING_CROSS_REPO_LIMIT or (deadline is not None and deadline - time.monotonic() < 60):
+                break
+            cross_reads += 1
+            save('seen', f'waiting-issues:xread:{repo}#{num}', now)
+            try:
+                rc, raw, _ = native.call(['gh', 'issue', 'view', str(num), '--repo', repo, '--json', 'number,state,closedAt'],
+                                         timeout=6, bounded_read=True)
+                data = json.loads(raw) if rc == 0 and len(raw) <= 64 * 1024 else None
+                cross_cache[(repo, num)] = (
+                    (('closed', epoch(data.get('closedAt'))) if data['state'] == 'CLOSED' else ('open', None))
+                    if isinstance(data, dict) and data.get('number') == num and data.get('state') in ('OPEN', 'CLOSED')
+                    else ('unreadable', None))
+            except read_errors:
+                cross_cache[(repo, num)] = ('unreadable', None)
+        for project, run, repository, issues, initial, daily_key, hourly_key, daily_due, hourly_due in due_projects:
             c_pref, u_pref = f'waiting-issues:closed:{project}:', f'waiting-issues:unreadable:{project}:'
             reported_closed, reported_unreadable = {}, set()
             for key, val in list(watch['seen'].items()):
@@ -8079,7 +8082,7 @@ class Monitor:
                     elif not rest.endswith(':' + day_str):
                         save('seen', key)
             states = waiting_issue_blocker_states(issues, repository=repository, external=cross_cache) if cross_cache else initial
-            skip_closed, closed_marks, simple_marks = set(), {}, ([daily_key] if daily_due else []) + ([hourly_key] if hourly_due else [])
+            skip_closed, closed_marks, simple_marks = {}, {}, ([daily_key] if daily_due else []) + ([hourly_key] if hourly_due else [])
             if hourly_due:
                 active = {(i['number'], ref) for i in states for ref in i['all_refs']}
                 opened = {(i['number'], ref) for i in states for ref in i['open']}
@@ -8099,20 +8102,20 @@ class Monitor:
                             live = json.loads(raw) if rc == 0 and len(raw) <= 256 * 1024 else None
                             if isinstance(live, dict) and live.get('number') == num:
                                 if live.get('state') != 'OPEN' or not hold_or_wait_labels(live.get('labels') or ()):
-                                    skip_closed.update((num, ref) for ref, _ in fresh)
+                                    skip_closed.update({(num, ref): (ts if ts is not None else now) for ref, ts in fresh})
                                 else:
                                     texts = [{'at': live.get('createdAt'), 'body': live.get('body') or ''}] + [
                                         {'at': c.get('createdAt'), 'body': c.get('body') or ''} for c in (live.get('comments') or ()) if isinstance(c, dict)]
                                     _, loc, crs = _wait_refs(texts, repo_key)
                                     live_refs = {f'#{n}' for n in loc} | {f'{r}#{n}' for r, n in crs}
-                                    skip_closed.update((num, ref) for ref, _ in fresh if ref not in live_refs)
+                                    skip_closed.update({(num, ref): (ts if ts is not None else now) for ref, ts in fresh if ref not in live_refs})
                         except read_errors:
                             pass
                     closed_marks.update({f'{c_pref}{num}:{ref}': (ts if ts is not None else now) for ref, ts in fresh if (num, ref) not in skip_closed})
                     simple_marks.extend(f'{u_pref}{num}:{ref}:{day_str}' for ref in item['unreadable'] if (num, ref) not in reported_unreadable)
             findings = waiting_issue_findings(
                 issues, now, repository=repository, external=cross_cache,
-                reported_closed={**reported_closed, **{k: now for k in skip_closed}},
+                reported_closed={**reported_closed, **skip_closed},
                 reported_unreadable=reported_unreadable, include_dates=daily_due, include_blockers=hourly_due)
             if not findings:
                 for mark in simple_marks:
