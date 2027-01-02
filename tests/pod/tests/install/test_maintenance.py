@@ -59,15 +59,22 @@ class DoctorTests(PodCase):
         receipt.write_text("{not json")
         report = maintenance.doctor()["installation"]
         self.assertEqual((report["status"], report["healthy"]), ("needs attention", False))
-        self.assertIn("install.sh", report["next"])
+        self.assertIn("sudo omctl host update apply", report["next"])
+        self.assertNotIn("install.sh", report["next"])
         self.assertEqual(receipt.read_text(), "{not json")
 
-    def test_update_takes_no_arguments(self):
-        errors = StringIO()
-        with redirect_stderr(errors), patch("pod.installer.main") as installer_main:
+    def test_update_refuses_standalone_and_names_os_command(self):
+        arg_errors = StringIO()
+        with redirect_stderr(arg_errors), patch("pod.installer.main") as installer_main:
             self.assertEqual(maintenance.update(["--force"]), 2)
             installer_main.assert_not_called()
-            installer_main.return_value = 0
-            self.assertEqual(maintenance.update([]), 0)
-            installer_main.assert_called_once_with(["--update"])
-        self.assertIn("no arguments", errors.getvalue())
+        self.assertIn("no arguments", arg_errors.getvalue())
+
+        refusal = StringIO()
+        with redirect_stderr(refusal), patch("pod.installer.main") as installer_main:
+            self.assertEqual(maintenance.update([]), 2)
+            installer_main.assert_not_called()
+        text = refusal.getvalue()
+        self.assertIn("managed by OS", text)
+        self.assertIn("sudo omctl host update apply", text)
+        self.assertNotIn("install.sh", text)
