@@ -153,23 +153,29 @@ class SendGuardWrapperTests(unittest.TestCase):
         self.assertIn('ORCA_AGENT_SESSION_ID', profile)
         self.assertIn('ORCA_STRUCTURED_SESSION', profile)
 
-    def test_legacy_agent_markers_guarded_and_legacy_owner_session_gives_no_bypass(self):
+    def test_agent_markers_guarded_and_legacy_owner_session_gives_no_bypass(self):
         import om_install
         import om_send_guard as guard
 
-        for env in (
-            {'CE_CONTEXT': 'coding'},
-            {'CE_AGENT_UNIT': 'legacy-agent-1'},
-            {'CE_CONTEXT': 'coding', 'CE_DEV_OWNER_SESSION': '1'},
-            {'OM_CONTEXT': 'coding', 'CE_DEV_OWNER_SESSION': '1'},
-            {'ORCA_TERMINAL_HANDLE': 'term_legacy_1', 'CE_DEV_OWNER_SESSION': '1'},
-        ):
-            with self.subTest(managed_env=env):
-                self.assertTrue(guard.managed(env))
+        active_markers = (
+            {'ORCA_TERMINAL_HANDLE': 'term_active_1'},
+            {'ORCA_AGENT_SESSION_ID': 'sess_active_1'},
+            {'ORCA_STRUCTURED_SESSION': '1'},
+            {'OM_CONTEXT': 'coding'},
+            {'OM_AGENT_UNIT': 'om-agent-1'},
+        )
+        for marker in active_markers:
+            for extra in ({}, {'CE_DEV_OWNER_SESSION': '1'}):
+                env = {**marker, **extra}
+                with self.subTest(managed_env=env):
+                    self.assertTrue(guard.managed(env))
         self.assertFalse(guard.managed({'OM_CONTEXT': 'coding', 'OM_OWNER_SESSION': '1'}))
+        for removed in ({'CE_CONTEXT': 'coding'}, {'CE_AGENT_UNIT': 'legacy-agent-1'}):
+            with self.subTest(removed_legacy=removed):
+                self.assertFalse(guard.managed(removed))
 
         bash_env_src = ROOT / 'kit/templates/orca-bash-env.sh'
-        for marker in ({'CE_CONTEXT': 'coding'}, {'CE_AGENT_UNIT': 'legacy-agent-1189'}):
+        for marker in active_markers:
             with self.subTest(bash_env_marker=marker):
                 res = subprocess.run(
                     ['bash', '-c', 'printf "%s\\n" "$PATH"'],
@@ -178,11 +184,20 @@ class SendGuardWrapperTests(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertTrue(res.stdout.strip().startswith('/usr/local/lib/om/orca-terminal:'), res.stdout)
+        for removed in ({'CE_CONTEXT': 'coding'}, {'CE_AGENT_UNIT': 'legacy-agent-1189'}):
+            with self.subTest(bash_env_removed=removed):
+                res = subprocess.run(
+                    ['bash', '-c', 'printf "%s\\n" "$PATH"'],
+                    env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'BASH_ENV': str(bash_env_src), **removed},
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertFalse(res.stdout.strip().startswith('/usr/local/lib/om/orca-terminal:'), res.stdout)
 
         profile = om_install.profile_text({'HOME': str(self.home), 'HISTFILE': str(self.home / '.bash_history'), 'PATH': '/usr/bin'})
-        prof_file = self.home / 'legacy-agent-profile.sh'
+        prof_file = self.home / 'agent-profile.sh'
         prof_file.write_text(profile)
-        for marker in ({'CE_CONTEXT': 'coding'}, {'CE_AGENT_UNIT': 'legacy-agent-1189'}):
+        for marker in active_markers:
             with self.subTest(profile_marker=marker):
                 res = subprocess.run(
                     ['bash', '--noprofile', '--norc', '-c', f'. "{prof_file}"; printf "%s\\n%s\\n" "$PATH" "${{BASH_ENV:-}}"'],
@@ -193,6 +208,17 @@ class SendGuardWrapperTests(unittest.TestCase):
                 out_lines = res.stdout.splitlines()
                 self.assertTrue(out_lines[0].startswith('/usr/local/lib/om/orca-terminal:'), out_lines)
                 self.assertEqual(out_lines[1], '/usr/local/lib/om/templates/orca-bash-env.sh')
+        for removed in ({'CE_CONTEXT': 'coding'}, {'CE_AGENT_UNIT': 'legacy-agent-1189'}):
+            with self.subTest(profile_removed=removed):
+                res = subprocess.run(
+                    ['bash', '--noprofile', '--norc', '-c', f'. "{prof_file}"; printf "%s\\n%s\\n" "$PATH" "${{BASH_ENV:-}}"'],
+                    env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin', **removed},
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out_lines = res.stdout.splitlines()
+                self.assertFalse(out_lines[0].startswith('/usr/local/lib/om/orca-terminal:'), out_lines)
+                self.assertEqual(out_lines[1], '')
 
     def test_1334_orca_passthrough_preserves_args_empty_arg_output_and_exit_code(self):
         """Compatibility pass-through in kit/orca-terminal/orca forwards argv (including ''), output, and exit code unchanged."""

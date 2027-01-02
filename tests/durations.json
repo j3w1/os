@@ -221,7 +221,6 @@
  "test_update": 3.2,
  "test_vault": 1.0,
  "test_vault_cli": 0.5,
- "test_verification_tiers": 1.6,
  "test_version_order": 0.5,
  "test_viewer_contract": 0.7,
  "test_viewer_name_integration": 2.6,
@@ -230,5 +229,6 @@
  "test_workstation_key_recovery": 1.9,
  "test_worktree": 1.3,
  "test_wp31_host_mcp_quota": 2.2,
- "test_ws": 4.2
+ "test_ws": 4.2,
+ "test_pod_install": 70.0
 }

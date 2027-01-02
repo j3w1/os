@@ -69,8 +69,7 @@ if [ -n "${OM_SEND_GUARD_ORIG_BASH_ENV:-}" ] && [ -z "${_OM_ORCA_BASH_ENV_ACTIVE
 fi
 if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ -n "${ORCA_AGENT_SESSION_ID:-}" ] \
   || [ -n "${ORCA_STRUCTURED_SESSION:-}" ] || [ "${OM_CONTEXT:-}" = coding ] \
-  || [ "${CE_CONTEXT:-}" = coding ] || [ -n "${OM_AGENT_UNIT:-}" ] \
-  || [ -n "${CE_AGENT_UNIT:-}" ]; then
+  || [ -n "${OM_AGENT_UNIT:-}" ]; then
   case ":${PATH:-}:" in
     :/usr/local/lib/om/orca-terminal:*) ;;
     *) export PATH="/usr/local/lib/om/orca-terminal${PATH:+:$PATH}" ;;
