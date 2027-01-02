@@ -277,8 +277,14 @@ def _apply_one(rn: str, root: pathlib.Path, p: dict[str, Any], rep: dict[str, An
             if why_np or s_np is None: raise ValueError('kept: ' + (why_np or 'changed before removal'))
     try:
         _final()
-        if (cmd := wt.plan('remove', rn, dest.name)) is None: raise tc.ReadError('folder missing before removal')
-        wt._apply_worktree(cmd, rn, dest.name, None, None, final_check=_final, quiet=True)
+        prev_opt = os.environ.get('GIT_OPTIONAL_LOCKS')
+        os.environ['GIT_OPTIONAL_LOCKS'] = '0'
+        try:
+            if (cmd := wt.plan('remove', rn, dest.name)) is None: raise tc.ReadError('folder missing before removal')
+            wt._apply_worktree(cmd, rn, dest.name, None, None, final_check=_final, quiet=True)
+        finally:
+            if prev_opt is None: os.environ.pop('GIT_OPTIONAL_LOCKS', None)
+            else: os.environ['GIT_OPTIONAL_LOCKS'] = prev_opt
     except ValueError as exc:
         msg = str(exc)
         kept_r = None if isinstance(exc, tc.ReadError) else (

@@ -1046,10 +1046,12 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         self.assertTrue(all(it['status'] == 'stays' for it in res_badref['projects']['demo']['items']))
         self.gh_ref_override.clear()
 
-        # a1.2: canonical checkout on reserved role branch ('demo/lead') ignored as integration target
-        self._git(self.repo_root, 'checkout', '-b', 'demo/lead', 'develop')
-        self._git(self.repo_root, 'config', 'branch.demo/lead.remote', 'origin')
-        self._git(self.repo_root, 'config', 'branch.demo/lead.merge', 'refs/heads/develop')
+        # a1.2: canonical checkout on a reserved role branch ignored as integration target
+        import om_coordinator_launch as launch
+        reserved_br = next(b for b in sorted(launch.RESERVED_ROLE_BRANCHES) if not b.startswith(('om/', 'os/', 'release/', 'train/')))
+        self._git(self.repo_root, 'checkout', '-b', reserved_br, 'develop')
+        self._git(self.repo_root, 'config', f'branch.{reserved_br}.remote', 'origin')
+        self._git(self.repo_root, 'config', f'branch.{reserved_br}.merge', 'refs/heads/develop')
         wt_rows = self.tc._worktrees(self.repo_root)
         self.assertIsNone(self.tc._canonical_target(self.repo_root, 'demo', wt_rows, self.roles, 'main', {}))
 
