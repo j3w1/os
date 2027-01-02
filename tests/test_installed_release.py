@@ -462,6 +462,90 @@ class AutoInstallProofTests(unittest.TestCase):
                 self.assertIsNone(auto_proof.read_deep_review_proof(
                     repo, installed, target, ['kit/lib/covered.py'], lib_dir=str(lib_dir), expected_uid=os.getuid(), env=env))
 
+    def test_later_foreign_change_stays_proven_while_content_change_and_open_finding_refuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo, lib_dir, obj_dir, env = self._setup_repo_and_pod(root)
+            installed = self._commit(repo, {
+                'kit/lib/om_secrets.py': 's0\n',
+                'kit/lib/om_release.py': 'r0\n',
+                'kit/lib/later_changed.py': 'l0\n',
+                'kit/lib/open_at_merge.py': 'o0\n',
+            }, 'base')
+
+            # 1. Job A (issue-480 shape): a1.1 on om_secrets.py marked fixed by om_release.py at merge c1_merge.
+            c1_a1 = self._commit(repo, {'kit/lib/om_secrets.py': 's1\n', 'kit/lib/om_release.py': 'r1\n'}, 'jobA-a1')
+            c1_merge = self._commit(repo, {'kit/lib/om_release.py': 'r2\n'}, 'jobA-merge')
+            self._write_log(obj_dir, 'obj-job-a', [
+                {'kind': 'objective', 'id': 'obj-job-a', 'target': 'main'},
+                {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-deep',
+                 'route': 'antigravity/gemini-4-neon/high', 'effective': 'antigravity/gemini-4-neon/high',
+                 'profile_routes': ['antigravity/gemini-4-neon/high']},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c1_a1,
+                 'paths': ['kit/lib/om_secrets.py', 'kit/lib/om_release.py'], 'verdict': 'fail',
+                 'findings': [{'id': 'a1.1', 'path': 'kit/lib/om_secrets.py', 'required': True, 'text': 'fix via release'}]},
+                {'kind': 'assignment', 'id': 'a2', 'role': 'review', 'profile': 'review-deep',
+                 'route': 'antigravity/gemini-4-neon/high', 'effective': 'antigravity/gemini-4-neon/high',
+                 'profile_routes': ['antigravity/gemini-4-neon/high']},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a2', 'commit': c1_merge,
+                 'paths': ['kit/lib/om_secrets.py', 'kit/lib/om_release.py'], 'verdict': 'pass', 'findings': [],
+                 'marks': [{'finding': 'a1.1', 'fixed': True, 'files': ['kit/lib/om_release.py']}]},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'ma'},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'ma', 'merged': True, 'merge_commit': c1_merge},
+            ])
+
+            # 2. Job B (later foreign job): changes om_release.py (NOT om_secrets.py) with its own passing review-deep.
+            c2_merge = self._commit(repo, {'kit/lib/om_release.py': 'r3\n'}, 'jobB-merge')
+            self._write_log(obj_dir, 'obj-job-b', [
+                {'kind': 'objective', 'id': 'obj-job-b', 'target': 'main'},
+                {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-deep',
+                 'route': 'antigravity/gemini-4-neon/high', 'effective': 'antigravity/gemini-4-neon/high',
+                 'profile_routes': ['antigravity/gemini-4-neon/high']},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c2_merge,
+                 'paths': ['kit/lib/om_release.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'mb'},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'mb', 'merged': True, 'merge_commit': c2_merge},
+            ])
+
+            # 3. File reviewed & merged, then content changed later without an objective -> NOT proven.
+            c3_merge = self._commit(repo, {'kit/lib/later_changed.py': 'l1\n'}, 'jobC-merge')
+            self._write_log(obj_dir, 'obj-job-c', [
+                {'kind': 'objective', 'id': 'obj-job-c', 'target': 'main'},
+                {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-deep',
+                 'route': 'antigravity/gemini-4-neon/high', 'effective': 'antigravity/gemini-4-neon/high',
+                 'profile_routes': ['antigravity/gemini-4-neon/high']},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c3_merge,
+                 'paths': ['kit/lib/later_changed.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'mc'},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'mc', 'merged': True, 'merge_commit': c3_merge},
+            ])
+
+            # 4. Finding still open at merge -> NOT proven.
+            c4_merge = self._commit(repo, {'kit/lib/open_at_merge.py': 'o1\n'}, 'jobD-merge')
+            self._write_log(obj_dir, 'obj-job-d', [
+                {'kind': 'objective', 'id': 'obj-job-d', 'target': 'main'},
+                {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-deep',
+                 'route': 'antigravity/gemini-4-neon/high', 'effective': 'antigravity/gemini-4-neon/high',
+                 'profile_routes': ['antigravity/gemini-4-neon/high']},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c4_merge,
+                 'paths': ['kit/lib/open_at_merge.py'], 'verdict': 'fail',
+                 'findings': [{'id': 'a1.1', 'path': 'kit/lib/open_at_merge.py', 'required': True, 'text': 'open at merge'}]},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'md'},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'md', 'merged': True, 'merge_commit': c4_merge},
+            ])
+
+            # Later unreviewed edit to later_changed.py makes target content differ.
+            target = self._commit(repo, {'kit/lib/later_changed.py': 'l2\n'}, 'unreviewed-edit')
+
+            protected = ['kit/lib/om_secrets.py', 'kit/lib/om_release.py',
+                         'kit/lib/later_changed.py', 'kit/lib/open_at_merge.py']
+            with patch.object(auto_proof.c, 'as_owner', side_effect=lambda argv: argv):
+                out = auto_proof.read_deep_review_proof(
+                    repo, installed, target, protected, lib_dir=str(lib_dir), expected_uid=os.getuid(), env=env)
+            self.assertIsNotNone(out)
+            self.assertEqual(set(out['covered']), {'kit/lib/om_secrets.py', 'kit/lib/om_release.py'})
+            self.assertEqual(set(out['uncovered']), {'kit/lib/later_changed.py', 'kit/lib/open_at_merge.py'})
+
     def test_root_side_validates_bounds_and_rejects_bad_replies(self):
         inst_sha, tgt_sha, blob = 'a' * 40, 'b' * 40, '100644 ' + 'c' * 40
         good = {'installed_commit': inst_sha, 'target_commit': tgt_sha,
