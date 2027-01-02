@@ -237,8 +237,8 @@ def prepare_start(*, settings=None):
 def seed_report(result) -> list[str]:
     """What seeding did, for the owner: what was seeded, removed, kept and which old jobs were retired."""
     lines = ['Seeded ' + name + '.' for name in result.get('seeded', [])]
-    lines += ['Removed retired ' + name + ' link.' for name in result.get('removed', [])]
-    lines += ['Kept ' + name + ' (not the link OS made).' for name in result.get('kept', [])]
+    lines += ['Removed retired ' + name + '.' for name in result.get('removed', [])]
+    lines += ['Kept ' + name + ': it is not the one OS made.' for name in result.get('kept', [])]
     if (result.get('jobs') or {}).get('jobs'):
         lines.append('Scheduling is now yours to ask for: ' + str(result['jobs']['jobs']) + ' job(s) from before were '
                      'kept as data in ' + str(result['jobs']['folder']) + ' and will not run.')
