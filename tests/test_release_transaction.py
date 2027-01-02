@@ -256,39 +256,47 @@ class OrcaLockReconcileTests(unittest.TestCase):
 
 
 class PodLockReconcileTests(unittest.TestCase):
-    def test_only_the_verified_reviewed_pod_entry_is_refreshed_and_retry_is_unchanged(self):
-        import om_toolchain
-        pin = {'version': '0.8.2', 'bundle_digest': 'a' * 64}
+    _OS_REL = {'version': '0.6.720', 'commit': 'a' * 40, 'tree': 'b' * 40, 'manifest_digest': 'c' * 64}
+
+    def test_only_the_verified_os_supplied_pod_entry_is_refreshed_and_retry_is_unchanged(self):
+        import om_pod_install, om_toolchain
+        expected = {'version': '0.6.720', 'bundle_digest': 'a' * 64, 'os_release': dict(self._OS_REL)}
+        material = {'version': '0.6.720', 'bundle_digest': 'a' * 64, 'managed_by': 'os', 'os_release': dict(self._OS_REL)}
         original = {'schema_version': 1, 'updated_at': 'then', 'scope': 'all',
-                    'versions': {'pod': '0.6.6', 'orca': 'v1.4.223', 'claude': '2.1.295'},
+                    'versions': {'pod': '0.23.115', 'orca': 'v1.4.223', 'claude': '2.1.295'},
                     'arch_packages': {'git': '1'}}
         with tempfile.TemporaryDirectory() as d:
             lock = pathlib.Path(d) / 'lock.json'
             lock.write_text(json.dumps(original))
             with patch.object(om_machine_update, 'LOCK', lock), \
-                    patch.object(om_toolchain, 'pins', return_value={'pod': pin}) as pins, \
-                    patch.object(om_toolchain, 'pod_material', return_value=pin), \
+                    patch.object(om_pod_install, 'verify_release_source', return_value=expected) as verify_rel, \
+                    patch.object(om_toolchain, 'pod_material', return_value=material), \
+                    patch.object(om_toolchain, 'pins', side_effect=AssertionError('must not read pod pin')), \
+                    patch.object(om_toolchain, 'verify_pod_pin', side_effect=AssertionError('must not verify pod pin')), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(rel.reconcile_pod_lock(), '0.8.2')
+                self.assertEqual(rel.reconcile_pod_lock(), '0.6.720')
                 after = lock.read_bytes()
                 self.assertIsNone(rel.reconcile_pod_lock())
                 self.assertEqual(lock.read_bytes(), after)
-            pins.assert_called_with(om_kit.INSTALLED)
-            self.assertEqual(json.loads(after), dict(original, versions=dict(original['versions'], pod='0.8.2')))
+            verify_rel.assert_called_with(om_kit.INSTALLED)
+            self.assertEqual(json.loads(after), dict(original, versions=dict(original['versions'], pod='0.6.720')))
             self.assertIn('bundle bytes verified', out.getvalue())
 
-    def test_changed_or_unreadable_bundle_never_refreshes_the_snapshot(self):
-        import om_toolchain
-        pin = {'version': '0.8.2', 'bundle_digest': 'a' * 64}
-        for material in (dict(pin, version='0.8.1'), dict(pin, bundle_digest='b' * 64),
+    def test_changed_standalone_or_unreadable_bundle_never_refreshes_the_snapshot(self):
+        import om_pod_install, om_toolchain
+        expected = {'version': '0.6.720', 'bundle_digest': 'a' * 64, 'os_release': dict(self._OS_REL)}
+        good = {'version': '0.6.720', 'bundle_digest': 'a' * 64, 'managed_by': 'os', 'os_release': dict(self._OS_REL)}
+        for material in (dict(good, version='0.6.719'), dict(good, bundle_digest='b' * 64),
+                         {'version': '0.6.720', 'bundle_digest': 'a' * 64},
+                         dict(good, os_release=dict(self._OS_REL, version='0.6.719')),
                          FileNotFoundError('missing bundle')):
             with self.subTest(material=material), tempfile.TemporaryDirectory() as d:
                 lock = pathlib.Path(d) / 'lock.json'
-                lock.write_text(json.dumps({'schema_version': 1, 'versions': {'pod': '0.6.6'}}))
+                lock.write_text(json.dumps({'schema_version': 1, 'versions': {'pod': '0.23.115'}}))
                 before = lock.read_bytes()
                 answer = {'side_effect': material} if isinstance(material, BaseException) else {'return_value': material}
                 with patch.object(om_machine_update, 'LOCK', lock), \
-                        patch.object(om_toolchain, 'pins', return_value={'pod': pin}), \
+                        patch.object(om_pod_install, 'verify_release_source', return_value=expected), \
                         patch.object(om_toolchain, 'pod_material', **answer), \
                         contextlib.redirect_stdout(io.StringIO()) as out:
                     self.assertIsNone(rel.reconcile_pod_lock())
@@ -296,25 +304,19 @@ class PodLockReconcileTests(unittest.TestCase):
                 self.assertIn('Pod machine lock not reconciled', out.getvalue())
                 self.assertNotIn('bundle bytes verified', out.getvalue())
 
-    def test_absent_snapshot_or_unmanaged_pod_never_creates_acceptance(self):
-        import om_toolchain
+    def test_absent_snapshot_or_missing_pod_entry_never_creates_acceptance(self):
+        import om_pod_install, om_toolchain
         with tempfile.TemporaryDirectory() as d:
             lock = pathlib.Path(d) / 'lock.json'
             with patch.object(om_machine_update, 'LOCK', lock), \
+                    patch.object(om_pod_install, 'verify_release_source') as verify_rel, \
                     patch.object(om_toolchain, 'pod_material') as inspect:
                 self.assertIsNone(rel.reconcile_pod_lock())
                 self.assertFalse(lock.exists())
                 lock.write_text(json.dumps({'schema_version': 1, 'versions': {'orca': 'v1.4.223'}}))
                 self.assertIsNone(rel.reconcile_pod_lock())
+                verify_rel.assert_not_called()
                 inspect.assert_not_called()
-            lock.write_text(json.dumps({'schema_version': 1, 'versions': {'pod': '0.6.6'}}))
-            before = lock.read_bytes()
-            with patch.object(om_machine_update, 'LOCK', lock), \
-                    patch.object(om_toolchain, 'pins', return_value={}), \
-                    patch.object(om_toolchain, 'pod_material') as inspect:
-                self.assertIsNone(rel.reconcile_pod_lock())
-                inspect.assert_not_called()
-            self.assertEqual(lock.read_bytes(), before)
 
 
 class CoreInvariantTests(unittest.TestCase):
@@ -4606,6 +4608,222 @@ class PreflightAndStagingCleanupTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Maintenance hold active'):
                     rel.apply('dev')
             h.mocks['sync_source'].assert_not_called()
+
+
+class PodReleaseLaneApplyTests(unittest.TestCase):
+    """#530 PR 2: om_release.apply() wires snapshot_pod_prior + place_pod under POD_PLACE_ENABLED (switches off on disk)."""
+
+    @staticmethod
+    def _build_os_release(root: pathlib.Path, *, version: str, commit: str, tree: str, manifest_digest: str) -> pathlib.Path:
+        root.mkdir(parents=True, exist_ok=True)
+        (root / 'bin').mkdir(exist_ok=True)
+        (root / 'bin/omctl').write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
+        os.chmod(root / 'bin/omctl', 0o755)
+        dst_pod = root / 'lib/pod'
+        shutil.copytree(ROOT / 'kit/lib/pod', dst_pod, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
+        os.chmod(dst_pod / 'scripts/pod.py', 0o755)
+        for item in dst_pod.rglob('*'):
+            if item.is_file() and item != dst_pod / 'scripts/pod.py':
+                os.chmod(item, 0o644)
+        (root / 'VERSION').write_text(version + '\n', encoding='ascii')
+        os.chmod(root / 'VERSION', 0o644)
+        release_doc = {
+            'schema_version': 1, 'version': version,
+            'source_commit': commit, 'source_tree': tree, 'manifest_digest': manifest_digest,
+        }
+        (root / 'release.json').write_text(json.dumps(release_doc, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        os.chmod(root / 'release.json', 0o644)
+        manifest = {
+            p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(root.rglob('*')) if p.is_file() and '__pycache__' not in p.parts
+        }
+        (root / 'source-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+        os.chmod(root / 'source-manifest.json', 0o644)
+        os.chmod(root, 0o755)
+        for item in root.rglob('*'):
+            if item.is_dir():
+                os.chmod(item, 0o755)
+        return root
+
+    def _lane_stack(self, stack, base: pathlib.Path, dest: pathlib.Path, home: pathlib.Path, rollback: pathlib.Path):
+        import om_release_lane as lane, om_toolchain
+        e = stack.enter_context
+        for name, value in (('INSTALLED', dest), ('ROLLBACK', rollback), ('RECORD', base / 'release-lane.json'),
+                            ('ROOT_UID', os.getuid()), ('INSTALL_LANE_ENABLED', True), ('POD_PLACE_ENABLED', True)):
+            e(patch.object(lane, name, value))
+        e(patch.object(inst, 'DEST', dest))
+        e(patch.object(om_kit, 'INSTALLED', dest))
+        e(patch.object(rel, 'HOME', home))
+        e(patch.object(om_toolchain, 'HOME', home))
+        e(patch.object(rel, '_read_control_stop', return_value=('normal', 0)))
+        e(patch.object(lane, '_prepare_units', return_value={'boot_id': 'a' * 32, 'monotonic_us': 1, 'states': {}}))
+        e(patch.object(lane, '_check_services', return_value=({'status': 'pass', 'detail': 'services_ok'}, [])))
+        e(patch.object(lane, '_default_command_check', return_value=('pass', 'command_ok')))
+        e(patch('om_hold.assert_no_hold'))
+        return lane
+
+    def test_switches_stay_off_on_disk(self):
+        import om_release_lane as lane
+        self.assertFalse(lane.INSTALL_LANE_ENABLED)
+        self.assertFalse(lane.POD_PLACE_ENABLED)
+        self.assertFalse(lane.AUTO_RETURN_ENABLED)
+        self.assertFalse(lane.BOOT_RESUME_ENABLED)
+
+    def test_apply_snapshots_prior_places_os_pod_and_reconciles_machine_lock(self):
+        import om_pod_install
+        real_reconcile = rel.reconcile_pod_lock
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            home, dest, rollback = base / 'home', base / 'installed', base / 'rollback'
+            home.mkdir(); rollback.mkdir()
+            self._build_os_release(dest, version='0.6.719', commit='1' * 40, tree='2' * 40, manifest_digest='3' * 64)
+            cand = self._build_os_release(base / 'cand', version='0.6.720', commit='4' * 40, tree='5' * 40, manifest_digest='6' * 64)
+            om_pod_install.place(dest, home=home, env={})
+
+            plan = a_plan([SOURCE_CHANGE], installed='0.6.719')
+            plan.to_version = '0.6.720'
+            order = []
+
+            def promote(*_a, **kw):
+                order.append('sync_source')
+                before_ex = kw.get('before_exchange')
+                if before_ex is not None:
+                    before_ex(cand)
+                dest.rename(rollback / 'kit-1')
+                cand.rename(dest)
+
+            with Harness(plan) as h, contextlib.ExitStack() as stack:
+                lane = self._lane_stack(stack, base, dest, home, rollback)
+                lock = base / 'lock.json'
+                lock.write_text(json.dumps({'schema_version': 1, 'versions': {'pod': '0.6.719'}}), encoding='utf-8')
+                stack.enter_context(patch.object(om_machine_update, 'LOCK', lock))
+                stack.enter_context(patch.object(rel, 'reconcile_pod_lock', side_effect=real_reconcile))
+                orig_snap = lane.snapshot_pod_prior
+
+                def track_snap(*a, **kw):
+                    order.append('snapshot_pod_prior')
+                    return orig_snap(*a, **kw)
+
+                stack.enter_context(patch.object(lane, 'snapshot_pod_prior', side_effect=track_snap))
+                h.mocks['sync_source'].side_effect = promote
+                rc = rel.apply('dev')
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(order, ['snapshot_pod_prior', 'sync_source'])
+            rec = json.loads((base / 'release-lane.json').read_text(encoding='utf-8'))
+            self.assertEqual(rec['status'], 'COMPLETE')
+            self.assertEqual(rec['pod']['state'], 'placed')
+            self.assertEqual(rec['pod']['prior_version'], '0.6.719')
+            self.assertTrue(pathlib.Path(rec['pod']['snapshot_path']).is_dir())
+            self.assertEqual(json.loads(lock.read_text(encoding='utf-8'))['versions']['pod'], '0.6.720')
+            ver = subprocess.run([str(home / '.local/bin/pod'), '--version'], cwd=home,
+                                 env={'PATH': '/usr/bin:/bin', 'HOME': str(home), 'PYTHONDONTWRITEBYTECODE': '1'},
+                                 capture_output=True, text=True, timeout=15)
+            self.assertEqual(ver.returncode, 0, ver.stderr)
+            self.assertEqual(ver.stdout.strip(), '0.6.720')
+
+    def test_apply_defers_pod_on_active_caller_without_failing_os_install_and_resumes(self):
+        import fcntl, om_pod_install
+        real_reconcile = rel.reconcile_pod_lock
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            home, dest, rollback = base / 'home', base / 'installed', base / 'rollback'
+            home.mkdir(); rollback.mkdir()
+            self._build_os_release(dest, version='0.6.719', commit='1' * 40, tree='2' * 40, manifest_digest='3' * 64)
+            cand = self._build_os_release(base / 'cand', version='0.6.720', commit='4' * 40, tree='5' * 40, manifest_digest='6' * 64)
+            om_pod_install.place(dest, home=home, env={})
+
+            plan = a_plan([SOURCE_CHANGE], installed='0.6.719')
+            plan.to_version = '0.6.720'
+
+            def promote(*_a, **kw):
+                before_ex = kw.get('before_exchange')
+                if before_ex is not None:
+                    before_ex(cand)
+                dest.rename(rollback / 'kit-1')
+                cand.rename(dest)
+
+            rt_lock = home / '.local/share/pod/.runtime.lock'
+            fd = os.open(rt_lock, os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                with Harness(plan) as h, contextlib.ExitStack() as stack:
+                    lane = self._lane_stack(stack, base, dest, home, rollback)
+                    lock = base / 'lock.json'
+                    lock.write_text(json.dumps({'schema_version': 1, 'versions': {'pod': '0.6.719'}}), encoding='utf-8')
+                    stack.enter_context(patch.object(om_machine_update, 'LOCK', lock))
+                    stack.enter_context(patch.object(rel, 'reconcile_pod_lock', side_effect=real_reconcile))
+                    h.mocks['sync_source'].side_effect = promote
+                    rc = rel.apply('dev')
+                    output = h.text()
+                self.assertEqual(rc, 0)
+                self.assertIn('Pod not placed yet', output)
+                rec = json.loads((base / 'release-lane.json').read_text(encoding='utf-8'))
+                self.assertEqual(rec['status'], 'COMPLETE')
+                self.assertEqual(rec['pod']['state'], 'waiting_place')
+                self.assertEqual(json.loads(lock.read_text(encoding='utf-8'))['versions']['pod'], '0.6.719')
+                ver_before = subprocess.run([str(home / '.local/bin/pod'), '--version'], cwd=home,
+                                            env={'PATH': '/usr/bin:/bin', 'HOME': str(home), 'PYTHONDONTWRITEBYTECODE': '1'},
+                                            capture_output=True, text=True, timeout=15)
+                self.assertEqual(ver_before.stdout.strip(), '0.6.719')
+            finally:
+                os.close(fd)
+
+            with contextlib.ExitStack() as stack:
+                lane = self._lane_stack(stack, base, dest, home, rollback)
+                stack.enter_context(patch.object(rel, 'transaction_lock', lambda _role: contextlib.nullcontext()))
+                resumed = lane.resume_pod()
+            self.assertEqual(resumed['pod']['state'], 'placed')
+            ver_after = subprocess.run([str(home / '.local/bin/pod'), '--version'], cwd=home,
+                                       env={'PATH': '/usr/bin:/bin', 'HOME': str(home), 'PYTHONDONTWRITEBYTECODE': '1'},
+                                       capture_output=True, text=True, timeout=15)
+            self.assertEqual(ver_after.stdout.strip(), '0.6.720')
+
+    def test_apply_holds_before_exchange_when_prior_pod_snapshot_refuses(self):
+        import om_pod_install
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            home, dest, rollback = base / 'home', base / 'installed', base / 'rollback'
+            home.mkdir(); rollback.mkdir()
+            self._build_os_release(dest, version='0.6.719', commit='1' * 40, tree='2' * 40, manifest_digest='3' * 64)
+            foreign = home / '.local/bin/pod'
+            foreign.parent.mkdir(parents=True, exist_ok=True)
+            foreign.write_text('#!/bin/sh\necho foreign\n', encoding='ascii')
+
+            with Harness(a_plan([SOURCE_CHANGE], installed='0.6.719')) as h, contextlib.ExitStack() as stack:
+                self._lane_stack(stack, base, dest, home, rollback)
+                with self.assertRaises(om_pod_install.PodInstallError):
+                    rel.apply('dev')
+                h.mocks['sync_source'].assert_not_called()
+            rec = json.loads((base / 'release-lane.json').read_text(encoding='utf-8'))
+            self.assertEqual(rec['status'], 'HOLD')
+            self.assertEqual(rec['reason'], 'pod_snapshot_failed')
+
+    def test_apply_fails_and_holds_when_post_exchange_pod_placement_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            home, dest, rollback = base / 'home', base / 'installed', base / 'rollback'
+            home.mkdir(); rollback.mkdir()
+            self._build_os_release(dest, version='0.6.719', commit='1' * 40, tree='2' * 40, manifest_digest='3' * 64)
+            cand = self._build_os_release(base / 'cand', version='0.6.720', commit='4' * 40, tree='5' * 40, manifest_digest='6' * 64)
+
+            def promote(*_a, **kw):
+                before_ex = kw.get('before_exchange')
+                if before_ex is not None:
+                    before_ex(cand)
+                dest.rename(rollback / 'kit-1')
+                cand.rename(dest)
+
+            with Harness(a_plan([SOURCE_CHANGE], installed='0.6.719')) as h, contextlib.ExitStack() as stack:
+                lane = self._lane_stack(stack, base, dest, home, rollback)
+                stack.enter_context(patch.object(lane, 'place_pod', return_value={
+                    'status': 'FORWARD', 'code': 'pod_failed', 'pod': {'state': 'failed'},
+                }))
+                h.mocks['sync_source'].side_effect = promote
+                with self.assertRaisesRegex(ValueError, 'OS-supplied Pod placement failed'):
+                    rel.apply('dev')
+            rec = json.loads((base / 'release-lane.json').read_text(encoding='utf-8'))
+            self.assertEqual(rec['status'], 'HOLD')
 
 
 if __name__ == '__main__':
