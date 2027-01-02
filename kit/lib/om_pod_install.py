@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
-import argparse, fcntl, grp, hashlib, json, os, pwd, re, secrets, select, shlex, shutil, stat, subprocess, sys, tempfile, time
+import fcntl, grp, hashlib, json, os, pwd, re, secrets, select, shlex, shutil, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 
 import om_core as c
@@ -1041,8 +1041,7 @@ def _run_as_owner(
     try:
         cmd = [str(py), '-I', '-B', '-c',
                'import sys; sys.path.insert(0, sys.argv[1]); import om_pod_install; raise SystemExit(om_pod_install.main(sys.argv[2:]))',
-               str(Path(__file__).resolve().parent), subcmd, '--spec-json', json.dumps(payload, sort_keys=True),
-               '--handshake-in', str(c_r), '--handshake-out', str(c_w)]
+               str(Path(__file__).resolve().parent), subcmd, json.dumps(payload, sort_keys=True), str(c_r), str(c_w)]
         proc = subprocess.Popen(c.as_owner(cmd), cwd='/', stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 pass_fds=(c_r, c_w), text=True, env=(None if as_root else (dict(os.environ) if env is None else dict(env))))
         _close(c_r); _close(c_w)
@@ -1095,29 +1094,30 @@ def restore_as_owner(
                                      'allowed_current_launchers': sorted(allowed_current_launchers or ())}, **kw)
 
 def main(argv: list[str] | None = None) -> int:
-    """Owner-side CLI for `place` and `restore`, supporting the two-pipe host-`/proc` handshake."""
-    ap = argparse.ArgumentParser(prog='om_pod_install')
-    ap.add_argument('cmd', choices=('place', 'restore')); ap.add_argument('--spec-json', required=True)
-    ap.add_argument('--handshake-in', type=int); ap.add_argument('--handshake-out', type=int)
-    ns = ap.parse_args(argv)
+    """Internal owner-side CLI: `main([cmd, spec_json])` or `main([cmd, spec_json, fd_in, fd_out])`."""
+    args = sys.argv[1:] if argv is None else list(argv)
     try:
-        try: spec = json.loads(ns.spec_json)
-        except ValueError as exc: raise PodInstallError(f'Invalid --spec-json: {exc}') from exc
-        if not isinstance(spec, dict): raise PodInstallError('--spec-json must be an object')
-        req = {'release_root'} if ns.cmd == 'place' else {'snapshot_dir'}
-        opt = ({'python', 'expected_release_owner_uid'} if ns.cmd == 'place' else {'expected_manifest_sha256', 'expected_snapshot_uid', 'allowed_current_digests', 'allowed_current_launchers'}) | {'home', 'env', 'owner_uid', 'proc_root', 'attempt', 'next_try'}
+        if len(args) not in (2, 4) or args[0] not in ('place', 'restore'):
+            raise PodInstallError('Usage: om_pod_install (place|restore) SPEC_JSON [HANDSHAKE_IN HANDSHAKE_OUT]')
+        cmd_name = args[0]
+        try: spec = json.loads(args[1])
+        except ValueError as exc: raise PodInstallError(f'Invalid spec JSON: {exc}') from exc
+        if not isinstance(spec, dict): raise PodInstallError('Spec JSON must be an object')
+        req = {'release_root'} if cmd_name == 'place' else {'snapshot_dir'}
+        opt = ({'python', 'expected_release_owner_uid'} if cmd_name == 'place' else {'expected_manifest_sha256', 'expected_snapshot_uid', 'allowed_current_digests', 'allowed_current_launchers'}) | {'home', 'env', 'owner_uid', 'proc_root', 'attempt', 'next_try'}
         try: c.checked_keys(spec, req, opt)
         except ValueError as exc: raise PodInstallError(str(exc)) from exc
         env, next_try = spec.get('env'), str(spec.get('next_try') or DEFAULT_NEXT_TRY)
         if env is not None and (not isinstance(env, dict) or not set(env) <= set(_PATH_ENV_KEYS)): raise PodInstallError('Disallowed keys in env')
-        if (ns.handshake_in is None) != (ns.handshake_out is None): raise PodInstallError('--handshake-in and --handshake-out must be paired')
         for k in ('home', 'python', 'proc_root'):
             if spec.get(k) is not None and not isinstance(spec[k], str): raise PodInstallError(f'{k} must be a path string')
-        norm_att = _validate_attempt(spec.get('attempt'), ns.cmd)
-        gate = _make_handshake_gate(ns.handshake_in, ns.handshake_out, norm_att, ns.cmd, next_try) if ns.handshake_in is not None else None
+        norm_att = _validate_attempt(spec.get('attempt'), cmd_name)
+        try: fds = (int(args[2]), int(args[3])) if len(args) == 4 else None
+        except ValueError as exc: raise PodInstallError('Handshake descriptors must be integers') from exc
+        gate = _make_handshake_gate(fds[0], fds[1], norm_att, cmd_name, next_try) if fds is not None else None
         common = {'home': (Path(spec['home']) if spec.get('home') is not None else None), 'env': env, 'owner_uid': spec.get('owner_uid'),
                   'proc_root': Path(spec.get('proc_root') or '/proc'), 'attempt': norm_att, 'next_try': next_try, 'host_gate': gate, 'check_proc': (gate is None)}
-        if ns.cmd == 'place':
+        if cmd_name == 'place':
             if not isinstance(spec['release_root'], str): raise PodInstallError('release_root must be a path string')
             res = place(Path(spec['release_root']), python=(Path(spec['python']) if spec.get('python') is not None else None),
                         expected_release_owner_uid=spec.get('expected_release_owner_uid'), **common)

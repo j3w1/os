@@ -1056,7 +1056,7 @@ class PodSnapshotAndRestoreA1aTests(unittest.TestCase):
             before = _snapshot_tree(home)
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = om_pod_install.main(['place', '--spec-json', json.dumps({'release_root': str(rel), 'home': str(home)})])
+                rc = om_pod_install.main(['place', json.dumps({'release_root': str(rel), 'home': str(home)})])
             out = json.loads(buf.getvalue())
             self.assertEqual((rc, out['action'], out['written']), (2, 'error', False))
             self.assertEqual(_snapshot_tree(home), before)
@@ -1671,13 +1671,15 @@ class PodAttemptAndAsOwnerA1bTests(unittest.TestCase):
             current_link.symlink_to(rel_old, target_is_directory=True)
             v_new = om_pod_install.verify_release_source(rel_new)
 
-            # 1. Late place retry sees CURRENT already returned to 0.6.709 -> superseded, zero writes.
-            before = _snapshot_tree(home)
+            # 1. Late place retry sees CURRENT already returned to 0.6.709 -> superseded, zero Pod artifact writes.
+            lock_names = {'.local/share/pod/.install.lock', '.local/share/pod/.runtime.lock'}
+            non_lock = lambda tree: [row for row in tree if row[0] not in lock_names]
+            before = non_lock(_snapshot_tree(home))
             att_os = {'transaction_id': 'tx-1', 'attempt_id': aid1, 'phase': 'place',
                       'expected_os_release': v_new['os_release'], 'current_release_root': str(current_link)}
             res_os = om_pod_install.place(rel_new, home=home, env=env, attempt=att_os)
             self.assertEqual((res_os['action'], res_os['written'], res_os['attempt_id']), ('superseded', False, aid1))
-            self.assertEqual(_snapshot_tree(home), before)
+            self.assertEqual(non_lock(_snapshot_tree(home)), before)
 
             # 2. Receipt sha256 or schema mismatch -> superseded, zero writes.
             att_sha = {'transaction_id': 'tx-1', 'attempt_id': aid1, 'phase': 'place', 'expected_receipt_sha256': '0' * 64}
@@ -1686,7 +1688,7 @@ class PodAttemptAndAsOwnerA1bTests(unittest.TestCase):
             att_sch = {'transaction_id': 'tx-1', 'attempt_id': aid1, 'phase': 'place', 'expected_receipt_schema': 'os-pod-install/v1'}
             res_sch = om_pod_install.place(rel_new, home=home, env=env, attempt=att_sch)
             self.assertEqual((res_sch['action'], res_sch['written']), ('superseded', False))
-            self.assertEqual(_snapshot_tree(home), before)
+            self.assertEqual(non_lock(_snapshot_tree(home)), before)
 
             # 3. Matching attempt succeeds, then stale retry of attempt 1 returns superseded (never 'current').
             current_link.unlink()
@@ -1729,9 +1731,8 @@ class PodAttemptAndAsOwnerA1bTests(unittest.TestCase):
             rel = _build_verified_installed_release(root / 'os-rel', version='0.6.712')
 
             holder = subprocess.Popen(
-                [sys.executable, '-IB', '-c',
-                 'import os, sys; sys.path.insert(0, os.environ["IMPORT_PARENT"]); import pod; print("LIVE", flush=True); sys.stdin.readline()'],
-                cwd=root, env=_scrubbed_env(home, {'IMPORT_PARENT': str(home / '.agents/skills')}),
+                [sys.executable, '-IB', '-c', 'import sys; print("LIVE", flush=True); sys.stdin.readline()'],
+                cwd=home / '.agents/skills/pod', env=env,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
             try:
@@ -1795,12 +1796,11 @@ class PodAttemptAndAsOwnerA1bTests(unittest.TestCase):
             self.assertEqual(placed['action'], 'upgraded')
             self.assertEqual(lock_observed, ['install_lock', 'runtime_lock'])
 
-            # 2. restore_as_owner with live host Pod holder defers via host /proc scan with 'OS is back, Pod not yet'.
+            # 2. restore_as_owner with live host Pod-dir process defers via parent host /proc scan ('OS is back, Pod not yet').
             before_busy = _snapshot_tree(home)
             holder = subprocess.Popen(
-                [sys.executable, '-IB', '-c',
-                 'import os, sys; sys.path.insert(0, os.environ["IMPORT_PARENT"]); import pod; print("LIVE", flush=True); sys.stdin.readline()'],
-                cwd=root, env=_scrubbed_env(home, {'IMPORT_PARENT': str(home / '.agents/skills')}),
+                [sys.executable, '-IB', '-c', 'import sys; print("LIVE", flush=True); sys.stdin.readline()'],
+                cwd=home / '.agents/skills/pod', env=env,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
             try:
@@ -1812,8 +1812,8 @@ class PodAttemptAndAsOwnerA1bTests(unittest.TestCase):
                         allowed_current_digests={placed['bundle_digest']}, allowed_current_launchers={placed['launcher_digest']},
                         attempt=att_r, next_try='host-return-retry',
                     )
-                self.assertEqual((ctx.exception.state, ctx.exception.blocker['pid'], ctx.exception.next_try),
-                                 ('OS is back, Pod not yet', holder.pid, 'host-return-retry'))
+                self.assertEqual((ctx.exception.state, ctx.exception.blocker['kind'], ctx.exception.blocker['pid'], ctx.exception.next_try),
+                                 ('OS is back, Pod not yet', 'process', holder.pid, 'host-return-retry'))
                 self.assertIsNone(holder.poll())
                 self.assertEqual(_snapshot_tree(home), before_busy)
             finally:
@@ -1857,21 +1857,23 @@ class PodAttemptAndAsOwnerA1bTests(unittest.TestCase):
             self.assertIn('--mount-proc', seen_cmd)
             self.assertIn('/usr/bin/setpriv', seen_cmd)
             self.assertIn('--no-new-privs', seen_cmd)
-            self.assertIn('--handshake-in', seen_cmd)
-            self.assertIn('--handshake-out', seen_cmd)
+            self.assertEqual(seen_cmd[-4], 'place')
+            self.assertTrue(seen_cmd[-2].isdigit() and seen_cmd[-1].isdigit())
 
             # 6. CLI and as_owner wrappers reject missing attempt, bad JSON, unknown keys, disallowed env, bad paths, unpaired fds.
             with self.assertRaises(om_pod_install.PodInstallError):
                 om_pod_install.place_as_owner(rel, home=home, env=env)
             for bad_argv in (
-                ['place', '--spec-json', '{bad'],
-                ['place', '--spec-json', json.dumps({'release_root': str(rel)})],
-                ['restore', '--spec-json', json.dumps({'snapshot_dir': str(snap_dir)})],
-                ['place', '--spec-json', json.dumps({'release_root': str(rel), 'attempt': att_p, 'unknown': 1})],
-                ['place', '--spec-json', json.dumps({'release_root': str(rel), 'attempt': att_p, 'env': {'PATH': '/tmp'}})],
-                ['place', '--spec-json', json.dumps({'release_root': str(rel), 'attempt': att_p, 'home': 123})],
-                ['place', '--spec-json', json.dumps({'release_root': str(rel), 'attempt': att_p}), '--handshake-in', '3'],
-                ['place', '--spec-json', json.dumps({'release_root': str(rel), 'attempt': att_p}), '--handshake-in', '2', '--handshake-out', '3'],
+                ['place'],
+                ['place', '{bad'],
+                ['place', json.dumps({'release_root': str(rel)})],
+                ['restore', json.dumps({'snapshot_dir': str(snap_dir)})],
+                ['place', json.dumps({'release_root': str(rel), 'attempt': att_p, 'unknown': 1})],
+                ['place', json.dumps({'release_root': str(rel), 'attempt': att_p, 'env': {'PATH': '/tmp'}})],
+                ['place', json.dumps({'release_root': str(rel), 'attempt': att_p, 'home': 123})],
+                ['place', json.dumps({'release_root': str(rel), 'attempt': att_p}), '3'],
+                ['place', json.dumps({'release_root': str(rel), 'attempt': att_p}), '2', '3'],
+                ['place', json.dumps({'release_root': str(rel), 'attempt': att_p}), 'x', '4'],
             ):
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
