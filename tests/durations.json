@@ -231,5 +231,6 @@
  "test_worktree": 1.3,
  "test_wp31_host_mcp_quota": 2.2,
  "test_ws": 4.2,
- "test_pod_install": 70.0
+ "test_pod_install": 70.0,
+ "test_pod_return_continuity": 60.0
 }

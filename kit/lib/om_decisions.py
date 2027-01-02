@@ -273,6 +273,21 @@ def switch_target_keys(args):
     return [target['role'] + ':' + target.get('project', 'os') for target in args['targets']]
 
 
+def is_single_seat_restart(capability, args) -> bool:
+    """True only for dev.roles.switch targeting one lead seat for same-conversation restart without route overrides.
+
+    Restarting the Director itself stays on the confirmation card so the caller is never the seat being closed."""
+    if capability != 'dev.roles.switch' or not isinstance(args, dict) or set(args) != {'targets'}:
+        return False
+    targets = args.get('targets')
+    if not isinstance(targets, list) or len(targets) != 1 or not isinstance(targets[0], dict):
+        return False
+    target = targets[0]
+    return (target.get('action') == 'restart' and target.get('role') == 'lead'
+            and set(target) == {'role', 'project', 'action'}
+            and isinstance(target.get('project'), str) and bool(target['project']))
+
+
 def is_ship_confirm(row) -> bool:
     """True only for a root-sealed dev.release.install confirm card (stored as kind=question for --ship)."""
     if not isinstance(row, dict) or row.get('kind') != 'question' or row.get('decision_origin') != 'owner-card':
