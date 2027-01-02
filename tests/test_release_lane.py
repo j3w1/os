@@ -3432,6 +3432,282 @@ class ReleaseLanePodReturnA2Tests(unittest.TestCase):
             self.assertNotIn('Recovery command:', buf3.getvalue())
             self.assertEqual((lane.load()['status'], lane.load()['pod']['state']), ('FAILED_RESTORED', 'restored'))
 
+    def test_manual_restore_pod_way_back_and_resume_pod_respects_restored_state(self):
+        """#530 c6 / cond #3: restore-pod returns prior Pod offline, resume_pod does not re-place it, and old pair stays."""
+        import shutil
+        import subprocess
+        import om_core
+        from test_pod_install import _build_verified_installed_release, _place_standalone_v1, _scrubbed_env
+
+        def _chmod_dirs(tree: pathlib.Path) -> None:
+            for item in (tree, *[p for p in tree.rglob('*') if p.is_dir()]):
+                os.chmod(item, 0o755)
+
+        def _root_ctx():
+            stack = contextlib.ExitStack()
+            stack.enter_context(patch.object(os, 'geteuid', return_value=0))
+            stack.enter_context(patch.object(lane, '_require_live_settings', return_value=True))
+            stack.enter_context(patch.object(om_core, 'require_host', return_value=None))
+            stack.enter_context(patch.object(om_core, 'as_owner', side_effect=lambda cmd: cmd))
+            return stack
+
+        rel_old = _build_verified_installed_release(
+            self.root / 'rel-old-c6', version='0.6.900', commit='a' * 40, tree='1' * 40, manifest_digest='2' * 64,
+            pod_edits={'VERSION': b'0.6.900\n'},
+        )
+        rel_new = _build_verified_installed_release(
+            self.root / 'rel-new-c6', version='0.6.901', commit='b' * 40, tree='3' * 40, manifest_digest='4' * 64,
+            pod_edits={'VERSION': b'0.6.901\n'},
+        )
+        shutil.copytree(rel_new, self.installed)
+        _chmod_dirs(self.installed)
+        home = self.root / 'home-c6'
+        home.mkdir()
+        env = _scrubbed_env(home)
+        _place_standalone_v1(home, version='0.23.115')
+        cfg = home / '.config/pod/config.yaml'
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text('schema: pod/v2\n# owner-pref\n', encoding='utf-8')
+        tx_id = '9' * 32
+        rec = self._base_record(tx_id, status='COMPLETE')
+        lane.save(rec)
+        with patch.object(lane, 'POD_PLACE_ENABLED', True):
+            lane.snapshot_pod_prior(rec, home=home, current_release_root=self.installed, env=env)
+            placed = lane.place_pod(lane.load(), self.installed)
+            self.assertEqual(placed['pod']['state'], 'placed')
+            self.assertEqual((home / '.agents/skills/pod/VERSION').read_text(encoding='ascii').strip(), '0.6.901')
+            # Busy caller causes restore-pod to defer without killing the caller; once caller exits, restore succeeds.
+            holder = subprocess.Popen(
+                [sys.executable, '-IB', '-c', 'import sys; print("LIVE", flush=True); sys.stdin.readline()'],
+                cwd=home / '.agents/skills/pod', env=env,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                self.assertEqual(holder.stdout.readline().strip(), 'LIVE')
+                buf_busy = io.StringIO()
+                with _root_ctx(), contextlib.redirect_stdout(buf_busy):
+                    rc_busy = lane.main(['restore-pod', '--transaction', tx_id, '--json'])
+                self.assertEqual(rc_busy, 1)
+                self.assertEqual(json.loads(buf_busy.getvalue())['code'], 'waiting_restore')
+                self.assertIsNone(holder.poll())
+            finally:
+                holder.stdin.write('EXIT\n')
+                holder.stdin.flush()
+                holder.communicate(timeout=10)
+
+            # Once caller exits, restore-pod succeeds and writes durable restored state.
+            buf_ok = io.StringIO()
+            with _root_ctx(), contextlib.redirect_stdout(buf_ok):
+                rc_ok = lane.main(['restore-pod', '--transaction', tx_id, '--json'])
+            self.assertEqual(rc_ok, 0, buf_ok.getvalue())
+            out_ok = json.loads(buf_ok.getvalue())
+            self.assertEqual(out_ok['code'], 'pod_restored')
+            self.assertEqual(out_ok['pod']['state'], 'restored')
+            self.assertEqual((home / '.agents/skills/pod/VERSION').read_text(encoding='ascii').strip(), '0.23.115')
+            self.assertEqual(json.loads((home / '.local/share/pod/install.json').read_text(encoding='utf-8'))['schema'], 'pod-install/v1')
+
+            # Regular check (resume_pod) between restore-pod and OS return must NOT re-place 0.6.901.
+            retry_after = lane.resume_pod()
+            self.assertEqual(retry_after['code'], 'no_pending_pod')
+            self.assertEqual((home / '.agents/skills/pod/VERSION').read_text(encoding='ascii').strip(), '0.23.115')
+
+            # Idempotent second invocation returns already_restored (exit 0).
+            buf_again = io.StringIO()
+            with _root_ctx(), contextlib.redirect_stdout(buf_again):
+                rc_again = lane.main(['restore-pod', '--transaction', tx_id, '--json'])
+            self.assertEqual(rc_again, 0)
+            self.assertEqual(json.loads(buf_again.getvalue())['code'], 'already_restored')
+
+            # Simulated repair_os returning /usr/local/lib/om to 0.6.900 leaves exact prior pair and preferences intact.
+            shutil.rmtree(self.installed)
+            shutil.copytree(rel_old, self.installed)
+            _chmod_dirs(self.installed)
+            self.assertEqual((self.installed / 'VERSION').read_text(encoding='ascii').strip(), '0.6.900')
+            self.assertEqual((home / '.agents/skills/pod/VERSION').read_text(encoding='ascii').strip(), '0.23.115')
+            self.assertIn('# owner-pref', cfg.read_text(encoding='utf-8'))
+
+    def test_hold_with_auto_return_off_allows_next_ordinary_install(self):
+        """#530 cond #4: HOLD (auto_return_disabled) is archived cleanly by the next ordinary OS installation."""
+        import hashlib
+        import shutil
+        from test_pod_install import _build_verified_installed_release
+
+        def _chmod_dirs(tree: pathlib.Path) -> None:
+            for item in (tree, *[p for p in tree.rglob('*') if p.is_dir()]):
+                os.chmod(item, 0o755)
+
+        rel_v1 = _build_verified_installed_release(
+            self.root / 'rel-h-v1', version='0.6.910', commit='1' * 40, tree='2' * 40, manifest_digest='3' * 64,
+        )
+        # Include om_release_lane.py in rel_v1 so prior_recover_capable is True and AUTO_RETURN_ENABLED=False is the sole hold reason.
+        runner_dst = rel_v1 / 'lib/om_release_lane.py'
+        shutil.copy2(support.ROOT / 'kit/lib/om_release_lane.py', runner_dst)
+        os.chmod(runner_dst, 0o644)
+        manifest_v1 = {
+            p.relative_to(rel_v1).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(rel_v1.rglob('*'))
+            if p.is_file() and p.name != 'source-manifest.json' and '__pycache__' not in p.parts
+        }
+        (rel_v1 / 'source-manifest.json').write_text(json.dumps(manifest_v1, indent=2) + '\n', encoding='utf-8')
+        os.chmod(rel_v1 / 'source-manifest.json', 0o644)
+        rel_v2 = _build_verified_installed_release(
+            self.root / 'rel-h-v2', version='0.6.911', commit='4' * 40, tree='5' * 40, manifest_digest='6' * 64,
+        )
+        shutil.copytree(rel_v1, self.installed)
+        _chmod_dirs(self.installed)
+        tx1 = SimpleNamespace(
+            id='a' * 32, role='dev', to_version='0.6.911', status='complete', changes={},
+            runtime_policy_staged=False, pending_activation=False, pending_activation_unknown=False,
+            maintenance=None, maintenance_scope=None, relay=None, om_comms=None, browser=None, browsers={},
+            phases=[{'name': 'admin-migrate', 'status': 'done', 'effect': {'known': True, 'changed': False}}],
+            browser_engine={'state': 'absent'}, hermes={'state': 'current', 'managed_changed': False},
+        )
+        snap1 = self.rollback / 'kit-100'
+        with (patch.object(lane, 'INSTALL_LANE_ENABLED', True),
+              patch.object(lane, 'AUTO_RETURN_ENABLED', False),
+              patch.object(lane, '_prepare_units', return_value={'boot_id': '0' * 32, 'monotonic_us': 1, 'states': {}}),
+              patch.object(lane, '_check_services', return_value=({'status': 'pass', 'detail': 'services_ok'}, [])),
+              patch.object(lane, '_kit_backed_units', return_value=set()),
+              patch('om_kit.integrity', return_value=([], False))):
+            prep1 = lane.prepare(tx1)
+            shutil.copytree(self.installed, snap1)
+            _chmod_dirs(snap1)
+            shutil.rmtree(self.installed)
+            shutil.copytree(rel_v2, self.installed)
+            _chmod_dirs(self.installed)
+            lane.record_candidate(prep1, self.installed)
+            lane.bind(prep1)
+            # Forced command failure with AUTO_RETURN_ENABLED=False settles HOLD (not RESTORE).
+            held = lane.evaluate_and_settle(
+                lane.load(), tx=tx1,
+                check_command=lambda: ('fail', 'command_startup_failed'),
+                check_admission=lambda: ('pass', 'seat_admission_ok'),
+            )
+            self.assertEqual(held['status'], 'HOLD')
+            self.assertEqual(held['record']['reason'], 'auto_return_disabled')
+
+            # Next ordinary installation archives the settled HOLD and reaches COMPLETE cleanly.
+            tx2 = SimpleNamespace(**{**tx1.__dict__, 'id': 'b' * 32})
+            lane.check_previous()
+            self.assertTrue((self.rollback / f'release-lane-{tx1.id}.json').is_file())
+            prep2 = lane.prepare(tx2)
+            lane.bind(prep2)
+            done = lane.evaluate_and_settle(
+                lane.load(), tx=tx2,
+                check_command=lambda: ('pass', 'command_ok'),
+                check_admission=lambda: ('pass', 'seat_admission_ok'),
+            )
+            self.assertEqual(done['status'], 'COMPLETE')
+
+    def test_stop_after_exchange_before_bind_settles_hold_and_recovers_cleanly(self):
+        """#530 cond #7: server stop strictly after atomic exchange and before bind() settles HOLD and never sticks retention or next install."""
+        import shutil
+        from test_pod_install import _build_verified_installed_release
+
+        def _chmod_dirs(tree: pathlib.Path) -> None:
+            for item in (tree, *[p for p in tree.rglob('*') if p.is_dir()]):
+                os.chmod(item, 0o755)
+
+        rel_v1 = _build_verified_installed_release(
+            self.root / 'rel-s4-v1', version='0.6.920', commit='a' * 40, tree='b' * 40, manifest_digest='c' * 64,
+        )
+        rel_v2 = _build_verified_installed_release(
+            self.root / 'rel-s4-v2', version='0.6.921', commit='d' * 40, tree='e' * 40, manifest_digest='f' * 64,
+        )
+        shutil.copytree(rel_v1, self.installed)
+        _chmod_dirs(self.installed)
+        tx1 = SimpleNamespace(
+            id='c' * 32, role='dev', to_version='0.6.921', status='complete', changes={},
+            runtime_policy_staged=False, pending_activation=False, pending_activation_unknown=False,
+            maintenance=None, maintenance_scope=None, relay=None, om_comms=None, browser=None, browsers={},
+            phases=[{'name': 'admin-migrate', 'status': 'done', 'effect': {'known': True, 'changed': False}}],
+            browser_engine={'state': 'absent'}, hermes={'state': 'current', 'managed_changed': False},
+        )
+        with (patch.object(lane, 'INSTALL_LANE_ENABLED', True),
+              patch.object(lane, '_prepare_units', return_value={'boot_id': '0' * 32, 'monotonic_us': 1, 'states': {}}),
+              patch.object(lane, '_check_services', return_value=({'status': 'pass', 'detail': 'services_ok'}, [])),
+              patch.object(lane, '_kit_backed_units', return_value=set()),
+              patch('om_kit.integrity', return_value=([], False))):
+            prep1 = lane.prepare(tx1)
+            lane.record_candidate(prep1, rel_v2)
+            # Atomic exchange places v2 at INSTALLED and retains v1 in rollback, then process stops BEFORE lane.bind().
+            snap_unlinked = self.rollback / 'kit-200'
+            shutil.copytree(self.installed, snap_unlinked)
+            _chmod_dirs(snap_unlinked)
+            shutil.rmtree(self.installed)
+            shutil.copytree(rel_v2, self.installed)
+            _chmod_dirs(self.installed)
+            self.assertEqual(lane.load()['status'], 'FORWARD')
+            self.assertIsNone(lane.load()['snapshot'])
+
+            # Reconcile settles FORWARD -> HOLD (interrupted_forward) and rollback_dependencies does not crash.
+            report = lane.reconcile_interrupted()
+            self.assertEqual(report['status'], 'HOLD')
+            self.assertEqual(report['reason'], 'interrupted_forward')
+            self.assertTrue(report['interrupted'])
+            self.assertIsInstance(lane.rollback_dependencies(self.rollback), set)
+
+            # Next ordinary install archives the interrupted HOLD and completes cleanly.
+            tx2 = SimpleNamespace(**{**tx1.__dict__, 'id': 'd' * 32})
+            lane.check_previous()
+            self.assertTrue((self.rollback / f'release-lane-{tx1.id}.json').is_file())
+            self.assertIsInstance(lane.rollback_dependencies(self.rollback), set)
+            prep2 = lane.prepare(tx2)
+            lane.bind(prep2)
+            done = lane.evaluate_and_settle(
+                lane.load(), tx=tx2,
+                check_command=lambda: ('pass', 'command_ok'),
+                check_admission=lambda: ('pass', 'seat_admission_ok'),
+            )
+            self.assertEqual(done['status'], 'COMPLETE')
+
+    def test_automatic_release_install_stays_off_by_default(self):
+        """#530 c7: automatic OS release installation stays off and lane auto-return/boot-resume remain disabled."""
+        import om_admin_store
+        import om_auto_install
+
+        self.assertFalse(lane.INSTALL_LANE_ENABLED)
+        self.assertFalse(lane.AUTO_RETURN_ENABLED)
+        self.assertFalse(lane.BOOT_RESUME_ENABLED)
+        self.assertFalse(lane.POD_PLACE_ENABLED)
+        default_state = om_admin_store.Store.default_state()
+        self.assertFalse(om_admin_store.installs_on(default_state))
+        decision = om_auto_install.decide(om_auto_install.InstallInputs(
+            stage='pre_download',
+            admin_state=default_state,
+            store_foreign=False,
+            hold_active=False,
+            cut_origin_verified=True,
+            archive_verified=True,
+            layout_compatible=True,
+            installed_version='0.6.900',
+            target_version='0.6.901',
+            failed_versions=[],
+            reversed_versions=[],
+            disk_space_ok=True,
+            hand_edited_files=[],
+            requires_reboot=False,
+            irreversible_layout_change=False,
+            requires_spending=False,
+            changes_passwords=False,
+            risks_data_loss=False,
+            changed_files={'kit/lib/om_release_lane.py': '100644 ' + 'a' * 40},
+            protected_files=[],
+            deep_reviewed_files={'kit/lib/om_release_lane.py': '100644 ' + 'a' * 40},
+            install_in_progress=False,
+            cut_in_progress=False,
+            hermes_backup_in_progress=False,
+            maintenance_in_progress=False,
+            reboot_in_progress=False,
+            recovery_in_progress=False,
+            neighbour_blocker=False,
+            browser_busy=False,
+            hermes_restart_needed=False,
+        ))
+        self.assertFalse(decision.allow_install)
+        self.assertEqual(decision.action, 'refuse')
+        self.assertIn('setting_off', decision.codes())
+
 
 if __name__ == '__main__':
     unittest.main()
