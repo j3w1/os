@@ -2093,9 +2093,9 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 blocked_send.assert_not_called()
                 self.assertFalse(json.loads(path.read_text()).get('prompt_attempted'))
 
-            # Healthy enabled config -> prepares as Complex and submits prompt declaring Complex tier.
+            # Healthy enabled config -> prepares and submits prompt declaring Complex tier.
             code, prepared = start_ready.prepare_watch_start(self.lead_run, env=env)
-            self.assertEqual((code, prepared['state'], prepared['recorded_tier']), (0, 'prepared', 'complex'))
+            self.assertEqual((code, prepared['state'], prepared['route']), (0, 'prepared', route))
             with patch.object(roles, 'CLAUDE_STATUS_DIR', cache_root), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(launch, 'analyst_workspace', return_value=({}, placement)), \
