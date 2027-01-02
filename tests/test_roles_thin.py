@@ -13569,6 +13569,17 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                               unread_text)
                 self.assertNotIn('No field would change.', unread_text)
 
+                # Empty or whitespace-only exception text still yields a non-empty sidebar_parent_unread (#405/#439),
+                # and retired FOOTER_CONTRACT_VERSIONS is absent from om_roles_thin (#439).
+                self.assertFalse(hasattr(rt, 'FOOTER_CONTRACT_VERSIONS'))
+                for exc, expected in ((RuntimeError(), 'RuntimeError'), (ValueError('   '), 'ValueError')):
+                    with self.subTest(exc=expected), patch.object(native, 'preview_lead_parent', side_effect=exc):
+                        empty_plan = json.loads(run_reconcile('--json'))
+                        empty_text = run_reconcile()
+                    self.assertEqual(empty_plan['sidebar_parent_unread'], expected)
+                    self.assertIn(f'Sidebar parent: could not be read: {expected}', empty_text)
+                    self.assertNotIn('No field would change.', empty_text)
+
     def test_dead_parent_counts_as_missing_and_unapplied_placement_warns_in_reconcile(self):
         import om_admin_fam_pod as fam
 
