@@ -6837,6 +6837,13 @@ class WatchUnreadRequestsTests(WatchCase):
         self.assertTrue(call.kwargs['require_message_receipt'])
         self.assertEqual(self.watch(60)['mailed'], 0)
 
+    def test_unread_actions_excludes_both_om_and_legacy_ce_dev_service_senders(self):
+        self.put('msg_new_service', age=1200, sender=fam.SERVICE_SENDER)
+        self.put('msg_old_service', age=1200, sender=fam.LEGACY_SERVICE_SENDER)
+        self.assertEqual(self.watch(0)['mailed'], 0)
+        self.assertEqual(self.watch(1)['mailed'], 0)
+        self.assertEqual(self.outcome.call_count, 0)
+
     def test_split_run_groups_by_sender_survives_restart_and_quiet_status_counts(self):
         self.put('msg_one', 'run_vacant', kind='status')
         self.put('msg_two', 'run_vacant')
@@ -23479,6 +23486,435 @@ class RetiredBadAddressEntriesTests(WatchCase):
         self.assertEqual(after['rows']['wake:kept']['due'], waiting['due'])
         self.assertFalse([call for call in self.outcome.call_args_list if 'undelivered' in str(call)])
         self.assertEqual(sorted(p.name for p in self.store.root.iterdir()), aside)    # not treated as damage
+
+
+class ServiceSenderMigrationTests(unittest.TestCase):
+    """#362 part 2 PR 2: Watch/relay send as service:om while all readers accept both service:om and service:ce-dev."""
+
+    def test_service_sender_constants(self):
+        self.assertEqual(fam.SERVICE_SENDER, 'service:om')
+        self.assertEqual(fam.LEGACY_SERVICE_SENDER, 'service:ce-dev')
+        self.assertEqual(fam.SERVICE_SENDERS, ('service:om', 'service:ce-dev'))
+
+    def test_answer_alert_receipt_accepts_om_and_legacy_ce_dev_and_rejects_foreign(self):
+        body = 'Watch wake body'
+        row = {'to': 'run:run_coord', 'subject': 'OS Watch: wake', 'body': body, 'mark': 'wake:ci'}
+        send = {'retry_request': 'req-362', 'text_sha256': fam._sha(body)}
+        for sender, expected in (('service:om', True), ('service:ce-dev', True), ('term_other', None)):
+            with self.subTest(sender=sender):
+                native = Mock()
+                native.orca.return_value = {
+                    'ok': True,
+                    'result': {
+                        'requestId': 'req-362',
+                        'state': 'completed',
+                        'method': 'orchestration.send',
+                        'receipt': {'message': {
+                            'id': 'msg_111122223333',
+                            'from_handle': sender,
+                            'to_handle': 'run:run_coord',
+                            'run_id': 'run_coord',
+                            'subject': 'OS Watch: wake',
+                            'body': body,
+                        }},
+                    },
+                }
+                self.assertEqual(mon.Monitor.answer_alert_receipt(native, row, send), expected)
+
+    def test_prefix_receipt_run_accepts_om_and_legacy_ce_dev_and_rejects_foreign(self):
+        import om_telegram_results as tr
+        for sender, expected in (('service:om', 'run_aabbccddeeff'), ('service:ce-dev', 'run_aabbccddeeff'), ('term_other', None)):
+            with self.subTest(sender=sender):
+                msg = {
+                    'id': 'msg_111122223333',
+                    'from_handle': sender,
+                    'to_handle': 'run:run_aabbccddeeff',
+                    'run_id': 'run_aabbccddeeff',
+                    'subject': 'Owner request',
+                    'body': 'Do the work',
+                }
+                self.assertEqual(tr._prefix_receipt_run(msg, subject='Owner request', body='Do the work'), expected)
+
+    def test_watch_mail_retries_pre_update_ce_dev_intent_with_original_sender_and_reconciles_senderless_readonly(self):
+        monitor = mon.Monitor.__new__(mon.Monitor)
+        body = 'CI run completed'
+        ref = 'wake-ref-362'
+        rid = mon.watch_request(ref)
+        saved_calls = []
+
+        def save(section, key, value=None, **kwargs):
+            saved_calls.append((section, key, value, kwargs))
+
+        # 1) Stored pre-update intent with explicit sender='service:ce-dev' retries with --from service:ce-dev.
+        row_legacy = {
+            'to': 'run:run_coord', 'subject': 'OS Watch: wake', 'body': body, 'ref': ref,
+            'send': {'v': 2, 'to': 'run:run_coord', 'subject': 'OS Watch: wake',
+                     'text_sha256': fam._sha(body), 'retry_request': rid, 'sender': 'service:ce-dev'},
+        }
+        sent_argv = []
+
+        def fake_orca(*args, write=False, **kwargs):
+            sent_argv.append(list(args))
+            return {'ok': True, 'result': {'message': {'id': 'msg_retried_legacy'}}}
+
+        native = Mock()
+        native.orca.side_effect = fake_orca
+        self.assertTrue(monitor.watch_mail(native, 'wake:ci-1', row_legacy, save, False, lambda _r: False))
+        self.assertEqual(len(sent_argv), 1)
+        self.assertEqual(sent_argv[0][sent_argv[0].index('--from') + 1], 'service:ce-dev')
+        self.assertEqual(sent_argv[0][sent_argv[0].index('--retry-request') + 1], rid)
+
+        # 2) Stored pre-#590 intent with NO sender key stays in read-only request-show reconciliation (never sends).
+        row_senderless = {
+            'to': 'run:run_coord', 'subject': 'OS Watch: wake', 'body': body, 'ref': ref,
+            'send': {'v': 1, 'to': 'run:run_coord', 'subject': 'OS Watch: wake',
+                     'text_sha256': fam._sha(body), 'retry_request': rid},
+        }
+        readonly_calls = []
+
+        def fake_readonly(*args, write=False, **kwargs):
+            readonly_calls.append((list(args), write))
+            return {
+                'ok': True,
+                'result': {
+                    'requestId': rid, 'state': 'completed', 'method': 'orchestration.send',
+                    'receipt': {'message': {
+                        'id': 'msg_pre590', 'from_handle': 'service:ce-dev',
+                        'to_handle': 'run:run_coord', 'run_id': 'run_coord',
+                        'subject': 'OS Watch: wake', 'body': body,
+                    }},
+                },
+            }
+
+        native_ro = Mock()
+        native_ro.orca.side_effect = fake_readonly
+        self.assertTrue(monitor.watch_mail(native_ro, 'wake:ci-2', row_senderless, save, False, lambda _r: False))
+        self.assertEqual(readonly_calls, [(['orchestration', 'request-show', '--request', rid], False)])
+
+
+class PendingPodWatchTests(MonitorCase):
+    """#519 part B: recurring root sweep calls om_release_lane.resume_pod(), reports once after 300 s or immediately on unfinished."""
+
+    def test_switches_off_does_nothing_and_writes_nothing(self):
+        import om_release
+        import om_release_lane as lane
+
+        self.assertFalse(lane.INSTALL_LANE_ENABLED)
+        self.assertFalse(lane.AUTO_RETURN_ENABLED)
+        self.assertFalse(lane.BOOT_RESUME_ENABLED)
+        self.assertFalse(lane.POD_PLACE_ENABLED)
+        with (patch.object(lane, 'resume_pod', side_effect=AssertionError('must not retry when switch is off')),
+              patch.object(lane, 'read_record', side_effect=AssertionError('must not read when switch is off')),
+              patch.object(om_release, 'transaction_lock', side_effect=AssertionError('must not lock when switch is off'))):
+            self.sweep()
+        self.assertNotIn('pod_wait_reported', self.state())
+        self.assertNotIn('pod_wait_pending', self.state())
+
+    def test_error_in_watch_pending_pod_reports_once_per_day_strips_paths_and_never_stops_sweep(self):
+        import om_release_lane as lane
+
+        sent = []
+
+        def fake_send(_native, to_run, subject, body, **kw):
+            sent.append({'to': to_run, 'subject': subject, 'body': body, **kw})
+            return fam.verified(to='run:' + str(to_run), message=f'msg_pod_err_{len(sent)}', read=False)
+
+        err = RuntimeError('cannot read /home/example/private/secret.key during retry')
+        with (patch.object(lane, 'POD_PLACE_ENABLED', True),
+              patch.object(lane, 'resume_pod', side_effect=err),
+              patch.object(mon.Monitor, '_dev_os_lead_run', return_value='run_111122223333'),
+              patch.object(fam, 'Native', return_value=Mock()),
+              patch.object(fam, 'send_to_run', side_effect=fake_send)):
+            # 1. Error at every sweep -> reported once, private path stripped, rest of sweep still runs.
+            self.sweep(F('dev', 'service', 'FAIL', 'unit down'))
+            self.sweep()
+        self.assertIsNotNone(self.rec('dev/service'))
+        self.assertIn('view', self.state())
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]['sender_handle'], fam.SERVICE_SENDER)
+        self.assertIn('RuntimeError', sent[0]['subject'])
+        self.assertIn('<path>', sent[0]['body'])
+        self.assertNotIn('/home/example', sent[0]['body'])
+        self.assertNotIn('secret.key', sent[0]['body'])
+
+        # 2. Repeats at most once a day (>= 86400 s) with a fresh retry_request.
+        self.clock.advance(86400)
+        with (patch.object(lane, 'POD_PLACE_ENABLED', True),
+              patch.object(lane, 'resume_pod', side_effect=err),
+              patch.object(mon.Monitor, '_dev_os_lead_run', return_value='run_111122223333'),
+              patch.object(fam, 'Native', return_value=Mock()),
+              patch.object(fam, 'send_to_run', side_effect=fake_send)):
+            self.sweep()
+            self.sweep()
+        self.assertEqual(len(sent), 2)
+        self.assertNotEqual(sent[0]['retry_request'], sent[1]['retry_request'])
+
+        # 3. An error inside the reporting path itself stays isolated and never stops the rest of the sweep.
+        with (patch.object(lane, 'POD_PLACE_ENABLED', True),
+              patch.object(lane, 'resume_pod', side_effect=ValueError('distinct error')),
+              patch.object(mon.Monitor, '_dev_os_lead_run', return_value='run_111122223333'),
+              patch.object(fam, 'Native', return_value=Mock()),
+              patch.object(fam, 'send_to_run', side_effect=OSError('reporting socket broken'))):
+            self.sweep(F('dev', 'disk', 'WARN', 'disk space low'))
+        self.assertIsNotNone(self.rec('dev/disk'))
+
+    def test_busy_pod_retried_by_sweep_reported_once_after_300s_with_defer_cmd_and_finishes(self):
+        import shutil
+        import om_release
+        import om_release_lane as lane
+        from test_pod_install import _build_verified_installed_release, _place_standalone_v1, _scrubbed_env
+
+        lane_root = self.tmp / 'lane'
+        installed = lane_root / 'installed'
+        rollback = lane_root / 'rollback'
+        bindir = lane_root / 'bin'
+        home = lane_root / 'home'
+        for d in (rollback, bindir, home):
+            d.mkdir(parents=True)
+        _place_standalone_v1(home, version='0.23.115')
+        env = _scrubbed_env(home)
+        rel_new = _build_verified_installed_release(
+            lane_root / 'rel-new', version='0.6.920', commit='a' * 40, tree='1' * 40, manifest_digest='2' * 64,
+            pod_edits={'VERSION': b'0.6.920\n'},
+        )
+        shutil.copytree(rel_new, installed)
+        for item in (installed, *[p for p in installed.rglob('*') if p.is_dir()]):
+            os.chmod(item, 0o755)
+
+        sent = []
+
+        def fake_send(_native, to_run, subject, body, **kw):
+            sent.append({'to': to_run, 'subject': subject, 'body': body, **kw})
+            return fam.verified(to='run:' + str(to_run), message='msg_pod_wait_1', read=False)
+
+        with contextlib.ExitStack() as stack:
+            for name, val in (('INSTALLED', installed), ('ROLLBACK', rollback), ('BINDIR', bindir),
+                              ('RECORD', lane_root / 'release-lane.json'), ('ROOT_UID', os.getuid()),
+                              ('POD_PLACE_ENABLED', True)):
+                stack.enter_context(patch.object(lane, name, val))
+            stack.enter_context(patch.object(mon.Monitor, '_dev_os_lead_run', return_value='run_111122223333'))
+            stack.enter_context(patch.object(fam, 'Native', return_value=Mock()))
+            stack.enter_context(patch.object(fam, 'send_to_run', side_effect=fake_send))
+
+            # 1. Idle (no record): one cheap read, never takes transaction_lock.
+            with patch.object(om_release, 'transaction_lock', side_effect=AssertionError('must not lock when idle')):
+                self.sweep()
+            self.assertEqual(sent, [])
+
+            # Create an ACCEPT lane record with prior Pod snapshot.
+            tx_id = 'a' * 32
+            rec = {
+                'schema': 1, 'transaction_id': tx_id, 'status': 'ACCEPT', 'phase': 'ACCEPT',
+                'prior': None, 'candidate': None, 'highest_attempted_version': '0.6.920',
+                'interrupted': False, 'snapshot': None, 'restorable': False,
+                'prior_runner_sha256': None, 'prior_recover_capable': False,
+                'checks': {}, 'reason': '', 'restore': None,
+            }
+            lane.save(rec)
+            lane.snapshot_pod_prior(rec, home=home, current_release_root=installed, env=env)
+
+            # 2. Busy Pod process blocks placement -> waiting_place.
+            holder = subprocess.Popen(
+                [sys.executable, '-IB', '-c', 'import sys; print("LIVE", flush=True); sys.stdin.readline()'],
+                cwd=home / '.agents/skills/pod', env=env,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                self.assertEqual(holder.stdout.readline().strip(), 'LIVE')
+                with patch.object(om_release, 'transaction_lock', return_value=contextlib.nullcontext()):
+                    wres = lane.place_pod(rec, installed)
+                self.assertEqual(wres['pod']['state'], 'waiting_place')
+
+                # 2a. Contended transaction_lock -> gives way cleanly without mutating record or mailing.
+                before_bytes = lane.RECORD.read_bytes()
+                with patch.object(om_release, 'transaction_lock', side_effect=BlockingIOError('busy')):
+                    self.sweep()
+                self.assertEqual(lane.RECORD.read_bytes(), before_bytes)
+                self.assertEqual(sent, [])
+
+                # 2b. Busy < 300 s -> sweep retries idempotently, stays waiting_place, sends no mail.
+                with patch.object(om_release, 'transaction_lock', return_value=contextlib.nullcontext()):
+                    self.sweep()
+                self.assertEqual(lane.load()['pod']['state'], 'waiting_place')
+                self.assertEqual(sent, [])
+
+                # 2c. Busy >= 300 s -> reported ONCE to OS lead with reason, next try, defer-pod command, and SERVICE_SENDER.
+                aged = lane.load()
+                aged['pod']['first_deferred_at'] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=305)).isoformat()
+                lane.save(aged)
+                with patch.object(om_release, 'transaction_lock', return_value=contextlib.nullcontext()):
+                    self.sweep()
+                self.assertEqual(len(sent), 1)
+                self.assertEqual(sent[0]['to'], 'run_111122223333')
+                self.assertEqual(sent[0]['sender_handle'], fam.SERVICE_SENDER)
+                self.assertTrue(sent[0]['wake'])
+                self.assertIn('Reason:', sent[0]['body'])
+                self.assertIn('Next try:', sent[0]['body'])
+                self.assertIn(f'defer-pod --transaction {tx_id}', sent[0]['body'])
+
+                # 2d. Next sweep (and after monitor restart) does NOT repeat the report for the same wait.
+                with patch.object(om_release, 'transaction_lock', return_value=contextlib.nullcontext()):
+                    self.sweep()
+                    self.monitor = self.make()
+                    self.sweep()
+                self.assertEqual(len(sent), 1)
+            finally:
+                holder.stdin.write('EXIT\n')
+                holder.stdin.flush()
+                holder.communicate(timeout=10)
+
+            # 3. Once busy work ends, next sweep retries via resume_pod and settles COMPLETE/placed.
+            with patch.object(om_release, 'transaction_lock', return_value=contextlib.nullcontext()):
+                self.sweep()
+            done = lane.load()
+            self.assertEqual((done['status'], done['pod']['state']), ('COMPLETE', 'placed'))
+            self.assertEqual(len(sent), 1)
+
+    def test_unfinished_reported_immediately_without_defer_cmd_and_follows_resume_pod_only(self):
+        import om_release_lane as lane
+
+        sent = []
+
+        def fake_send(_native, to_run, subject, body, **kw):
+            sent.append({'to': to_run, 'subject': subject, 'body': body, **kw})
+            return fam.verified(to='run:' + str(to_run), message='msg_pod_unf_1', read=False)
+
+        tx_id = 'b' * 32
+        unfinished_reply = {
+            'schema': 1, 'transaction_id': tx_id, 'status': 'ACCEPT', 'code': 'unfinished',
+            'pod': {
+                'present': True, 'pending': True, 'state': 'unfinished', 'phase': 'place',
+                'status_text': 'unfinished', 'wait_seconds': 0, 'first_deferred_at': '2027-01-02T05:00:00+00:00',
+                'escalate_to_lead': False, 'blocker': {'kind': 'unfinished', 'pid': None, 'name': None},
+                'next_try': lane.POD_RETRY_NEXT_TRY, 'urgent_bypass_command': None,
+            },
+        }
+        with (patch.object(lane, 'POD_PLACE_ENABLED', True),
+              patch.object(lane, 'read_record', side_effect=AssertionError('caller must only follow resume_pod')),
+              patch.object(lane, 'pod_status', side_effect=AssertionError('caller must only follow resume_pod')),
+              patch.object(mon.Monitor, '_dev_os_lead_run', return_value='run_111122223333'),
+              patch.object(fam, 'Native', return_value=Mock()),
+              patch.object(fam, 'send_to_run', side_effect=fake_send)):
+            # 1. Unfinished is reported immediately at wait_seconds=0 (not after 300 s), without defer-pod command, once only.
+            with patch.object(lane, 'resume_pod', return_value=unfinished_reply):
+                self.sweep()
+                self.sweep()
+            self.assertEqual(len(sent), 1)
+            self.assertEqual(sent[0]['sender_handle'], fam.SERVICE_SENDER)
+            self.assertIn('Pod placement unfinished', sent[0]['subject'])
+            self.assertNotIn('defer-pod', sent[0]['body'])
+            self.assertIn('docs/run/MAINTAIN.md', sent[0]['body'])
+
+            # 1b. Restore-phase unfinished uses "Pod restore unfinished" in the subject.
+            restore_unf = {
+                **unfinished_reply,
+                'transaction_id': 'c' * 32,
+                'pod': {**unfinished_reply['pod'], 'phase': 'restore'},
+            }
+            with patch.object(lane, 'resume_pod', return_value=restore_unf):
+                self.sweep()
+                self.sweep()
+            self.assertEqual(len(sent), 2)
+            self.assertIn('Pod restore unfinished', sent[1]['subject'])
+            self.assertNotIn('Pod placement unfinished', sent[1]['subject'])
+
+            # 2. Caller follows any non-pending resume_pod answer directly without deciding anything itself.
+            settled_reply = {
+                'schema': 1, 'transaction_id': tx_id, 'status': 'FAILED_RESTORED', 'code': '',
+                'pod': {'present': True, 'pending': False, 'state': 'restored', 'escalate_to_lead': False},
+            }
+            with patch.object(lane, 'resume_pod', return_value=settled_reply):
+                self.sweep()
+            self.assertEqual(len(sent), 2)
+
+    def test_failed_once_persists_across_failed_send_and_lost_receipt_or_request_mismatch_never_loops(self):
+        import om_release_lane as lane
+
+        attempts = []
+        outcomes = []
+
+        def scripted_send(_native, to_run, subject, body, **kw):
+            attempts.append({'to': to_run, 'subject': subject, 'body': body, **kw})
+            return outcomes.pop(0)
+
+        tx_f = 'd' * 32
+        failed_reply = {
+            'schema': 1, 'transaction_id': tx_f, 'status': 'FAILED', 'code': 'pod_restore_failed',
+            'reason': 'pod_restore_failed',
+            'pod': {
+                'present': True, 'pending': False, 'state': 'failed', 'phase': 'restore',
+                'status_text': 'pod_failed', 'urgent_bypass_command': None,
+            },
+        }
+        no_pending = {'schema': 1, 'transaction_id': tx_f, 'status': 'FAILED', 'code': 'no_pending_pod'}
+
+        with (patch.object(lane, 'POD_PLACE_ENABLED', True),
+              patch.object(mon.Monitor, '_dev_os_lead_run', return_value='run_111122223333'),
+              patch.object(fam, 'Native', return_value=Mock()),
+              patch.object(fam, 'send_to_run', side_effect=scripted_send)):
+            # 1. resume_pod returns failed ONCE; first send fails -> stored notice survives restart and sends on next sweep
+            #    even though resume_pod now returns no_pending_pod; subsequent sweep does not resend.
+            outcomes.extend([
+                fam.failed('orca_unavailable', 'temporary failure'),
+                fam.verified(to='run:run_111122223333', message='msg_failed_ok', read=False),
+            ])
+            with patch.object(lane, 'resume_pod', return_value=failed_reply):
+                self.sweep()
+            self.assertEqual(len(attempts), 1)
+            self.assertTrue(self.state().get('pod_wait_pending'))
+            self.monitor = self.make()
+            with patch.object(lane, 'resume_pod', return_value=no_pending):
+                self.sweep()
+                self.sweep()
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(attempts[0]['subject'], attempts[1]['subject'])
+            self.assertEqual(attempts[0]['body'], attempts[1]['body'])
+            self.assertEqual(attempts[0]['retry_request'], attempts[1]['retry_request'])
+            self.assertEqual(attempts[1]['sender_handle'], fam.SERVICE_SENDER)
+            self.assertIn('Pod restore failed', attempts[1]['subject'])
+            self.assertIn(tx_f, attempts[1]['body'])
+            self.assertIn('docs/run/MAINTAIN.md', attempts[1]['body'])
+            self.assertNotIn('defer-pod', attempts[1]['body'])
+            self.assertNotIn('pod_wait_pending', self.state())
+
+            # 2. Lost receipt on a waiting notice: frozen subject/body/retry_request stays identical even when wait_seconds grows.
+            tx_w = 'e' * 32
+            wait_305 = {
+                'schema': 1, 'transaction_id': tx_w, 'status': 'ACCEPT', 'code': 'waiting_place',
+                'pod': {
+                    'present': True, 'pending': True, 'state': 'waiting_place', 'phase': 'place',
+                    'status_text': 'Pod not placed yet', 'wait_seconds': 305,
+                    'first_deferred_at': '2027-01-02T05:00:00+00:00', 'escalate_to_lead': True,
+                    'blocker': {'kind': 'process', 'pid': 42, 'name': 'pod'},
+                    'next_try': lane.POD_RETRY_NEXT_TRY, 'urgent_bypass_command': None,
+                },
+            }
+            wait_575 = {**wait_305, 'pod': {**wait_305['pod'], 'wait_seconds': 575}}
+            outcomes.extend([
+                fam.failed('timeout', 'lost receipt'),
+                fam.verified(to='run:run_111122223333', message='msg_wait_replay', read=False),
+            ])
+            with patch.object(lane, 'resume_pod', return_value=wait_305):
+                self.sweep()
+            with patch.object(lane, 'resume_pod', return_value=wait_575):
+                self.sweep()
+                self.sweep()
+            self.assertEqual(len(attempts), 4)
+            self.assertEqual(attempts[2]['subject'], attempts[3]['subject'])
+            self.assertEqual(attempts[2]['body'], attempts[3]['body'])
+            self.assertEqual(attempts[2]['retry_request'], attempts[3]['retry_request'])
+            self.assertIn('305s', attempts[3]['subject'])
+            self.assertNotIn('pod_wait_pending', self.state())
+
+            # 3. request_mismatch from Orca counts as already delivered: cleared from pending, never retries endlessly.
+            tx_m = 'f' * 32
+            wait_mm = {**wait_305, 'transaction_id': tx_m}
+            outcomes.append(fam.failed('request_mismatch', 'request already recorded'))
+            with patch.object(lane, 'resume_pod', return_value=wait_mm):
+                self.sweep()
+                self.sweep()
+            self.assertEqual(len(attempts), 5)
+            self.assertNotIn('pod_wait_pending', self.state())
 
 
 if __name__ == '__main__':

@@ -57,7 +57,6 @@ OM_DIGEST_NAME = 'Daily digest 09:00'
 OM_DIGEST_NAMES = (OM_DIGEST_NAME, 'OS OM 09:00')
 OM_PREVIOUS_DIGEST_NAMES = ('Daily digest 21:00', 'OS OM 21:00')
 OM_DIGEST_SCRIPT = 'om-digest.py'
-OM_DIGEST_SCRIPTS = (OM_DIGEST_SCRIPT, 'ce-om-digest.py')
 
 
 class Refusal(Exception):
@@ -1045,14 +1044,14 @@ def _om_digest_schedule(jobs):
     job, = matches
     if (job.get('id') != OM_DIGEST_JOB or job.get('name') not in OM_DIGEST_NAMES
             or job.get('no_agent') is not True or job.get('enabled') is not True
-            or job.get('script') not in OM_DIGEST_SCRIPTS or job.get('state') != 'scheduled'):
+            or job.get('script') != OM_DIGEST_SCRIPT or job.get('state') != 'scheduled'):
         return unknown
     schedule = job.get('schedule')
     if not isinstance(schedule, dict) or schedule.get('kind') != 'cron':
         return unknown
     if (job.get('deliver') != 'local' or schedule.get('expr') not in ('0 8,20 * * *', '0 9,21 * * *')
             or any(other is not job and other.get('enabled') is True
-                   and (other.get('script') in OM_DIGEST_SCRIPTS or other.get('name') in OM_PREVIOUS_DIGEST_NAMES
+                   and (other.get('script') == OM_DIGEST_SCRIPT or other.get('name') in OM_PREVIOUS_DIGEST_NAMES
                         or (OM_PREVIOUS_DIGEST_JOB and other.get('id') == OM_PREVIOUS_DIGEST_JOB))
                    for other in jobs)):
         return unknown

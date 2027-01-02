@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 
@@ -366,33 +367,45 @@ def _run_module(repo: Path, pod_dir: Path, suite: str, mod: str, incoming_python
         return suite, mod, data
 
 
-def _build_smoke_archive(repo: Path, target: Path) -> None:
-    bundle = repo / "kit/lib/pod"
-    install_sh = repo / "tests/pod/fixtures/install.sh"
-    with tarfile.open(target, "w:gz") as archive:
-        archive.add(install_sh, arcname="pod-source/install.sh", recursive=False)
-        archive.add(bundle / "VERSION", arcname="pod-source/VERSION", recursive=False)
-        for directory, subdirs, files in os.walk(bundle):
-            subdirs[:] = sorted(name for name in subdirs if name != "__pycache__")
-            for name in sorted(files):
-                if name.endswith((".pyc", ".pyo")):
-                    continue
-                path = Path(directory) / name
-                rel = path.relative_to(bundle).as_posix()
-                archive.add(path, arcname=f"pod-source/skills/pod/{rel}", recursive=False)
+def _build_smoke_release(repo: Path, pod_dir: Path, target: Path, os_version: str) -> None:
+    """Create a synthetic verified OS release tree for offline om_pod_install.place() smoke testing."""
+    target.mkdir(parents=True, exist_ok=True)
+    dst_pod = target / "lib/pod"
+    shutil.copytree(pod_dir, dst_pod, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
+    os.chmod(dst_pod / "scripts/pod.py", 0o755)
+    for item in dst_pod.rglob("*"):
+        if item.is_file() and item != dst_pod / "scripts/pod.py":
+            os.chmod(item, 0o644)
+    (target / "VERSION").write_text(os_version + "\n", encoding="ascii")
+    os.chmod(target / "VERSION", 0o644)
+    release_doc = {
+        "schema_version": 1,
+        "version": os_version,
+        "source_commit": "a" * 40,
+        "source_tree": "b" * 40,
+        "manifest_digest": "c" * 64,
+    }
+    (target / "release.json").write_text(json.dumps(release_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.chmod(target / "release.json", 0o644)
+    manifest = {
+        p.relative_to(target).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(target.rglob("*"))
+        if p.is_file() and "__pycache__" not in p.parts
+    }
+    (target / "source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    os.chmod(target / "source-manifest.json", 0o644)
 
 
 def _run_clean_smoke(repo: Path, pod_dir: Path) -> None:
     t0 = time.monotonic()
-    expected_version = (pod_dir / "VERSION").read_text(encoding="ascii").strip()
-    install_sh = repo / "tests/pod/fixtures/install.sh"
+    expected_version = (repo / "VERSION").read_text(encoding="ascii").strip()
     with tempfile.TemporaryDirectory(prefix="pod-smoke-") as tmp:
         root = Path(tmp)
-        archive = root / "pod-source.tar.gz"
-        _build_smoke_archive(repo, archive)
+        rel_root = root / "os-release"
+        _build_smoke_release(repo, pod_dir, rel_root, expected_version)
         smoke = root / "install-home"
         home = smoke / "home"
-        for sub in (home, home / "tmp", home / "npm-cache", smoke / "claude", smoke / "codex"):
+        for sub in (home, home / "tmp", smoke / "claude", smoke / "codex"):
             sub.mkdir(parents=True, exist_ok=True)
         clean_env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -404,33 +417,53 @@ def _run_clean_smoke(repo: Path, pod_dir: Path) -> None:
             "XDG_CACHE_HOME": str(home / "cache"),
             "CLAUDE_CONFIG_DIR": str(smoke / "claude"),
             "CODEX_HOME": str(smoke / "codex"),
-            "npm_config_cache": str(home / "npm-cache"),
             "SHELL": "/bin/bash",
             "DISABLE_TELEMETRY": "1",
             "DO_NOT_TRACK": "1",
         }
-        install_env = dict(clean_env, POD_INSTALL_SOURCE=archive.as_uri())
-        inst = subprocess.run(
-            ["sh", str(install_sh)], env=install_env, cwd=home,
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
-        )
-        if inst.returncode != 0:
-            raise SystemExit(f"FAIL: clean smoke install failed (exit {inst.returncode}):\n{inst.stdout}{inst.stderr}")
-
-        # Verify installed skill matches kit/lib/pod byte-for-byte.
-        installed_skill = home / ".agents/skills/pod"
         incoming = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
         val_env = _scrubbed_env(home=home, pythonpath=[*incoming, str(repo / "kit/lib")])
-        val_code = (
-            "import pathlib, pod, pod.skill_validation, sys\n"
-            "assert pathlib.Path(pod.__file__).resolve().parent == pathlib.Path(sys.argv[1]).resolve()\n"
-            "raise SystemExit(pod.skill_validation.main(['--installed', sys.argv[2]]))\n"
+        place_code = (
+            "import json, pathlib, sys\n"
+            "import om_pod_install\n"
+            "env = json.loads(sys.argv[3])\n"
+            "res = om_pod_install.place(pathlib.Path(sys.argv[1]), home=pathlib.Path(sys.argv[2]), env=env)\n"
+            "print(json.dumps({'action': res['action'], 'version': res['version'], 'schema': res['receipt']['schema']}))\n"
         )
-        val = subprocess.run(
-            [sys.executable, "-B", "-s", "-c", val_code, str(pod_dir), str(installed_skill)],
+        placed = subprocess.run(
+            [sys.executable, "-B", "-s", "-c", place_code, str(rel_root), str(home), json.dumps(clean_env)],
             env=val_env, cwd=home, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
         )
-        if val.returncode != 0 or "Installed skill matches the bundle!" not in val.stdout:
+        if placed.returncode != 0:
+            raise SystemExit(f"FAIL: clean smoke OS placement failed (exit {placed.returncode}):\n{placed.stdout}{placed.stderr}")
+        placed_doc = json.loads(placed.stdout)
+        if (placed_doc.get("action") != "installed"
+                or placed_doc.get("version") != expected_version
+                or placed_doc.get("schema") != "os-pod-install/v1"):
+            raise SystemExit(f"FAIL: clean smoke OS placement unexpected result: {placed_doc!r}")
+
+        # Verify placed skill matches kit/lib/pod byte-for-byte except OS-stamped VERSION, and passes validate_skill.
+        installed_skill = home / ".agents/skills/pod"
+        val_code = (
+            "import pathlib, pod, pod.bundle, pod.skill_validation, sys\n"
+            "src, dst, exp_ver = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve(), sys.argv[3]\n"
+            "assert pathlib.Path(pod.__file__).resolve().parent == src\n"
+            "pod.skill_validation.validate_skill(dst)\n"
+            "src_files, dst_files = pod.bundle.files(src), pod.bundle.files(dst)\n"
+            "assert dst_files == src_files, f'file list mismatch: {dst_files} != {src_files}'\n"
+            "for rel in dst_files:\n"
+            "    assert not (dst / rel).is_symlink(), f'symlink in placed bundle: {rel}'\n"
+            "    if rel == 'VERSION':\n"
+            "        assert (dst / rel).read_text(encoding='ascii') == exp_ver + '\\n'\n"
+            "    else:\n"
+            "        assert (dst / rel).read_bytes() == (src / rel).read_bytes(), f'bytes differ: {rel}'\n"
+            "print('Installed skill matches the OS bundle!')\n"
+        )
+        val = subprocess.run(
+            [sys.executable, "-B", "-s", "-c", val_code, str(pod_dir), str(installed_skill), expected_version],
+            env=val_env, cwd=home, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        )
+        if val.returncode != 0 or "Installed skill matches the OS bundle!" not in val.stdout:
             raise SystemExit(f"FAIL: clean smoke bundle parity failed:\n{val.stdout}{val.stderr}")
 
         launcher = home / ".local/bin/pod"
@@ -451,7 +484,10 @@ def _run_clean_smoke(repo: Path, pod_dir: Path) -> None:
         if cfg.get("status") != "ok" or not cfg.get("enabled") or not cfg.get("profiles"):
             raise SystemExit(f"FAIL: clean smoke `pod config --json` returned empty/invalid config: {cfg}")
         doc = json.loads(pod_cmd("doctor", "--json"))
-        if doc.get("version") != expected_version or doc.get("installation", {}).get("healthy") is not True:
+        inst_doc = doc.get("installation", {})
+        if (doc.get("version") != expected_version or inst_doc.get("healthy") is not True
+                or inst_doc.get("managed_by") != "os" or inst_doc.get("receipt_schema") != "os-pod-install/v1"
+                or inst_doc.get("runtime_lock") is not True):
             raise SystemExit(f"FAIL: clean smoke `pod doctor --json` unhealthy: {doc}")
         models_out = pod_cmd("models")
         if "Registry:" not in models_out:
@@ -462,8 +498,15 @@ def _run_clean_smoke(repo: Path, pod_dir: Path) -> None:
                 or status_out.get("objectives") != []
                 or status_out.get("coordinator_refusals") != []):
             raise SystemExit(f"FAIL: clean smoke `pod status --all --json` unexpected envelope: {status_out!r}")
+        upd = subprocess.run(
+            [str(launcher), "update"], env=clean_env, cwd=home,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        )
+        if (upd.returncode != 2 or "managed by OS" not in upd.stderr
+                or "sudo omctl host update apply" not in upd.stderr or "install.sh" in upd.stderr):
+            raise SystemExit(f"FAIL: clean smoke `pod update` did not refuse cleanly (exit {upd.returncode}):\n{upd.stdout}{upd.stderr}")
 
-    print(f"PASS clean installed smoke ({time.monotonic() - t0:.1f}s): Pod {expected_version}, parity verified")
+    print(f"PASS clean installed smoke ({time.monotonic() - t0:.1f}s): OS-supplied Pod {expected_version}, parity verified")
 
 
 def main(argv: list[str] | None = None) -> int:

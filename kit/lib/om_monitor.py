@@ -7676,7 +7676,7 @@ class Monitor:
         """Read exact Run deliveries in a single Orca snapshot. No body or subject enters a notice."""
         import om_lead_asks as asks
         from om_admin_fam_git import repo_of
-        from om_admin_fam_pod import SERVICE_SENDER
+        from om_admin_fam_pod import SERVICE_SENDERS
         from om_pod_reads import _in
         from om_release_waits import bound_run_panes
         from om_resume_stopped import _holder_runs_elsewhere
@@ -7705,8 +7705,8 @@ class Monitor:
             db.execute('BEGIN')
             unread = [dict(m) for run in names for m in db.execute(
                 "SELECT id, run_id, from_handle, type, created_at FROM messages WHERE run_id=? AND to_handle=? "
-                "AND delivery_contract='current_delivery' AND read=0 AND from_handle!=? ORDER BY sequence",
-                (run, 'run:' + run, SERVICE_SENDER))]
+                "AND delivery_contract='current_delivery' AND read=0 AND from_handle NOT IN (?, ?) ORDER BY sequence",
+                (run, 'run:' + run, *SERVICE_SENDERS))]
             if not unread:
                 return {}
             holders = dict(db.execute('SELECT id, coordinator_handle FROM runs WHERE legacy=0'))
@@ -9054,6 +9054,164 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
 
         with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
             reconcile_mail('install')
+
+    @staticmethod
+    def _pending_pod_error_notice(exc: Exception, now) -> dict:
+        raw_msg = ' '.join(str(exc).split())
+        cleaned = re.sub(r'(?:~?/(?:[^\s\'",;:)\]]+))+', '<path>', raw_msg)[:120]
+        err_text = f'{type(exc).__name__}: {cleaned}' if cleaned else type(exc).__name__
+        key = st.digest(['pending-pod-error', err_text])[7:39]
+        subject = f'OS Watch: Pod retry error ({type(exc).__name__})'
+        body = '\n'.join((
+            'Release lane Pod retry raised an error during the monitor sweep.',
+            f'Error: {err_text}.',
+            'Next try: automatic retry on the next monitor sweep.',
+            'Inspect per docs/run/MAINTAIN.md.',
+        ))
+        return {'key': key, 'subject': subject, 'body': body, 'cooldown': 86400, 'queued_at': now}
+
+    @staticmethod
+    def _pending_pod_result_notice(res: dict) -> dict | None:
+        code = res.get('code')
+        if code in ('pod_place_disabled', 'no_pending_pod', 'lock_busy', 'pod_superseded'):
+            return None
+        pod = res.get('pod') if isinstance(res.get('pod'), dict) else {}
+        pstate = str(pod.get('state') or '')
+        is_failed = (pstate == 'failed' or res.get('status') == 'FAILED' or code == 'pod_restore_failed')
+        is_unfinished = (not is_failed and bool(pod.get('pending')) and pstate == 'unfinished')
+        is_waiting = (not is_failed and not is_unfinished and bool(pod.get('pending')) and bool(pod.get('escalate_to_lead')))
+        if not (is_failed or is_unfinished or is_waiting):
+            return None
+        tx_id = str(res.get('transaction_id') or '')
+        tx_short = tx_id[:12] or 'unknown'
+        phase = str(pod.get('phase') or ('restore' if code == 'pod_restore_failed' else ''))
+        action = 'restore' if phase == 'restore' else 'placement'
+        blocker = pod.get('blocker') if isinstance(pod.get('blocker'), dict) else {}
+        detail = ' '.join(p for p in (
+            str(blocker.get('kind') or ''),
+            str(blocker.get('name') or ''),
+            f'pid {blocker["pid"]}' if blocker.get('pid') is not None else '',
+        ) if p)
+        status_note = str(pod.get('status_text') or res.get('reason') or code or pstate or 'pending')
+        reason = f'{status_note} ({detail})' if detail else status_note
+        if is_failed:
+            key = st.digest(['pending-pod', tx_id, phase, 'failed', status_note])[7:39]
+            subject = f'OS Watch: Pod {action} failed (tx {tx_short})'
+            lines = [
+                f'Release lane Pod state: failed (phase: {phase or "unknown"}, transaction: {tx_id or "unknown"}).',
+                f'Reason: {reason}.',
+                'No further automatic retry will run for this transaction; inspect per docs/run/MAINTAIN.md.',
+            ]
+            return {'key': key, 'subject': subject, 'body': '\n'.join(lines), 'cooldown': None}
+        kind = 'unfinished' if is_unfinished else 'waiting'
+        first_at = str(pod.get('first_deferred_at') or '')
+        key = st.digest(['pending-pod', tx_id, phase, kind, first_at])[7:39]
+        wait_s = int(pod.get('wait_seconds') or 0)
+        next_try = str(pod.get('next_try') or 'automatic retry on the next monitor sweep')
+        bypass_cmd = pod.get('urgent_bypass_command')
+        subject = (f'OS Watch: Pod {action} unfinished (tx {tx_short})'
+                   if is_unfinished
+                   else f'OS Watch: Pod waiting {wait_s}s ({pstate}, tx {tx_short})')
+        lines = [
+            f'Release lane Pod state: {pstate} (phase: {phase or "unknown"}, transaction: {tx_id or "unknown"}).',
+            f'Reason: {reason}.',
+            f'Wait duration: {wait_s}s.',
+            f'Next try: {next_try}.',
+        ]
+        if isinstance(bypass_cmd, str) and bypass_cmd.strip():
+            lines.append(f'Urgent repair bypass (OS lead word only): {bypass_cmd.strip()}')
+        else:
+            lines.append('Urgent bypass is not directly available for this state; inspect per docs/run/MAINTAIN.md.')
+        return {'key': key, 'subject': subject, 'body': '\n'.join(lines), 'cooldown': None}
+
+    def _queue_pending_pod_notice(self, state, notice: dict, now) -> bool:
+        key = notice['key']
+        pending = state.get('pod_wait_pending')
+        if isinstance(pending, dict) and key in pending:
+            return False
+        reported = state.get('pod_wait_reported')
+        if isinstance(reported, dict) and key in reported:
+            last_at = reported[key]
+            cooldown = notice.get('cooldown')
+            if cooldown is None or (isinstance(last_at, (int, float)) and now - last_at < cooldown):
+                return False
+        if not isinstance(pending, dict):
+            pending = {}
+            state['pod_wait_pending'] = pending
+        pending[key] = {
+            'ref': secrets.token_hex(8),
+            'subject': notice['subject'],
+            'body': notice['body'],
+            'queued_at': notice.get('queued_at', now),
+        }
+        while len(pending) > 16:
+            del pending[min(pending, key=lambda k: (pending[k].get('queued_at', 0) if isinstance(pending[k], dict) else 0))]
+        with contextlib.suppress(OSError, st.StoreError):
+            self.save(state)
+        return True
+
+    def _flush_pending_pod_notices(self, state, now, *, native=None):
+        pending = state.get('pod_wait_pending')
+        if not isinstance(pending, dict) or not pending:
+            return None
+        control = self.store.state()
+        if control.get('mode') != 'normal' or not control.get('setup') or self.store.foreign():
+            return {'status': 'control_inactive'}
+        quiet, _ = watch_quiet(self.store)
+        lead_run = self._dev_os_lead_run()
+        if not lead_run or lead_run in quiet:
+            return {'status': 'no_lead'}
+        from om_admin_fam_pod import Native, SERVICE_SENDER, send_to_run
+        runner = native or Native('os', store=self.store)
+        sent_keys, changed = [], False
+        for key in list(pending):
+            entry = pending.get(key)
+            if not isinstance(entry, dict) or not isinstance(entry.get('subject'), str) or not isinstance(entry.get('body'), str):
+                pending.pop(key, None)
+                changed = True
+                continue
+            ref = str(entry.get('ref') or key)
+            outcome = send_to_run(
+                runner, lead_run, entry['subject'], entry['body'],
+                retry_request=watch_request('pending-pod:' + ref + ':' + lead_run),
+                sender_handle=SERVICE_SENDER, wake=True, timeout=OPERATION_MAIL_S,
+                task_deadline_ns=time.monotonic_ns() + OPERATION_MAIL_S * 1_000_000_000,
+            )
+            if outcome.get('state') == 'verified' or outcome.get('code') == 'request_mismatch':
+                pending.pop(key, None)
+                marks = state.get('pod_wait_reported')
+                if not isinstance(marks, dict):
+                    marks = {}
+                    state['pod_wait_reported'] = marks
+                marks[key] = now
+                while len(marks) > 32:
+                    del marks[min(marks, key=lambda k: marks[k] if isinstance(marks[k], (int, float)) else 0)]
+                sent_keys.append(key)
+                changed = True
+        if not pending:
+            state.pop('pod_wait_pending', None)
+        if changed:
+            with contextlib.suppress(OSError, st.StoreError):
+                self.save(state)
+        return {'status': 'reported' if sent_keys else 'send_failed', 'keys': sent_keys, 'to': lead_run}
+
+    def _watch_pending_pod(self, state, now, *, native=None):
+        """Retry a pending Pod placement/restore via om_release_lane.resume_pod() and alert the OS lead."""
+        import om_release_lane as lane
+        if not lane.POD_PLACE_ENABLED:
+            return None
+        notice, res = None, None
+        try:
+            res = lane.resume_pod()
+        except Exception as exc:
+            notice = self._pending_pod_error_notice(exc, now)
+        if notice is None and isinstance(res, dict):
+            notice = self._pending_pod_result_notice(res)
+        if notice is not None:
+            self._queue_pending_pod_notice(state, notice, now)
+        if state.get('pod_wait_pending'):
+            return self._flush_pending_pod_notices(state, now, native=native)
+        return None
 
     def _watch_delivery_pressure(self, epoch):
         import pwd
@@ -10622,7 +10780,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
     @staticmethod
     def answer_alert_receipt(native, row, send, *, deadline=None):
         """Reconcile the exact frozen Watch send before allowing a different destination."""
-        from om_admin_fam_pod import SERVICE_SENDER, _sha
+        from om_admin_fam_pod import SERVICE_SENDERS, _sha
 
         rid = send['retry_request']
         if deadline is not None:
@@ -10658,7 +10816,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         expected_run_ok = (message.get('run_id') in (None, row['to'].removeprefix('run:'))
                            if row['to'].startswith('run:') else True)
         if (isinstance(message.get('id'), str) and message['id'].strip()
-                and message.get('from_handle') == SERVICE_SENDER and message.get('to_handle') == row['to']
+                and message.get('from_handle') in SERVICE_SENDERS and message.get('to_handle') == row['to']
                 and expected_run_ok
                 and message.get('subject') == row['subject'] and isinstance(message.get('body'), str)
                 and _sha(message['body']) == send['text_sha256']):
@@ -10668,7 +10826,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
     def watch_mail(self, native, key, row, save, final, gone, *, cancel_on_uncertain=False, deadline=None,
                    charge_before_send=False, still_due=None):
         """One step for one `sending` wake/op mail row through direct root -> Run send (R3)."""
-        from om_admin_fam_pod import OUTAGE, SERVICE_SENDER, _sha, send_to_run
+        from om_admin_fam_pod import OUTAGE, SERVICE_SENDER, SERVICE_SENDERS, _sha, send_to_run
 
         expected_rid = watch_request(row['ref']) if isinstance(row.get('ref'), str) and row['ref'] else None
         existing = row.get('send')
@@ -10682,7 +10840,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         confirmed_mark = wake_mark if wake_mark is not None else sweep_mark
         dropped_mark = _wake_dropped_mark(wake_mark) if wake_mark is not None else sweep_dropped
         if isinstance(existing, dict) and existing:
-            if existing.get('sender') != SERVICE_SENDER:
+            if existing.get('sender') not in SERVICE_SENDERS:
                 # Pre-#590 legacy intent (no explicit service sender): read-only reconciliation by the same
                 # request ID. Changing --from changes Orca's request hash, so never replay or send anew.
                 rid = existing.get('retry_request')
@@ -10987,7 +11145,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             or key.startswith((FOLLOW_UP_PREFIX, 'lead-ask:'))
         )
         outcome = send_to_run(native, row['to'], row['subject'], row['body'], retry_request=send['retry_request'],
-                              sender_handle=SERVICE_SENDER,
+                              sender_handle=send['sender'],
                               **({'wake': True} if wake_handoff else {}),
                               **({'require_message_receipt': True} if (director_alert or receipt_wake) else {}),
                               **({'timeout': send_timeout} if send_timeout is not None else {}),
@@ -11862,6 +12020,10 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             if state['watch'].get('status') == 'failed':
                 with contextlib.suppress(Exception):
                     self.save(state)
+            try:
+                self._watch_pending_pod(state, now)
+            except Exception:
+                pass
             current_boot = st.boot_id()
             findings, covers, extra = self.collect(state)
             step_done('checks')
