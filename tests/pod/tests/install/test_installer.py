@@ -514,7 +514,8 @@ class PathTests(InstallerCase):
         (self.canonical / "SKILL.md").write_text((self.canonical / "SKILL.md").read_text() + "\n# local edit\n")
         report = doctor(self.env)["installation"]
         self.assertEqual((report["digest_matches"], report["healthy"], report["receipt_status"]), (False, False, "installed"))
-        self.assertIn("one-shot installer", report["next"])
+        self.assertIn("sudo omctl host update apply", report["next"])
+        self.assertNotIn("install.sh", report["next"])
 
 
 class UpdateAndRecoveryTests(InstallerCase):

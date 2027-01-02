@@ -1213,10 +1213,10 @@ def _parked_director_mailbox(store, native):
 
 
 def _prefix_receipt_run(msg, *, subject, body, expected_run=None, mailbox=False):
-    from om_admin_fam_pod import SERVICE_SENDER
+    from om_admin_fam_pod import SERVICE_SENDERS
 
     if (not isinstance(msg, dict) or not isinstance(msg.get('id'), str) or not msg['id'].strip()
-            or msg.get('from_handle') != SERVICE_SENDER or msg.get('subject') != subject or msg.get('body') != body):
+            or msg.get('from_handle') not in SERVICE_SENDERS or msg.get('subject') != subject or msg.get('body') != body):
         return None
     target = msg.get('to_handle')
     if not isinstance(target, str) or not target.startswith('run:') or not target[4:].strip():
@@ -1622,7 +1622,7 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
 def _relay_photo(admin, req, who, fds):
     """Store, verify or deliver one attested owner photo using the fixed inbox and Director route."""
     import om_core as c
-    from om_admin_fam_pod import SERVICE_SENDER, request_id
+    from om_admin_fam_pod import REQUEST_ID_SCOPE_SENDER, request_id
 
     required = {'v', 'op', 'action', 'photo_stage', 'identity', 'ingress', 'update_id', 'message_id'}
     stage = req['photo_stage']
@@ -1680,7 +1680,7 @@ def _relay_photo(admin, req, who, fds):
         return {'ok': True, 'saved': True, 'media_path': path}
     return _direct_handover(
         admin, summary=_bounded_summary(words), words=words, media_path=path, update_id=uid, message_id=mid,
-        retry_request=request_id(f'tg:{uid}:{mid}', 'prefix-handover', SERVICE_SENDER),
+        retry_request=request_id(f'tg:{uid}:{mid}', 'prefix-handover', REQUEST_ID_SCOPE_SENDER),
         prior_attempt=prior, prior_run=prior_run, prefix=True, require_message_receipt=True, literal_media=True,
         reply_card=parent if req.get('reply_card') else None, reply_quote=req.get('reply_quote'),
     )
@@ -1755,7 +1755,7 @@ def relay_work(admin, req, who, peer=None, *, fds=()):
         return {'ok': True, 'updates': matched}
 
     if action in ('prefix', 'handover', PREFIX_ALIAS_ACTION):
-        from om_admin_fam_pod import OUTAGE, SERVICE_SENDER, request_id
+        from om_admin_fam_pod import OUTAGE, REQUEST_ID_SCOPE_SENDER, request_id
         alias_route = action == PREFIX_ALIAS_ACTION
         if alias_route:
             c.checked_keys(req, {'v', 'op', 'action', 'update_id', 'message_id', 'identity', 'ingress'},
@@ -1824,7 +1824,7 @@ def relay_work(admin, req, who, peer=None, *, fds=()):
             uid = req['update_id']
             mid = req.get('message_id')
             scope = f'tg:{uid}:{mid}' if type(mid) is int else f'tg:{uid}'
-            source_request = request_id(scope, 'prefix-handover', SERVICE_SENDER)
+            source_request = request_id(scope, 'prefix-handover', REQUEST_ID_SCOPE_SENDER)
             retry_request = retry_request or source_request
         mailbox_time = None
         if (action == 'prefix' and is_default_delivery and not is_bot_reply and not fds
@@ -1974,7 +1974,7 @@ def relay_work(admin, req, who, peer=None, *, fds=()):
             raise
 
     if action in ('edit', 'forward'):
-        from om_admin_fam_pod import OUTAGE, SERVICE_SENDER, request_id
+        from om_admin_fam_pod import OUTAGE, REQUEST_ID_SCOPE_SENDER, request_id
         from om_telegram_relay import SERVED_BASE
         c.checked_keys(req, {'v', 'op', 'action', 'update_id', 'message_id', 'identity', 'text', 'text_sha256'},
                        {'project', 'forward_source'})
@@ -1998,7 +1998,7 @@ def relay_work(admin, req, who, peer=None, *, fds=()):
         out = _direct_handover(
             admin, summary=_bounded_summary(labelled, 700), words=labelled, project=target_project,
             update_id=uid, message_id=mid,
-            retry_request=request_id(f'tg:{uid}:{mid}', f'{action}-handover', SERVICE_SENDER),
+            retry_request=request_id(f'tg:{uid}:{mid}', f'{action}-handover', REQUEST_ID_SCOPE_SENDER),
             prefix=True, require_message_receipt=True, reply_bot=True,
         )
         if out.get('delivered') is not True and (out.get('uncertain') is True or out.get('reason') in OUTAGE):
@@ -2407,7 +2407,7 @@ def _front_work(op, args, who, *, admin=None):
                 reply = {'ok': True, 'duplicate': True, 'operations': [r['id'] for r in prior]}
                 admin.store.update(op['id'], lambda row: row.update(state='succeeded', result=reply))
                 return reply
-        from om_admin_fam_pod import SERVICE_SENDER, request_id
+        from om_admin_fam_pod import REQUEST_ID_SCOPE_SENDER, request_id
         reply = _direct_handover(
             admin,
             summary=args.get('summary') or '',
@@ -2415,7 +2415,7 @@ def _front_work(op, args, who, *, admin=None):
             project=args.get('project'),
             update_id=src.get('update_id'),
             message_id=src.get('message_id'),
-            retry_request=request_id(op['id'], 'run-mail', SERVICE_SENDER),
+            retry_request=request_id(op['id'], 'run-mail', REQUEST_ID_SCOPE_SENDER),
         )
         reply.pop('uncertain', None)
         reply.pop('attempted', None)

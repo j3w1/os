@@ -9017,7 +9017,7 @@ class DirectorPrefixRelayTests(RelayCase):
             fam_pod.SERVICE_SENDER,
         )
         self.assertEqual(argv[argv.index('--to') + 1], 'run:run_dir_590')
-        self.assertEqual(argv[argv.index('--from') + 1], 'service:ce-dev')
+        self.assertEqual(argv[argv.index('--from') + 1], 'service:om')
         self.assertEqual(argv[argv.index('--body') + 1],
                          director_body('Director: check the train', update['message']['message_id']))
         self.assertEqual(argv[argv.index('--retry-request') + 1], expected_rid)
@@ -9069,7 +9069,7 @@ class DirectorPrefixRelayTests(RelayCase):
             fam_pod.SERVICE_SENDER,
         )
         self.assertEqual(argv[argv.index('--to') + 1], 'run:run_lead_590')
-        self.assertEqual(argv[argv.index('--from') + 1], 'service:ce-dev')
+        self.assertEqual(argv[argv.index('--from') + 1], 'service:om')
         self.assertEqual(argv[argv.index('--body') + 1], 'os: check the train')
         self.assertEqual(argv[argv.index('--retry-request') + 1], expected_rid)
 
@@ -19463,7 +19463,7 @@ class ServiceRunSenderTests(unittest.TestCase):
         import om_admin_fam_pod as fam_pod
         import om_hermes_broker as hb
 
-        self.assertEqual(fam_pod.SERVICE_SENDER, 'service:ce-dev')
+        self.assertEqual(fam_pod.SERVICE_SENDER, 'service:om')
         self.assertEqual(len(self.NO_ACTIVE_SENDER_TEXT), 245)
         rid_default = fam_pod.request_id('op-590000000001', 'run-mail', fam_pod.SERVICE_SENDER)
         rid_none = fam_pod.request_id('op-590000000002', 'run-mail', fam_pod.SERVICE_SENDER)
@@ -19504,10 +19504,10 @@ class ServiceRunSenderTests(unittest.TestCase):
             calls[0]['argv'],
             ['orca-ide', 'orchestration', 'send', '--to', 'run:run_dir_590',
              '--subject', 'CE owner handover (tg:590)', '--body', 'Director: status',
-             '--from', 'service:ce-dev', '--retry-request', rid_default, '--full', '--json'],
+             '--from', 'service:om', '--retry-request', rid_default, '--full', '--json'],
         )
         self.assertIn('--from', calls[1]['argv'])
-        self.assertEqual(calls[1]['argv'][calls[1]['argv'].index('--from') + 1], 'service:ce-dev')
+        self.assertEqual(calls[1]['argv'][calls[1]['argv'].index('--from') + 1], 'service:om')
         self.assertEqual(calls[2]['argv'][calls[2]['argv'].index('--from') + 1], 'term_explicit_1')
         self.assertNotIn('--from', calls[3]['argv'])
         self.assertEqual(missing_from['state'], 'failed')
@@ -19533,7 +19533,7 @@ class ServiceRunSenderTests(unittest.TestCase):
             )
             director_row = {'role': 'director', 'state': 'running', 'run': 'run_dir_590'}
 
-            # 1) Happy path: real relay prefix request derives deterministic UUID5 retry_request and delivers with service:ce-dev.
+            # 1) Happy path: real relay prefix request derives deterministic UUID5 retry_request and delivers with service:om.
             calls = []
             expected_prefix_rid = fam_pod.request_id('tg:590:77', 'prefix-handover', fam_pod.SERVICE_SENDER)
             with patch.object(roles_thin, 'read_role', return_value=director_row), \
@@ -19558,7 +19558,7 @@ class ServiceRunSenderTests(unittest.TestCase):
                 calls[0]['argv'],
                 ['orca-ide', 'orchestration', 'send', '--to', 'run:run_dir_590',
                  '--subject', 'CE owner handover (tg:590)', '--body', director_body('Director: check the train', 77),
-                 '--from', 'service:ce-dev', '--retry-request', expected_prefix_rid, '--full', '--json'],
+                 '--from', 'service:om', '--retry-request', expected_prefix_rid, '--full', '--json'],
             )
 
             # 2) Refusal path: real media handover without retry_request -> typed failure, no retry, media cleaned.
@@ -19584,7 +19584,7 @@ class ServiceRunSenderTests(unittest.TestCase):
                 _close(fd)
             self.assertEqual(len(refusal_calls), 1, 'refusal must not retry or fall back anonymously')
             self.assertNotIn('--retry-request', refusal_calls[0]['argv'])
-            self.assertEqual(refusal_calls[0]['argv'][refusal_calls[0]['argv'].index('--from') + 1], 'service:ce-dev')
+            self.assertEqual(refusal_calls[0]['argv'][refusal_calls[0]['argv'].index('--from') + 1], 'service:om')
             self.assertTrue(refused['ok'])
             self.assertFalse(refused['delivered'])
             self.assertTrue(refused['handled'])
@@ -19637,7 +19637,7 @@ class ServiceRunSenderTests(unittest.TestCase):
             self.assertEqual(ledger['effects'], 1, 'replay with same UUID5 must not create duplicate native effects')
             self.assertEqual(len(calls), 2)
             for call in calls:
-                self.assertEqual(call['argv'][call['argv'].index('--from') + 1], 'service:ce-dev')
+                self.assertEqual(call['argv'][call['argv'].index('--from') + 1], 'service:om')
                 self.assertEqual(call['argv'][call['argv'].index('--retry-request') + 1], expected_rid)
             recorded = store.read(op['id'])
             self.assertEqual(recorded['state'], 'succeeded')
@@ -19681,6 +19681,135 @@ class ServiceRunSenderTests(unittest.TestCase):
             self.assertFalse(outage_res['delivered'])
             self.assertEqual(outage_res['reason'], 'orca_unavailable')
             self.assertEqual(store.read(op_outage['id'])['state'], 'failed')
+
+    def test_pre_update_ce_dev_handover_replayed_after_update_arrives_once_across_prefix_action_and_run_mail(self):
+        import types
+        import om_admin_fam_pod as fam_pod
+        import om_admin_store as st
+        import om_hermes_broker as hb
+        import om_roles_thin as roles_thin
+        import om_telegram_results as results
+
+        # request_id seed stays constant across service:ce-dev -> service:om.
+        self.assertEqual(fam_pod.REQUEST_ID_SCOPE_SENDER, 'service:ce-dev')
+        self.assertEqual(
+            fam_pod.request_id('tg:700:10', 'prefix-handover', 'service:om'),
+            fam_pod.request_id('tg:700:10', 'prefix-handover', 'service:ce-dev'),
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            store = st.Store(pathlib.Path(td) / 'admin', pathlib.Path(td) / 'anchor/instance')
+            store.init()
+            admin = types.SimpleNamespace(
+                store=store,
+                registered={'os'},
+                effect_binding=lambda op, cap: None,
+            )
+            director_row = {'role': 'director', 'state': 'running', 'run': 'run_dir_362'}
+
+            def run_replay_case(expected_rid, expected_subject, expected_body, invoke, *, stored_body=None):
+                calls = []
+                saved_body = expected_body if stored_body is None else stored_body
+
+                def transport(argv, props, env=None, *, stdin=None, timeout=300, kind='observe',
+                              cwd=None, bounded_read=False, task_deadline_ns=None):
+                    calls.append(list(argv))
+                    if 'request-show' in argv:
+                        rid = argv[argv.index('--request') + 1]
+                        self.assertEqual(rid, expected_rid)
+                        envelope = {
+                            'ok': True, 'id': 'req_show_362', '_meta': {'runtimeId': 'rt_362'},
+                            'result': {
+                                'requestId': rid, 'state': 'completed', 'method': 'orchestration.send',
+                                'receipt': {'message': {
+                                    'id': 'msg_pre_update_362',
+                                    'from_handle': 'service:ce-dev',
+                                    'to_handle': 'run:run_dir_362',
+                                    'run_id': 'run_dir_362',
+                                    'subject': expected_subject,
+                                    'body': saved_body,
+                                }},
+                            },
+                        }
+                        return 0, json.dumps(envelope).encode('utf-8'), b''
+                    # Post-update replay sends --from service:om with same --retry-request -> Orca refuses request_mismatch.
+                    self.assertEqual(argv[argv.index('--from') + 1], 'service:om')
+                    self.assertEqual(argv[argv.index('--retry-request') + 1], expected_rid)
+                    envelope = {'ok': False, 'error': {'code': 'request_mismatch', 'message': 'payload hash differs'}}
+                    return 0, json.dumps(envelope).encode('utf-8'), b''
+
+                with patch.object(roles_thin, 'read_role', return_value=director_row), \
+                     patch.object(hb, 'owner_unit', side_effect=transport), \
+                     patch.object(hb, 'project_props', return_value=[]), \
+                     patch.object(hb, 'env_values', return_value={}):
+                    return invoke(), calls
+
+            # 1) Prefix handover replay across update -> recovers original service:ce-dev receipt, never sends twice.
+            prefix_rid = fam_pod.request_id('tg:701:11', 'prefix-handover', 'service:ce-dev')
+            prefix_body = director_body('Director: check prefix replay', 11)
+            out_prefix, prefix_calls = run_replay_case(
+                prefix_rid, 'CE owner handover (tg:701)', prefix_body,
+                lambda: results.relay_work(
+                    admin,
+                    {'v': 1, 'op': 'relay.work', 'action': 'prefix', 'update_id': 701, 'message_id': 11,
+                     'owner_words': 'Director: check prefix replay'},
+                    {'kind': 'relay'},
+                ),
+            )
+            self.assertTrue(out_prefix['delivered'])
+            self.assertEqual(out_prefix['message'], 'msg_pre_update_362')
+            self.assertEqual([c[2] for c in prefix_calls], ['send', 'request-show'])
+
+            # 2) Action handover (edit) replay across update -> recovers original service:ce-dev receipt, never sends twice.
+            edit_text = 'updated note'
+            edit_rid = fam_pod.request_id('tg:702:12', 'edit-handover', 'service:ce-dev')
+            edit_body = director_body(f'j3w1 edited: {edit_text}', 12)
+            out_edit, edit_calls = run_replay_case(
+                edit_rid, 'CE owner handover (tg:702)', edit_body,
+                lambda: results.relay_work(
+                    admin,
+                    {'v': 1, 'op': 'relay.work', 'action': 'edit', 'update_id': 702, 'message_id': 12,
+                     'identity': 'ok', 'text': edit_text, 'text_sha256': hashlib.sha256(edit_text.encode()).hexdigest()},
+                    {'kind': 'relay'},
+                ),
+            )
+            self.assertTrue(out_edit['delivered'])
+            self.assertEqual(out_edit['message'], 'msg_pre_update_362')
+            self.assertEqual([c[2] for c in edit_calls], ['send', 'request-show'])
+
+            # 3) Run-mail handover (_front_work) replay across update -> recovers original service:ce-dev receipt.
+            op = store.create({
+                'id': 'op-362000000001', 'capability': 'work.handover', 'state': 'starting',
+                'source': {'kind': 'telegram', 'update_id': 703, 'message_id': 13},
+            })
+            run_mail_rid = fam_pod.request_id(op['id'], 'run-mail', 'service:ce-dev')
+            run_mail_body = director_body('Director: check run-mail replay', 13)
+            out_run_mail, run_mail_calls = run_replay_case(
+                run_mail_rid, 'CE owner handover (tg:703)', run_mail_body,
+                lambda: results._front_work(
+                    op, {'summary': 'Director: check run-mail replay', 'owner_words': 'Director: check run-mail replay'},
+                    {'kind': 'relay'}, admin=admin,
+                ),
+            )
+            self.assertTrue(out_run_mail['delivered'])
+            self.assertEqual(out_run_mail['message'], 'msg_pre_update_362')
+            self.assertEqual([c[2] for c in run_mail_calls], ['send', 'request-show'])
+
+            # 4) Genuine text mismatch on request_mismatch is NEVER treated as delivered.
+            mismatch_rid = fam_pod.request_id('tg:704:14', 'prefix-handover', 'service:ce-dev')
+            out_mismatch, _ = run_replay_case(
+                mismatch_rid, 'CE owner handover (tg:704)', director_body('Director: different text', 14),
+                lambda: results.relay_work(
+                    admin,
+                    {'v': 1, 'op': 'relay.work', 'action': 'prefix', 'update_id': 704, 'message_id': 14,
+                     'owner_words': 'Director: different text'},
+                    {'kind': 'relay'},
+                ),
+                stored_body='totally different earlier body',
+            )
+            self.assertFalse(out_mismatch.get('delivered'))
+            self.assertFalse(out_mismatch['ok'])
+            self.assertEqual(out_mismatch['reason'], 'request_mismatch')
 
     def test_prefix_media_preserved_on_uncertain_outage_and_skipped_before_staging_for_reference(self):
         import types

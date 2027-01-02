@@ -324,21 +324,27 @@ def write_atomic(path: pathlib.Path, data: bytes, mode=0o600, *, before_replace=
 INSTALLS_ON_EARLIEST = int(datetime.datetime(2027, 1, 11, tzinfo=datetime.timezone(datetime.timedelta(hours=8))).timestamp())
 
 
-def installs_on(state) -> bool:
-    """The only reader of the owner's switch for installs without a person. Anything but exactly on is off, and so is Stop."""
-    installs = state.get('installs') if isinstance(state, dict) and state.get('mode') == 'normal' else None
-    return (isinstance(installs, dict) and installs.get('state') == 'on' and set(installs) <= {'state', 'since', 'by'}
-            and type(since := installs.get('since', 0)) in (int, float) and 0 <= since < float('inf')  # nor NaN
-            and isinstance(installs.get('by', ''), str))
+def _owner_switch_on(state, key: str) -> bool:
+    """Shared fail-closed reader for an owner switch in admin state. Anything but exact on in normal mode is off."""
+    setting = state.get(key) if isinstance(state, dict) and state.get('mode') == 'normal' else None
+    return (isinstance(setting, dict) and setting.get('state') == 'on' and set(setting) <= {'state', 'since', 'by'}
+            and type(since := setting.get('since', 0)) in (int, float) and 0 <= since < float('inf')  # nor NaN
+            and isinstance(setting.get('by', ''), str))
 
 
-def installs_display(state) -> str:
-    """Human-readable status of the installs switch, derived solely from installs_on."""
-    if installs_on(state):
+def _owner_switch_display(state, key: str) -> str:
+    """Human-readable status of an owner switch, derived solely from _owner_switch_on."""
+    if _owner_switch_on(state, key):
         return 'on'
-    if isinstance(state, dict) and state.get('mode') == 'stopped' and installs_on(dict(state, mode='normal')):
+    if isinstance(state, dict) and state.get('mode') == 'stopped' and _owner_switch_on(dict(state, mode='normal'), key):
         return 'on, paused by Stop'
     return 'off'
+
+
+def installs_on(state) -> bool: return _owner_switch_on(state, 'installs')
+def installs_display(state) -> str: return _owner_switch_display(state, 'installs')
+def single_seat_restart_on(state) -> bool: return _owner_switch_on(state, 'single_seat_restart')
+def single_seat_restart_display(state) -> str: return _owner_switch_display(state, 'single_seat_restart')
 
 
 def _unique_json_object(pairs):
@@ -600,7 +606,7 @@ class Store:
         diagnostic = self.root / ('control-epoch.json.broken.' + secrets.token_hex(12))
         write_atomic(diagnostic, raw_witness)
         result['diagnostic'] = diagnostic
-        state = {k: v for k, v in state.items() if k != 'installs'}
+        state = {k: v for k, v in state.items() if k not in ('installs', 'single_seat_restart')}
         state = dict(state, mode='stopped', epoch=epoch,
                      history=(state.get('history') or []) + [{'at': c.iso_now().isoformat(), 'field': 'mode', 'by': by,
                               'epoch': epoch, 'from': 'repaired', 'to': 'stopped',

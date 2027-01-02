@@ -4303,6 +4303,135 @@ class WatchStandstillTests(WatchCase):
         self.watch(1)
         self.assertIn('main is red', self.notices()[0])
 
+    def _cut_suite(self, conclusion, *, age=60, run_id='53242143296', status='COMPLETED',
+                   path='.github/workflows/cut-release.yml', name='Cut release', url=None, suite_id=None):
+        return {
+            'status': status, 'branch': {'name': 'main'},
+            'id': suite_id or f'cut-{run_id}-{status}', 'app': {'id': 'actions', 'name': 'GitHub Actions'},
+            'workflowRun': {
+                'url': f'https://github.com/j3w1/fixture/actions/runs/{run_id}' if url is None else url,
+                'file': {'path': path},
+                'workflow': {'id': 'wf-cut', 'name': name},
+            },
+            'checkRuns': {'totalCount': 1}, 'conclusion': conclusion,
+            'updatedAt': self.stamp(self.clock() - age),
+        }
+
+    def test_red_alert_includes_sanitized_workflow_name_and_validated_run_url(self):
+        self.branch_check('FAILURE')
+        node = self.default_ref['target']['checkSuites']['nodes'][0]
+        node['workflowRun'] = {
+            'url': 'https://github.com/j3w1/fixture/actions/runs/53242143296',
+            'file': {'path': '.github/workflows/ci.yml'},
+            'workflow': {'id': 'wf-ci', 'name': 'CI\x00\n  Main\t' + 'x' * 100},
+        }
+        self.watch(0)
+        body, = self.notices()
+        self.assertIn('https://github.com/j3w1/fixture/actions/runs/53242143296', body)
+        self.assertIn('CI Main', body)
+        self.assertNotIn('\x00', body)
+        # Untrusted URL from another repository or path is dropped.
+        self.branch_check('FAILURE', head='b', pr=29)
+        bad = self.default_ref['target']['checkSuites']['nodes'][0]
+        bad['workflowRun'] = {
+            'url': 'https://github.com/evil/other/actions/runs/999',
+            'file': {'path': '.github/workflows/ci.yml'},
+            'workflow': {'id': 'wf-ci', 'name': 'CI'},
+        }
+        self.watch(1)
+        self.assertNotIn('evil/other', self.notices()[1])
+        self.assertIn('CI', self.notices()[1])
+
+    def test_rerun_in_progress_shows_being_repeated_and_clears_when_green(self):
+        # Modeled on main run 53242143296: failed at 11:32, rerun in progress, then rerun passed.
+        self.logs.clear()
+        self.orca.objectives.clear()
+        failed = self._cut_suite('FAILURE', age=60, run_id='53242143296', suite_id='s-fail')
+        rerunning = self._cut_suite(None, age=10, run_id='53242143296', status='IN_PROGRESS', suite_id='s-run')
+        self.branch_check('FAILURE')
+        self.default_ref['target']['checkSuites'] = {'totalCount': 2, 'nodes': [failed, rerunning]}
+        # Include history with truncated head entry to prove HEAD's checkSuites(first:100) is preferred over history.nodes[0].
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': 'a' * 40, 'checkSuites': {'totalCount': 25, 'nodes': []}}]}
+        self.watch(0)
+        body, = self.notices()
+        self.assertIn('Cut release (https://github.com/j3w1/fixture/actions/runs/53242143296) (being repeated)', body)
+        self.assertEqual(st.read_json(self.store.root / 'watch.json')['cut_release_red']['fixture']['oid'], 'a' * 40)
+        # In-place rerun (single CheckSuite IN_PROGRESS, conclusion=None) suppresses 1h escalation and keeps open alert.
+        in_place = self._cut_suite(None, age=5, run_id='53242143296', status='IN_PROGRESS', suite_id='s-fail')
+        self.default_ref['target']['checkSuites'] = {'totalCount': 1, 'nodes': [in_place]}
+        self.default_ref['target']['history'] = {'nodes': [{'oid': 'a' * 40, 'checkSuites': {'totalCount': 1, 'nodes': [in_place]}}]}
+        self.watch(3700)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertEqual(st.read_json(self.store.root / 'watch.json')['cut_release_red']['fixture']['oid'], 'a' * 40)
+        # Rerun passes: no new alert and open cut-release state clears.
+        passed = self._cut_suite('SUCCESS', age=5, run_id='53242143296', suite_id='s-pass')
+        self.default_ref['target']['checkSuites'] = {'totalCount': 2, 'nodes': [failed, passed]}
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': 'a' * 40, 'checkSuites': {'totalCount': 2, 'nodes': [failed, passed]}}]}
+        self.watch(3800)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertNotIn('cut_release_red', st.read_json(self.store.root / 'watch.json'))
+
+    def test_failed_cut_release_on_older_commit_freezes_past_window_and_clears_only_on_proof(self):
+        old_oid, head_oid = 'a' * 40, 'b' * 40
+        failed_cut = self._cut_suite('FAILURE', age=60, run_id='53242143296')
+        self.branch_check('SUCCESS', head='b', pr=29)
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': head_oid, 'checkSuites': self.default_ref['target']['checkSuites']},
+            {'oid': old_oid, 'checkSuites': {'totalCount': 1, 'nodes': [failed_cut]}},
+        ]}
+        self.watch(0)
+        body, = self.notices()
+        self.assertIn('cut-release.yml failed on ' + old_oid[:12], body)
+        self.assertIn('https://github.com/j3w1/fixture/actions/runs/53242143296', body)
+        self.assertEqual(st.read_json(self.store.root / 'watch.json')['cut_release_red']['fixture']['oid'], old_oid)
+
+        # Missing history (old fixture) or truncated checkSuites keeps the open alert frozen without clearing.
+        self.default_ref['target'].pop('history', None)
+        self.watch(300)
+        self.assertEqual(st.read_json(self.store.root / 'watch.json')['cut_release_red']['fixture']['oid'], old_oid)
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': head_oid, 'checkSuites': {'totalCount': 5, 'nodes': []}},
+            {'oid': 'd' * 40, 'checkSuites': {'totalCount': 5, 'nodes': []}}]}
+        self.watch(600)
+        self.assertEqual(st.read_json(self.store.root / 'watch.json')['cut_release_red']['fixture']['oid'], old_oid)
+
+        # 20 newer commits push old_oid out of the window with no cut-release.yml success: alert stays open and escalates after 1h.
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': f'{i:040x}', 'checkSuites': {'totalCount': 0, 'nodes': []}} for i in range(1, 21)]}
+        self.watch(3700)
+        self.assertEqual(st.read_json(self.store.root / 'watch.json')['cut_release_red']['fixture']['oid'], old_oid)
+        self.assertEqual(len(self.notices()), 2)
+        self.assertIn('cut-release.yml failed on ' + old_oid[:12], self.notices()[1])
+
+        # Proof of clear: a newer commit passes cut-release.yml -> clears the open alert.
+        passed_cut = self._cut_suite('SUCCESS', age=10, run_id='53249999999')
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': 'c' * 40, 'checkSuites': {'totalCount': 1, 'nodes': [passed_cut]}}]}
+        self.watch(3800)
+        self.assertNotIn('cut_release_red', st.read_json(self.store.root / 'watch.json'))
+
+    def test_missing_or_truncated_history_and_non_cut_workflows_never_open_cut_release_alert(self):
+        self.branch_check('SUCCESS', head='b', pr=29)
+        other_fail = self._cut_suite('FAILURE', age=60, run_id='53242143296',
+                                     path='.github/workflows/ci.yml', name='CI')
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': 'a' * 40, 'checkSuites': {'totalCount': 1, 'nodes': [other_fail]}},
+        ]}
+        self.watch(0)
+        self.assertFalse(self.notices())
+        self.assertNotIn('cut_release_red', st.read_json(self.store.root / 'watch.json'))
+        # An actual cut-release.yml failure behind a truncated newer commit does not open from incomplete data.
+        cut_fail = self._cut_suite('FAILURE', age=60, run_id='53242143296')
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': 'd' * 40, 'checkSuites': {'totalCount': 25, 'nodes': []}},
+            {'oid': 'a' * 40, 'checkSuites': {'totalCount': 1, 'nodes': [cut_fail]}},
+        ]}
+        self.watch(1)
+        self.assertFalse(self.notices())
+        self.assertNotIn('cut_release_red', st.read_json(self.store.root / 'watch.json'))
+
     def test_empty_queued_suite_does_not_block_the_hourly_red_reminder(self):
         self.orca.objectives.clear()
         self.logs.clear()
@@ -6707,6 +6836,13 @@ class WatchUnreadRequestsTests(WatchCase):
         self.assertNotIn('hidden', call.args[3])
         self.assertTrue(call.kwargs['require_message_receipt'])
         self.assertEqual(self.watch(60)['mailed'], 0)
+
+    def test_unread_actions_excludes_both_om_and_legacy_ce_dev_service_senders(self):
+        self.put('msg_new_service', age=1200, sender=fam.SERVICE_SENDER)
+        self.put('msg_old_service', age=1200, sender=fam.LEGACY_SERVICE_SENDER)
+        self.assertEqual(self.watch(0)['mailed'], 0)
+        self.assertEqual(self.watch(1)['mailed'], 0)
+        self.assertEqual(self.outcome.call_count, 0)
 
     def test_split_run_groups_by_sender_survives_restart_and_quiet_status_counts(self):
         self.put('msg_one', 'run_vacant', kind='status')
@@ -23350,6 +23486,110 @@ class RetiredBadAddressEntriesTests(WatchCase):
         self.assertEqual(after['rows']['wake:kept']['due'], waiting['due'])
         self.assertFalse([call for call in self.outcome.call_args_list if 'undelivered' in str(call)])
         self.assertEqual(sorted(p.name for p in self.store.root.iterdir()), aside)    # not treated as damage
+
+
+class ServiceSenderMigrationTests(unittest.TestCase):
+    """#362 part 2 PR 2: Watch/relay send as service:om while all readers accept both service:om and service:ce-dev."""
+
+    def test_service_sender_constants(self):
+        self.assertEqual(fam.SERVICE_SENDER, 'service:om')
+        self.assertEqual(fam.LEGACY_SERVICE_SENDER, 'service:ce-dev')
+        self.assertEqual(fam.SERVICE_SENDERS, ('service:om', 'service:ce-dev'))
+
+    def test_answer_alert_receipt_accepts_om_and_legacy_ce_dev_and_rejects_foreign(self):
+        body = 'Watch wake body'
+        row = {'to': 'run:run_coord', 'subject': 'OS Watch: wake', 'body': body, 'mark': 'wake:ci'}
+        send = {'retry_request': 'req-362', 'text_sha256': fam._sha(body)}
+        for sender, expected in (('service:om', True), ('service:ce-dev', True), ('term_other', None)):
+            with self.subTest(sender=sender):
+                native = Mock()
+                native.orca.return_value = {
+                    'ok': True,
+                    'result': {
+                        'requestId': 'req-362',
+                        'state': 'completed',
+                        'method': 'orchestration.send',
+                        'receipt': {'message': {
+                            'id': 'msg_111122223333',
+                            'from_handle': sender,
+                            'to_handle': 'run:run_coord',
+                            'run_id': 'run_coord',
+                            'subject': 'OS Watch: wake',
+                            'body': body,
+                        }},
+                    },
+                }
+                self.assertEqual(mon.Monitor.answer_alert_receipt(native, row, send), expected)
+
+    def test_prefix_receipt_run_accepts_om_and_legacy_ce_dev_and_rejects_foreign(self):
+        import om_telegram_results as tr
+        for sender, expected in (('service:om', 'run_aabbccddeeff'), ('service:ce-dev', 'run_aabbccddeeff'), ('term_other', None)):
+            with self.subTest(sender=sender):
+                msg = {
+                    'id': 'msg_111122223333',
+                    'from_handle': sender,
+                    'to_handle': 'run:run_aabbccddeeff',
+                    'run_id': 'run_aabbccddeeff',
+                    'subject': 'Owner request',
+                    'body': 'Do the work',
+                }
+                self.assertEqual(tr._prefix_receipt_run(msg, subject='Owner request', body='Do the work'), expected)
+
+    def test_watch_mail_retries_pre_update_ce_dev_intent_with_original_sender_and_reconciles_senderless_readonly(self):
+        monitor = mon.Monitor.__new__(mon.Monitor)
+        body = 'CI run completed'
+        ref = 'wake-ref-362'
+        rid = mon.watch_request(ref)
+        saved_calls = []
+
+        def save(section, key, value=None, **kwargs):
+            saved_calls.append((section, key, value, kwargs))
+
+        # 1) Stored pre-update intent with explicit sender='service:ce-dev' retries with --from service:ce-dev.
+        row_legacy = {
+            'to': 'run:run_coord', 'subject': 'OS Watch: wake', 'body': body, 'ref': ref,
+            'send': {'v': 2, 'to': 'run:run_coord', 'subject': 'OS Watch: wake',
+                     'text_sha256': fam._sha(body), 'retry_request': rid, 'sender': 'service:ce-dev'},
+        }
+        sent_argv = []
+
+        def fake_orca(*args, write=False, **kwargs):
+            sent_argv.append(list(args))
+            return {'ok': True, 'result': {'message': {'id': 'msg_retried_legacy'}}}
+
+        native = Mock()
+        native.orca.side_effect = fake_orca
+        self.assertTrue(monitor.watch_mail(native, 'wake:ci-1', row_legacy, save, False, lambda _r: False))
+        self.assertEqual(len(sent_argv), 1)
+        self.assertEqual(sent_argv[0][sent_argv[0].index('--from') + 1], 'service:ce-dev')
+        self.assertEqual(sent_argv[0][sent_argv[0].index('--retry-request') + 1], rid)
+
+        # 2) Stored pre-#590 intent with NO sender key stays in read-only request-show reconciliation (never sends).
+        row_senderless = {
+            'to': 'run:run_coord', 'subject': 'OS Watch: wake', 'body': body, 'ref': ref,
+            'send': {'v': 1, 'to': 'run:run_coord', 'subject': 'OS Watch: wake',
+                     'text_sha256': fam._sha(body), 'retry_request': rid},
+        }
+        readonly_calls = []
+
+        def fake_readonly(*args, write=False, **kwargs):
+            readonly_calls.append((list(args), write))
+            return {
+                'ok': True,
+                'result': {
+                    'requestId': rid, 'state': 'completed', 'method': 'orchestration.send',
+                    'receipt': {'message': {
+                        'id': 'msg_pre590', 'from_handle': 'service:ce-dev',
+                        'to_handle': 'run:run_coord', 'run_id': 'run_coord',
+                        'subject': 'OS Watch: wake', 'body': body,
+                    }},
+                },
+            }
+
+        native_ro = Mock()
+        native_ro.orca.side_effect = fake_readonly
+        self.assertTrue(monitor.watch_mail(native_ro, 'wake:ci-2', row_senderless, save, False, lambda _r: False))
+        self.assertEqual(readonly_calls, [(['orchestration', 'request-show', '--request', rid], False)])
 
 
 if __name__ == '__main__':

@@ -30,7 +30,7 @@ GITHUB_LABEL_DELETE_DUTY = 'github-label-delete'
 # These are actual registry rows, not prefixes or a second operation registry.
 HOST = frozenset({
     'ce.update_status', 'ce.projects', 'ce.previews', 'ce.evidence', 'ce.orca', 'ce.host_check', 'ce.net',
-    'dev.journal', 'dev.release.plan', 'dev.release.install', 'dev.system.maintain', 'dev.config.replace',
+    'dev.journal', 'dev.release.plan', 'dev.release.install', 'dev.release.auto_install_on', 'dev.system.maintain', 'dev.config.replace',
     'dev.hermes.restart', 'dev.hermes.configure', 'dev.unit.start', 'dev.preview.down',
     'dev.host.check', 'dev.orca.status', 'dev.orca.maintain', 'dev.reboot',
     'edge.health', 'edge.preview.list', 'edge.preview.remove',
@@ -484,6 +484,51 @@ def _project(admin, cap, args):
     return project
 
 
+SINGLE_SEAT_RESTART_COOLDOWN_SECONDS = 600
+
+
+def _cardless_restart_available(admin, args, *, operation=None, locked=False) -> bool:
+    """Enforce one-at-a-time and 10-minute per-seat cooldown for cardless single-seat restarts; fail closed."""
+    from om_roles_thin import RoleRecords, _stamp
+
+    current_op_id = operation.get('id') if isinstance(operation, dict) else None
+    target = args['targets'][0]
+    now = time.time()
+    try:
+        ops = admin.store.list(strict=True)
+    except (OSError, ValueError, st.StoreError):
+        return False
+    for prior in ops:
+        if current_op_id is not None and prior.get('id') == current_op_id:
+            continue
+        if prior.get('capability') != 'dev.roles.switch':
+            continue
+        prior_targets = (prior.get('args') or {}).get('targets')
+        if not isinstance(prior_targets, list) or not any(
+                isinstance(t, dict) and t.get('action') == 'restart' for t in prior_targets):
+            continue
+        if prior.get('state') not in st.TERMINAL:
+            return False
+        if target in prior_targets and st.may_have_effect(prior):
+            when = _stamp(prior.get('updated_at')) or _stamp(prior.get('created_at'))
+            if when is None or now - when < SINGLE_SEAT_RESTART_COOLDOWN_SECONDS:
+                return False
+    try:
+        records = RoleRecords(admin.store)
+        row = (records.get_locked if locked else records.get)('lead', target['project'], strict=True)
+    except (OSError, ValueError, st.StoreError):
+        return False
+    if isinstance(row, dict):
+        for entry in row.get('runtime_history') or ():
+            if isinstance(entry, dict) and entry.get('kind') == 'restart':
+                if current_op_id is not None and entry.get('operation') == current_op_id:
+                    continue
+                when = _stamp(entry.get('observed_at'))
+                if when is None or now - when < SINGLE_SEAT_RESTART_COOLDOWN_SECONDS:
+                    return False
+    return True
+
+
 def _scope(admin, cap, args, proof, row=None, *, data=None, operation=None, locked=False):
     caller, authority = proof['caller'], proof['authority']
     role, target = caller['role'], caller['target']
@@ -507,8 +552,11 @@ def _scope(admin, cap, args, proof, row=None, *, data=None, operation=None, lock
         elif duty == 'director-status-sweep' and set(authority) == {'duty'}:
             allowed = role in DIRECTORS and cap.id in DIRECTOR_SWEEP and cap.cls == 'O' and not args
         elif duty == DIRECTOR_DUTY and set(authority) == {'duty'}:
+            cardless_restart = (decisions.is_single_seat_restart(cap.id, args)
+                                and st.single_seat_restart_on(admin.state())
+                                and _cardless_restart_available(admin, args, operation=operation, locked=locked))
             allowed = (role == 'director' and cap.id in CLAUDE_DIRECTOR_HOST
-                       and decisions.confirm_row(cap.id, args) is None)
+                       and (decisions.confirm_row(cap.id, args) is None or cardless_restart))
         elif duty == 'one-off-record-read' and set(authority) == {'duty', 'project', 'task'}:
             allowed = (role == 'one-off' and authority['project'] == target['project']
                 and authority['task'] == caller['runtime']['task'] and cap.id in ONE_OFF_READ

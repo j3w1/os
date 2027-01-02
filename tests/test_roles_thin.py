@@ -13636,5 +13636,573 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                       'roles, mail routes and rights stay unchanged.', orca_guide)
 
 
+class SingleSeatRestartWithoutCardTests(unittest.TestCase):
+    """Hosted tests for #161: single idle seat same-conversation restart without a card."""
+
+    RUNTIME = 'rt-restart-161'
+    BOOT_ID = '11111111-1111-4111-8111-111111111111'
+    SESSION = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    OLD_HANDLE = 'term_old11111'
+    NEW_HANDLE = 'term_new22222'
+    RUN_ID = 'run_161000000001'
+    ROUTE = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.store = st.Store(self.root / 'admin', self.root / 'anchor/instance')
+        self.store.init()
+        self.records = rt.RoleRecords(self.store)
+        self.worktree = self.root / 'worktrees/pod/lead'
+        self.worktree.mkdir(parents=True)
+        self.place = {'role': 'lead', 'project': 'pod', 'worktree': str(self.worktree), 'branch': 'os/pod-lead'}
+        self.old_proc = {'pid': 4100, 'start_ticks': '12345'}
+        self.new_proc = {'pid': 4200, 'start_ticks': '67890'}
+        self.existing = self.records.change('lead', 'pod', lambda _row: None, create={
+            'schema': rt.SCHEMA,
+            **self.place,
+            'state': 'running',
+            'host': 'local',
+            'boot_id': self.BOOT_ID,
+            'orca_runtime': self.RUNTIME,
+            'terminal': self.OLD_HANDLE,
+            'incarnation': 'inc-old-1',
+            'pane_key': 'tab-old:leaf-old',
+            'run': self.RUN_ID,
+            'run_generation': 5,
+            'provider_session': self.SESSION,
+            'requested_provider_session': self.SESSION,
+            'requested_route': dict(self.ROUTE),
+            'effective_route': dict(self.ROUTE),
+            'provider_process': dict(self.old_proc),
+            'status_nonce': 'a' * 32,
+            'session_observation': {
+                'id': self.SESSION, 'source': 'provider_process',
+                'terminal': self.OLD_HANDLE, 'incarnation': 'inc-old-1',
+            },
+            'pending': None,
+        })
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _make_pane(self, handle, incarnation, tab_id, leaf_id, *, worktree=None, agent_wait=None, draft='', pending_input=None):
+        pane = {
+            'handle': handle,
+            'incarnationId': incarnation,
+            'worktreePath': worktree or str(self.worktree),
+            'worktreeId': 'wt-pod-lead',
+            'executionHostId': 'local',
+            'connected': True,
+            'orphaned': False,
+            'tabId': tab_id,
+            'leafId': leaf_id,
+            'paneKey': f'{tab_id}:{leaf_id}',
+            'ptyId': f'pty-{handle}',
+            'agentIdentity': 'claude',
+            'draft': draft,
+            'pendingInput': pending_input,
+        }
+        if agent_wait is not None:
+            pane['agentWait'] = agent_wait
+        return pane
+
+    def _make_screen(self, handle, *, prompt_line='❯', busy=False, draft='', pending_input=None):
+        return {
+            'handle': handle,
+            'source': 'screen',
+            'limited': False,
+            'truncated': False,
+            'status': 'running',
+            'busy': busy,
+            'draft': draft,
+            'pendingInput': pending_input,
+            'tail': ['─' * 40, prompt_line, '─' * 40, '? for shortcuts'],
+        }
+
+    def _make_native(self, *, wait_reply=None, screen_reply=None, extra_panes=(),
+                     old_agent_wait=None, old_draft='', before_second_show=None):
+        outer = self
+
+        class RestartNative(rt.Native):
+            def __init__(self):
+                super().__init__('pod')
+                self.calls = []
+                self.closed = []
+                self.created_commands = []
+                self.show_count = 0
+                self.old_closed = False
+                self.panes = {
+                    outer.OLD_HANDLE: outer._make_pane(
+                        outer.OLD_HANDLE, 'inc-old-1', 'tab-old', 'leaf-old',
+                        agent_wait=old_agent_wait, draft=old_draft,
+                    ),
+                }
+                for extra in extra_panes:
+                    self.panes[extra['handle']] = extra
+                self.run = {
+                    'id': outer.RUN_ID,
+                    'status': 'active',
+                    'legacy': 0,
+                    'coordinator_handle': outer.OLD_HANDLE,
+                    'coordinator_pane_key': 'tab-old:leaf-old',
+                    'consumer_generation': 5,
+                }
+                self.wait_reply = wait_reply
+                self.screen_reply = screen_reply
+
+            def _reply(self, **result):
+                return {'ok': True, '_meta': {'runtimeId': outer.RUNTIME}, 'result': result}
+
+            def orca(self, *words, write=False, timeout=30):
+                self.calls.append((words, write))
+                if words[:2] == ('terminal', 'show'):
+                    handle = words[words.index('--terminal') + 1]
+                    if handle == outer.OLD_HANDLE:
+                        self.show_count += 1
+                        if before_second_show is not None and self.show_count == 2:
+                            before_second_show(self)
+                    pane = self.panes.get(handle)
+                    if pane is None:
+                        return {'ok': False, 'outage': False, 'code': 'terminal_handle_stale',
+                                '_meta': {'runtimeId': outer.RUNTIME}}
+                    return self._reply(terminal=dict(pane))
+                if words[:2] == ('terminal', 'list'):
+                    by_wt = {}
+                    for p in self.panes.values():
+                        by_wt.setdefault(p['worktreePath'], []).append({'tabId': p['tabId']})
+                    layouts = [{'worktreePath': wt, 'root': {'type': 'group', 'tabs': tabs}}
+                               for wt, tabs in by_wt.items()]
+                    return self._reply(
+                        terminals=[dict(p) for p in self.panes.values()],
+                        visualLayouts=layouts,
+                        hostScope={'hostIds': ['local'], 'omittedHostIds': []},
+                        totalCount=len(self.panes),
+                        truncated=False,
+                    )
+                if words[:2] == ('terminal', 'wait'):
+                    if self.wait_reply is not None:
+                        return self.wait_reply
+                    return self._reply(wait={'satisfied': True, 'blockedReason': None})
+                if words[:2] == ('terminal', 'read'):
+                    if self.screen_reply is not None:
+                        return self.screen_reply
+                    handle = words[words.index('--terminal') + 1]
+                    return self._reply(terminal=outer._make_screen(handle))
+                if words[:2] == ('terminal', 'close'):
+                    handle = words[words.index('--terminal') + 1]
+                    self.closed.append(handle)
+                    self.panes.pop(handle, None)
+                    self.old_closed = True
+                    release_run_holder(self.run, handle)
+                    if self.run.get('coordinator_handle') is None:
+                        self.run['coordinator_pane_key'] = None
+                    return self._reply(close={'handle': handle, 'ptyKilled': True, 'ptyStopVerdict': None, 'closeMode': 'pane'})
+                if words[:2] == ('terminal', 'create'):
+                    cmd = words[words.index('--command') + 1]
+                    self.created_commands.append(cmd)
+                    new_pane = outer._make_pane(outer.NEW_HANDLE, 'inc-new-2', 'tab-new', 'leaf-new')
+                    self.panes[outer.NEW_HANDLE] = new_pane
+                    return self._reply(terminal=dict(new_pane))
+                if words[:2] == ('orchestration', 'run-show'):
+                    return self._reply(run=dict(self.run))
+                if words[:2] == ('orchestration', 'run-current'):
+                    flag = '--from' if '--from' in words else '--terminal'
+                    handle = words[words.index(flag) + 1] if flag in words else None
+                    cur = dict(self.run) if handle and self.run.get('coordinator_handle') == handle else None
+                    return self._reply(run=cur)
+                if words[:2] == ('orchestration', 'run-use'):
+                    flag = '--from' if '--from' in words else '--terminal'
+                    handle = words[words.index(flag) + 1]
+                    pane = self.panes[handle]
+                    self.run['coordinator_handle'] = handle
+                    self.run['coordinator_pane_key'] = pane['paneKey']
+                    self.run['consumer_generation'] += 1
+                    return self._reply(run=dict(self.run))
+                return self._reply()
+
+        return RestartNative()
+
+    def _scope_check(self, args, *, switch_on: bool, operation=None, locked=False):
+        import om_admin_callers as callers
+        import om_admin_capabilities as caps
+
+        state = {'mode': 'normal', 'epoch': 1}
+        if switch_on:
+            state['single_seat_restart'] = {'state': 'on', 'since': 1_700_000_000.0, 'by': 'owner-card'}
+        admin = types.SimpleNamespace(state=lambda: state, store=self.store)
+        cap = caps.get('dev.roles.switch')
+        proof = {
+            'caller': {'role': 'director', 'target': {'role': 'director', 'project': 'os'}},
+            'authority': {'duty': callers.DIRECTOR_DUTY},
+        }
+        callers._scope(admin, cap, args, proof, operation=operation, locked=locked)
+
+    def _run_restart(self, native, *, inspect_side_effect=None, bg_side_effect=None,
+                     card_check=None, operation_id=None, sidebar_side_effect=None):
+        def default_inspect(_adapter, _runtime, pane, _record, _route, **_kw):
+            return 'live_provider', dict(self.old_proc)
+
+        def fake_brought_back(adapter, _runtime, _existing, _draft, _route, **_kw):
+            pane = adapter.panes[self.NEW_HANDLE]
+            return {key: pane[key] for key in rt._REBIND_PANE_KEYS}, 'inst-new', dict(self.new_proc)
+
+        with (
+            patch.object(rt, 'placement', return_value=dict(self.place)),
+            patch.object(st, 'boot_id', return_value=self.BOOT_ID),
+            patch.object(rt, '_retained_session_file', return_value=self.root / 'session.jsonl'),
+            patch.object(rt, '_inspect_live_role_pane', side_effect=inspect_side_effect or default_inspect),
+            patch.object(rt, '_require_no_background_work', side_effect=bg_side_effect or (lambda *_a, **_kw: None)),
+            patch.object(rt, '_prove_session_absent', side_effect=lambda *_a, **_kw: native.old_closed),
+            patch.object(rt, '_rebind_prior_exited', side_effect=lambda *_a, **_kw: native.old_closed),
+            patch.object(rt, '_brought_back_provider', side_effect=fake_brought_back),
+            patch.object(rt, '_sidebar_best_effort', side_effect=sidebar_side_effect),
+            patch.object(rt, '_lead_parent_best_effort'),
+        ):
+            return rt.lifecycle('restart', 'lead', 'pod', store=self.store, native=native,
+                                card_check=card_check, operation_id=operation_id)
+
+    def test_c1_single_idle_seat_restarts_without_card_when_switch_on(self):
+        import om_decisions as decisions
+
+        args = {'targets': [{'role': 'lead', 'project': 'pod', 'action': 'restart'}]}
+        self.assertTrue(decisions.is_single_seat_restart('dev.roles.switch', args))
+        # Standing delegation admits without a confirmation card when the switch is ON.
+        self._scope_check(args, switch_on=True)
+        op = self.store.create_unique({
+            'capability': 'dev.roles.switch', 'args': args, 'state': 'running',
+            'initiator': {'kind': 'typed-caller'}, 'client_ref': 'c1-restart-pod',
+            'request_digest': st.digest({'args': args, 'ref': 'c1-restart-pod'}),
+        })[0]
+        auth_checks = []
+
+        def check_authority():
+            auth_checks.append(1)
+            self._scope_check(args, switch_on=True, operation=op, locked=True)
+
+        # Exercise post-publish writes_checked calling check_authority after runtime_history records kind='restart' (a1.4).
+        def sidebar_probe(presented, _saved, **_kw):
+            presented.orca('worktree', 'set', write=True)
+
+        native = self._make_native()
+        result = self._run_restart(native, card_check=check_authority, operation_id=op['id'],
+                                   sidebar_side_effect=sidebar_probe)
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['code'], 'started')
+        self.assertGreaterEqual(len(auth_checks), 3)
+        self.assertIn('Session-only wakes cannot be read from outside', result['message'])
+        self.assertEqual(native.closed, [self.OLD_HANDLE])
+        self.assertEqual(len(native.created_commands), 1)
+        cmd = native.created_commands[0]
+        self.assertIn('--resume', cmd)
+        self.assertIn(self.SESSION, cmd)
+        self.assertIn(self.ROUTE['model'], cmd)
+        self.assertIn(self.ROUTE['effort'], cmd)
+        saved = self.records.get('lead', 'pod')
+        self.assertEqual(saved['state'], 'running')
+        self.assertEqual(saved['terminal'], self.NEW_HANDLE)
+        self.assertEqual(saved['provider_session'], self.SESSION)
+        self.assertEqual(saved['effective_route'], self.ROUTE)
+        self.assertEqual(saved['requested_route'], self.ROUTE)
+        self.assertEqual(saved['runtime_history'][-1]['kind'], 'restart')
+        self.assertEqual(saved['runtime_history'][-1]['operation'], op['id'])
+
+    def test_c2_switch_off_refuses_standing_duty_and_routes_to_card(self):
+        import om_admin_callers as callers
+        import om_decisions as decisions
+
+        args = {'targets': [{'role': 'lead', 'project': 'pod', 'action': 'restart'}]}
+        with self.assertRaises(callers.Refused) as err:
+            self._scope_check(args, switch_on=False)
+        self.assertEqual(
+            str(err.exception),
+            'That enumerated standing duty does not authorize this caller, operation and exact scope. '
+            "This operation needs j3w1's approval: request a confirmation card with authority.card.",
+        )
+        listed = decisions.confirm_row('dev.roles.switch', args)
+        self.assertEqual(
+            listed,
+            (decisions.DAY,
+             'Replace each listed role on its chosen or retained route after verifying the old session '
+             'and shell have exited. A role with uncertain proof stays held.'),
+        )
+
+    def test_c2_director_restart_stays_on_card(self):
+        import om_admin_callers as callers
+        import om_decisions as decisions
+
+        args = {'targets': [{'role': 'director', 'action': 'restart'}]}
+        self.assertFalse(decisions.is_single_seat_restart('dev.roles.switch', args))
+        with self.assertRaises(callers.Refused) as err:
+            self._scope_check(args, switch_on=True)
+        self.assertIn('confirmation card', str(err.exception))
+        self.assertIsNotNone(decisions.confirm_row('dev.roles.switch', args))
+
+    def test_c2_background_work_and_unreadable_children_refuse_and_restart_nothing(self):
+        proc = self.root / 'proc'
+        pdir = proc / str(self.old_proc['pid']) / 'task' / str(self.old_proc['pid'])
+        pdir.mkdir(parents=True)
+        children_file = pdir / 'children'
+        children_file.write_bytes(b'')
+        stats = {
+            self.old_proc['pid']: {'pid': self.old_proc['pid'], 'start_ticks': self.old_proc['start_ticks']},
+            4150: {'pid': 4150, 'start_ticks': '55555', 'parent': self.old_proc['pid']},
+        }
+        (proc / '4150' / 'task' / '4150').mkdir(parents=True)
+        (proc / '4150' / 'task' / '4150' / 'children').write_bytes(b'')
+
+        orig_bg = rt._require_no_background_work
+        with patch.object(rt, 'process_stat', side_effect=lambda pid, **_kw: stats[pid]):
+            # 0) Non-str (int) start_ticks fails closed (a1.1 regression); real decimal str passes.
+            with self.assertRaises(rt.RoleProblem) as bad_ticks:
+                orig_bg({'pid': self.old_proc['pid'], 'start_ticks': 12345}, self.ROUTE, self.SESSION, proc=proc)
+            self.assertEqual(bad_ticks.exception.code, 'background_work_unverified')
+            # 1) Zero children -> passes with real decimal str start_ticks.
+            orig_bg(self.old_proc, self.ROUTE, self.SESSION, proc=proc)
+
+            # 2) Running background child (non-idle) -> holds with seat_background_work and closes nothing.
+            children_file.write_bytes(b'4150')
+            native_bg = self._make_native()
+            with patch.object(rt, '_idle_claude_service', return_value=False):
+                res_bg = self._run_restart(
+                    native_bg,
+                    bg_side_effect=lambda p, r, s: orig_bg(p, r, s, proc=proc),
+                )
+            self.assertFalse(res_bg['ok'])
+            self.assertEqual(res_bg['outcome'], 'held')
+            self.assertEqual(res_bg['code'], 'seat_background_work')
+            self.assertEqual(native_bg.closed, [])
+
+            # 3) Normal idle Claude service child -> allowed for Claude, refused for Codex.
+            with patch.object(rt, '_idle_claude_service', return_value=True):
+                orig_bg(self.old_proc, self.ROUTE, self.SESSION, proc=proc)
+                with self.assertRaises(rt.RoleProblem) as codex_err:
+                    orig_bg(
+                        self.old_proc, {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
+                        self.SESSION, proc=proc,
+                    )
+                self.assertEqual(codex_err.exception.code, 'seat_background_work')
+
+            # 4) Unreadable /proc task dir -> holds with background_work_unverified and closes nothing.
+            shutil.rmtree(proc / str(self.old_proc['pid']))
+            native_unr = self._make_native()
+            res_unr = self._run_restart(
+                native_unr,
+                bg_side_effect=lambda p, r, s: orig_bg(p, r, s, proc=proc),
+            )
+            self.assertFalse(res_unr['ok'])
+            self.assertEqual(res_unr['outcome'], 'held')
+            self.assertEqual(res_unr['code'], 'background_work_unverified')
+            self.assertEqual(native_unr.closed, [])
+
+    def test_c2_pending_restart_and_10min_cooldown_route_to_card(self):
+        import om_admin_callers as callers
+
+        pod_args = {'targets': [{'role': 'lead', 'project': 'pod', 'action': 'restart'}]}
+        os_args = {'targets': [{'role': 'lead', 'project': 'os', 'action': 'restart'}]}
+
+        # 1) A second restart (even for another seat) while one is pending goes to the card.
+        pending_op = self.store.create_unique({
+            'capability': 'dev.roles.switch', 'args': os_args, 'state': 'running',
+            'initiator': {'kind': 'typed-caller'}, 'client_ref': 'restart-os-1',
+            'request_digest': st.digest({'args': os_args, 'ref': 'restart-os-1'}),
+        })[0]
+        self.assertEqual(pending_op['state'], 'running')
+        with self.assertRaises(callers.Refused) as err_pending:
+            self._scope_check(pod_args, switch_on=True)
+        self.assertIn('confirmation card', str(err_pending.exception))
+
+        # Mark the other seat's op succeeded -> pod is now allowed (different seat).
+        self.store.update(pending_op['id'], lambda row: row.update(state='succeeded'))
+        self._scope_check(pod_args, switch_on=True)
+
+        # 2) Same seat restarted again within 10 minutes goes to the card.
+        recent_op = self.store.create_unique({
+            'capability': 'dev.roles.switch', 'args': pod_args, 'state': 'running',
+            'initiator': {'kind': 'typed-caller'}, 'client_ref': 'restart-pod-1',
+            'request_digest': st.digest({'args': pod_args, 'ref': 'restart-pod-1'}),
+        })[0]
+        self.store.update(recent_op['id'], lambda row: row.update(state='succeeded'))
+        with self.assertRaises(callers.Refused) as err_cool:
+            self._scope_check(pod_args, switch_on=True)
+        self.assertIn('confirmation card', str(err_cool.exception))
+
+        # 3) After >10 minutes have passed, same seat is allowed again.
+        old_iso = '2020-01-01T00:00:00+00:00'
+        aged = self.store.read(recent_op['id'])
+        aged.update(created_at=old_iso, updated_at=old_iso)
+        st.write_atomic(self.store.path_of(recent_op['id']), st.canonical(aged))
+        self._scope_check(pod_args, switch_on=True)
+        # 4) Pending Director restart or multi-seat restart also blocks cardless restart, and effected multi-seat
+        # restart triggers the 10-minute cooldown for the same lead (a1.3 regression).
+        dir_args = {'targets': [{'role': 'director', 'action': 'restart'}]}
+        dir_op = self.store.create_unique({
+            'capability': 'dev.roles.switch', 'args': dir_args, 'state': 'running',
+            'initiator': {'kind': 'owner-card'}, 'client_ref': 'restart-dir-1',
+            'request_digest': st.digest({'args': dir_args, 'ref': 'restart-dir-1'}),
+        })[0]
+        with self.assertRaises(callers.Refused) as err_dir:
+            self._scope_check(pod_args, switch_on=True)
+        self.assertIn('confirmation card', str(err_dir.exception))
+        self.store.update(dir_op['id'], lambda row: row.update(state='succeeded'))
+
+        multi_args = {'targets': [{'role': 'lead', 'project': 'os', 'action': 'restart'},
+                                  {'role': 'lead', 'project': 'pod', 'action': 'restart'}]}
+        multi_op = self.store.create_unique({
+            'capability': 'dev.roles.switch', 'args': multi_args, 'state': 'running',
+            'initiator': {'kind': 'owner-card'}, 'client_ref': 'restart-multi-1',
+            'request_digest': st.digest({'args': multi_args, 'ref': 'restart-multi-1'}),
+        })[0]
+        with self.assertRaises(callers.Refused) as err_mp:
+            self._scope_check(pod_args, switch_on=True)
+        self.assertIn('confirmation card', str(err_mp.exception))
+        self.store.update(multi_op['id'], lambda row: row.update(state='succeeded'))
+        with self.assertRaises(callers.Refused) as err_mc:
+            self._scope_check(pod_args, switch_on=True)
+        self.assertIn('confirmation card', str(err_mc.exception))
+        aged_multi = self.store.read(multi_op['id'])
+        aged_multi.update(created_at=old_iso, updated_at=old_iso)
+        st.write_atomic(self.store.path_of(multi_op['id']), st.canonical(aged_multi))
+        self._scope_check(pod_args, switch_on=True)
+
+        # Runtime history restart within 10 minutes also triggers cooldown.
+        self.records.change('lead', 'pod', lambda row: row.update(
+            runtime_history=[{'kind': 'restart', 'observed_at': time.time() - 60}]))
+        with self.assertRaises(callers.Refused) as err_hist:
+            self._scope_check(pod_args, switch_on=True)
+        self.assertIn('confirmation card', str(err_hist.exception))
+
+    def test_c2_unreadable_idle_state_refuses_and_restarts_nothing(self):
+        native = self._make_native(wait_reply={'ok': False, 'code': 'outage', '_meta': {'runtimeId': self.RUNTIME}})
+        result = self._run_restart(native)
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['outcome'], 'held')
+        self.assertEqual(result['code'], 'idle_state_unverified')
+        self.assertEqual(native.closed, [])
+        self.assertEqual(native.created_commands, [])
+
+    def test_c2_unreadable_input_state_refuses_and_restarts_nothing(self):
+        native = self._make_native(screen_reply={'ok': False, 'code': 'outage', '_meta': {'runtimeId': self.RUNTIME}})
+        result = self._run_restart(native)
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['outcome'], 'held')
+        self.assertEqual(result['code'], 'composer_state_unverified')
+        self.assertEqual(native.closed, [])
+        self.assertEqual(native.created_commands, [])
+
+    def test_c2_non_empty_input_refuses_and_restarts_nothing(self):
+        screen = {'ok': True, '_meta': {'runtimeId': self.RUNTIME},
+                  'result': {'terminal': self._make_screen(self.OLD_HANDLE, prompt_line='❯ unsent text')}}
+        native = self._make_native(screen_reply=screen)
+        result = self._run_restart(native)
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['outcome'], 'held')
+        self.assertEqual(result['code'], 'unsent_composer_text')
+        self.assertEqual(native.closed, [])
+        self.assertEqual(native.created_commands, [])
+
+    def test_c2_busy_turn_refuses_and_restarts_nothing(self):
+        for label, kwargs in (
+            ('tui_idle_unsatisfied', {'wait_reply': {'ok': True, '_meta': {'runtimeId': self.RUNTIME},
+                                                     'result': {'wait': {'satisfied': False, 'blockedReason': None}}}}),
+            ('agent_wait_running', {'old_agent_wait': {'state': 'running'}}),
+        ):
+            with self.subTest(case=label):
+                native = self._make_native(**kwargs)
+                result = self._run_restart(native)
+                self.assertFalse(result['ok'])
+                self.assertEqual(result['outcome'], 'held')
+                self.assertEqual(result['code'], 'seat_mid_turn')
+                self.assertEqual(native.closed, [])
+                self.assertEqual(native.created_commands, [])
+
+    def test_c2_model_or_effort_change_refused_or_routed_to_card(self):
+        import om_admin_callers as callers
+        import om_admin_capabilities as caps
+        import om_decisions as decisions
+
+        # Route override on restart is refused by argument validation and is never cardless.
+        restart_with_effort = {'targets': [{'role': 'lead', 'project': 'pod', 'action': 'restart', 'effort': 'high'}]}
+        self.assertFalse(decisions.is_single_seat_restart('dev.roles.switch', restart_with_effort))
+        with self.assertRaises(caps.Invalid):
+            rt.check_args('dev.roles.switch', restart_with_effort, {'projects': ('os', 'pod')})
+        # Model/effort change via switch routes to a confirmation card even with the switch ON.
+        switch_with_effort = {'targets': [{'role': 'lead', 'project': 'pod', 'effort': 'high'}]}
+        with self.assertRaises(callers.Refused) as err:
+            self._scope_check(switch_with_effort, switch_on=True)
+        self.assertIn('confirmation card', str(err.exception))
+        self.assertIsNotNone(decisions.confirm_row('dev.roles.switch', switch_with_effort))
+
+    def test_c2_new_conversation_routed_to_card(self):
+        import om_admin_callers as callers
+        import om_decisions as decisions
+
+        fresh = {'targets': [{'role': 'lead', 'project': 'pod'}]}
+        self.assertFalse(decisions.is_single_seat_restart('dev.roles.switch', fresh))
+        with self.assertRaises(callers.Refused) as err:
+            self._scope_check(fresh, switch_on=True)
+        self.assertIn('confirmation card', str(err.exception))
+        self.assertIsNotNone(decisions.confirm_row('dev.roles.switch', fresh))
+
+    def test_c2_multiple_seats_routed_to_card(self):
+        import om_admin_callers as callers
+        import om_decisions as decisions
+
+        multi = {'targets': [
+            {'role': 'lead', 'project': 'pod', 'action': 'restart'},
+            {'role': 'lead', 'project': 'os', 'action': 'restart'},
+        ]}
+        self.assertFalse(decisions.is_single_seat_restart('dev.roles.switch', multi))
+        with self.assertRaises(callers.Refused) as err:
+            self._scope_check(multi, switch_on=True)
+        self.assertIn('confirmation card', str(err.exception))
+        self.assertIsNotNone(decisions.confirm_row('dev.roles.switch', multi))
+
+    def test_c3_wrong_seat_duplicate_seat_and_toctou_guards_unchanged(self):
+        # 1) Duplicate tab in reserved workspace is refused with role_pane_conflict.
+        dup = self._make_pane('term_dup33333', 'inc-dup', 'tab-dup', 'leaf-dup')
+        native_dup = self._make_native(extra_panes=(dup,))
+        res_dup = self._run_restart(native_dup)
+        self.assertFalse(res_dup['ok'])
+        self.assertEqual(res_dup['code'], 'role_pane_conflict')
+        self.assertEqual(native_dup.closed, [])
+
+        # 2) Wrong/foreign provider in pane is refused without closing anything.
+        def foreign_provider(*_a, **_kw):
+            raise rt.RoleProblem('held', 'role_pane_conflict', 'Foreign provider in reserved role pane.')
+
+        native_wrong = self._make_native()
+        res_wrong = self._run_restart(native_wrong, inspect_side_effect=foreign_provider)
+        self.assertFalse(res_wrong['ok'])
+        self.assertEqual(res_wrong['code'], 'role_pane_conflict')
+        self.assertEqual(native_wrong.closed, [])
+
+        # 3) TOCTOU: unsent text appears right before close -> held, nothing closed, pending cleared.
+        def add_draft_before_close(n):
+            n.panes[self.OLD_HANDLE]['draft'] = 'typed right before close'
+
+        native_toctou = self._make_native(before_second_show=add_draft_before_close)
+        res_toctou = self._run_restart(native_toctou)
+        self.assertFalse(res_toctou['ok'])
+        self.assertEqual(res_toctou['code'], 'unsent_composer_text')
+        self.assertEqual(native_toctou.closed, [])
+        self.assertIsNone(self.records.get('lead', 'pod').get('pending'))
+
+        # 4) TOCTOU: provider PID/start_ticks changes right before close -> held with role_pane_changed.
+        inspect_calls = []
+
+        def changed_provider(*_a, **_kw):
+            inspect_calls.append(1)
+            return 'live_provider', (dict(self.old_proc) if len(inspect_calls) == 1
+                                     else {'pid': self.old_proc['pid'], 'start_ticks': '12444'})
+
+        native_pid = self._make_native()
+        res_pid = self._run_restart(native_pid, inspect_side_effect=changed_provider)
+        self.assertFalse(res_pid['ok'])
+        self.assertEqual(res_pid['code'], 'role_pane_changed')
+        self.assertEqual(native_pid.closed, [])
+        self.assertIsNone(self.records.get('lead', 'pod').get('pending'))
+
+
 if __name__ == '__main__':
     unittest.main()
