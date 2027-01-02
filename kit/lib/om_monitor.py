@@ -9055,12 +9055,19 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
             reconcile_mail('install')
 
+    POD_WAIT_UNKNOWN_MAX_TRIES = 5
+    POD_WAIT_UNKNOWN_MAX_AGE_S = 86400
+
     @staticmethod
     def _pending_pod_error_notice(exc: Exception, now) -> dict:
         raw_msg = ' '.join(str(exc).split())
         cleaned = re.sub(r'(?:~?/(?:[^\s\'",;:)\]]+))+', '<path>', raw_msg)[:120]
         err_text = f'{type(exc).__name__}: {cleaned}' if cleaned else type(exc).__name__
-        key = st.digest(['pending-pod-error', err_text])[7:39]
+        key_msg = re.sub(
+            r'0x[0-9a-fA-F]+|(?<![0-9A-Za-z])[0-9a-fA-F]{8,}(?:-[0-9a-fA-F]{4,}){0,4}(?![0-9A-Za-z])|\d+',
+            '<n>', cleaned,
+        )
+        key = st.digest(['pending-pod-error', type(exc).__name__, key_msg])[7:39]
         subject = f'OS Watch: Pod retry error ({type(exc).__name__})'
         body = '\n'.join((
             'Release lane Pod retry raised an error during the monitor sweep.',
@@ -9163,7 +9170,18 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return {'status': 'no_lead'}
         from om_admin_fam_pod import Native, SERVICE_SENDER, send_to_run
         runner = native or Native('os', store=self.store)
-        sent_keys, changed = [], False
+        sent_keys, settled_keys, changed = [], [], False
+
+        def _mark_settled(notice_key):
+            pending.pop(notice_key, None)
+            marks = state.get('pod_wait_reported')
+            if not isinstance(marks, dict):
+                marks = {}
+                state['pod_wait_reported'] = marks
+            marks[notice_key] = now
+            while len(marks) > 32:
+                del marks[min(marks, key=lambda k: marks[k] if isinstance(marks[k], (int, float)) else 0)]
+
         for key in list(pending):
             entry = pending.get(key)
             if not isinstance(entry, dict) or not isinstance(entry.get('subject'), str) or not isinstance(entry.get('body'), str):
@@ -9178,22 +9196,30 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 task_deadline_ns=time.monotonic_ns() + OPERATION_MAIL_S * 1_000_000_000,
             )
             if outcome.get('state') == 'verified' or outcome.get('code') == 'request_mismatch':
-                pending.pop(key, None)
-                marks = state.get('pod_wait_reported')
-                if not isinstance(marks, dict):
-                    marks = {}
-                    state['pod_wait_reported'] = marks
-                marks[key] = now
-                while len(marks) > 32:
-                    del marks[min(marks, key=lambda k: marks[k] if isinstance(marks[k], (int, float)) else 0)]
+                _mark_settled(key)
                 sent_keys.append(key)
+                changed = True
+            elif outcome.get('code') == 'operation_unknown':
+                if entry.get('ref_rotated'):
+                    _mark_settled(key)
+                    settled_keys.append(key)
+                else:
+                    tries = (entry.get('unknown_tries') if isinstance(entry.get('unknown_tries'), int) else 0) + 1
+                    since = entry.get('unknown_since') if isinstance(entry.get('unknown_since'), (int, float)) else now
+                    entry['unknown_tries'] = tries
+                    entry['unknown_since'] = since
+                    if tries >= self.POD_WAIT_UNKNOWN_MAX_TRIES or now - since >= self.POD_WAIT_UNKNOWN_MAX_AGE_S:
+                        entry['ref'] = secrets.token_hex(8)
+                        entry['ref_rotated'] = True
+                        entry['unknown_tries'] = 0
                 changed = True
         if not pending:
             state.pop('pod_wait_pending', None)
         if changed:
             with contextlib.suppress(OSError, st.StoreError):
                 self.save(state)
-        return {'status': 'reported' if sent_keys else 'send_failed', 'keys': sent_keys, 'to': lead_run}
+        status = 'reported' if sent_keys else ('settled' if settled_keys else 'send_failed')
+        return {'status': status, 'keys': sent_keys, 'to': lead_run}
 
     def _watch_pending_pod(self, state, now, *, native=None):
         """Retry a pending Pod placement/restore via om_release_lane.resume_pod() and alert the OS lead."""
