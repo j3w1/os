@@ -298,6 +298,7 @@ class ConfirmListTests(unittest.TestCase):
               ('dev.system.maintain', {'plan_digest': 'sha256:' + 'c' * 64}, HOUR),
               ('dev.system.maintain', {'plan_digest': 'sha256:' + 'c' * 64, 'only': ['codex', 'pnpm']}, HOUR),
               ('dev.release.install', SHIP_ARGS, DAY),
+              ('dev.release.auto_install_on', {}, DAY),
               ('dev.roles.start', {'role': 'director'}, DAY),
               ('dev.roles.start', {'role': 'lead', 'project': 'pod', 'model': 'claude-opus-5-5', 'effort': 'high'}, DAY),
               ('dev.roles.retire', {'role': 'director'}, DAY), ('dev.roles.retire', {'role': 'lead', 'project': 'pod'}, DAY),
@@ -320,7 +321,7 @@ class ConfirmListTests(unittest.TestCase):
 
     def test_the_table_matches_the_explicit_confirmation_operations(self):
         self.assertEqual(set(d.CONFIRM), {'dev.reboot', 'dev.orca.maintain', 'dev.system.maintain',
-                                          'dev.release.install', 'dev.config.replace', 'dev.roles.start',
+                                          'dev.release.install', 'dev.release.auto_install_on', 'dev.config.replace', 'dev.roles.start',
                                           'dev.roles.retire', 'dev.roles.resume', 'dev.roles.reestablish', 'dev.roles.switch',
                                           'edge.release.install', 'edge.release.undo', 'owner.exec', 'admin.resolve', 'github.labels.delete'})
         self.assertEqual((d.CONFIRM_LIMIT, d.CONFIRM_TAP_SECONDS, d.CONFIRM_PROPOSERS),
@@ -585,6 +586,75 @@ class RecoverConfirmTests(unittest.TestCase):
         wrong_exp = dict(row, expires_in_s=d.HOUR)
         self.assertTrue(d.confirm_refusal(wrong_exp, state, 1100.0).startswith('card_changed:'))
 
+
+
+class AutoInstallOnCardTests(unittest.TestCase):
+    def test_auto_install_on_is_confirm_card_and_away_mode_cannot_pick_it(self):
+        import om_admin_capabilities as caps
+        import om_admin_fam_dev as fam_dev
+        import tempfile, pathlib
+
+        cap = caps.get('dev.release.auto_install_on')
+        self.assertEqual(cap.confirm, 'required')
+        self.assertEqual(cap.validate({}, {}), {})
+        with self.assertRaises(caps.Invalid):
+            cap.validate({'extra': 1}, {})
+
+        listed = d.confirm_row('dev.release.auto_install_on', {})
+        self.assertIsNotNone(listed)
+        expiry, effect = listed
+        self.assertEqual(expiry, d.DAY)
+        self.assertIn('Jan 11', effect)
+        self.assertIn('installs off apply', effect)
+
+        # Confirm card has kind='decision' and decision_origin='owner-card'; AFK auto-answer rejects it by construction.
+        val = confirm_value('dev.release.auto_install_on', {})
+        self.assertEqual(d.validate(val)['effect'], effect)
+        row = {
+            'id': 'oq-' + '2' * 24, 'revision': 'rev-1', 'content': 'Turn on automatic installs?',
+            'kind': 'decision', 'decision_origin': 'owner-card',
+            'decision': val, 'decision_seal': st.digest(val),
+            'options': ['Approve', 'Decline'], 'recommend': 0,
+            'afk': {'types': ['reversible', 'reversible'], 'excluded': []},
+            'source': {'answer_run': 'run_111111111111', 'observed': {'handle': 'term_11111111-1111-1111-1111-111111111111'}},
+            'thread': {'project': 'os'},
+            'state': 'open', 'epoch': 1, 'expires_at': 1000.0 + d.DAY,
+            'created_at': 1000.0, 'card': {'status': 'sent', 'owner': 777, 'message_id': 99},
+        }
+        now_after_delay = 1000.0 + q.POD_AFK_DELAY + 60.0
+        self.assertFalse(q._afk_waiting(row, epoch=1, now=now_after_delay))
+        self.assertIsNone(q.ordinary_afk_choice(row, epoch=1, now=now_after_delay))
+        self.assertIsNone(q.pod_afk_card(row, epoch=1, now=now_after_delay))
+
+        # Before Jan 11 China time: both planner and executor refuse and leave installs OFF.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            store = st.Store(root / 'admin', root / 'anchor/instance')
+            store.init()
+            with self.assertRaises(fam_dev.PlanError):
+                fam_dev.plan_auto_install_on({}, {'store': store, 'now': st.INSTALLS_ON_EARLIEST - 1})
+            with self.assertRaises(fam_dev.StepError):
+                fam_dev.auto_install_on({'op': 'op-1', 'args': {}}, store=store, now=st.INSTALLS_ON_EARLIEST - 1)
+            self.assertFalse(st.installs_on(store.state()))
+
+            # A tap on an expired or changed confirm card is refused and leaves installs OFF.
+            state = {'mode': 'normal', 'epoch': 1}
+            expired = dict(row, state='answered', answer='Approve', answer_source='owner-card',
+                           expires_at=2000.0)
+            self.assertEqual(d.confirm_refusal(expired, state, 2000.0), 'card_expired')
+            changed_val = dict(val, effect='Different effect text.')
+            changed = dict(row, state='answered', answer='Approve', answer_source='owner-card',
+                           decision=changed_val, decision_seal=st.digest(changed_val))
+            self.assertTrue(d.confirm_refusal(changed, state, 1500.0).startswith('card_changed:'))
+            self.assertFalse(st.installs_on(store.state()))
+
+            # From Jan 11 China time onward: planner passes and executor switches installs ON with by='owner-card'.
+            planned = fam_dev.plan_auto_install_on({}, {'store': store, 'now': st.INSTALLS_ON_EARLIEST})
+            self.assertEqual(planned, {'installs': 'on'})
+            res = fam_dev.auto_install_on({'op': 'op-2', 'args': {}}, store=store, now=st.INSTALLS_ON_EARLIEST)
+            self.assertEqual(res['native'], {'installs': 'on'})
+            self.assertTrue(st.installs_on(store.state()))
+            self.assertEqual(store.state()['installs']['by'], 'owner-card')
 
 if __name__ == '__main__':
     unittest.main()
