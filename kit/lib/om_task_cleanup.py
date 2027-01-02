@@ -217,12 +217,13 @@ def _snapshot(repo: str, root: pathlib.Path, wt_rows: list[dict[str, Any]]) -> d
     return {'slug': slug, 'default_br': default_br, 'integ_br': integ_br, 'alt_pod': alt_pod, 'roles': roles, 'pres': pres_d['records'], 'pod_logs': pod_logs, 'open_pod': open_pod, 'wt_rows': wt_rows, 'open_h': open_h, 'open_b': open_b}
 
 def _canonical_target(root: pathlib.Path, rn: str, wt_rows: list[dict[str, Any]], roles: dict[str, Any], default_br: str | None, open_h: dict[str, int]) -> str | None:
+    import om_coordinator_launch as launch
     rc, out, err = _git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD')
-    if rc != 0 or err.strip() or not (cur := out.strip()) or cur.startswith(('om/', *_PROTECTED)) or cur in roles['branches']: return None
+    if rc != 0 or err.strip() or not (cur := out.strip()) or cur.startswith(('om/', *_PROTECTED)) or cur in roles['branches'] or launch.is_reserved_role_branch(cur): return None
     (rc_r, rem, _), (rc_m, mrg, _) = _git(root, 'config', '--get', f'branch.{cur}.remote'), _git(root, 'config', '--get', f'branch.{cur}.merge')
     if rc_r != 0 or rem.strip() != 'origin' or rc_m != 0 or not mrg.strip().startswith('refs/heads/'): return None
     integ = mrg.strip().removeprefix('refs/heads/')
-    if not integ or integ == default_br or integ.startswith('om/') or _protected_branch(integ, roles, default_br) or integ in open_h or any(pathlib.Path(r['worktree']) != root and pathlib.Path(r['worktree']).parent == c.HOME / 'worktrees' / rn and str(r.get('branch', '')).removeprefix('refs/heads/') == integ for r in wt_rows): return None
+    if not integ or integ == default_br or integ.startswith(('om/', '-')) or '\0' in integ or any(p in ('', '.', '..') for p in integ.split('/')) or _protected_branch(integ, roles, default_br) or integ in open_h or any(pathlib.Path(r['worktree']) != root and pathlib.Path(r['worktree']).parent == c.HOME / 'worktrees' / rn and str(r.get('branch', '')).removeprefix('refs/heads/') == integ for r in wt_rows): return None
     return integ
 def _reflog_proves_own_commit(root: pathlib.Path, br: str, sha: str) -> str | None:
     if not br or br.startswith('-') or '\0' in br or any(p in ('', '.', '..') for p in br.split('/')): return 'no Pod objective: invalid branch name'
@@ -267,26 +268,31 @@ def _gh_opt(endpoint: str, *, allow_404: bool) -> dict[str, Any] | None:
         raise ReadError(f'GitHub API {endpoint} failed (exit {rc}).')
     if not isinstance(data, dict): raise ReadError(f'GitHub API {endpoint} malformed.')
     return data
-def _evaluate_no_pod(root: pathlib.Path, dest: pathlib.Path, br: str, sha: str, wt_row: dict, snap: dict, entry: dict[str, Any], same_repo, meta: dict[str, Any] | None) -> tuple[dict[str, Any], str | None]:
+def _evaluate_no_pod(root: pathlib.Path, dest: pathlib.Path, br: str, sha: str, wt_row: dict, snap: dict, entry: dict[str, Any], same_repo, *, allow_tabs: set[str] | None, expected_id: tuple[int, int] | None, meta: dict[str, Any] | None) -> tuple[dict[str, Any], str | None]:
     stay = lambda m: ({**entry, 'reason': m}, None)
-    if meta is not None: return stay('no Pod objective (list-only before PR 2)')
     if blk := (next((r.objective for r in snap['open_pod'] if _hit(r.worktree, dest) or (same_repo(r.repository) and br in (r.branch, r.target))), None) or next((l.get('objective') for l in snap['pod_logs'] if l.get('state') == 'open' and same_repo(l.get('repository')) and (br in (l.get('branch'), l.get('target')) or any(_hit(p, dest) for p in _claim_paths(l)))), None)): return stay(f'open Pod objective {blk}')
     try:
         if wt_row.get('locked'): return stay(f"Git worktree locked ({wt_row['locked'] if isinstance(wt_row['locked'], str) else 'locked'})")
-        if holder := _inspect_orca(dest, snap['pres']): return stay(holder)
-        lm: dict[str, Any] = {}
-        if reason := (_local_check(root, dest, sha, br, out=lm) or _reflog_proves_own_commit(root, br, sha) or _untouched_24h(dest, lm['gd'])): return stay(reason)
-        t_shas = snap.setdefault('target_shas', {})
-        if not t_shas:
-            for t_br, opt in ((snap['default_br'], False), *([(snap['integ_br'], True)] if snap.get('integ_br') else [])):
-                if (ref := _gh_opt(f"repos/{snap['slug']}/git/ref/heads/{urllib.parse.quote(t_br, safe='/')}", allow_404=opt)) is None: continue
-                t_sha = (ref.get('object') or {}).get('sha') if isinstance(ref.get('object'), dict) and ref['object'].get('type') == 'commit' else None
-                if not isinstance(t_sha, str) or not OID_RE.fullmatch(t_sha): raise ReadError(f'GitHub ref {t_br} malformed.')
-                t_shas[t_br] = t_sha
-        for t_br, t_sha in t_shas.items():
+        tabs, lm = ([] if meta is not None else None), {}
+        if holder := _inspect_orca(dest, snap['pres'], allow_tabs=allow_tabs, collect_tabs=tabs): return stay(holder)
+        if reason := (_local_check(root, dest, sha, br, expected_id=expected_id, out=lm) or _reflog_proves_own_commit(root, br, sha) or _untouched_24h(dest, lm['gd'])): return stay(reason)
+        if snap.get('target_shas_err'): raise ReadError(snap['target_shas_err'])
+        if 'target_shas' not in snap:
+            built: dict[str, str] = {}
+            try:
+                for t_br, opt in ((snap['default_br'], False), *([(snap['integ_br'], True)] if snap.get('integ_br') else [])):
+                    if (ref := _gh_opt(f"repos/{snap['slug']}/git/ref/heads/{urllib.parse.quote(t_br, safe='/')}", allow_404=opt)) is None: continue
+                    obj = ref.get('object') if ref.get('ref') == f'refs/heads/{t_br}' and isinstance(ref.get('object'), dict) else None
+                    if not obj or obj.get('type') != 'commit' or not isinstance(obj.get('sha'), str) or not OID_RE.fullmatch(obj['sha']): raise ReadError(f'GitHub ref {t_br} malformed.')
+                    built[t_br] = obj['sha']
+            except ReadError as exc: snap['target_shas_err'] = str(exc); raise
+            snap['target_shas'] = built
+        for t_br, t_sha in snap['target_shas'].items():
             if (cmp_d := _gh_opt(f"repos/{snap['slug']}/compare/{t_sha}...{sha}", allow_404=True)) is None: continue
             if not isinstance(cmp_d.get('status'), str): raise ReadError('GitHub compare response malformed.')
-            if cmp_d['status'] in ('identical', 'behind'): return {**entry, 'target': t_br, 'status': 'can_go'}, None
+            if cmp_d['status'] in ('identical', 'behind'):
+                if meta is not None: meta.update(id=lm['id'], gd=lm['gd'], tabs=tabs, target=t_br)
+                return {**entry, 'target': t_br, 'status': 'can_go'}, None
         return stay('no Pod objective: HEAD not contained in live GitHub target branch')
     except (ReadError, ValueError, OSError, subprocess.SubprocessError) as exc: return {**entry, 'reason': str(exc)}, f'worktree:{dest.name}: {exc}'
 
@@ -306,7 +312,7 @@ def _evaluate(root: pathlib.Path, dest: pathlib.Path, wt_row: dict, snap: dict, 
     if not br: return stay('detached HEAD (no branch)')
     if _protected_branch(br, snap['roles'], snap['default_br'], snap.get('integ_br')): return stay(f'protected or default branch ({br})')
     if br in snap['open_h'] or br in snap['open_b']: return stay(f"open PR #{snap['open_h'].get(br) or snap['open_b'].get(br)} uses branch")
-    if not wt_logs: return _evaluate_no_pod(root, dest, br, sha, wt_row, snap, entry, same_repo, meta)
+    if not wt_logs: return _evaluate_no_pod(root, dest, br, sha, wt_row, snap, entry, same_repo, allow_tabs=allow_tabs, expected_id=expected_id, meta=meta)
     if any(l.get('state') == 'open' for l in wt_logs): return stay('Pod objective still open')
     if any(dt is None for _, dt in opened_map): return stay('unclear: missing or invalid Pod objective creation timestamp')
     if top is None: return stay('unclear: ambiguous Pod objective creation order')
