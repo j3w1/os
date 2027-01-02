@@ -3,12 +3,9 @@
 #   bash tests/run.sh          static checks, then the unit suite in parallel
 #   bash tests/run.sh static   source, secrets, guidance and generated-content checks (seconds)
 #   bash tests/run.sh tests    the unit suite only; options go to tools/run-tests.py
-#   bash tests/run.sh plan     which checks the changes since origin/main need (tools/ci-plan.py)
-#   bash tests/run.sh release [--base REF]  verify SHA256SUMS on a checkout or unpacked archive
 # The unit tests are mocked; OM_LIVE_TESTS=1 adds the classes that inspect this machine. OM Browser's engine
 # suite (node --test kit/browser/engine/test) runs inside them when its dependencies are installed
 # (tests/test_browser_engine_suite.py: OM_BROWSER_ENGINE_MODULES, or the tree a release installed).
-# On a checkout, run python3 tools/make-manifest.py first without committing SHA256SUMS; release checks never regenerate it.
 set -Eeuo pipefail
 unset OM_SUITE_LOCK_WAIT_US
 ROOT=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -87,7 +84,7 @@ static() {
 }
 
 # One whole-suite run at a time on this host: the whole-suite modes (no mode or its alias `all`, and `tests`
-# without --only, --shard or --list) wait on a blocking flock. Static, plan, release, focused, shard and list runs
+# without --only, --shard or --list) wait on a blocking flock. Static, focused, shard and list runs
 # never take it. Without flock it is a no-op. With flock, a lock that cannot be opened or taken stops
 # the run (exit 2) rather than starting an unlocked suite; once held, the exit code is the suite's own. Children
 # run with the lock descriptor closed.
@@ -128,23 +125,9 @@ suite_uptime_cs() {
   printf '%s\n' "${uptime/./}"
 }
 
-release() {
-  local base=origin/main
-  if (( $# )); then
-    if (( $# != 2 )) || [[ $1 != --base || -z $2 ]]; then
-      echo "usage: bash tests/run.sh release [--base REF]" >&2
-      return 2
-    fi
-    base=$2
-  fi
-  python3 tools/verify-release.py
-}
-
 case "${1:-all}" in
   static) static ;;
   tests) shift; if whole_suite "$@"; then whole_suite_lock; fi; python3 tools/run-tests.py "$@" 9>&- ;;
-  plan) shift; python3 tools/ci-plan.py "$@" ;;
-  release) shift; release "$@" ;;
   all) whole_suite_lock; static 9>&-; python3 tools/run-tests.py 9>&- ;;
-  *) echo "usage: bash tests/run.sh [static | tests [options] | plan [--base REF] | release [--base REF]]" >&2; exit 2 ;;
+  *) echo "usage: bash tests/run.sh [static | tests [options]]" >&2; exit 2 ;;
 esac
