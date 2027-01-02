@@ -1026,7 +1026,7 @@ POD_IMPORT_VERSION = '0.23.115'
 POD_IMPORT_DIGEST = '97e4d4abe7db92ff68573ae07f98301ab5aa83f61a55bea4ac0a07aa8bb574c8'
 POD_IMPORT_LICENSE_BLOB = 'c564043ce5df2c440ad5e9bce07deff942b21b27'
 #: Reviewed OS distribution edits over the frozen 39-file map (#469, #530); the other 34 files remain byte-identical.
-POD_MANAGED_SOURCE_DIGEST = 'df2032a3adaeb5025b482b211810408c7e077bb3641fc4ceabcf716a42ce9194'
+POD_MANAGED_SOURCE_DIGEST = '74982e411a8219ef20a261e28209fec57cd935d4934132b8cf83053e2905679b'
 POD_DISTRIBUTION_EDITS = {
     '__init__.py': (
         '778317a173ea75b9097547fc4ce0734cb489d2802ab01b08f7a523af2a1e1b59',
@@ -1044,9 +1044,9 @@ POD_DISTRIBUTION_EDITS = {
         'Dual os-pod-install/v1 receipt, managed-mode refusal, lazy urllib import, and OS repair advice',
     ),
     'maintenance.py': (
-        'e1795265a3f5ddba0e2daacfb6a842e32cbc8b5e91a0a6db5004cb77b52e6353',
-        '8d76983a13323ad54f7794b6991e16fb31000f1d',
-        'Doctor support for os-pod-install/v1 receipt, runtime lock check and OS repair advice',
+        'f5a3c5f042bed86808c1f1f6e7245b7bcc2810eca1823e89ea2d4b85ac71436b',
+        'b3a0af652b4455957377ba0cfd672e631a6c88cb',
+        'Doctor OS repair advice for every carried copy and unconditional OS-only refusal on maintenance.update()',
     ),
     'scripts/pod.py': (
         'debae0a00f0f53a541c80579a68018484b8d439649ffc7712d267f0d706b0d8e',

@@ -100,7 +100,8 @@ def _tail(err) -> str:
 def request_id(op_id, purpose, handle) -> str:
     """One --retry-request identity per operation, purpose and terminal: a retry replays Orca's
     receipt; a different terminal is a different request."""
-    return str(uuid.uuid5(NAMESPACE, op_id + ':' + purpose + ':' + handle))
+    seed_handle = REQUEST_ID_SCOPE_SENDER if handle == SERVICE_SENDER else handle
+    return str(uuid.uuid5(NAMESPACE, op_id + ':' + purpose + ':' + seed_handle))
 
 
 def coordinator_launch_spec(route, pod, *, resume=None):
@@ -1315,7 +1316,12 @@ def run_coordinator(native, run_id, *, shown=None) -> tuple:
 
 
 #: Fixed OS service attribution label for terminal-less root -> Run sends (#590).
-SERVICE_SENDER = 'service:ce-dev'
+SERVICE_SENDER = 'service:om'
+LEGACY_SERVICE_SENDER = 'service:ce-dev'
+SERVICE_SENDERS = (SERVICE_SENDER, LEGACY_SERVICE_SENDER)
+#: Fixed UUID5 seed for deterministic retry_request IDs across the service:ce-dev -> service:om rename.
+#: Never displayed or sent as --from; kept constant so pre-update and post-update replays derive the same ID.
+REQUEST_ID_SCOPE_SENDER = LEGACY_SERVICE_SENDER
 
 
 def send_to_run(native, to_run: str, subject: str, body: str, *, retry_request: str | None = None,
