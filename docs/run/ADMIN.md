@@ -1482,6 +1482,10 @@ at most 64 KiB; never refreshed, copied, logged or printed) and makes one TLS-ve
 five-hour, weekly and model weekly windows (`seven_day_opus`, `seven_day_sonnet`) and the receipt time; root
 checks them with the status-line window checks. Only windows actually present and applicable to the model
 are judged; no particular window is required. A plan without a five-hour limit shows no five-hour gauge.
+In `omctl agents quota` (text and `--json`), a fresh `ok` pool reading with a valid weekly window and an explicit
+absence of an active 5-hour window (`session: null` present for `claude-max`/`codex`, or a readable bucket list
+holding that pool with no active 5-hour bucket for `agy-gemini`/`agy-claude`) reports `no limit running`;
+`UNKNOWN` is reserved strictly for missing keys, unreadable lists, missing pools, malformed, expired or stale values.
 A reading counts for 10 minutes after receipt; a status-line
 time is never a fetch time. A rejected or expired login, a
 rate-limited request, a timeout and a

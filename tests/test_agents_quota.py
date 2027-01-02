@@ -232,7 +232,7 @@ class TestAgentsQuotaCommand(unittest.TestCase):
         self.assertNotIn('0% left', cl_line)
         self.assertNotIn('100% left', cl_line)
 
-    def test_missing_reading_and_missing_session_stay_unknown_never_zero_or_full(self):
+    def test_missing_reading_stays_unknown_and_explicit_null_session_reports_no_limit_running(self):
         payload = _fresh_orca_payload()
         del payload['result']['rateLimits']['codex']
         payload['result']['rateLimits']['claude']['session'] = None
@@ -247,11 +247,12 @@ class TestAgentsQuotaCommand(unittest.TestCase):
             agy_runner=lambda: {'ok': False, 'code': 'agy_error'},
             pod_config_reader=lambda: _pod_config_payload(),
         )
-        # claude-max: weekly known, 5h missing -> UNKNOWN
+        # claude-max: fresh, weekly valid, explicit session: null -> no limit running
         cl = report['pools']['claude-max']
         self.assertEqual(cl['weekly']['status'], 'ok')
-        self.assertEqual(cl['five_hour']['status'], 'UNKNOWN')
+        self.assertEqual(cl['five_hour']['status'], 'no limit running')
         self.assertIsNone(cl['five_hour']['remaining_percent'])
+        self.assertIsNone(cl['five_hour']['reset_china'])
 
         # codex: missing provider -> UNKNOWN, never 0 or 100
         cx = report['pools']['codex']
@@ -614,6 +615,178 @@ class TestAgentsQuotaCommand(unittest.TestCase):
         text = oq.format_quota_report(report)
         self.assertIn('weekly: UNKNOWN  5h: 75% left (resets 05:13)', text.splitlines()[0])
         self.assertIn('weekly: UNKNOWN  5h: 45% left (resets 05:13)', text.splitlines()[1])
+
+    def test_fresh_explicit_no_five_hour_limit_shows_no_limit_running_for_all_four_pools(self):
+        payload = _fresh_orca_payload()
+        payload['result']['rateLimits']['claude']['session'] = None
+        payload['result']['rateLimits']['codex']['session'] = None
+        payload['result']['rateLimits']['antigravity']['buckets'] = [
+            b for b in payload['result']['rateLimits']['antigravity']['buckets']
+            if b['windowMinutes'] != 300
+        ]
+        report = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: payload,
+            agy_runner=lambda: {'ok': False, 'code': 'unused'},
+            pod_config_reader=lambda: _pod_config_payload(),
+        )
+        for pool in oq.POOLS:
+            p = report['pools'][pool]
+            self.assertEqual(p['state'], 'ok')
+            self.assertEqual(p['weekly']['status'], 'ok')
+            self.assertEqual(p['five_hour'], {
+                'status': 'no limit running',
+                'remaining_percent': None,
+                'reset_china': None,
+                'resets_at': None,
+            })
+        text = oq.format_quota_report(report)
+        for line in text.splitlines():
+            self.assertIn('5h: no limit running', line)
+            self.assertNotIn('5h: UNKNOWN', line)
+
+        # Native agy usage fallback with disabled 5h bucket also reports no limit running.
+        orca_no_agy_claude = _fresh_orca_payload()
+        orca_no_agy_claude['result']['rateLimits']['antigravity']['buckets'] = [
+            b for b in orca_no_agy_claude['result']['rateLimits']['antigravity']['buckets']
+            if b['group'] != 'Claude and GPT models'
+        ]
+        agy_usage_payload = {
+            'command': {
+                'data': {
+                    'groups': [
+                        {
+                            'name': 'Claude and GPT models',
+                            'buckets': [
+                                {
+                                    'window': 'weekly',
+                                    'remaining_fraction': 0.0,
+                                    'reset_time': '2027-01-09T02:13:20Z',
+                                },
+                                {
+                                    'window': '5h',
+                                    'disabled': True,
+                                    'remaining_fraction': 0,
+                                },
+                            ],
+                        },
+                    ],
+                },
+            },
+        }
+        fb_report = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: orca_no_agy_claude,
+            agy_runner=lambda: agy_usage_payload,
+            pod_config_reader=lambda: _pod_config_payload(),
+        )
+        ac = fb_report['pools']['agy-claude']
+        self.assertEqual(ac['state'], 'ok')
+        self.assertEqual(ac['weekly']['status'], 'ok')
+        self.assertEqual(ac['five_hour']['status'], 'no limit running')
+        self.assertIsNone(ac['five_hour']['reset_china'])
+        self.assertIn('5h: no limit running', oq.format_quota_report(fb_report).splitlines()[3])
+
+    def test_missing_session_key_unreadable_buckets_and_missing_pool_stay_unknown(self):
+        # 1) Missing session key (omitted, not explicit null) stays UNKNOWN on fresh Claude and Codex.
+        omitted = _fresh_orca_payload()
+        del omitted['result']['rateLimits']['claude']['session']
+        del omitted['result']['rateLimits']['codex']['session']
+        rep_omitted = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: omitted,
+            pod_config_reader=lambda: _pod_config_payload(),
+        )
+        for pool in ('claude-max', 'codex'):
+            self.assertEqual(rep_omitted['pools'][pool]['weekly']['status'], 'ok')
+            self.assertEqual(rep_omitted['pools'][pool]['five_hour']['status'], 'UNKNOWN')
+            self.assertEqual(rep_omitted['pools'][pool]['five_hour']['reset_china'], 'UNKNOWN')
+        omitted_lines = oq.format_quota_report(rep_omitted).splitlines()
+        self.assertIn('5h: UNKNOWN', omitted_lines[0])
+        self.assertIn('5h: UNKNOWN', omitted_lines[1])
+
+        # 2) Malformed session value and expired 5h window stay UNKNOWN.
+        malformed = _fresh_orca_payload()
+        malformed['result']['rateLimits']['claude']['session'] = {'usedPercent': 'bad', 'windowMinutes': 300}
+        malformed['result']['rateLimits']['codex']['session']['resetsAt'] = NOW_MS - 60_000
+        rep_malformed = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: malformed,
+            pod_config_reader=lambda: _pod_config_payload(),
+        )
+        self.assertEqual(rep_malformed['pools']['claude-max']['five_hour']['status'], 'UNKNOWN')
+        self.assertEqual(rep_malformed['pools']['codex']['five_hour']['status'], 'UNKNOWN')
+
+        # 3) Unreadable Antigravity bucket list (non-list or malformed bucket entry) stays UNKNOWN.
+        bad_list = _fresh_orca_payload()
+        bad_list['result']['rateLimits']['antigravity']['buckets'] = 'not-a-list'
+        rep_bad_list = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: bad_list,
+            agy_runner=lambda: {'ok': False, 'code': 'agy_error'},
+            pod_config_reader=lambda: _pod_config_payload(),
+        )
+        for pool in ('agy-gemini', 'agy-claude'):
+            self.assertEqual(rep_bad_list['pools'][pool]['five_hour']['status'], 'UNKNOWN')
+
+        bad_bucket = _fresh_orca_payload()
+        bad_bucket['result']['rateLimits']['antigravity']['buckets'] = [
+            {
+                'group': 'Claude and GPT models',
+                'usedPercent': 50,
+                'windowMinutes': 10080,
+                'resetsAt': NOW_MS + 4 * 86400 * 1000,
+            },
+            {
+                'group': 'Claude and GPT models',
+                'usedPercent': 'bad',
+                'windowMinutes': 300,
+                'resetsAt': NOW_MS + 3600 * 1000,
+            },
+        ]
+        rep_bad_bucket = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: bad_bucket,
+            agy_runner=lambda: {'ok': False, 'code': 'agy_error'},
+            pod_config_reader=lambda: _pod_config_payload(),
+        )
+        self.assertEqual(rep_bad_bucket['pools']['agy-claude']['weekly']['status'], 'ok')
+        self.assertEqual(rep_bad_bucket['pools']['agy-claude']['five_hour']['status'], 'UNKNOWN')
+
+        # 4) Pool absent from a readable Antigravity bucket list stays UNKNOWN.
+        missing_pool = _fresh_orca_payload()
+        missing_pool['result']['rateLimits']['antigravity']['buckets'] = [
+            b for b in missing_pool['result']['rateLimits']['antigravity']['buckets']
+            if b['group'] != 'Claude and GPT models'
+        ]
+        rep_missing_pool = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: missing_pool,
+            agy_runner=lambda: {'ok': False, 'code': 'agy_error'},
+            pod_config_reader=lambda: _pod_config_payload(),
+        )
+        self.assertEqual(rep_missing_pool['pools']['agy-claude']['weekly']['status'], 'UNKNOWN')
+        self.assertEqual(rep_missing_pool['pools']['agy-claude']['five_hour']['status'], 'UNKNOWN')
+
+        # 5) Stale reading with explicit session: null stays UNKNOWN.
+        stale_null = _fresh_orca_payload(claude_age_s=1200)
+        stale_null['result']['rateLimits']['claude']['session'] = None
+        rep_stale = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: stale_null,
+            pod_config_reader=lambda: _pod_config_payload(),
+        )
+        self.assertEqual(rep_stale['pools']['claude-max']['five_hour']['status'], 'UNKNOWN')
+
+        # 6) Cache clock refresh preserves explicit session: null vs omitted session key.
+        mixed = _fresh_orca_payload()
+        mixed['result']['rateLimits']['claude']['session'] = None
+        del mixed['result']['rateLimits']['codex']['session']
+        snap = oq.parse_rate_limits(mixed, now=NOW)
+        refreshed = oq._refresh_snapshot_clock(snap, now=NOW + 5, fresh_window_s=oq.FRESH_WINDOW_S)
+        rep_refreshed = oq.build_quota_report(refreshed, _pod_config_payload(), now=NOW + 5)
+        self.assertEqual(rep_refreshed['pools']['claude-max']['five_hour']['status'], 'no limit running')
+        self.assertEqual(rep_refreshed['pools']['codex']['five_hour']['status'], 'UNKNOWN')
 
     def test_agents_main_guide_directs_quota_reads_to_omctl_agents_quota(self):
         guide = (ROOT / 'kit/templates/AGENTS.md').read_text(encoding='utf-8')

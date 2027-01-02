@@ -475,25 +475,26 @@ class QuotaHandoffTests(unittest.TestCase):
                     self.assertEqual(assessed['weekly_remaining_percent'], remaining)
                     self.assertNotIn('reserve_for_reviews', assessed)
                     self.assertEqual(assessed['stage'], 'healthy')
-                    for role in ('implement', 'investigate', 'review'):
-                        self.assertTrue(qh.allow_fallback('codex', role, assessed))
                     self.assertEqual(result['actions'], [])
                     self.assertEqual(calls, [])
                     self.assertEqual('codex' in result['paused'], paused)
                     self.assertEqual('codex' in result['soft_drained'], drained)
                     self.assertEqual(records['paused_providers']['codex']['episode'], 'pause:codex:old')
 
-    def test_manual_agy_handoff_no_blind_heuristics_and_no_claude_reserve(self):
+    def test_removed_dead_handoff_helpers_and_no_blind_heuristics_or_claude_reserve(self):
         now = 1_700_000_000.0
-        # Blind AGY refusal-detection heuristics are removed (waiting on j3w1/os#586).
+        # Blind AGY refusal-detection heuristics and callerless fallback helpers are removed (#419).
         self.assertFalse(hasattr(qh, 'should_trigger_agy_handoff'))
         self.assertFalse(hasattr(qh, 'AGY_REFUSAL_COUNT'))
         self.assertFalse(hasattr(qh, 'AGY_REFUSAL_WINDOW_S'))
+        self.assertFalse(hasattr(qh, 'allow_fallback'))
+        self.assertFalse(hasattr(qh, 'manual_agy_handoff'))
+        self.assertFalse(hasattr(qh, 'select_rescue_lead'))
         # Max 2 auto-handoffs per objective still holds for metered providers.
         self.assertTrue(qh.can_auto_handoff(0))
         self.assertTrue(qh.can_auto_handoff(1))
         self.assertFalse(qh.can_auto_handoff(2))
-        # Manual owner trigger for unmetered AGY: drain, and pause + WIP(handoff) checkpoint.
+        # Auto reconciliation never auto-pauses or auto-unpauses unmetered antigravity.
         calls, notices, state = [], [], {}
         admin = types.SimpleNamespace(relay=lambda payload: notices.append(payload) or {'ok': True})
         class FakeRecords:
@@ -503,35 +504,9 @@ class QuotaHandoffTests(unittest.TestCase):
                 return fn(state)
         records = FakeRecords()
         runner = lambda argv: (calls.append(argv), (0, b'ok', b''))[1]
-        drained = qh.manual_agy_handoff(admin, records, action='drain', reason='agy at 3%', runner=runner, now=now)
-        self.assertTrue(drained['ok'])
-        self.assertEqual(calls, [['pod', 'models', '--drain', 'antigravity']])
-        self.assertEqual(state['paused_providers']['antigravity']['trigger'], 'manual')
-        # Auto reconciliation never auto-pauses or auto-unpauses unmetered antigravity.
         qh.reconcile_paused_agents(admin, records, {'antigravity': {'stage': 'hard_handoff'}},
                                    paused_now=[], runner=runner, now=now + 5)
-        self.assertEqual(len(calls), 1)
-        # Manual pause also checkpoints idle AGY worktrees via zero-token WIP(handoff).
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = pathlib.Path(tmp)
-            subprocess.run(['git', '-C', str(repo), 'init'], check=True, capture_output=True)
-            subprocess.run(['git', '-C', str(repo), 'config', 'user.email', 'test@example.test'], check=True)
-            subprocess.run(['git', '-C', str(repo), 'config', 'user.name', 'Test'], check=True)
-            (repo / 'work.py').write_text('v = 1\n')
-            subprocess.run(['git', '-C', str(repo), 'add', 'work.py'], check=True)
-            subprocess.run(['git', '-C', str(repo), 'commit', '-m', 'init'], check=True, capture_output=True)
-            (repo / 'work.py').write_text('v = 2\n')
-            paused = qh.manual_agy_handoff(
-                admin, records, action='pause', reason='agy at 1%', runner=runner, now=now + 10,
-                worktrees=[{'worktree': repo, 'objective': 'agy-task', 'is_idle': lambda: True,
-                            'test_runner': lambda _: True}],
-            )
-            self.assertTrue(paused['ok'])
-            self.assertEqual(calls[-1], ['pod', 'models', '--pause', 'antigravity'])
-            self.assertEqual(len(paused['checkpoints']), 1)
-            self.assertTrue(paused['checkpoints'][0]['committed'])
-            self.assertEqual(paused['checkpoints'][0]['handoff_state'], 'green')
-            self.assertIn('WIP(handoff): agy-task (antigravity -> codex)', paused['checkpoints'][0]['message'])
+        self.assertEqual(len(calls), 0)
         # Claude has no reserve: 14% and 1% are healthy, whatever the five-hour window says; only empty hands off.
         self.assertFalse(hasattr(qh, 'dual_exhaustion_policy'))
         for used, stage in ((86.0, 'healthy'), (99.0, 'healthy'), (100.0, 'hard_handoff')):
@@ -1994,16 +1969,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 live_monitor.sweep()
             self.assertEqual(seen_now, [None], 'live Monitor.sweep() must pass now=None to read_quota()')
 
-    def test_select_rescue_lead_picks_different_provider_and_stop_then_commit_works(self):
-        rows = [
-            {'role': 'lead', 'project': 'a', 'state': 'running', 'requested_route': {'agent': 'antigravity'}},
-            {'role': 'lead', 'project': 'b', 'state': 'running', 'requested_route': {'agent': 'claude'}},
-            {'role': 'director', 'project': 'os', 'state': 'running', 'requested_route': {'agent': 'claude'}},
-        ]
-        chosen = qh.select_rescue_lead(rows, 'antigravity')
-        self.assertEqual((chosen['role'], chosen['project']), ('lead', 'b'))
-        self.assertIsNone(qh.select_rescue_lead([rows[0]], 'antigravity'))
-
+    def test_stop_then_commit_works(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = pathlib.Path(tmp)
             subprocess.run(['git', '-C', str(repo), 'init'], check=True, capture_output=True)
@@ -2039,60 +2005,13 @@ class QuotaHandoffTests(unittest.TestCase):
             self.assertIn('app.py', show)
             self.assertNotIn('scratch.untracked', show)
 
-    def test_a31_manual_agy_handoff_and_helpers_support_pool_keys_and_owner_semantics(self):
-        """#752 a3.1 regression: manual_agy_handoff keeps provider-wide default, accepts pool keys, removes stale unmetered docstring, and helpers admit AGY pools while keeping manual unowned holds intact."""
+    def test_a31_pool_helpers_support_pool_keys_and_owner_semantics(self):
+        """#752 a3.1 regression: helpers admit AGY pools while keeping manual unowned holds intact."""
         now = 1_790_000_000.0
-        self.assertNotIn('unmetered', (qh.manual_agy_handoff.__doc__ or '').lower())
-
-        calls, notices, state = [], [], {}
-        admin = types.SimpleNamespace(relay=lambda payload: notices.append(payload) or {'ok': True})
+        calls = []
         runner = lambda argv: (calls.append(list(argv)), (0, b'ok', b''))[1]
 
-        # 1) Default target remains provider-wide 'antigravity'.
-        res_default = qh.manual_agy_handoff(admin, state, action='drain', reason='owner check', runner=runner, now=now)
-        self.assertTrue(res_default['ok'])
-        self.assertEqual(res_default['agent'], 'antigravity')
-        self.assertEqual(res_default['pool'], 'antigravity')
-        self.assertEqual(calls[-1], ['pod', 'models', '--drain', 'antigravity'])
-        self.assertEqual(state['paused_providers']['antigravity']['trigger'], 'manual')
-
-        # 2) Explicit pool keys ('agy-gemini', 'agy-claude') work for drain/pause with no --owner (manual owner hold).
-        res_gem = qh.manual_agy_handoff(
-            admin, state, action='drain', pool='agy-gemini', reason='manual pool drain', runner=runner, now=now + 10,
-        )
-        self.assertTrue(res_gem['ok'])
-        self.assertEqual(res_gem['agent'], 'agy-gemini')
-        self.assertEqual(res_gem['pool'], 'agy-gemini')
-        self.assertEqual(calls[-1], ['pod', 'models', '--drain', 'agy-gemini'])
-        self.assertNotIn('--owner', calls[-1])
-        self.assertEqual(state['paused_providers']['agy-gemini']['trigger'], 'manual')
-        self.assertEqual(state['paused_providers']['agy-gemini']['pool'], 'agy-gemini')
-
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = pathlib.Path(tmp)
-            subprocess.run(['git', '-C', str(repo), 'init'], check=True, capture_output=True)
-            subprocess.run(['git', '-C', str(repo), 'config', 'user.email', 'test@example.test'], check=True)
-            subprocess.run(['git', '-C', str(repo), 'config', 'user.name', 'Test'], check=True)
-            (repo / 'f.py').write_text('x = 1\n')
-            subprocess.run(['git', '-C', str(repo), 'add', 'f.py'], check=True)
-            subprocess.run(['git', '-C', str(repo), 'commit', '-m', 'init'], check=True, capture_output=True)
-            (repo / 'f.py').write_text('x = 2\n')
-            res_cld = qh.manual_agy_handoff(
-                admin, state, action='pause', pool='agy-claude', reason='manual pool pause',
-                runner=runner, now=now + 20,
-                worktrees=[{'worktree': repo, 'objective': 'pool-task', 'is_idle': lambda: True,
-                            'test_runner': lambda _: True}],
-            )
-            self.assertTrue(res_cld['ok'])
-            self.assertEqual(res_cld['pool'], 'agy-claude')
-            self.assertEqual(calls[-1], ['pod', 'models', '--pause', 'agy-claude'])
-            self.assertIn('WIP(handoff): pool-task (agy-claude -> codex)', res_cld['checkpoints'][0]['message'])
-
-        for bad_pool in ('claude', 'codex', 'claude-max', 'bogus'):
-            with self.assertRaises(ValueError):
-                qh.manual_agy_handoff(admin, state, action='drain', pool=bad_pool, runner=runner, now=now)
-
-        # 3) Pool-aware CLI helpers accept PROVIDERS + AGY_POOLS and reject invalid targets.
+        # 1) Pool-aware CLI helpers accept PROVIDERS + AGY_POOLS and reject invalid targets.
         for target in ('claude', 'codex', 'antigravity', 'agy-gemini', 'agy-claude'):
             self.assertTrue(qh.set_agent_drained(target, runner=runner)['ok'])
             self.assertTrue(qh.set_agent_paused(target, True, runner=runner)['ok'])
