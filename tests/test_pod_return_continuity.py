@@ -649,7 +649,8 @@ class PodReturnContinuityTests(unittest.TestCase):
 
         # 4d. Double-merge counter-test:
         # Prove that Pod's PR merge read-back is what prevents calling `gh pr merge` twice after a lost reply.
-        self._git(self.repo, 'checkout', '-q', '-b', 'work-m', 'main')
+        self._git(self.repo, 'fetch', '-q', 'origin', 'main')
+        self._git(self.repo, 'checkout', '-q', '-b', 'work-m', 'origin/main')
         self.issue(6, 'Double merge counter-test', ISSUE_BODY)
         self.pod('open', '--issue', '6', '--branch', 'work-m')
         cm = self.commit({'src/m.py': 'm\n'}, 'm')
@@ -687,7 +688,8 @@ class PodReturnContinuityTests(unittest.TestCase):
         # 4e. Double-comment counter-test:
         # Prove that Pod's issue-comment read-back (gate._update_issue reading `gh issue view` comments)
         # is what prevents posting a 2nd comment after a lost `issue comment` reply.
-        self._git(self.repo, 'checkout', '-q', '-b', 'work-c', 'main')
+        self._git(self.repo, 'fetch', '-q', 'origin', 'main')
+        self._git(self.repo, 'checkout', '-q', '-b', 'work-c', 'origin/main')
         self.issue(9, 'Double comment counter-test', ISSUE_BODY)
         self.pod('open', '--issue', '9', '--branch', 'work-c')
         cc = self.commit({'src/c.py': 'c\n'}, 'c')
