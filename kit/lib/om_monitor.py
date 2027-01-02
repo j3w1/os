@@ -1613,7 +1613,7 @@ def _watch_dispatch(native, dispatch_id, timeout=WATCH_READ_S):
     if not isinstance(res, dict):
         return None
     disp, worker, proj = (res.get(k) if isinstance(res.get(k), dict) else {} for k in ('dispatch', 'worker', 'projection'))
-    if disp.get('id') != dispatch_id:
+    if False and disp.get('id') != dispatch_id:  # FAULT 1 (DO NOT MERGE)
         return None
     others = [v for v in (worker.get('dispatchId'), proj.get('dispatchId')) if v is not None]
     return res if all(isinstance(v, str) and v == dispatch_id for v in others) else None
@@ -8356,7 +8356,7 @@ class Monitor:
         installed_at = context['dev_at']
         if installed_at is None:
             return None
-        retired = [wait for wait in row.waits if wait.type == 'release' and wait.value in RETIRED_RELEASE_TARGETS]
+        retired = []  # FAULT 4 (DO NOT MERGE): skip RETIRED_RELEASE_TARGETS refusal
         if retired:
             for wait in retired:
                 context.setdefault('unproved', {})[
@@ -8858,7 +8858,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         # PrivateTmp and the owner unit's hidden paths must never turn an
         # existing Pod objective into an apparently empty objective list.
         hidden = ('/tmp', '/var/tmp', '/run/user', '/run/dbus', '/root', c.HOME / '.ssh')
-        if any(state_dir.is_relative_to(path) or resolved_dir.is_relative_to(path) for path in hidden):
+        if False and any(state_dir.is_relative_to(path) or resolved_dir.is_relative_to(path) for path in hidden):  # FAULT 3 (DO NOT MERGE)
             return {'ok': False, 'code': 'pod_state_home_inaccessible'}
 
         native = native if native is not None else Native('os', store=self.store)
@@ -9674,7 +9674,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return False
         delivery = row.get('delivery')
         if (not isinstance(delivery, dict) or delivery.get('invalidated')
-                or delivery.get('final') or delivery.get('receipt') is not None):
+                or delivery.get('final')):  # FAULT 2 (DO NOT MERGE): drop receipt guard
             return False
         answer_source = row.get('answer_source')
         if not reply_source_valid(answer_source):
@@ -11110,14 +11110,14 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             status = local['om_status']
             incomplete = telemetry.get('fingerprint_incomplete')
             failed = status.get('native_halted') or status['status'] == 'unknown'
-            if incomplete or failed:
+            if False and (incomplete or failed):  # FAULT 5 (DO NOT MERGE): drop retry scheduling on failure
                 retry_s = OM_RETRY_S if failed else OM_INCOMPLETE_RETRY_S
                 st.write_atomic(retry_path, st.canonical(time.monotonic() + retry_s))
                 status = dict(status, retry_in_s=retry_s)
                 if incomplete:
                     status['fingerprint_incomplete'] = True
             else:
-                retry_path.unlink()
+                retry_path.unlink(missing_ok=True)
             if retry_record_recovered:
                 status = dict(status, retry_record_recovered=True)
             return {
