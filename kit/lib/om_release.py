@@ -3551,6 +3551,7 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                             )
                         except BaseException:
                             try:
+                                lane_prepared[0]['restorable'] = False
                                 lane.settle_hold(lane_prepared[0], 'pod_snapshot_failed')
                             except Exception:
                                 pass
@@ -3766,7 +3767,11 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
         except BaseException:
             if lane_prepared is not None and os.environ.get('OM_DETACHED_RELEASE') != '1':
                 try:
-                    lane.settle_hold(lane_prepared[0], 'apply_exception')
+                    lstate, live = lane.read_record()
+                    if lstate == 'good' and live.get('transaction_id') == lane_prepared[0].get('transaction_id'):
+                        if live.get('snapshot') is None and live.get('restorable') is None:
+                            live['restorable'] = False
+                        lane.settle_hold(live, 'apply_exception')
                 except Exception:
                     pass
             raise

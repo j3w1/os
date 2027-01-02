@@ -1526,11 +1526,14 @@ def place_pod_from_os(release_root=None, *, home=None, env=None, proc_root=pathl
         'current_release_root': str(root),
         **({'expected_os_release': rel} if rel else {}),
     }
-    return om_pod_install.place_as_owner(
+    res = om_pod_install.place_as_owner(
         root, home=target_home, env=owner_env,
         expected_release_owner_uid=(0 if os.geteuid() == 0 else None),
         proc_root=proc_root, attempt=attempt,
     )
+    if res.get('action') == 'superseded':
+        raise ValueError('OS-supplied Pod placement was superseded: ' + str(res.get('reason') or 'unknown'))
+    return res
 
 
 def pinned(kit):

@@ -4792,13 +4792,15 @@ class PodReleaseLaneApplyTests(unittest.TestCase):
             foreign.write_text('#!/bin/sh\necho foreign\n', encoding='ascii')
 
             with Harness(a_plan([SOURCE_CHANGE], installed='0.6.719')) as h, contextlib.ExitStack() as stack:
-                self._lane_stack(stack, base, dest, home, rollback)
+                lane = self._lane_stack(stack, base, dest, home, rollback)
                 with self.assertRaises(om_pod_install.PodInstallError):
                     rel.apply('dev')
                 h.mocks['sync_source'].assert_not_called()
+                self.assertEqual(lane.rollback_dependencies(rollback), set())
             rec = json.loads((base / 'release-lane.json').read_text(encoding='utf-8'))
             self.assertEqual(rec['status'], 'HOLD')
             self.assertEqual(rec['reason'], 'pod_snapshot_failed')
+            self.assertIs(rec['restorable'], False)
 
     def test_apply_fails_and_holds_when_post_exchange_pod_placement_fails(self):
         with tempfile.TemporaryDirectory() as d:
@@ -4825,6 +4827,23 @@ class PodReleaseLaneApplyTests(unittest.TestCase):
                     rel.apply('dev')
             rec = json.loads((base / 'release-lane.json').read_text(encoding='utf-8'))
             self.assertEqual(rec['status'], 'HOLD')
+
+            # Counter-check: pod_superseded when disk already holds a newer transaction never clobbers the newer record.
+            newer_tx = 'f' * 32
+            with Harness(a_plan([SOURCE_CHANGE], installed='0.6.720')) as h, contextlib.ExitStack() as stack:
+                lane = self._lane_stack(stack, base, dest, home, rollback)
+
+                def supersede_on_disk(_rec, _root):
+                    newer = dict(lane.load(), transaction_id=newer_tx, status='COMPLETE', phase='COMPLETE',
+                                 snapshot=None, restorable=False, pod=None)
+                    lane.save(newer)
+                    return {'status': 'COMPLETE', 'code': 'pod_superseded', 'pod': {'state': None}}
+
+                stack.enter_context(patch.object(lane, 'place_pod', side_effect=supersede_on_disk))
+                with self.assertRaisesRegex(ValueError, 'superseded'):
+                    rel.apply('dev')
+            after = json.loads((base / 'release-lane.json').read_text(encoding='utf-8'))
+            self.assertEqual((after['transaction_id'], after['status']), (newer_tx, 'COMPLETE'))
 
 
 if __name__ == '__main__':

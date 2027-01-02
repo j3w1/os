@@ -2742,6 +2742,14 @@ class MissingComponentTests(unittest.TestCase):
             code = update.apply_missing(self.KIT, 'dev')
         self.assertEqual(code, 0)
         self.assertEqual(called, ['pod'])
+        with tempfile.TemporaryDirectory() as d, patch.object(update, 'LOCK', pathlib.Path(d) / 'lock.json'), \
+             patch.object(update, 'missing_components', return_value={
+                 'packages': [], 'targets': [], 'package_blocked': None,
+                 'tools': ['claude', 'pod'], 'conflicts': [], 'not_inspectable': [],
+             }), \
+             patch('om_network.query', return_value={'healthy': False}):
+            with self.assertRaisesRegex(ValueError, 'DNS preflight failed'):
+                update.apply_missing(self.KIT, 'dev')
 
 
 
