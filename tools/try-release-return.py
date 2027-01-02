@@ -41,8 +41,10 @@ import hashlib
 import json
 import os
 import pathlib
+import pwd
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -62,6 +64,7 @@ PATHS = frozenset({
     'kit/lib/om_install.py',
     'kit/lib/om_installed_release.py',
     'kit/lib/om_kit.py',
+    'kit/lib/om_pod_install.py',
     'kit/lib/om_release.py',
     'kit/lib/om_release_jobs.py',
     'kit/lib/om_release_lane.py',
@@ -186,6 +189,9 @@ def install_kit_tree(
     *,
     version: str,
     commit: str,
+    tree: str = '1' * 40,
+    manifest_digest: str = '2' * 64,
+    pod_version: str | None = None,
     break_omctl: bool = False,
     link_alias: bool = True,
 ) -> pathlib.Path:
@@ -193,13 +199,18 @@ def install_kit_tree(
     if dest.exists():
         shutil.rmtree(dest)
     shutil.copytree(src_kit, dest, symlinks=False, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    if pod_version is not None and (dest / 'lib/pod/VERSION').exists():
+        (dest / 'lib/pod/VERSION').write_text(pod_version + '\n', encoding='ascii')
     (dest / 'VERSION').write_text(version + '\n', encoding='utf-8')
-    doc = {'schema_version': 1, 'version': version, 'source_commit': commit}
+    doc = {'schema_version': 1, 'version': version, 'source_commit': commit,
+           'source_tree': tree, 'manifest_digest': manifest_digest}
     (dest / 'release.json').write_text(json.dumps(doc, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     if break_omctl:
         omctl = dest / 'bin/omctl'
         omctl.write_text('#!/bin/sh\necho "broken candidate omctl" >&2\nexit 99\n', encoding='utf-8')
     _chmod_tree(dest)
+    if (dest / 'lib/pod/scripts/pod.py').is_file():
+        (dest / 'lib/pod/scripts/pod.py').chmod(0o755)
     manifest = {
         str(p.relative_to(dest)): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted(dest.rglob('*'))
@@ -593,6 +604,11 @@ def reset_container_trial_state() -> None:
             shutil.rmtree(target)
     for bin_file in (pathlib.Path('/usr/local/bin/omctl'), pathlib.Path('/usr/local/bin/orca-ide')):
         bin_file.unlink(missing_ok=True)
+    for home_dir in pathlib.Path('/home').iterdir() if pathlib.Path('/home').is_dir() else ():
+        for sub in ('.agents/skills/pod', '.claude/skills/pod', '.local/bin/pod', '.local/share/pod', '.config/pod', '.local/state/pod'):
+            p = home_dir / sub
+            if p.is_symlink() or p.is_file(): p.unlink(missing_ok=True)
+            elif p.exists(): shutil.rmtree(p)
     for name in list(sys.modules):
         if name == 'omctl' or name.startswith(('om_', 'omctl.')):
             sys.modules.pop(name, None)
@@ -900,10 +916,149 @@ def run_case_box7(work_root: pathlib.Path) -> None:
     )
 
 
+def _seed_standalone_pod(home: pathlib.Path, src_pod: pathlib.Path, uid: int, gid: int, *, version: str = '0.23.115') -> None:
+    canon, clink, launcher, receipt = home / '.agents/skills/pod', home / '.claude/skills/pod', home / '.local/bin/pod', home / '.local/share/pod/install.json'
+    shutil.copytree(src_pod, canon, symlinks=False, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    (canon / 'VERSION').write_text(version + '\n', encoding='ascii')
+    (canon / 'scripts/pod.py').chmod(0o755)
+    clink.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(os.path.relpath(canon, clink.parent), clink, target_is_directory=True)
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    launcher.write_text(f'#!/bin/sh\n# pod-launcher\nexec /usr/bin/python3 -I -B "{canon}/scripts/pod.py" "$@"\n', encoding='utf-8')
+    launcher.chmod(0o755)
+    import om_pod_install as pi
+    raw = {rel: data for rel, (data, _) in pi._walk_pod_tree(canon, strict_modes=False).items()}
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    receipt.write_text(json.dumps({'schema': 'pod-install/v1', 'status': 'installed', 'target': {'version': version, 'digest': pi.bundle_digest_from_map(raw)}}, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    receipt.chmod(0o600)
+    for cur, dirs, files in os.walk(home):
+        os.chown(cur, uid, gid)
+        for name in [*dirs, *files]: os.lchown(os.path.join(cur, name), uid, gid)
+
+
+def run_case_pod_return(work_root: pathlib.Path) -> None:
+    """Prove #494 as real root in Arch+systemd: as_owner two-pipe handshake, busy return, late retries, and SIGKILL after proceed."""
+    prepare_container_host(work_root)
+    installed, rollback, src_kit = pathlib.Path('/usr/local/lib/om'), pathlib.Path('/var/lib/om/rollback'), work_root / 'kit'
+    install_kit_tree(src_kit, installed, version='0.6.900', commit='a' * 40, tree='1' * 40, manifest_digest='2' * 64, pod_version='0.6.900')
+    install_trial_service(TRIAL_UNIT)
+    sys.path.insert(0, str(installed / 'lib'))
+    import om_core as c, om_pod_install as pi, om_release as rel, om_release_lane as lane
+    assert lane.POD_PLACE_ENABLED is False
+    owner_pw = pwd.getpwnam(c.OWNER)
+    uid, gid, home = owner_pw.pw_uid, owner_pw.pw_gid, pathlib.Path(owner_pw.pw_dir)
+    _seed_standalone_pod(home, src_kit / 'lib/pod', uid, gid, version='0.23.115')
+    cfg = home / '.config/pod/config.yaml'; cfg.parent.mkdir(parents=True, exist_ok=True); cfg.write_text('schema: pod/v2\n', encoding='utf-8')
+    jlog = home / '.local/state/pod/objectives/example/j1.jsonl'; jlog.parent.mkdir(parents=True, exist_ok=True); jlog.write_text('{"n":0}\n', encoding='utf-8')
+    for p in (cfg.parent, cfg, jlog.parent.parent.parent, jlog.parent.parent, jlog.parent, jlog): os.chown(p, uid, gid)
+
+    def _run_as_user(cmd: list[str]) -> subprocess.CompletedProcess:
+        return subprocess.run(['setpriv', f'--reuid={uid}', f'--regid={gid}', '--init-groups', '--', *cmd],
+                              cwd=str(home), env={'HOME': str(home), 'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=20)
+
+    # 1. Real root snapshot (0750/0640 root:owner_gid), place_pod via real om_core.as_owner + two-pipe handshake, then busy return.
+    tx1_id = '6' * 32
+    tx1 = rel.Transaction(tx1_id, 'dev', '2027-01-02T00:00:00+00:00', from_version='0.6.900', to_version='0.6.901',
+                          source_commit='b' * 40, status='complete', completed_at='2027-01-02T00:00:02+00:00',
+                          installed_release_changed=True, config_reconciled=True, pending_activation_unknown=False,
+                          phases=[{'name': 'admin-migrate', 'status': 'done', 'effect': {'known': True, 'changed': False}}],
+                          browser_engine={'state': 'absent'}, hermes={'state': 'current', 'managed_changed': False})
+    tx1.save()
+    snap1 = rollback / 'kit-1'
+    with patch.object(lane, 'INSTALL_LANE_ENABLED', True), patch.object(lane, 'POD_PLACE_ENABLED', True):
+        prep1 = lane.prepare(tx1)
+        pod_snap = lane.snapshot_pod_prior(prep1[0], home=home, current_release_root=installed, env={}, owner_uid=uid, owner_gid=gid, machine_lock_version='0.23.115')
+        assert os.lstat(pod_snap['snapshot_path']).st_gid == gid and (os.lstat(pod_snap['snapshot_path']).st_mode & 0o777) == 0o750
+        assert pod_snap['snapshot_path'] in lane.rollback_dependencies(rollback)
+        shutil.copytree(installed, snap1, symlinks=False)
+        install_kit_tree(src_kit, installed, version='0.6.901', commit='b' * 40, tree='3' * 40, manifest_digest='4' * 64, pod_version='0.6.901', break_omctl=True)
+        lane.record_candidate(prep1, installed); lane.bind(prep1)
+        rec1 = lane.load()
+        placed1 = lane.place_pod(rec1, installed)
+        assert placed1['pod']['state'] == 'placed' and _run_as_user([str(home / '.local/bin/pod'), '--version']).stdout.strip() == '0.6.901'
+        stale_att = {'transaction_id': tx1_id, 'attempt_id': rec1['pod']['attempt_id'], 'phase': 'place', 'current_release_root': str(installed)}
+        cfg.write_text('schema: pod/v2\n# owner-v2-edit\n', encoding='utf-8'); os.chown(cfg, uid, gid)
+        jlog.write_text('{"n":0}\n{"n":1}\n', encoding='utf-8'); os.chown(jlog, uid, gid)
+        with patch.object(lane, 'AUTO_RETURN_ENABLED', True):
+            settled1 = lane.evaluate_and_settle(rec1, tx=tx1, check_command=lambda: ('fail', 'candidate_command_failed'), check_admission=lambda: ('fail', 'capabilities_admission_failed'))
+        assert settled1['status'] == 'RESTORE'
+        # Start a real busy owner process inside Pod dir before recover -> OS returns immediately, Pod waits without killing caller.
+        holder = subprocess.Popen(['setpriv', f'--reuid={uid}', f'--regid={gid}', '--init-groups', '--', '/usr/bin/python3', '-IB', '-c', 'import sys; print("LIVE", flush=True); sys.stdin.readline()'],
+                                  cwd=str(home / '.agents/skills/pod'), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            assert holder.stdout.readline().strip() == 'LIVE'
+            rec_res = lane.recover(tx1_id, kit=snap1)
+            assert rec_res['status'] == 'RESTORE' and (installed / 'VERSION').read_text(encoding='utf-8').strip() == '0.6.900'
+            assert _run_as_user(['/usr/local/bin/omctl', '--help']).returncode == 0
+            st_wait = lane.pod_status()
+            assert st_wait['state'] == 'waiting_restore' and st_wait['status_text'] == 'OS is back, Pod not yet' and st_wait['blocker']['pid'] == holder.pid
+            assert holder.poll() is None and st_wait['first_deferred_at']
+            try: lane.prepare(tx1); raise AssertionError('new install must block while Pod waits')
+            except lane.LaneHold as exc: assert str(exc) == 'pod_placement_pending'
+            with patch.object(lane, 'BOOT_RESUME_ENABLED', True):
+                br = lane.boot_resume()
+            assert br['status'] == 'RESTORE' and lane.load().get('boot_resume_attempts', 0) == 0
+            # Late forward retry delivered TWICE after return -> superseded, zero writes both times.
+            for _ in range(2):
+                sup = lane.place_pod(lane.load(), snap1, attempt=stale_att)
+                assert sup['pod_result']['action'] == 'superseded' and sup['pod_result']['written'] is False
+        finally:
+            holder.stdin.write('EXIT\n'); holder.stdin.flush(); holder.communicate(timeout=10)
+        done_res = lane.resume_pod()
+        assert done_res['status'] == 'FAILED_RESTORED' and done_res['pod']['state'] == 'restored'
+        assert _run_as_user([str(home / '.local/bin/pod'), '--version']).stdout.strip() == '0.23.115'
+        assert '# owner-v2-edit' in cfg.read_text(encoding='utf-8') and '{"n":1}' in jlog.read_text(encoding='utf-8')
+
+    # 2. old -> new -> old -> same new + SIGKILL parent right after "proceed" -> unfinished -> resume_pod finishes cleanly.
+    tx2_id = '7' * 32
+    tx2 = rel.Transaction(tx2_id, 'dev', '2027-01-02T00:01:00+00:00', from_version='0.6.900', to_version='0.6.901',
+                          source_commit='b' * 40, status='complete', completed_at='2027-01-02T00:01:02+00:00',
+                          installed_release_changed=True, config_reconciled=True, pending_activation_unknown=False,
+                          phases=[{'name': 'admin-migrate', 'status': 'done', 'effect': {'known': True, 'changed': False}}],
+                          browser_engine={'state': 'absent'}, hermes={'state': 'current', 'managed_changed': False})
+    tx2.save()
+    snap2 = rollback / 'kit-2'
+    with patch.object(lane, 'INSTALL_LANE_ENABLED', True), patch.object(lane, 'POD_PLACE_ENABLED', True):
+        prep2 = lane.prepare(tx2)
+        lane.snapshot_pod_prior(prep2[0], home=home, current_release_root=installed, env={}, owner_uid=uid, owner_gid=gid, machine_lock_version='0.23.115')
+        shutil.copytree(installed, snap2, symlinks=False)
+        install_kit_tree(src_kit, installed, version='0.6.901', commit='b' * 40, tree='3' * 40, manifest_digest='4' * 64, pod_version='0.6.901')
+        lane.record_candidate(prep2, installed); lane.bind(prep2)
+        rec2 = lane.load(); rec2.update(status='ACCEPT', phase='ACCEPT'); lane.save(rec2)
+        killer_code = (
+            'import pathlib, subprocess, sys, time\n'
+            'sys.path.insert(0, "/usr/local/lib/om/lib")\n'
+            'import om_pod_install as pi, om_release_lane as lane\n'
+            'lane.POD_PLACE_ENABLED = True\n'
+            'orig_popen, orig_write, child_pid = subprocess.Popen, pi._write_all_fd, [0]\n'
+            'def wrap_popen(*a, **k): p = orig_popen(*a, **k); child_pid[0] = p.pid; return p\n'
+            'def wrap_write(fd, data):\n'
+            '    orig_write(fd, data)\n'
+            '    if b"proceed" in data: print(f"PROCEEDED {child_pid[0]}", flush=True); time.sleep(60)\n'
+            'subprocess.Popen, pi._write_all_fd = wrap_popen, wrap_write\n'
+            'lane.place_pod(lane.load(), pathlib.Path("/usr/local/lib/om"))\n'
+        )
+        parent_p = subprocess.Popen(['/usr/bin/python3', '-IB', '-c', killer_code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        line = parent_p.stdout.readline().strip()
+        assert line.startswith('PROCEEDED '), f'Expected PROCEEDED marker, got {line!r}: {parent_p.stderr.read()}'
+        helper_pid = int(line.split()[1])
+        os.kill(parent_p.pid, signal.SIGKILL); parent_p.wait(timeout=10)
+        try: os.kill(helper_pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+        time.sleep(0.3)
+        st_unf = lane.pod_status()
+        assert st_unf['state'] == 'unfinished' and st_unf['status_text'] == 'unfinished', f'Expected unfinished, got {st_unf}'
+        res_fin = lane.resume_pod()
+        assert res_fin['status'] == 'COMPLETE' and res_fin['pod']['state'] == 'placed'
+        assert _run_as_user([str(home / '.local/bin/pod'), '--version']).stdout.strip() == '0.6.901'
+    print('PASS pod-return: real root as_owner handshake, busy return without killing caller, boot_resume no-burn, late retry x2 superseded, SIGKILL after proceed -> unfinished -> resumed COMPLETE.', flush=True)
+
+
 CASES = {
     'box4': run_case_box4,
     'box5': run_case_box5,
     'box7': run_case_box7,
+    'pod-return': run_case_pod_return,
 }
 
 

@@ -2560,5 +2560,229 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                     self.assertIsNone(out3['recovery_command'])
 
 
+class ReleaseLanePodReturnA2Tests(unittest.TestCase):
+    """#494 PR A2: release lane Pod transaction, busy deferral, 300 s escalation, late retries, and unfinished recovery."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.installed = self.root / 'installed'
+        self.rollback = self.root / 'rollback'
+        self.bindir = self.root / 'bin'
+        self.home = self.root / 'home'
+        self.rollback.mkdir()
+        self.bindir.mkdir()
+        self.home.mkdir()
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        p = self.stack.enter_context
+        for name, value in (('INSTALLED', self.installed), ('ROLLBACK', self.rollback),
+                            ('BINDIR', self.bindir), ('RECORD', self.root / 'release-lane.json'),
+                            ('ROOT_UID', os.getuid())):
+            p(patch.object(lane, name, value))
+
+    def _base_record(self, tx_id: str, *, status: str = 'ACCEPT') -> dict:
+        return {
+            'schema': 1, 'transaction_id': tx_id, 'status': status, 'phase': status,
+            'prior': None, 'candidate': None, 'highest_attempted_version': '0.6.901',
+            'interrupted': False, 'snapshot': None, 'restorable': False,
+            'prior_runner_sha256': None, 'prior_recover_capable': False,
+            'checks': {}, 'reason': '', 'restore': None,
+        }
+
+    def test_defaults_168_constants_context_refusal_and_rollback_protection(self):
+        import importlib.util
+        from test_pod_install import _place_standalone_v1, _scrubbed_env
+        self.assertFalse(lane.POD_PLACE_ENABLED)
+        self.assertEqual(lane.POD_WAIT_REPORT_SECONDS, 300)
+        # #168 carry-over fallback constants must match source-manifest.json and release.json.
+        src = (support.ROOT / 'kit/lib/om_release_lane.py').read_text(encoding='utf-8')
+        self.assertNotIn("'MANIFEST.json'", src)
+        self.assertNotIn("'RELEASE.json'", src)
+        self.assertIn("MANIFEST_FILE = 'source-manifest.json'", src)
+        self.assertIn("RELEASE_FILE = 'release.json'", src)
+
+        tx_id = 'a' * 32
+        rec = self._base_record(tx_id, status='COMPLETE')
+        lane.save(rec)
+        # Dormant by default.
+        with self.assertRaisesRegex(lane.LaneHold, 'pod_place_disabled'):
+            lane.snapshot_pod_prior(rec, home=self.home, current_release_root=self.installed, env={})
+        self.assertEqual(lane.resume_pod()['code'], 'pod_place_disabled')
+
+        # Explicit home, current_release_root, and env are required (refuse when any is missing or relative).
+        with patch.object(lane, 'POD_PLACE_ENABLED', True):
+            for bad in (
+                {'home': None, 'current_release_root': self.installed, 'env': {}},
+                {'home': self.home, 'current_release_root': None, 'env': {}},
+                {'home': self.home, 'current_release_root': self.installed, 'env': None},
+                {'home': pathlib.Path('rel/home'), 'current_release_root': self.installed, 'env': {}},
+            ):
+                with self.assertRaisesRegex(lane.LaneHold, 'pod_context_missing'):
+                    lane.snapshot_pod_prior(rec, **bad)
+            _place_standalone_v1(self.home, version='0.23.115')
+            env = _scrubbed_env(self.home, {'SECRET_TOKEN': 'never-store-me'})
+            snap = lane.snapshot_pod_prior(rec, home=self.home, current_release_root=self.installed, env=env)
+            self.assertNotIn('SECRET_TOKEN', lane.load()['pod']['env'])
+            self.assertIn(snap['snapshot_path'], lane.rollback_dependencies(self.rollback))
+
+            # Tampered pod snapshot_path outside ROLLBACK/pod-<tx> is refused by rollback_dependencies.
+            bad_rec = lane.load()
+            bad_rec['pod']['snapshot_path'] = str(self.rollback / 'pod-wrong')
+            lane.save(bad_rec)
+            with self.assertRaisesRegex(lane.Unreadable, 'unresolved_lane_pod_snapshot'):
+                lane.rollback_dependencies(self.rollback)
+
+        # try-release-return.py watches om_pod_install.py and exposes pod-return case.
+        spec = importlib.util.spec_from_file_location('try_release_return_a2', support.ROOT / 'tools/try-release-return.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertTrue(mod.needed(['kit/lib/om_pod_install.py']))
+        self.assertIn('pod-return', mod.CASES)
+
+    def test_old_new_old_same_new_late_retry_twice_and_busy_boot_resume_no_burn(self):
+        from datetime import datetime, timedelta
+        import shutil
+        import subprocess
+        import om_pod_install
+        from test_pod_install import _build_verified_installed_release, _place_standalone_v1, _scrubbed_env, _snapshot_tree
+
+        old = _place_standalone_v1(self.home, version='0.23.115')
+        env = _scrubbed_env(self.home)
+        cfg = self.home / '.config/pod/config.yaml'
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text('schema: pod/v2\n', encoding='utf-8')
+        rel_old = _build_verified_installed_release(
+            self.root / 'rel-old', version='0.6.900', commit='a' * 40, tree='1' * 40, manifest_digest='2' * 64,
+            pod_edits={'VERSION': b'0.6.900\n'},
+        )
+        rel_new = _build_verified_installed_release(
+            self.root / 'rel-new', version='0.6.901', commit='b' * 40, tree='3' * 40, manifest_digest='4' * 64,
+            pod_edits={'VERSION': b'0.6.901\n'},
+        )
+        shutil.copytree(rel_new, self.installed)
+        tx1 = 'b' * 32
+        rec1 = self._base_record(tx1, status='ACCEPT')
+        lane.save(rec1)
+
+        with patch.object(lane, 'POD_PLACE_ENABLED', True):
+            lane.snapshot_pod_prior(rec1, home=self.home, current_release_root=self.installed, env=env, machine_lock_version='0.23.115')
+            placed = lane.place_pod(rec1, self.installed)
+            self.assertEqual((placed['pod']['state'], placed['pod_result']['action']), ('placed', 'upgraded'))
+            stale_place_att = {
+                'transaction_id': tx1, 'attempt_id': rec1['pod']['attempt_id'], 'phase': 'place',
+                'current_release_root': str(self.installed),
+                'expected_os_release': om_pod_install._read_installed_os_release(rel_new),
+            }
+            cfg.write_text('schema: pod/v2\n# edited-on-new\n', encoding='utf-8')
+
+            # OS returns immediately to rel_old while a busy Pod caller holds Pod dir -> Pod waits without killing caller.
+            shutil.rmtree(self.installed)
+            shutil.copytree(rel_old, self.installed)
+            rec1.update(status='RESTORE', phase='RESTORE', restore={'state': 'restored_unaccepted', 'step': 'pod_restore'})
+            lane.save(rec1)
+            holder = subprocess.Popen(
+                [sys.executable, '-IB', '-c', 'import sys; print("LIVE", flush=True); sys.stdin.readline()'],
+                cwd=self.home / '.agents/skills/pod', env=env,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                self.assertEqual(holder.stdout.readline().strip(), 'LIVE')
+                wait_res = lane.restore_pod(rec1)
+                self.assertEqual((wait_res['pod']['state'], wait_res['pod']['status_text']), ('waiting_restore', 'OS is back, Pod not yet'))
+                self.assertEqual(wait_res['pod']['blocker']['pid'], holder.pid)
+                self.assertIsNone(holder.poll())
+                first_def = wait_res['pod']['first_deferred_at']
+                self.assertTrue(first_def)
+
+                # New OS install is blocked while Pod waits; reconcile_interrupted keeps pending Pod instead of HOLD.
+                with self.assertRaisesRegex(lane.LaneHold, 'pod_placement_pending'):
+                    lane._archive_previous()
+                reconciled = lane.reconcile_interrupted()
+                self.assertEqual(reconciled['pod_status']['state'], 'waiting_restore')
+
+                # Stored first_deferred_at survives repeated retries and escalates at >= 300 s.
+                again = lane.resume_pod()
+                self.assertEqual((again['pod']['state'], again['pod']['first_deferred_at']), ('waiting_restore', first_def))
+                dt0 = datetime.fromisoformat(first_def)
+                self.assertFalse(lane.pod_status(now=dt0 + timedelta(seconds=299))['escalate_to_lead'])
+                self.assertTrue(lane.pod_status(now=dt0 + timedelta(seconds=300))['escalate_to_lead'])
+
+                # boot_resume() while Pod is busy MUST NOT burn boot_resume_attempts or settle HOLD.
+                with (patch.object(lane, 'BOOT_RESUME_ENABLED', True),
+                      patch.object(os, 'geteuid', return_value=0),
+                      patch.object(om_core, 'as_owner', side_effect=lambda cmd: cmd),
+                      patch.object(lane, '_require_live_settings', return_value=True),
+                      patch.object(om_core, 'require_host', return_value=None),
+                      patch.object(om_release, 'transaction_lock', return_value=contextlib.nullcontext())):
+                    br = lane.boot_resume()
+                self.assertEqual(br['status'], 'RESTORE')
+                self.assertEqual(lane.load().get('boot_resume_attempts', 0), 0)
+
+                # Late forward retry delivered TWICE after return -> superseded with zero writes both times.
+                snap_home = _snapshot_tree(self.home)
+                snap_rec = lane.RECORD.read_bytes()
+                for _ in range(2):
+                    sup = lane.place_pod(lane.load(), rel_new, attempt=stale_place_att)
+                    self.assertEqual((sup['pod_result']['action'], sup['pod_result']['written']), ('superseded', False))
+                    self.assertEqual(_snapshot_tree(self.home), snap_home)
+                    self.assertEqual(lane.RECORD.read_bytes(), snap_rec)
+            finally:
+                holder.stdin.write('EXIT\n')
+                holder.stdin.flush()
+                holder.communicate(timeout=10)
+
+            # Once busy caller exits, idempotent resume_pod restores prior Pod and settles FAILED_RESTORED.
+            resumed = lane.resume_pod()
+            self.assertEqual((resumed['status'], resumed['pod']['state']), ('FAILED_RESTORED', 'restored'))
+            self.assertEqual(om_pod_install.read_receipt(old['receipt'])['schema'], 'pod-install/v1')
+            self.assertIn('# edited-on-new', cfg.read_text(encoding='utf-8'))
+
+            # Forward again: old -> new -> old -> same new succeeds cleanly in tx2.
+            shutil.rmtree(self.installed)
+            shutil.copytree(rel_new, self.installed)
+            tx2 = 'c' * 32
+            lane._archive_previous()
+            rec2 = self._base_record(tx2, status='ACCEPT')
+            lane.save(rec2)
+            lane.snapshot_pod_prior(rec2, home=self.home, current_release_root=self.installed, env=env, machine_lock_version='0.23.115')
+            placed2 = lane.place_pod(rec2, self.installed)
+            self.assertEqual((placed2['pod']['state'], placed2['pod_result']['version']), ('placed', '0.6.901'))
+
+    def test_helper_timeout_or_kill_after_proceed_marks_unfinished_and_retry_finishes(self):
+        import shutil
+        import om_pod_install
+        from test_pod_install import _build_verified_installed_release, _place_standalone_v1, _scrubbed_env
+
+        _place_standalone_v1(self.home, version='0.23.115')
+        env = _scrubbed_env(self.home)
+        rel_new = _build_verified_installed_release(
+            self.root / 'rel-new', version='0.6.902', commit='d' * 40, tree='5' * 40, manifest_digest='6' * 64,
+            pod_edits={'VERSION': b'0.6.902\n'},
+        )
+        shutil.copytree(rel_new, self.installed)
+        rec = self._base_record('d' * 32, status='ACCEPT')
+        lane.save(rec)
+
+        with patch.object(lane, 'POD_PLACE_ENABLED', True):
+            lane.snapshot_pod_prior(rec, home=self.home, current_release_root=self.installed, env=env)
+
+            def _die_after_proceed(*args, guard_check=None, attempt=None, **kwargs):
+                self.assertIsNone(guard_check(attempt))
+                raise om_pod_install.PodInstallError('Timed out waiting for owner Pod helper')
+
+            with patch.object(om_pod_install, 'place_as_owner', side_effect=_die_after_proceed):
+                res = lane.place_pod(rec, self.installed)
+            self.assertEqual((res['code'], res['pod']['state'], res['pod']['status_text']), ('unfinished', 'unfinished', 'unfinished'))
+            self.assertNotEqual(res['pod']['state'], 'failed')
+            # New install blocked while unfinished; next resume_pod finishes cleanly and settles COMPLETE.
+            with self.assertRaisesRegex(lane.LaneHold, 'pod_placement_pending'):
+                lane._archive_previous()
+            finished = lane.resume_pod()
+            self.assertEqual((finished['status'], finished['pod']['state']), ('COMPLETE', 'placed'))
+            self.assertEqual(om_pod_install.read_receipt(self.home / '.local/share/pod/install.json')['target']['version'], '0.6.902')
+
+
 if __name__ == '__main__':
     unittest.main()
