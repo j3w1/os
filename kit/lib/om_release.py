@@ -2864,7 +2864,8 @@ def recovery(role) -> int:
                 after_installed = om_kit.installed_release()
                 note = rj.reconcile_ordinary_blocked_versions(
                     (prior_installed or {}).get('version'), (after_installed or {}).get('version'),
-                    prior_commit=(prior_installed or {}).get('commit') or '', expected_uid=os.geteuid())
+                    prior_commit=(prior_installed or {}).get('commit') or '',
+                    path=rj.BLOCKED_VERSIONS_PATH, expected_uid=os.geteuid())
                 if note:
                     echo(note)
     echo('\n✓ Control plane repaired.\n\nRun:\n  sudo omctl host update apply\n\nfor ordinary reconciliation.')
@@ -3693,7 +3694,8 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                 if rj.BLOCKED_VERSIONS_PATH.parent.exists() and os.access(rj.BLOCKED_VERSIONS_PATH.parent, os.W_OK):
                     note = rj.reconcile_ordinary_blocked_versions(
                         (prior_installed or {}).get('version'), tx.to_version,
-                        prior_commit=(prior_installed or {}).get('commit') or '', expected_uid=os.geteuid())
+                        prior_commit=(prior_installed or {}).get('commit') or '',
+                        path=rj.BLOCKED_VERSIONS_PATH, expected_uid=os.geteuid())
                     if note:
                         echo(note)
         except BaseException:
@@ -3713,7 +3715,7 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                     try:
                         if not rj.settle_blocked_version(tx.to_version, succeeded=False,
                                                          commit=tx.source_commit or '', reason='automatic_return',
-                                                         expected_uid=os.geteuid()):
+                                                         path=rj.BLOCKED_VERSIONS_PATH, expected_uid=os.geteuid()):
                             echo(f'Blocked-versions record {rj.BLOCKED_VERSIONS_PATH} is unreadable; failed version {tx.to_version} remains unsettled.')
                     except ValueError:
                         pass

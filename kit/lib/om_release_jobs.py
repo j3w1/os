@@ -1126,9 +1126,10 @@ def record_blocked_version(version: str, *, status: str, commit: str = '', reaso
 
 
 def settle_blocked_version(version: str, *, succeeded: bool, commit: str = '', reason: str = '',
-                           path: pathlib.Path = BLOCKED_VERSIONS_PATH, expected_uid: int = 0) -> bool:
+                           path: pathlib.Path | None = None, expected_uid: int = 0) -> bool:
     import om_auto_install as ai
 
+    path = BLOCKED_VERSIONS_PATH if path is None else pathlib.Path(path)
     if ai.parse_version(version) is None:
         raise ValueError(f'Invalid OS version: {version!r}')
     cur = read_blocked_versions(path, expected_uid=expected_uid)
@@ -1147,10 +1148,12 @@ def settle_blocked_version(version: str, *, succeeded: bool, commit: str = '', r
 
 
 def reconcile_ordinary_blocked_versions(prior_version: str | None, target_version: str | None, *,
-                                        prior_commit: str = '', path: pathlib.Path = BLOCKED_VERSIONS_PATH,
+                                        prior_commit: str = '', path: pathlib.Path | None = None,
                                         expected_uid: int = 0) -> str | None:
     """Update blocked-versions ledger after a successful hand-started install. Never raises."""
     import om_auto_install as ai
+
+    path = BLOCKED_VERSIONS_PATH if path is None else pathlib.Path(path)
 
     try:
         try:
