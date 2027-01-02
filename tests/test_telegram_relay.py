@@ -14940,6 +14940,22 @@ class OwnerRequestTests(RelayCase):
                 self.relay.tick_owner_requests()
                 self.assertEqual(self.fake.messages[(OWNER, card['message_id'])]['text'], '✅ Resolved: directly in Orca')
 
+        # 4. Even with afk_recorded_at set, a selection whose card identity (id, revision, content) does not match
+        #    this card is ignored and falls back to `directly in Orca`.
+        for field in ('id', 'revision', 'content'):
+            with self.subTest(mismatch=field):
+                row, card = self._pod_afk_card('pod-afk-mismatch-' + field)
+                bad = {'id': row['id'], 'revision': row['revision'], 'content': row['content'],
+                       'option': 'One more round'}
+                bad[field] = 'other-' + field
+                self.records.update(row['id'], lambda item, bad=bad: item.update(
+                    afk_selection={'card': bad, 'window': 'w', 'selector': 'term_lead', 'at': self.clock()},
+                    afk_claim={'card': bad, 'window': 'w'}, afk_recorded_at=self.clock()))
+                self.service.internal({'v': 1, 'op': 'owner.close', 'id': row['id'], 'sender': self.fixtures.ATTRIBUTION},
+                                      self.fixtures.WHO, self.fixtures.Peer())
+                self.relay.tick_owner_requests()
+                self.assertEqual(self.fake.messages[(OWNER, card['message_id'])]['text'], '✅ Resolved: directly in Orca')
+
     def test_a_result_or_controller_notice_in_the_resolved_shape_still_reaches_hermes(self):
         from om_owner_requests import markdown_to_owner_html
 

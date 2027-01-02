@@ -5093,12 +5093,17 @@ class Relay:
         recorded = row.get('afk_recorded_at')
         if type(recorded) not in (int, float) or not recorded > 0:
             return None
+        identity = (row.get('id'), row.get('revision'), row.get('content'))
+        if not all(isinstance(part, str) and part for part in identity):
+            return None
         for key in ('afk_claim', 'afk_selection'):
             record = row.get(key)
             card = record.get('card') if isinstance(record, dict) else None
-            option = card.get('option') if isinstance(card, dict) else None
-            if isinstance(option, str) and option.strip():
-                return option
+            if (isinstance(card, dict)
+                    and (card.get('id'), card.get('revision'), card.get('content')) == identity):
+                option = card.get('option')
+                if isinstance(option, str) and option.strip():
+                    return option
         return None
 
     @staticmethod
