@@ -1,6 +1,5 @@
 """One bundle, derived from the package directory, with one authored version."""
 
-import json
 import os
 import subprocess
 import unittest
@@ -34,15 +33,13 @@ class BundleTests(PodCase):
         self.assertIsNone(bundle.digest(root))
 
     def test_one_authored_version(self):
-        """The OS-bundled VERSION is a regular file matching the toolchain pin, with no second authored version."""
+        """The OS-bundled VERSION is a regular file with no second authored version."""
         version_file = BUNDLE / "VERSION"
         self.assertFalse(version_file.is_symlink())
         self.assertTrue(version_file.is_file())
         text = version_file.read_text(encoding="ascii")
         self.assertRegex(text, r"\A\d+\.\d+\.\d+\n\Z")
         self.assertEqual(bundle.version(), text.strip())
-        toolchain = json.loads((ROOT / "kit/templates/toolchain.json").read_text(encoding="utf-8"))
-        self.assertEqual(toolchain["pod"]["version"], text.strip())
         listed = subprocess.run(["git", "-C", str(ROOT), "grep", "-n", "-E",
                                  r"__version__ = \"[0-9]|^version = |(^|[[:space:]])version: \"?[0-9]",
                                  "--", "kit/lib/pod"], capture_output=True, text=True)

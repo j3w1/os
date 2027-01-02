@@ -1892,9 +1892,14 @@ class SystemUpdateTests(unittest.TestCase):
 
 class ToolchainTests(unittest.TestCase):
     def setUp(self):
-        pin = json.loads((ROOT / 'kit/templates/toolchain.json').read_text())['pod']
-        patcher = patch.object(tc, 'pod_material', return_value={'version': pin['version'],
-                                                                'bundle_digest': pin['bundle_digest']})
+        import om_pod_install as pi
+        pod_ver = (ROOT / 'kit/lib/pod/VERSION').read_text(encoding='ascii').strip()
+        pod_files = {rel: data for rel, (data, _) in pi._walk_pod_tree(ROOT / 'kit/lib/pod').items()}
+        patcher = patch.object(tc, 'pod_material', return_value={
+            'version': pod_ver,
+            'bundle_digest': pi.bundle_digest_from_map(pod_files),
+            'managed_by': 'os',
+        })
         patcher.start()
         self.addCleanup(patcher.stop)
 
