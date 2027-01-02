@@ -16,7 +16,6 @@ import contextlib
 import errno
 import fcntl
 import hashlib
-import inspect
 import json
 import os
 import pathlib
@@ -43,7 +42,6 @@ STAGING = hp.PRESERVE / 'staging'
 KNOWN_HOSTS = hp.PRESERVE / 'known_hosts'
 READABLE_BRANCH = hp.READABLE_BRANCH
 READABLE_COMMIT_MARKER = 'Reading copy only; restore never uses this branch.'
-MEMORY_SCRATCH_ROOT = pathlib.Path('/run/om-hermes-preserve-mem')
 LFS_PATTERN = 'payload/*.age filter=lfs diff=lfs merge=lfs -text\n'
 POINTER = re.compile(r'version https://git-lfs\.github\.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize (\d+)\n?\Z')
 README_TEXT = f"""# OM Hermes state backup
@@ -225,310 +223,27 @@ def verify_origin(repo, folder):
     return binding.returncode == 0
 
 
-def _memory_scratch_root() -> pathlib.Path:
-    """Memory-only scratch root (tmpfs): `/run/om-hermes-preserve-mem` as root (or when patched in
-    tests), `/dev/shm/om-hermes-preserve-<uid>` for non-root test runs. Never falls back to disk."""
-    if os.geteuid() != 0 and MEMORY_SCRATCH_ROOT == pathlib.Path('/run/om-hermes-preserve-mem'):
-        root = pathlib.Path('/dev/shm') / ('om-hermes-preserve-' + str(os.geteuid()))
-    else:
-        root = MEMORY_SCRATCH_ROOT
-    return preserve_root_dir(root, refused_cls=Refused)
-
-
-def _remote_heads(repo: str) -> list[tuple[str, str]]:
-    """[(branch_name, sha)] for every remote branch advertised under refs/heads/."""
-    out = git(repo, None, 'ls-remote', '--heads', remote_url(repo), timeout=60).stdout
-    branches = []
-    for line in out.splitlines():
-        sha, sep, ref = line.partition('\t')
-        if sep and ref.startswith('refs/heads/') and re.fullmatch(r'[0-9a-f]{40}', sha):
-            branches.append((ref[len('refs/heads/'):], sha))
-    return branches
-
-
-def _pin_requested_branch(repo: str, branch: str, timeout: int = 120) -> tuple[str | None, dict[str, str]]:
-    """Return `(pinned_sha, all_remote_heads)` for the single requested backup branch.
-
-    The only ancestry check: verify in a temporary memory-only bare folder (`--filter=blob:none`,
-    zero file blobs transferred) that `branch` does not share history with `readable`."""
-    if branch == READABLE_BRANCH:
-        raise Refused('branch must not be "' + READABLE_BRANCH + '"; that branch is reserved for the reading copy.')
-    ensure_known_hosts()
-    all_branches = _remote_heads(repo)
-    remote_map = dict(all_branches)
-    branch_sha = remote_map.get(branch)
-    if branch_sha is None:
-        return None, remote_map
-    tmp = pathlib.Path(tempfile.mkdtemp(prefix='inspect-', dir=_memory_scratch_root()))
-    try:
-        git(repo, tmp, 'init', '-q', '--bare')
-        git(repo, tmp, 'remote', 'add', 'origin', remote_url(repo))
-        git(repo, tmp, 'config', '--local', 'remote.origin.tagOpt', '--no-tags')
-        refspecs = ['+' + branch_sha + ':refs/inspect/' + branch]
-        readable_sha = remote_map.get(READABLE_BRANCH)
-        if readable_sha:
-            refspecs.append('+' + readable_sha + ':refs/inspect/' + READABLE_BRANCH)
-        git(repo, tmp, 'fetch', '-q', '--no-tags', '--filter=blob:none', 'origin', *refspecs, timeout=timeout)
-        git(repo, tmp, 'remote', 'remove', 'origin')
-        branch_roots = set(git(repo, tmp, 'rev-list', '--max-parents=0', 'refs/inspect/' + branch).stdout.split())
-        if readable_sha:
-            readable_roots = set(git(repo, tmp, 'rev-list', '--max-parents=0',
-                                     'refs/inspect/' + READABLE_BRANCH).stdout.split())
-            if branch_roots & readable_roots:
-                raise Refused('Branch "' + branch + '" shares history with the reading copy and cannot be used for backups.')
-        for root in branch_roots:
-            if READABLE_COMMIT_MARKER in git(repo, tmp, 'show', '-s', '--format=%B', root).stdout:
-                raise Refused('Branch "' + branch + '" shares history with the reading copy and cannot be used for backups.')
-        return branch_sha, remote_map
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
-def _find_backup_branch_for_commit(repo: str, commit: str, branch: str | None = None,
-                                   timeout: int = 120) -> tuple[str, str]:
-    """Identify the single non-readable backup branch containing `commit` in a memory-only blob-less
-    bare inspection (zero file blobs fetched). Returns `(branch_name, pinned_tip_sha)`."""
-    if branch == READABLE_BRANCH:
-        raise Refused('branch must not be "' + READABLE_BRANCH + '"; that branch is reserved for the reading copy.')
-    ensure_known_hosts()
-    all_branches = _remote_heads(repo)
-    if not all_branches:
-        raise Refused('Revision ' + commit[:12] + ' is not on any verified backup branch.')
-    tmp = pathlib.Path(tempfile.mkdtemp(prefix='inspect-', dir=_memory_scratch_root()))
-    try:
-        git(repo, tmp, 'init', '-q', '--bare')
-        git(repo, tmp, 'remote', 'add', 'origin', remote_url(repo))
-        git(repo, tmp, 'config', '--local', 'remote.origin.tagOpt', '--no-tags')
-        refspecs = ['+' + sha + ':refs/inspect/' + name for name, sha in all_branches]
-        git(repo, tmp, 'fetch', '-q', '--no-tags', '--filter=blob:none', 'origin', *refspecs, timeout=timeout)
-        git(repo, tmp, 'remote', 'remove', 'origin')
-        roots: dict[str, set[str]] = {}
-        readable_roots: set[str] = set()
-        for name, _ in all_branches:
-            ref = 'refs/inspect/' + name
-            branch_roots = set(git(repo, tmp, 'rev-list', '--max-parents=0', ref).stdout.split())
-            roots[name] = branch_roots
-            if name == READABLE_BRANCH:
-                readable_roots.update(branch_roots)
-                continue
-            for root in branch_roots:
-                if READABLE_COMMIT_MARKER in git(repo, tmp, 'show', '-s', '--format=%B', root).stdout:
-                    readable_roots.add(root)
-        candidates: list[tuple[str, str]] = []
-        for name, sha in all_branches:
-            if branch is not None and name != branch:
-                continue
-            if name == READABLE_BRANCH or (roots[name] & readable_roots):
-                continue
-            ref = 'refs/inspect/' + name
-            if git(repo, tmp, 'merge-base', '--is-ancestor', commit, ref, check=False).returncode == 0:
-                candidates.append((name, sha))
-        if not candidates:
-            raise Refused('Revision ' + commit[:12] + ' is not on any verified backup branch.')
-        return next(((n, s) for n, s in candidates if s == commit), candidates[0])
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
-def _clone_without_readable(repo: str, parent: pathlib.Path, name: str, commit: str,
-                            branch: str | None = None, timeout: int = 600) -> pathlib.Path:
-    """Create a fresh no-checkout clone at `parent / name` fetching only the single verified backup
-    branch containing `commit`, pinned by SHA."""
-    chosen_branch, tip_sha = _find_backup_branch_for_commit(repo, commit, branch=branch, timeout=min(timeout, 120))
-    dest = parent / name
-    if tip_sha == commit:
-        git(repo, parent, 'clone', '-q', '--no-checkout', '--no-tags', '--single-branch', '--branch', chosen_branch,
-            remote_url(repo), name, timeout=timeout)
-        if git(repo, dest, 'rev-parse', 'HEAD').stdout.strip() != commit:
-            shutil.rmtree(dest, ignore_errors=True)
-            raise Refused('Remote branch "' + chosen_branch + '" moved before ' + commit[:12] + ' could be verified.')
-        return dest
-    dest.mkdir(mode=0o700)
-    try:
-        git(repo, dest, 'init', '-q')
-        git(repo, dest, 'remote', 'add', 'origin', remote_url(repo))
-        git(repo, dest, 'config', '--local', 'remote.origin.tagOpt', '--no-tags')
-        git(repo, dest, 'fetch', '-q', '--no-tags', 'origin',
-            '+' + tip_sha + ':refs/remotes/origin/' + chosen_branch, timeout=timeout)
-    except BaseException:
-        shutil.rmtree(dest, ignore_errors=True)
-        raise
-    return dest
-
-
-def _init_filtered_checkout(repo: str, target: pathlib.Path, branch: str, branch_sha: str | None):
-    """Create a brand-new single-branch checkout holding only `branch`, pinned by SHA."""
-    target.mkdir(mode=0o700, parents=True)
-    try:
-        git(repo, target, 'init', '-q')
-        git(repo, target, 'remote', 'add', 'origin', remote_url(repo))
-        git(repo, target, 'config', '--local', 'preserve.destination', remote_url(repo))
-        git(repo, target, 'config', '--local', 'preserve.filteredBranches', 'true')
-        git(repo, target, 'config', '--local', 'remote.origin.tagOpt', '--no-tags')
-        git(repo, target, 'config', '--local', '--replace-all', 'remote.origin.fetch',
-            '+refs/heads/' + branch + ':refs/remotes/origin/' + branch)
-        if branch_sha is not None:
-            git(repo, target, 'fetch', '-q', '--no-tags', 'origin',
-                '+' + branch_sha + ':refs/remotes/origin/' + branch, timeout=300)
-    except BaseException:
-        shutil.rmtree(target, ignore_errors=True)
-        raise
-
-
-def _checkout_needs_rebuild(repo: str, folder: pathlib.Path, branch: str) -> bool:
-    """True if an existing checkout may have come from a legacy wildcard/multi-branch fetch or hold
-    any ref outside the single requested backup branch."""
-    marked = git(repo, folder, 'config', '--local', '--get', 'preserve.filteredBranches', check=False)
-    if marked.returncode != 0 or marked.stdout.strip() != 'true':
-        return True
-    fetches = git(repo, folder, 'config', '--local', '--get-all', 'remote.origin.fetch', check=False).stdout.splitlines()
-    if any('refs/heads/*' in line for line in fetches):
-        return True
-    for ref in ('refs/remotes/origin/' + READABLE_BRANCH, 'refs/heads/' + READABLE_BRANCH):
-        if git(repo, folder, 'show-ref', '--verify', '-q', ref, check=False).returncode == 0:
-            return True
-    origin_refs = git(repo, folder, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin',
-                      check=False).stdout.splitlines()
-    allowed = {'refs/remotes/origin/' + branch, 'refs/remotes/origin/HEAD'}
-    if any(r not in allowed for r in origin_refs):
-        return True
-    return False
-
-
-def _ensure_checkout_disposable(repo: str, folder: pathlib.Path, branch: str, branch_sha: str | None,
-                                remote_map: dict[str, str]):
-    """Refuse to replace an existing checkout unless it is clean, has no pending marker, no stash,
-    no local commits or tags, and no in-progress LFS scratch files."""
-    if (folder == REPO_DIR and pending_path().exists()) or (folder.parent / 'pending.json').exists():
-        raise Refused('Legacy backup checkout at ' + str(folder) + ' has a pending preservation marker; '
-                      'inspect it before rebuilding the cache.')
-    if git(repo, folder, 'status', '--porcelain', '--untracked-files=all').stdout.strip():
-        raise Refused('Legacy backup checkout at ' + str(folder) + ' has uncommitted changes; inspect it before rebuilding.')
-    if (git(repo, folder, 'rev-parse', '--verify', '-q', 'refs/stash', check=False).returncode == 0
-            or git(repo, folder, 'stash', 'list', check=False).stdout.strip()):
-        raise Refused('Legacy backup checkout at ' + str(folder) + ' has stashed changes; inspect it before rebuilding.')
-    if git(repo, folder, 'for-each-ref', '--format=%(refname)', 'refs/tags').stdout.strip():
-        raise Refused('Legacy backup checkout at ' + str(folder) + ' has local tags; inspect it before rebuilding.')
-    local_refs = git(repo, folder, 'for-each-ref', '--format=%(objectname)%09%(refname:short)', 'refs/heads').stdout.splitlines()
-    for line in local_refs:
-        sha, _, name = line.partition('\t')
-        if not name:
-            continue
-        if name == READABLE_BRANCH:
-            if remote_map.get(READABLE_BRANCH) != sha:
-                raise Refused('Legacy checkout at ' + str(folder) + ' has unpublished local commits on "'
-                              + READABLE_BRANCH + '" (' + sha[:12] + '); inspect it before rebuilding.')
-            continue
-        if name != branch:
-            raise Refused('Legacy checkout at ' + str(folder) + ' has local branch "' + name
-                          + '" (' + sha[:12] + '); inspect it before rebuilding.')
-        published = branch_sha is not None and (
-            sha == branch_sha
-            or git(repo, folder, 'merge-base', '--is-ancestor', sha, branch_sha, check=False).returncode == 0
-        )
-        if not published:
-            raise Refused('Legacy checkout at ' + str(folder) + ' has unpublished local commits on "'
-                          + name + '" (' + sha[:12] + '); inspect it before rebuilding.')
-    if git(repo, folder, 'symbolic-ref', '-q', 'HEAD', check=False).returncode != 0:
-        head = git(repo, folder, 'rev-parse', '--verify', '-q', 'HEAD', check=False).stdout.strip()
-        if head:
-            known = (
-                (branch_sha is not None and (
-                    head == branch_sha
-                    or git(repo, folder, 'merge-base', '--is-ancestor', head, branch_sha, check=False).returncode == 0
-                ))
-                or head == remote_map.get(READABLE_BRANCH)
-            )
-            if not known:
-                raise Refused('Legacy checkout at ' + str(folder) + ' has an unpublished detached HEAD ('
-                              + head[:12] + '); inspect it before rebuilding.')
-    lfs_tmp = folder / '.git/lfs/tmp'
-    if lfs_tmp.is_dir() and any(p.is_symlink() or (p.is_file() and p.stat().st_size > 0) for p in lfs_tmp.rglob('*')):
-        raise Refused('Legacy backup checkout at ' + str(folder) + ' has in-progress LFS temp files; inspect it before rebuilding.')
-
-
-def _verify_rebuilt_and_no_local_lfs(repo: str, old_folder: pathlib.Path, staging: pathlib.Path,
-                                     branch: str, branch_sha: str | None):
-    """Verify the fresh checkout is complete and that old_folder holds no local-only LFS objects."""
-    if not verify_origin(repo, staging):
-        raise Refused('Rebuilt checkout at ' + str(staging) + ' did not verify its destination.')
-    if git(repo, staging, 'config', '--local', '--get', 'preserve.filteredBranches', check=False).stdout.strip() != 'true':
-        raise Refused('Rebuilt checkout at ' + str(staging) + ' is missing its single-branch marker.')
-    for ref in ('refs/remotes/origin/' + READABLE_BRANCH, 'refs/heads/' + READABLE_BRANCH):
-        if git(repo, staging, 'show-ref', '--verify', '-q', ref, check=False).returncode == 0:
-            raise Refused('Rebuilt checkout unexpectedly contains ' + ref + '.')
-    if branch_sha is not None:
-        got = git(repo, staging, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/' + branch,
-                  check=False).stdout.strip()
-        if got != branch_sha:
-            raise Refused('Rebuilt checkout did not land on the pinned commit ' + branch_sha[:12] + '.')
-    lfs_dir = old_folder / '.git/lfs/objects'
-    if lfs_dir.is_dir():
-        published_oids = set(_folder_pointer_sizes(repo, staging))
-        for entry in lfs_dir.rglob('*'):
-            if entry.is_symlink() or (entry.is_file() and (not re.fullmatch(r'[0-9a-f]{64}', entry.name)
-                                                            or entry.name not in published_oids)):
-                raise Refused('Legacy backup checkout at ' + str(old_folder) + ' has local-only LFS object '
-                              + entry.name[:16] + '; inspect it before rebuilding.')
-
-
 def checkout(repo, branch, folder=None) -> pathlib.Path:
     """The root-only working copy, at the remote's main; created on first use. `folder` is another
-    root-only working copy of the same repository (OM Browser's, for its own branch).
-    Holds ONLY the single requested backup branch pinned by SHA; rebuilds a clean legacy checkout
-    from scratch after verifying the fresh checkout and confirming no local-only state exists."""
-    if branch == READABLE_BRANCH:
-        raise Refused('branch must not be "' + READABLE_BRANCH + '"; that branch is reserved for the reading copy.')
+    root-only working copy of the same repository (OM Browser's, for its own branch)."""
     folder = folder or REPO_DIR
     ensure_known_hosts()
     existing = (folder / '.git').is_dir()
     if not existing:
         if folder.exists():
             raise Refused(str(folder) + ' exists but is not a checkout; inspect it, it is never overwritten.')
-        branch_sha, _ = _pin_requested_branch(repo, branch)
-        _init_filtered_checkout(repo, folder, branch, branch_sha)
-        return folder
+        git(repo, hp.PRESERVE, 'clone', '-q', '--no-checkout', remote_url(repo), str(folder), timeout=300)
     if not verify_origin(repo, folder):
-        # An old checkout has no binding. Editing origin must not make local history
-        # eligible for reconciliation at a new destination, including on a later branch switch.
-        local = git(repo, folder, 'for-each-ref', '--format=%(objectname)%09%(refname)', 'refs/heads').stdout
-        remote = git(repo, None, 'ls-remote', '--heads', remote_url(repo), timeout=60).stdout
-        if not local or not set(local.splitlines()).issubset(remote.splitlines()):
-            raise Refused('Cannot match legacy checkout history to ' + repo + '. Please inspect '
-                          + str(folder) + ' and keep it aside before retrying.')
+        if existing:
+            # An old checkout has no binding. Editing origin must not make local history
+            # eligible for reconciliation at a new destination, including on a later branch switch.
+            local = git(repo, folder, 'for-each-ref', '--format=%(objectname)%09%(refname)', 'refs/heads').stdout
+            remote = git(repo, None, 'ls-remote', '--heads', remote_url(repo), timeout=60).stdout
+            if not local or not set(local.splitlines()).issubset(remote.splitlines()):
+                raise Refused('Cannot match legacy checkout history to ' + repo + '. Please inspect '
+                              + str(folder) + ' and keep it aside before retrying.')
         git(repo, folder, 'config', '--local', 'preserve.destination', remote_url(repo))
-    branch_sha, remote_map = _pin_requested_branch(repo, branch)
-    if _checkout_needs_rebuild(repo, folder, branch):
-        _ensure_checkout_disposable(repo, folder, branch, branch_sha, remote_map)
-        staging = folder.parent / (folder.name + '.rebuild-' + uuid.uuid4().hex[:8])
-        _init_filtered_checkout(repo, staging, branch, branch_sha)
-        try:
-            _verify_rebuilt_and_no_local_lfs(repo, folder, staging, branch, branch_sha)
-        except BaseException:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise
-        old = folder.parent / (folder.name + '.old-' + uuid.uuid4().hex[:8])
-        os.rename(folder, old)
-        try:
-            os.rename(staging, folder)
-        except BaseException:
-            if not folder.exists() and old.exists():
-                os.rename(old, folder)
-            shutil.rmtree(staging, ignore_errors=True)
-            raise
-        shutil.rmtree(old, ignore_errors=True)
-        return folder
-    git(repo, folder, 'config', '--local', 'remote.origin.tagOpt', '--no-tags')
-    git(repo, folder, 'config', '--local', '--replace-all', 'remote.origin.fetch',
-        '+refs/heads/' + branch + ':refs/remotes/origin/' + branch)
-    if branch_sha is not None:
-        git(repo, folder, 'fetch', '-q', '--no-tags', 'origin',
-            '+' + branch_sha + ':refs/remotes/origin/' + branch, timeout=300)
-    keep_refs = {'refs/remotes/origin/' + branch} if branch_sha is not None else set()
-    listed = git(repo, folder, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin')
-    for old_ref in listed.stdout.splitlines():
-        if old_ref not in keep_refs:
-            git(repo, folder, 'update-ref', '--no-deref', '-d', old_ref)
+    git(repo, folder, 'fetch', '-q', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*', timeout=300)
     return folder
 
 
@@ -547,50 +262,15 @@ def lfs_payload(path) -> bool:
     return path.endswith('.age') and (path.startswith('payload/') or '/payload/' in path)
 
 
-def _folder_pointer_sizes(repo, folder) -> dict[str, int]:
-    """Every distinct LFS object referenced in `folder`'s own local history, from pointer files."""
-    p = git(repo, folder, 'rev-list', '--objects', '--all', check=False)
+def pointer_sizes(repo, folder=None) -> dict[str, int]:
+    """Every distinct LFS object referenced anywhere in history, on every branch, from the pointer files."""
+    p = git(repo, folder or REPO_DIR, 'rev-list', '--objects', '--all', check=False)
     blobs = []
     for line in p.stdout.splitlines():
         oid, _, path = line.partition(' ')
         if lfs_payload(path):
             blobs.append(oid)
     return _sizes(repo, blobs, folder)
-
-
-def pointer_sizes(repo, folder=None) -> dict[str, int]:
-    """Every distinct LFS object referenced anywhere in history across backup lanes.
-
-    Reads the single-branch on-disk checkout first, then inspects any other remote branches in a
-    temporary memory-only `--filter=blob:none` folder (fetching only `.age` LFS pointer blobs,
-    never note blobs) and removes that memory folder immediately afterwards."""
-    folder = folder or REPO_DIR
-    sizes = _folder_pointer_sizes(repo, folder)
-    local_origin = {
-        r[len('refs/remotes/origin/'):]
-        for r in git(repo, folder, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin',
-                     check=False).stdout.splitlines()
-        if r.startswith('refs/remotes/origin/')
-    }
-    other = [(name, sha) for name, sha in _remote_heads(repo)
-             if name != READABLE_BRANCH and name not in local_origin]
-    if not other:
-        return sizes
-    tmp = pathlib.Path(tempfile.mkdtemp(prefix='lfs-', dir=_memory_scratch_root()))
-    try:
-        git(repo, tmp, 'init', '-q', '--bare')
-        git(repo, tmp, 'remote', 'add', 'origin', remote_url(repo))
-        git(repo, tmp, 'config', '--local', 'remote.origin.tagOpt', '--no-tags')
-        refspecs = ['+' + sha + ':refs/remotes/origin/' + name for name, sha in other]
-        git(repo, tmp, 'fetch', '-q', '--no-tags', '--filter=blob:none', 'origin', *refspecs, timeout=120)
-        p = git(repo, tmp, 'rev-list', '--objects', '--missing=allow-any', '--all', check=False)
-        blobs = [oid for line in p.stdout.splitlines()
-                 for oid, _, path in (line.partition(' '),) if lfs_payload(path)]
-        if blobs:
-            sizes.update(_sizes(repo, blobs, tmp))
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    return sizes
 
 
 def commit_objects(repo, commit, folder=None, paths=('payload',)) -> dict[str, int]:
@@ -1140,8 +820,7 @@ def push(repo, branch, commit, expected):
             git(repo, REPO_DIR, 'reset', '-q', '--hard', expected, check=False)
         else:
             # An empty remote gained a branch meanwhile: take what is there now.
-            git(repo, REPO_DIR, 'fetch', '-q', '--no-tags', 'origin',
-                '+refs/heads/' + branch + ':refs/remotes/origin/' + branch, check=False)
+            git(repo, REPO_DIR, 'fetch', '-q', 'origin', check=False)
             git(repo, REPO_DIR, 'reset', '-q', '--hard', 'origin/' + branch, check=False)
         raise Refused('The state repository main moved since ' + (str(expected)[:12] if expected else 'it was empty')
                       + '. Nothing was overwritten; '
@@ -1187,7 +866,8 @@ def readback(repo, commit, files=None):
     `files` (LFS pointer paths, OM Browser's), only those objects are fetched and verified."""
     tmp = pathlib.Path(tempfile.mkdtemp(prefix='readback-', dir=hp.PRESERVE))
     try:
-        clone = _clone_without_readable(repo, tmp, 'c', commit, timeout=600)
+        git(repo, tmp, 'clone', '-q', '--no-checkout', remote_url(repo), 'c', timeout=600)
+        clone = tmp / 'c'
         git(repo, clone, 'checkout', '-q', commit)
         if files is None:
             git(repo, clone, 'lfs', 'fetch', 'origin', commit, timeout=1800)
@@ -1423,11 +1103,7 @@ def _verify_readable_index(repo: str, repo_dir: pathlib.Path, files: dict[str, t
 def _require_private_for_readable(repo: str, deadline: float):
     budget = _remaining(deadline, 20)
     try:
-        fn = getattr(private, 'side_effect', None)
-        target = fn if callable(fn) else private
-        params = inspect.signature(target).parameters.values()
-        takes_timeout = any(p.name == 'timeout' or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
-        ok = (private(repo, timeout=budget) if takes_timeout else private(repo)) is True
+        ok = private(repo, timeout=budget) is True
     except Exception as e:  # noqa: BLE001 - fail closed on any privacy check error
         raise Refused('could not confirm repository visibility is private') from e
     _remaining(deadline)
@@ -1597,14 +1273,15 @@ def latest_preservation(repo, branch):
     preservation. Owner commits on top of one (a README edit) keep its tree and so stay valid; a
     newer commit that is not a preservation is named in `skipped` with the reason, never restored.
     A branch that does not exist, or has no preservation at all (the repository's own initial
-    commit), gives None. Only a temporary memory-only blob-less clone is made, and removed again."""
+    commit), gives None. Only a temporary blob-less clone is made, and removed again."""
     if branch == READABLE_BRANCH:
         raise Refused('branch must not be "' + READABLE_BRANCH + '"; that branch is reserved for the reading copy.')
     if remote_head(repo, branch) is None:
         return None
-    base = pathlib.Path(tempfile.mkdtemp(prefix='lookup-', dir=_memory_scratch_root()))
+    base = hp.PRESERVE / 'lookup' / uuid.uuid4().hex[:12]
+    base.mkdir(parents=True, mode=0o700)
     try:
-        git(repo, base, 'clone', '-q', '--bare', '--no-tags', '--filter=blob:none', '--single-branch', '--branch', branch,
+        git(repo, base, 'clone', '-q', '--bare', '--filter=blob:none', '--single-branch', '--branch', branch,
             remote_url(repo), 'c', timeout=600)
         clone = base / 'c'
         commits = git(repo, clone, 'rev-list', '--first-parent', '--max-count=' + str(LOOKBACK), branch).stdout.split()
@@ -1632,7 +1309,8 @@ def fetch_revision(repo, revision, check=None, lfs=True) -> pathlib.Path:
     base.mkdir(parents=True, mode=0o755)
     try:
         ensure_known_hosts()
-        clone = _clone_without_readable(repo, base, 'c', revision, timeout=600)
+        git(repo, base, 'clone', '-q', '--no-checkout', remote_url(repo), 'c', timeout=600)
+        clone = base / 'c'
         git(repo, clone, 'checkout', '-q', revision)
         if git(repo, clone, 'rev-parse', 'HEAD').stdout.strip() != revision:
             raise Refused('The clone is not at ' + revision + '.')
@@ -2476,6 +2154,7 @@ def _advance_live_restore(state: dict) -> int:
             _require_live_dir('The restored live Hermes folder is missing; inspect ' + str(hp.HOME) + ' or run --rollback apply.')
             _restore_service(state)
             state['stage'] = 'done'
+            state['completed_at'] = iso_now().isoformat()
             _write_live_state(state)
     except BaseException as e:
         with contextlib.suppress(OSError):
@@ -2568,6 +2247,14 @@ def restore_continue(do_apply: bool) -> int:
         return _advance_live_restore(state)
 
 
+def _rollback_done_warning(state: dict) -> str:
+    """One plain warning line for rolling back a completed live restore, naming its time."""
+    when = local_time(state.get('completed_at')) if state.get('completed_at') else 'unknown time'
+    if when == 'unknown time':
+        return 'Rolling back deletes the restored Hermes and everything written since the restore (time unknown).'
+    return 'Rolling back deletes the restored Hermes and everything written since the restore at ' + when + '.'
+
+
 def restore_rollback(do_apply: bool) -> int:
     """Roll back an interrupted or completed `--target live` restore, restoring the kept previous Hermes."""
     import om_hermes_update as upd
@@ -2581,14 +2268,24 @@ def restore_rollback(do_apply: bool) -> int:
     needs_prev = had_prev and rb_from in ('parked_old', 'swapped', 'paused', 'done') and stage != 'rollback_swapped'
     if needs_prev and not os.path.lexists(prev):
         raise Refused('The kept previous Hermes folder is missing (' + str(prev) + '); cannot roll back.')
+    done_warning = _rollback_done_warning(state) if rb_from == 'done' else None
     echo('OM Hermes LIVE RESTORE ROLLBACK ' + ('' if do_apply else 'PLAN'))
     echo('  Revision             ' + str(state.get('revision', ''))[:12])
     echo('  Current stage        ' + stage)
     if had_prev:
         echo('  Previous Hermes      ' + str(prev))
+    if done_warning:
+        echo('  Warning              ' + done_warning)
     if not do_apply:
         echo('\nNo changes made. Apply with: sudo omctl host hermes restore --rollback apply')
         return 0
+    confirmed_done = False
+    confirmed_id = None
+    if stage == 'done':
+        from om_manage import confirm
+        confirmed_id = state.get('id')
+        confirm(_rollback_done_warning(state), 'ROLLBACK-HERMES')
+        confirmed_done = True
     with upd.management():
         if upd.chats():
             raise Refused('A Hermes chat is open; end it before rolling back a restore.')
@@ -2598,6 +2295,8 @@ def restore_rollback(do_apply: bool) -> int:
         staged = _validated_home_child(state['staged_path'], LIVE_STAGE_RE)
         prev = _validated_home_child(state['previous_path'], LIVE_PREV_RE)
         stage = _reconcile_live_stage(state)
+        if stage == 'done' and (not confirmed_done or state.get('id') != confirmed_id):
+            raise Refused('The live restore state changed while waiting for confirmation; re-run --rollback apply to confirm.')
         _check_home_mount()
         had_prev = bool(state.get('had_previous_home'))
         if stage not in ROLLBACK_STAGES:

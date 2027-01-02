@@ -78,11 +78,11 @@ a sandbox; nothing starts. Each step below is yours, and nothing is scripted wit
    `sudo omctl host hermes telegram apply`.
 
 Optionally, `ssh om-hermes` on your workstation opens the chat on the same host, with no new key, daemon or
-port. In this example, replace `YOUR-SSH-HOST` with your own SSH host name for the server (the name you pass to `ssh`):
+port. In this example, replace `dev-server` with your `machine_name`:
 
 ```text
 Host om-hermes
-  HostName YOUR-SSH-HOST
+  HostName dev-server
   User j3w1
   IdentityFile ~/.ssh/id_ed25519_dev_os
   RequestTTY yes
@@ -998,13 +998,13 @@ the import steps; it decrypts nothing (with `apply` it refuses and prints the sa
 
 ### Restore: decrypt on your workstation, import here
 
-In this example, replace `YOUR-SSH-HOST` with your own SSH host name for the server (the name you pass to `ssh`) and supply the configured backup repository.
+In this example, replace `dev-server` with your `machine_name` and supply the configured backup repository.
 
 ```bash
 sudo omctl host hermes restore --import-prepare                                     # 1. on dev
 pwsh -NoProfile -File .\machines\windows\Export-HermesRestore.ps1 -Repository OWNER/REPO -Revision COMMIT -Recipient age1... `
      -Identity C:\path\hermes-recovery.txt -Out C:\hermes-export -Apply                   # 2. on your workstation
-scp -r C:\hermes-export YOUR-SSH-HOST:hermes-export                                   # 3. from your workstation
+scp -r C:\hermes-export dev-server:hermes-export                                      # 3. from your workstation
 sudo omctl host hermes restore --import ~/hermes-export --target scratch            # 4. preview
 sudo omctl host hermes restore --import ~/hermes-export --target scratch apply      # 5. scratch import
 ```
@@ -1055,7 +1055,9 @@ The previous Hermes stays complete beside the live home (`/home/om-hermes/.herme
 until you remove it or run another live restore.
 
 - **Go back to the previous Hermes (after completion or any interruption):**
-  `sudo omctl host hermes restore --rollback apply`
+  `sudo omctl host hermes restore --rollback` previews first; rolling back a completed restore warns that it
+  deletes the restored Hermes and everything written since the restore time, and
+  `sudo omctl host hermes restore --rollback apply` asks for typed confirmation (`ROLLBACK-HERMES`).
 - **Continue an interrupted live restore:**
   `sudo omctl host hermes restore --continue apply`
 
