@@ -2683,8 +2683,8 @@ Stop it at once with sudo omctl host admin stop apply, or /os_stop in Telegram.
 
 | Argument | Meaning |
 |---|---|
-| `ACTION` | status \| capabilities \| ops \| show \| setup \| stop \| resume \| resolve \| reconcile \| probe \| monitor Choices: status, capabilities, ops, show, setup, stop, resume, resolve, reconcile, probe, monitor. |
-| `TARGET` | The operation id (op-…) for show and resolve. Optional. |
+| `ACTION` | status \| capabilities \| ops \| show \| setup \| stop \| resume \| installs \| resolve \| reconcile \| probe \| monitor Choices: status, capabilities, ops, show, setup, stop, resume, installs, resolve, reconcile, probe, monitor. |
+| `TARGET` | The operation id (op-…) for show and resolve, or off for installs. Optional. |
 | `OUTCOME` | For resolve, the outcome established by native inspection. Optional. Choices: succeeded, failed. |
 
 **ACTION=status** — Setup, mode, epoch, operation counts and unknown outcomes. Read only. Supports JSON. Options: `--json`. Without sudo, the public redacted view; with sudo, also the operations whose outcome is unknown.
@@ -2700,6 +2700,8 @@ Stop it at once with sudo omctl host admin stop apply, or /os_stop in Telegram.
 **ACTION=stop** — Stop all administration: nothing new starts, running work stops at a safe point. Plan, then apply. Needs sudo, from any root shell (the VM console too). Nothing new starts; running work stops at its next safe point, and a package or database transaction finishes first.
 
 **ACTION=resume** — Resume administration after a stop. Plan, then apply. Needs sudo and your SSH terminal; see docs/agents/ROLES.md.
+
+**ACTION=installs** — Turn automatic OS installs off at once without a card (turning on requires j3w1's own card). Plan, then apply. Needs sudo. Only `installs off [apply]` is allowed here; turns automatic installs off at once without a card (turning on requires j3w1's own card).
 
 **ACTION=resolve** — Settle an unknown outcome as succeeded or failed, from what you checked natively. Plan, then apply. Needs sudo and your SSH terminal. Only an operation in state unknown; it frees its locks and runs nothing.
 
