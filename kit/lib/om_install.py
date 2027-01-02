@@ -983,7 +983,7 @@ def codex_load_set(old, load_set):
 
 def agent_question_policy():
     """Reconcile Claude’s question hook and the Codex load set while preserving owner configuration."""
-    from om_agent_questions import COMMAND_MARKER, PREVIOUS_MARKER, LEGACY_COMMAND, mail_settings, settings, unique
+    from om_agent_questions import COMMAND_MARKERS, mail_settings, settings, unique
     claude=owner_target(HOME/'.local/state/claude/settings.json')
     codex=owner_target(HOME/'.local/state/codex/AGENTS.md')
     for path in (claude,codex):
@@ -1005,7 +1005,7 @@ def agent_question_policy():
         kept=[]
         for handler in group['hooks']:
             command=handler.get('command')
-            if not isinstance(command,str) or command!=LEGACY_COMMAND and not command.startswith((COMMAND_MARKER, PREVIOUS_MARKER)):
+            if not isinstance(command,str) or not command.startswith(COMMAND_MARKERS):
                 kept.append(handler)
         if kept or not group['hooks']:groups.append(dict(group,hooks=kept))
     env=old.get('env',{})
