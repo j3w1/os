@@ -1112,6 +1112,7 @@ REHEARSAL_STUBS_NAMED = [
     'container host-hardware systemd stubs: NetworkManager.service, vmtoolsd.service, tailscaled.service, sshd.service, fstrim.service, fstrim.timer (exact set from tools/build-release.py)',
     'container Orca binary placeholder: /opt/orca/current/AppRun (exit 0; exact placeholder from tools/build-release.py)',
     'container-only om_release.check_seat_admission stub (returns passed seat inventory because archlinux:base has no live Orca/provider daemons; fails with RuntimeError if ever loaded outside GITHUB_ACTIONS=true + RUNNER_ENVIRONMENT=github-hosted + /run/os-release-return-trial-container)',
+    'container-only om_release.install_browser_engine stub (skips offline npm playwright download while container network is physically disconnected)',
 ]
 
 
@@ -1327,6 +1328,10 @@ def _write_rehearsal_stub_dir(stub_dir: pathlib.Path, trace_file: pathlib.Path) 
         '                    _record("stub:om_release.check_seat_admission")\n'
         '                    return {"inventory_complete": True, "seats": [{"seat": "container-trial", "passed": True}]}\n'
         '                mod.check_seat_admission = _stub_seats\n'
+        '                def _stub_browser_engine():\n'
+        '                    _record("stub:om_release.install_browser_engine")\n'
+        '                    return {"state": "skipped", "detail": "offline container rehearsal"}\n'
+        '                mod.install_browser_engine = _stub_browser_engine\n'
         '                _orig_apply = mod.apply\n'
         '                def _traced_apply(*a, **kw):\n'
         '                    _record("real:candidate_om_release.apply")\n'
