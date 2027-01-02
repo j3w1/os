@@ -211,6 +211,9 @@ omctl host hermes chat -- cron list
 The readback should show one active digest job, `$DIGEST_JOB_ID`, with `no_agent` and the script
 `om-digest.py`. The operator verifies the first scheduled Telegram message and its Workboard links.
 If a restore leaves the schedule inert, the operator checks for the retained job before resuming it.
+Restore keeps restored `cron/jobs.json` inert without rewriting it, so after restoring a backup made
+before the `ce-om-digest.py` retirement, update any retained digest job's script from
+`ce-om-digest.py` to `om-digest.py` before resuming it (Hermes seeds `scripts/om-digest.py` on start).
 Each Hermes CLI command pauses the Telegram gateway for the seconds it runs.
 
 Transport authentication, held input and redaction are documented in

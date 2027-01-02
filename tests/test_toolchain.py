@@ -1026,7 +1026,7 @@ POD_IMPORT_VERSION = '0.23.115'
 POD_IMPORT_DIGEST = '97e4d4abe7db92ff68573ae07f98301ab5aa83f61a55bea4ac0a07aa8bb574c8'
 POD_IMPORT_LICENSE_BLOB = 'c564043ce5df2c440ad5e9bce07deff942b21b27'
 #: Reviewed OS distribution edits over the frozen 39-file map (#469, #530); the other 34 files remain byte-identical.
-POD_MANAGED_SOURCE_DIGEST = '74982e411a8219ef20a261e28209fec57cd935d4934132b8cf83053e2905679b'
+POD_MANAGED_SOURCE_DIGEST = 'bed6c18992801e43e3605c7254e454b5f6de561d6ed756d76b29aa77787ce0de'
 POD_DISTRIBUTION_EDITS = {
     '__init__.py': (
         '778317a173ea75b9097547fc4ce0734cb489d2802ab01b08f7a523af2a1e1b59',
@@ -1039,9 +1039,9 @@ POD_DISTRIBUTION_EDITS = {
         'Point `pod update` CLI help to OS update command',
     ),
     'installer.py': (
-        'e19c10123cc62dea5e88826c75e73ab2de87b65fd1afa3166e3b62b0571c7c24',
-        '2ab32437ba42a5744a48a13e003392b87232e107',
-        'Dual os-pod-install/v1 receipt, managed-mode refusal, lazy urllib import, and OS repair advice',
+        '3add651edefc93cbce72ea6f5fcd96645f79213bebe39b0ad977e973eb921b4e',
+        'c50386c982b39358472be4d87ccde57674d20a57',
+        'Remove separate-repo download/npx installer and refuse standalone install/update unconditionally with OS repair command',
     ),
     'maintenance.py': (
         'f5a3c5f042bed86808c1f1f6e7245b7bcc2810eca1823e89ea2d4b85ac71436b',
@@ -1049,9 +1049,9 @@ POD_DISTRIBUTION_EDITS = {
         'Doctor OS repair advice for every carried copy and unconditional OS-only refusal on maintenance.update()',
     ),
     'scripts/pod.py': (
-        'debae0a00f0f53a541c80579a68018484b8d439649ffc7712d267f0d706b0d8e',
-        '491648ab3e467f050e9d40a470986c9c7b6b5e72',
-        'Acquire shared .runtime.lock before first import and emit OS repair advice when managed',
+        'e6fd6d6df39d4385e9d5138e42402c52ae270aa0a949c07ea86582260e73353d',
+        '4700e7983b51ac74c00ab4155a6f2ce52c1369db',
+        'Acquire shared .runtime.lock before first import and always emit OS repair advice',
     ),
 }
 POD_IMPORT_FILES = (
@@ -1390,8 +1390,9 @@ class PodImportTests(unittest.TestCase):
             fixture_installer = importlib.util.module_from_spec(installer_spec)
             installer_spec.loader.exec_module(fixture_installer)
             self.assertNotIn('pod', sys.modules)
-            launcher_bytes = fixture_installer._launcher_template(fixture_installer._python(), installed_root)
-            self.assertIn(b'# pod-launcher/v1\n', launcher_bytes)
+            import om_pod_install
+            launcher_bytes = om_pod_install.launcher_template(fixture_installer._python(), installed_root)
+            self.assertIn(b'# os-pod-launcher/v1\n', launcher_bytes)
             launcher.write_bytes(launcher_bytes)
             os.chmod(launcher, 0o755)
 

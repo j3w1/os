@@ -275,7 +275,7 @@ REGISTRY = (
                 handler='omctl.handlers:board', json=True),
     CommandSpec(('tasks', 'wake'), 'Mail this agent’s own Run once: at a time, or when a CI run or helper ends.',
                 handler='omctl.handlers:wake', json=True, mutating=True,
-                warning='Choose exactly one: --at with a timezone (within seven days), --ci-run in your registered repository (or a registered repository named by --repo), or --dispatch for a local Orca helper Dispatch (optional --title label, up to 160 characters). Admitted over the verified Orca socket into Watch (watch.json), which mails this agent’s own bound Run once via direct Orca orchestration mail (from service:ce-dev) on the first monitor sweep after it is due, after the CI run completes with any conclusion (reporting run id, SHA, conclusion and failing jobs), or after the helper Dispatch ends (done, failed, did not start, stopped without a report, ended reason unknown, or end unknown at seven days; a timed wake typically up to about six minutes late; a CI completion mail measured 1.3 minutes median delay and 8.8 minutes maximum over 313 mails; Watch polls CI wakes at the start of each sweep and, when time is left, once more at its end, batching multiple waiting runs per repository into one GitHub read and sends due timed wakes before those reads). Four waiting timer/CI wakes per Run (not counting finished CI runs) plus a separate cap of 8 waiting helper wakes per Run; no list and no cancel.'),
+                warning='Choose exactly one: --at with a timezone (within seven days), --ci-run in your registered repository (or a registered repository named by --repo), or --dispatch for a local Orca helper Dispatch (optional --title label, up to 160 characters). Admitted over the verified Orca socket into Watch (watch.json), which mails this agent’s own bound Run once via direct Orca orchestration mail (from service:om) on the first monitor sweep after it is due, after the CI run completes with any conclusion (reporting run id, SHA, conclusion and failing jobs), or after the helper Dispatch ends (done, failed, did not start, stopped without a report, ended reason unknown, or end unknown at seven days; a timed wake typically up to about six minutes late; a CI completion mail measured 1.3 minutes median delay and 8.8 minutes maximum over 313 mails; Watch polls CI wakes at the start of each sweep and, when time is left, once more at its end, batching multiple waiting runs per repository into one GitHub read and sends due timed wakes before those reads). Four waiting timer/CI wakes per Run (not counting finished CI runs) plus a separate cap of 8 waiting helper wakes per Run; no list and no cancel.'),
     CommandSpec(('tasks', 'operation', 'request'), 'Request a typed operation as this verified native caller.',
                 handler='omctl.handlers:operation', json=True, mutating=True,
                 warning='JSON on stdin: capability, args, client_ref and exactly one authority: {"request": ID}, {"duty": NAME} or {"card": "one-line reason"}. A card admits nothing: it asks j3w1 on Telegram for an operation on the confirmation list, and OS runs it after their tap.'),
@@ -327,10 +327,10 @@ REGISTRY = (
                                  live='worktrees',
                                  list_command='omctl tasks list PROJECT')),
                 handler='omctl.handlers:tasks', apply=True),
-    CommandSpec(('tasks', 'clean'), 'List finished delivered task folders and why others stay.',
-                args=(P('PROJECT', 'Registered repository.', required=False,
+    CommandSpec(('tasks', 'clean'), 'Preview or clean finished delivered task folders.',
+                args=(P('PROJECT', 'Registered repository (required for apply).', required=False,
                         live='projects', list_command='omctl projects list'),),
-                handler='omctl.handlers:tasks_clean', json=True),
+                handler='omctl.handlers:tasks_clean', apply=True, json=True),
     CommandSpec(('tasks', 'start-ready'),
                 'Preview or start ready issues and control Watch during restart windows.',
                 handler='omctl.handlers:start_ready', mutating=True, strict_flags=True),
@@ -1384,8 +1384,13 @@ HELP_NOTES = {
     ('projects', 'migrate'): ('Two populated registrations are never merged. A registered target is absorbed only after all of its managed roots are independently verified empty.',),
     ('tasks', 'remove'): ('Dirty or uninspectable worktrees are refused; the Git branch is kept.',),
     ('tasks', 'clean'): (
-        'Read-only report of each task folder (finished: can go, or the plain reason it stays). '
-        'Closes, removes and deletes nothing.',
+        'Without `apply`, previews the exact removal plan and removes nothing (continuing with `no keep list found` '
+        'when the keep list is absent). With `apply`, requires an explicit `PROJECT` and an existing owner-only keep list '
+        'at `~/.local/state/om/task-cleanup-keep.txt` (exact folder paths or branch names, re-read before each removal; '
+        'unreadable, symlink, foreign-owned, group/world-writable or malformed entries stop the project). Removes up to 5 '
+        'folders per run in tab -> folder (never `--force`) -> local-branch order (only while pointing at the proved '
+        'commit), prints the full 40-character commit SHA for recovery, never deletes GitHub branches, and leaves the '
+        'hourly `om-root-hygiene` round strictly read-only.',
     ),
     ('tasks', 'start-ready'): (
         'Use `--dry-run` for a read-only preview of open GitHub issues in `j3w1/os` labeled exactly '
@@ -1598,7 +1603,8 @@ EXAMPLES = {
                      'omctl tasks add os example-task main --branch-prefix om apply',
                      'omctl tasks add {domain} OM-0102 main --branch feature/OM-0102 apply'),
     ('tasks', 'remove'): ('omctl tasks remove os help-catalog apply',),
-    ('tasks', 'clean'): ('omctl tasks clean', 'omctl tasks clean os', 'omctl tasks clean os --json'),
+    ('tasks', 'clean'): ('omctl tasks clean', 'omctl tasks clean os', 'omctl tasks clean os --json',
+                         'omctl tasks clean os apply', 'omctl tasks clean os apply --json'),
     ('tasks', 'start-ready'): (
         'omctl tasks start-ready --dry-run',
         'omctl tasks start-ready --issue 896',

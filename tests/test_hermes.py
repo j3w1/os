@@ -2304,6 +2304,20 @@ class SeedTests(unittest.TestCase):
         self.assertEqual(res['kept'], ['workspace/AGENTS.md'])
         self.assertTrue(any('workspace/AGENTS.md' in line for line in om_hermes.seed_report(res)))
 
+    def test_seed_report_wording_fits_both_files_and_links(self):
+        lines = om_hermes.seed_report({
+            'seeded': ['scripts/om-digest.py'],
+            'removed': ['scripts/ce-om-digest.py', 'workspace/AGENTS.md'],
+            'kept': ['scripts/ce-om-digest.py', 'workspace/AGENTS.md'],
+        })
+        self.assertEqual(lines, [
+            'Seeded scripts/om-digest.py.',
+            'Removed retired scripts/ce-om-digest.py.',
+            'Removed retired workspace/AGENTS.md.',
+            'Kept scripts/ce-om-digest.py: it is not the one OS made.',
+            'Kept workspace/AGENTS.md: it is not the one OS made.',
+        ])
+
     def test_an_untouched_upstream_default_persona_is_replaced(self):
         self.home.mkdir(parents=True)
         (self.home / 'SOUL.md').write_text('UPSTREAM DEFAULT\n')
