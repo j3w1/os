@@ -327,7 +327,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl tasks board step done` | Mark one of j3w1's board steps done. (mutating verb) | `--note <text>`, `--json` | either |
 | `omctl tasks board step drop` | Take one of j3w1's board steps off the board. (mutating verb) | `--note <text>`, `--json` | either |
 | `omctl tasks board step list` | List j3w1's board steps, open ones first. | `--json` | j3w1 |
-| `omctl tasks clean` | List finished delivered task folders and why others stay. | `--json` | j3w1 |
+| `omctl tasks clean` | Preview or clean finished delivered task folders. (plan then `apply`) | `--json` | j3w1 |
 | `omctl tasks coordinators resume-all` | Resume every open coordinator that does not sleep in Orca. (mutating verb) | `--dry-run`, `--json` | j3w1 |
 | `omctl tasks list` | Task worktrees for a project. | — | j3w1 |
 | `omctl tasks needs-you` | Open questions, results owed, unknown deliveries and Workboard steps. | `--json` | j3w1 |
@@ -379,7 +379,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Queue a Telegram reply to an owner follow-up sent to this Orca agent. | `omctl tasks reply oq-0123456789abcdef01234567 'Both checks passed.' --json` |
 | Create a task worktree and a new Git branch. | `omctl tasks add example.com OM-0102` |
 | Remove a clean task worktree. Dirty ones are refused. | `omctl tasks remove os help-catalog apply` |
-| List finished delivered task folders and why others stay. | `omctl tasks clean` |
+| Preview or clean finished delivered task folders. | `omctl tasks clean` |
 | Preview or start ready issues and control Watch during restart windows. | `omctl tasks start-ready --dry-run` |
 | Preview stopped coordinators (--dry-run) or resume one (--objective ID). | `omctl tasks resume-stopped --dry-run` |
 | Resume every open coordinator that does not sleep in Orca. | `omctl tasks coordinators resume-all --dry-run` |
@@ -428,7 +428,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 - `tasks reply`: `omctl tasks reply oq-0123456789abcdef01234567 'Both checks passed.' --json`
 - `tasks add`: `omctl tasks add example.com OM-0102`, `omctl tasks add os example-task main --branch-prefix om apply`, `omctl tasks add example.com OM-0102 main --branch feature/OM-0102 apply`
 - `tasks remove`: `omctl tasks remove os help-catalog apply`
-- `tasks clean`: `omctl tasks clean`, `omctl tasks clean os`, `omctl tasks clean os --json`
+- `tasks clean`: `omctl tasks clean`, `omctl tasks clean os`, `omctl tasks clean os --json`, `omctl tasks clean os apply`, `omctl tasks clean os apply --json`
 - `tasks start-ready`: `omctl tasks start-ready --dry-run`, `omctl tasks start-ready --issue 896`, `omctl tasks start-ready --freeze-window window-a`, `omctl tasks start-ready --cleanup-window window-a`, `omctl tasks start-ready --release-window window-a`
 - `tasks resume-stopped`: `omctl tasks resume-stopped --dry-run`, `omctl tasks resume-stopped --objective issue-894`
 - `tasks coordinators resume-all`: `omctl tasks coordinators resume-all --dry-run`, `omctl tasks coordinators resume-all`
@@ -1969,22 +1969,23 @@ omctl tasks remove os help-catalog apply
 
 #### tasks clean
 
-List finished delivered task folders and why others stay.
+Preview or clean finished delivered task folders.
 
 ```bash
-omctl tasks clean [PROJECT] [OPTIONS]
+omctl tasks clean [PROJECT] [OPTIONS] [apply]
 ```
 
 **Runs on:** dev
 
 - Runs as j3w1, never as root.
+- Prints a plan; end the command with the word apply to change anything.
 - Supports --json.
 
-> Read-only report of each task folder (finished: can go, or the plain reason it stays). Closes, removes and deletes nothing.
+> Without `apply`, previews the exact removal plan and removes nothing (continuing with `no keep list found` when the keep list is absent). With `apply`, requires an explicit `PROJECT` and an existing owner-only keep list at `~/.local/state/om/task-cleanup-keep.txt` (exact folder paths or branch names, re-read before each removal; unreadable, symlink, foreign-owned, group/world-writable or malformed entries stop the project). Removes up to 5 folders per run in tab -> folder (never `--force`) -> local-branch order (only while pointing at the proved commit), prints the full 40-character commit SHA for recovery, never deletes GitHub branches, and leaves the hourly `om-root-hygiene` round strictly read-only.
 
 | Argument | Meaning |
 |---|---|
-| `PROJECT` | Registered repository. Optional. |
+| `PROJECT` | Registered repository (required for apply). Optional. |
 
 | Option | Meaning |
 |---|---|
@@ -1996,6 +1997,8 @@ omctl tasks clean [PROJECT] [OPTIONS]
 omctl tasks clean
 omctl tasks clean os
 omctl tasks clean os --json
+omctl tasks clean os apply
+omctl tasks clean os apply --json
 ```
 
 **Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.

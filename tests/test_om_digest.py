@@ -505,6 +505,19 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
         self.assertEqual(om_digest_slot([dict(job, deliver='telegram',
                 schedule={'kind': 'cron', 'expr': '0 20 * * *'})], morning.timestamp()), ('unknown', None))
 
+    @patch.multiple('om_hermes_broker', OM_DIGEST_JOB='111111111111', OM_PREVIOUS_DIGEST_JOB='222222222222')
+    def test_retired_ce_om_digest_script_is_no_longer_accepted_while_om_digest_and_key_stay(self):
+        import datetime as dt
+        from om_hermes_broker import om_digest_slot
+
+        job = {'id': '111111111111', 'name': 'Daily digest 09:00', 'enabled': True, 'state': 'scheduled',
+               'no_agent': True, 'script': 'ce-om-digest.py', 'deliver': 'local',
+               'schedule': {'kind': 'cron', 'expr': '0 8,20 * * *'},
+               'next_run_at': '2026-11-20T08:00:00-05:00'}
+        morning = dt.datetime.fromisoformat('2026-11-20T09:00:00+08:00')
+        self.assertEqual(om_digest_slot([job], morning.timestamp()), ('unknown', None))
+        self.assertEqual(om_digest_slot([dict(job, script='om-digest.py')], morning.timestamp()), ('local', morning))
+
     def test_optional_generated_read_uses_fixed_existing_capability(self):
         cap = caps.get('work.overview')
         self.assertEqual(cap.validate({'generated': True}), {'generated': True})
