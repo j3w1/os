@@ -96,7 +96,7 @@ class SystemAdapterSourceTests(unittest.TestCase):
             'lat-sheet', 'latPath', 'One sampler measures every link',
             'live · 5 s',
             'evidence/', 'worth a look',
-            'TLS 64', '64 days', 'behind', 'data-more-toggle',
+            'TLS 64', '64 days', 'behind', 'data-more-toggle', 'edgeDiffers',
         ):
             self.assertNotIn(forbidden, text, f'om-system.js must not contain left-out/collector token {forbidden!r}')
         self.assertNotRegex(text, r'\bkitOn\b|\blightbox\b', 'adapter must not activate kitOn or lightbox')
@@ -178,6 +178,9 @@ class SystemChromiumProofTests(unittest.TestCase):
 
     def test_both_routes_block_first_paint_until_the_kit_sheet_is_ready(self):
         self._run_proof('first-paint')
+
+    def test_topology_private_viewer_gateway_variants_and_reading_ages(self):
+        self._run_proof('topology')
 
 
 if __name__ == '__main__':
