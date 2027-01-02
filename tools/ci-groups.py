@@ -79,7 +79,7 @@ GROUPS = {
         test_release_build test_release_identity
         test_release_lane test_release_transaction test_report test_retention test_retired_tools
         test_ship_install test_toolchain test_tools test_update test_version_order
-        test_workstation_key_recovery test_pod_install
+        test_workstation_key_recovery test_pod_install test_pod_return_continuity
     """.split(),
 }
 

@@ -1451,12 +1451,29 @@ def _pod_elapsed_seconds(pod: dict, *, now=None, fallback_at: str | None = None)
         return 0
 
 
+def _defer_pod_command(transaction_id: str) -> str:
+    return ('sudo python3 -I ' + str(INSTALLED / 'lib/om_release_lane.py')
+            + ' defer-pod --transaction ' + transaction_id)
+
+
+def _can_defer_pod_directly(record) -> bool:
+    if not isinstance(record, dict) or not isinstance(record.get('transaction_id'), str):
+        return False
+    pod = record.get('pod')
+    if not isinstance(pod, dict) or not _pod_pending(record):
+        return False
+    if record.get('status') == 'RESTORE' and (record.get('restore') or {}).get('step') != 'pod_restore':
+        return False
+    return pod.get('state') in ('waiting_place', 'waiting_restore') and not pod.get('in_flight_attempt_id')
+
+
 def pod_status(record=None, *, now=None) -> dict:
     """Report current Pod lane state, stored wait duration, and 300 s escalation verdict."""
     rec = load() if record is None else record
     pod = rec.get('pod') if isinstance(rec, dict) else None
     if not isinstance(pod, dict):
-        return {'present': False, 'pending': False, 'state': None, 'status_text': '', 'escalate_to_lead': False}
+        return {'present': False, 'pending': False, 'state': None, 'status_text': '',
+                'escalate_to_lead': False, 'urgent_bypass_command': None}
     state = 'unfinished' if pod.get('in_flight_attempt_id') else pod.get('state')
     text = 'unfinished' if state == 'unfinished' else (pod.get('status_text') or '')
     pending = state in ('waiting_place', 'waiting_restore', 'unfinished') or _pod_pending(rec)
@@ -1465,7 +1482,8 @@ def pod_status(record=None, *, now=None) -> dict:
             'wait_seconds': wait_s, 'first_deferred_at': pod.get('first_deferred_at'),
             'escalate_to_lead': (pending and wait_s >= POD_WAIT_REPORT_SECONDS), 'blocker': pod.get('blocker'),
             'next_try': pod.get('next_try') or POD_RETRY_NEXT_TRY, 'attempt_id': pod.get('attempt_id'),
-            'snapshot_path': pod.get('snapshot_path')}
+            'snapshot_path': pod.get('snapshot_path'),
+            'urgent_bypass_command': (_defer_pod_command(rec['transaction_id']) if _can_defer_pod_directly(rec) else None)}
 
 
 def snapshot_pod_prior(
@@ -1513,14 +1531,9 @@ def _live_pod_matches(live, att: dict, phase: str) -> bool:
 
 
 def _is_clean_prewrite_refusal(exc: Exception) -> bool:
-    msg = str(exc)
-    if 'verification failed' in msg or 'Timed out' in msg:
-        return False
-    return any(tok in msg for tok in (
-        'Later edit detected', 'Refuse foreign ', 'Refuse unowned ', 'Refuse repair ',
-        'Refuse symlink ', 'Prior Pod snapshot', 'Installation receipt',
-        'Incomplete Pod bundle', 'Unsafe or oversized', 'Unsafe or unexpected mode',
-    ))
+    import om_pod_install
+    return (isinstance(exc, om_pod_install.PodInstallPrewriteRefusal)
+            and getattr(exc, 'code', None) in om_pod_install.PREWRITE_REFUSAL_CODES)
 
 
 def _pod_superseded_reply(live, fallback, pod_result=None) -> dict:
@@ -1545,6 +1558,8 @@ def _run_pod_phase(
     )
     import om_pod_install
     if attempt is None:
+        if pod.get('in_flight_attempt_id'):
+            pod.update(state='unfinished', status_text='unfinished')
         aid = om_pod_install.new_attempt_id()
         pod.update(phase=phase, attempt_id=aid, in_flight_attempt_id=None, home=str(h_path),
                    current_release_root=str(r_path), env=env_d)
@@ -1587,8 +1602,9 @@ def _run_pod_phase(
         if lstate != 'good' or not _live_pod_matches(live, att, phase):
             return _pod_superseded_reply(live if lstate == 'good' else None, record)
         lpod = live['pod']
-        wstate = 'waiting_place' if phase == 'place' else 'waiting_restore'
-        wtext = POD_STATUS_WAITING_PLACE if phase == 'place' else POD_STATUS_WAITING_RESTORE
+        was_unfinished = lpod.get('state') == 'unfinished'
+        wstate = 'unfinished' if was_unfinished else ('waiting_place' if phase == 'place' else 'waiting_restore')
+        wtext = 'unfinished' if was_unfinished else (POD_STATUS_WAITING_PLACE if phase == 'place' else POD_STATUS_WAITING_RESTORE)
         blk = {'kind': exc.blocker.get('kind'), 'pid': exc.blocker.get('pid'), 'name': exc.blocker.get('name')}
         lpod.update(state=wstate, phase=phase, status_text=wtext, in_flight_attempt_id=None,
                     first_deferred_at=(lpod.get('first_deferred_at') or iso_now().isoformat()),
@@ -1600,8 +1616,11 @@ def _run_pod_phase(
         if lstate != 'good' or not _live_pod_matches(live, att, phase):
             return _pod_superseded_reply(live if lstate == 'good' else None, record)
         lpod = live['pod']
-        if lpod.get('in_flight_attempt_id') == att.get('attempt_id') and not _is_clean_prewrite_refusal(exc):
+        was_unfinished = lpod.get('state') == 'unfinished'
+        clean_prewrite = _is_clean_prewrite_refusal(exc)
+        if was_unfinished or (lpod.get('in_flight_attempt_id') == att.get('attempt_id') and not clean_prewrite):
             lpod.update(state='unfinished', phase=phase, status_text='unfinished',
+                        **({'in_flight_attempt_id': None} if clean_prewrite else {}),
                         first_deferred_at=(lpod.get('first_deferred_at') or iso_now().isoformat()),
                         blocker={'kind': 'unfinished', 'pid': None, 'name': None})
             code = 'unfinished'
@@ -1643,6 +1662,10 @@ def resume_pod(*, proc_root=pathlib.Path('/proc'), owner_uid=None, timeout: floa
     """Idempotent recurring-safe retry for waiting or unfinished Pod placement/restore (changes nothing if still busy)."""
     if not POD_PLACE_ENABLED:
         return _result(code='pod_place_disabled')
+    if not _locked:
+        lstate, rec = read_record()
+        if lstate != 'good' or not _pod_pending(rec):
+            return _result(rec if lstate == 'good' else None, 'no_pending_pod')
     import contextlib, om_release
     try:
         lock_cm = contextlib.nullcontext() if _locked else om_release.transaction_lock('dev')
@@ -1678,31 +1701,136 @@ def resume_pod(*, proc_root=pathlib.Path('/proc'), owner_uid=None, timeout: floa
         raise
 
 
+def _pod_defer_summary(transaction: str, *, is_restore: bool, snapshot_path: str | None, matched_copy: str | None = None) -> str:
+    snap = snapshot_path or 'none'
+    if is_restore:
+        note = ('OS is already back on the earlier release and live Pod already matches the earlier copy'
+                if matched_copy == 'prior'
+                else 'OS is already back on the earlier release while Pod is still on the newer copy')
+    elif matched_copy == 'candidate':
+        note = 'Pod already matches the full candidate copy on disk'
+    else:
+        note = 'Pod was left on its earlier copy'
+    return (f'Cleared the pending Pod wait for transaction {transaction} so an urgent OS installation can proceed '
+            f'({note}); running Pod work was not ended and the earlier Pod snapshot was kept at {snap}.')
+
+
+def defer_pod(transaction, *, proc_root=pathlib.Path('/proc'), owner_uid=None, timeout: float = 60.0) -> dict:
+    """Documented urgent-repair way past a waiting Pod without ending running work or losing the prior snapshot."""
+    if os.geteuid() != 0:
+        return _result(code='recovery_root_required')
+    if not _require_live_settings():
+        lstate, rec = read_record()
+        return _result(rec if lstate == 'good' else None, 'settings_unreadable', omit_recovery_command=True)
+    import om_release
+    from om_core import HOSTS, require_host
+    require_host(HOSTS['dev'])
+    try:
+        with om_release.transaction_lock('dev'):
+            lstate, record = read_record()
+            if lstate == 'missing':
+                return _result(code='no_pending_pod')
+            if lstate != 'good':
+                return _result(code='recovery_record_unreadable')
+            if record['transaction_id'] != transaction:
+                return _result(record, 'recovery_transaction_mismatch')
+            pod = record.get('pod')
+            if not isinstance(pod, dict):
+                return _result(record, 'no_pending_pod')
+            if not _pod_pending(record):
+                if pod.get('deferred_reason') == 'pod_deferred_for_urgent_repair':
+                    snap = pod.get('snapshot_path') or 'none'
+                    return {**_result(record, 'already_deferred'), 'pod': pod_status(record),
+                            'summary': f'Pending Pod wait for transaction {transaction} was already cleared for urgent OS installation; earlier Pod snapshot kept at {snap}.'}
+                return {**_result(record, 'no_pending_pod'), 'pod': pod_status(record)}
+            if record.get('status') == 'RESTORE' and (record.get('restore') or {}).get('step') != 'pod_restore':
+                return {**_result(record, 'restore_in_progress'), 'pod': pod_status(record),
+                        'summary': f'Refused to clear Pod wait for transaction {transaction} because OS recovery has not reached the Pod step yet.'}
+            needs_verify = not (pod.get('state') in ('waiting_place', 'waiting_restore') and not pod.get('in_flight_attempt_id'))
+            matched_copy = None
+            if needs_verify:
+                if POD_PLACE_ENABLED:
+                    retry_res = resume_pod(proc_root=proc_root, owner_uid=owner_uid, timeout=timeout, _locked=True)
+                    lstate2, record = read_record()
+                    if lstate2 != 'good' or record.get('transaction_id') != transaction:
+                        return _result(record if lstate2 == 'good' else None, 'recovery_state_invalid')
+                    pod = record.get('pod')
+                    if not isinstance(pod, dict):
+                        return _result(record, 'recovery_state_invalid')
+                    if not _pod_pending(record) and pod.get('state') in ('placed', 'restored'):
+                        snap = pod.get('snapshot_path') or 'none'
+                        return {**_result(record, 'pod_resumed', omit_recovery_command=True), 'pod': pod_status(record),
+                                'pod_result': retry_res.get('pod_result'),
+                                'summary': f'Retried Pod for transaction {transaction} and finished it cleanly; the lane is no longer waiting and the earlier Pod snapshot was kept at {snap}.'}
+                import om_pod_install
+                snap_path, home_val = pod.get('snapshot_path'), pod.get('home')
+                env_val = pod.get('env') if isinstance(pod.get('env'), dict) else {}
+                matched_copy = (om_pod_install.live_matches_known_copy(
+                    pathlib.Path(snap_path), home=pathlib.Path(home_val), env=env_val,
+                    expected_manifest_sha256=pod.get('snapshot_manifest_sha256'),
+                    expected_snapshot_uid=ROOT_UID,
+                    owner_uid=owner_uid,
+                    candidate_bundle_digest=pod.get('candidate_bundle_digest'),
+                    candidate_launcher_digest=pod.get('candidate_launcher_digest'),
+                ) if (snap_path and home_val) else None)
+                if matched_copy is None:
+                    if pod.get('state') != 'unfinished':
+                        pod.update(state='unfinished', status_text='unfinished')
+                        save(record)
+                    return {**_result(record, 'pod_unfinished_unverified'), 'pod': pod_status(record),
+                            'summary': f'Refused to bypass unfinished Pod transaction {transaction} because live Pod files match neither the full earlier copy nor the full candidate; follow the manual Pod inspection steps in docs/run/MAINTAIN.md.'}
+            is_restore = (record.get('status') == 'RESTORE' or pod.get('phase') == 'restore'
+                          or pod.get('state') == 'waiting_restore')
+            summary = _pod_defer_summary(transaction, is_restore=is_restore,
+                                         snapshot_path=pod.get('snapshot_path'), matched_copy=matched_copy)
+            pod.update(
+                state='failed', phase='done', status_text='pod_deferred_for_urgent_repair',
+                in_flight_attempt_id=None, deferred_reason='pod_deferred_for_urgent_repair',
+                deferred_at=iso_now().isoformat(),
+            )
+            if record.get('status') in SETTLED:
+                save(record)
+            else:
+                _finish(record, 'HOLD', 'pod_deferred_for_urgent_repair')
+            return {**_result(record, 'pod_deferred'), 'pod': pod_status(record), 'summary': summary}
+    except (BlockingIOError, ValueError) as error:
+        if isinstance(error, BlockingIOError) or 'Another operation' in str(error) or 'management lock' in str(error):
+            return _result(code='lock_busy')
+        raise
+
+
 def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description='Finish an existing dev kit restore from its retained forward kit.')
-    parser.add_argument('action', choices=('recover', 'boot-resume'))
+    parser.add_argument('action', choices=('recover', 'boot-resume', 'defer-pod'))
     parser.add_argument('--transaction')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
-    if args.action == 'recover':
+    if args.action in ('recover', 'defer-pod'):
         if not args.transaction:
-            parser.error('--transaction is required for recover')
+            parser.error(f'--transaction is required for {args.action}')
         if _SETTINGS_ERROR is not None:
             lstate, rec = read_record()
             result = _result(rec if lstate == 'good' else None, 'settings_unreadable', omit_recovery_command=True)
-        else:
+        elif args.action == 'recover':
             result = recover(args.transaction)
+        else:
+            result = defer_pod(args.transaction)
     else:
         result = boot_resume()
     if args.json:
         print(json.dumps(result, sort_keys=True))
     else:
-        print(result['status'] + (' ' + result['code'] if result['code'] else ''))
+        if result.get('summary'):
+            print(result['summary'])
+        else:
+            print(result['status'] + (' ' + result['code'] if result['code'] else ''))
         if result['recovery']:
             print('Next recovery step: ' + result['recovery'])
         if result.get('recovery_command'):
             print('Recovery command: ' + result['recovery_command'])
+    if args.action == 'defer-pod':
+        return 0 if result['code'] in ('pod_deferred', 'pod_resumed', 'already_deferred') else 1
     if args.action == 'boot-resume':
         return 0 if (result['code'] in ('boot_resume_disabled', 'no_active_restore')
                      or (result['status'] in ('COMPLETE', 'FAILED_RESTORED') and not result['code'])) else 1
