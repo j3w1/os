@@ -11683,13 +11683,16 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
         rep_native, _ = self._missing_run_native_524(rec, untagged, new_run_id='run_rep524')
         self.store.update_state(lambda s: s.update(setup={'release': '4.0.0', 'by': 'owner-ssh'}, mode='normal'))
-        admin = adm.Admin(store=self.store, registered=['os'], runner=lambda argv, **kw: (0, b'', b''))
+        policy_path = self.store.root / 'admin.json'
+        policy_path.write_text(json.dumps({'owner': {'telegram_user_id': 1, 'github_user_id': 1}}), encoding='utf-8')
         owner = {'kind': 'owner', 'peer': 'owner', 'session': 'session-524.scope'}
         req = {'v': 3, 'capability': 'dev.roles.resume', 'args': {'role': 'lead', 'project': 'os'},
                'client_ref': 'resume-524-repeat'}
         with contextlib.ExitStack() as stack:
             for ctx in self.host_patches():
                 stack.enter_context(ctx)
+            stack.enter_context(patch.object(adm, 'POLICY', policy_path))
+            admin = adm.Admin(store=self.store, registered=['os'], runner=lambda argv, **kw: (0, b'', b''))
             stack.enter_context(patch.object(rt, 'Native', return_value=rep_native))
             stack.enter_context(patch.object(adm, 'Admin', return_value=admin))
             first = admin.request(req, owner)
