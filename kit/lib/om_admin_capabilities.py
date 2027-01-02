@@ -828,7 +828,7 @@ CAPABILITIES = (
                'sets installs=on in the administrator store (by=owner-card); refused before Jan 11 China time, while stopped, or on a foreign store',
                'administrator store installs state',
                locks=('release:dev',), idempotency='idempotent', cancel='none',
-               positive=({},), negative=(({'extra': 1}, 'unknown_arg'),), implemented='M2',
+               positive=({},), negative=(({'extra': 1}, 'unknown_key'),), implemented='M2',
                note='Only j3w1\'s own confirmation card (kind=decision, decision_origin=owner-card) can admit this; '
                     'away mode cannot pick it. Turning off always works at once via sudo omctl host admin installs off apply.'),
     Capability('dev.release.install', 'D', 'Install a reviewed OS release on dev once in an OS root unit: '

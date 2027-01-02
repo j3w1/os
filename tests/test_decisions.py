@@ -595,7 +595,7 @@ class AutoInstallOnCardTests(unittest.TestCase):
         import tempfile, pathlib
 
         cap = caps.get('dev.release.auto_install_on')
-        self.assertEqual(cap.confirm, 'required')
+        self.assertEqual(cap.status, 'required')
         self.assertEqual(cap.validate({}, {}), {})
         with self.assertRaises(caps.Invalid):
             cap.validate({'extra': 1}, {})
