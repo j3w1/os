@@ -115,7 +115,8 @@ jobs:
           part = os.environ['PART']
           modules = os.environ['MODULES'] or ','.join(groups.GROUPS[os.environ['SUBJECT']])
           report = os.path.join(os.environ['RUNNER_TEMP'], f'tests-{part}.json')
-          sys.exit(runner.main(['--only', modules, '--jobs', '4', '--timings-out', report]))
+          # Cap concurrent Chromium units at 2 on 4-vCPU runners so 4 browsers cannot starve taps (#471).
+          sys.exit(runner.main(['--only', modules, '--jobs', '4', '--chromium-jobs', '2', '--timings-out', report]))
           PY
       - name: Show failures, skips and the ten slowest tests
         if: ${{ !cancelled() }}
