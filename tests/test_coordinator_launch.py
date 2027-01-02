@@ -22133,6 +22133,11 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
         self.assertTrue(launch._is_valid_switch_answer('Switch the orchestrator to neon medium', route, worktree=worktree))
         self.assertFalse(launch._valid_card_subject_for_worktree('Orchestration route switch', worktree))
         self.assertFalse(launch._is_valid_switch_answer('Switch the orchestration to neon medium', route, worktree=worktree))
+        self.assertFalse(launch._has_coordinator_switch_target('Switch ce-operator to neon medium'))
+        self.assertFalse(launch._has_coordinator_switch_target('Switch ce-operator-notes to neon medium'))
+        self.assertIsNone(launch.route_switch_card_check('demo/issue-42', 'Audit ce-operator docs with neon', ['Yes', 'No']))
+        self.assertIsNone(launch.route_switch_card_check('demo/issue-42', 'Update ce-operator-notes on astra medium', ['Yes', 'No']))
+        self.assertTrue(launch._has_coordinator_switch_target('Switch the orchestrator to neon medium'))
 
 
 class OwnerWordsFreeForm414Tests(unittest.TestCase):

@@ -4616,6 +4616,108 @@ class TelegramResultsEndToEndTests(unittest.TestCase):
             self.assertIn('no open Pod objective for os#42', first_line)
             self.assertEqual(rest, words)
 
+        # 5. a1.3: multi-line / trailing-period verification reason collapses to one clean line
+        class BrokenPodNative(FakeNative):
+            def pod_objectives(self):
+                import om_pod_reads
+                raise om_pod_reads.Problem('pod_unreadable', 'line one\nline two.')
+
+        sent.clear()
+        with patch.object(fam_pod, 'Native', BrokenPodNative), \
+                patch.object(fam_pod, 'send_to_run', fake_send), \
+                patch.object(tr, '_target_role_run', return_value=('run_dir', 'os')):
+            words = 'To the orchestrator of os#123:\nCheck status'
+            out = tr._direct_handover(self.admin, summary='Check', words=words)
+            self.assertTrue(out['delivered'])
+            first_line, rest = sent[-1][2].split('\n', 1)
+            self.assertNotIn('\n', first_line)
+            self.assertTrue(first_line.endswith('line one line two.'))
+            self.assertFalse(first_line.endswith('..'))
+            self.assertEqual(rest, words)
+
+        # 6. a1.1: prior_attempt=True recovers Director fallback receipt (with message_id footer) and returns target='the Director'
+        words = 'To the orchestrator of os#123:\nRetry check'
+        sent.clear()
+        with patch.object(fam_pod, 'Native', EmptyNative), \
+                patch.object(fam_pod, 'send_to_run', fake_send), \
+                patch.object(tr, '_target_role_run', return_value=('run_dir', 'os')):
+            first = tr._direct_handover(
+                self.admin, summary='Retry check', words=words, update_id=88, message_id=77,
+                retry_request='req_fallback_123', prefix=True,
+            )
+            self.assertTrue(first['delivered'])
+            self.assertEqual(first['target'], 'the Director')
+            delivered_body = sent[-1][2]
+            self.assertIn('Telegram message ID: 77.', delivered_body)
+
+        class FallbackReceiptNative(FakeNative):
+            def orca(self, *args, **kwargs):
+                if args[:3] == ('orchestration', 'request-show', '--request'):
+                    return {
+                        'ok': True,
+                        'result': {
+                            'requestId': 'req_fallback_123',
+                            'method': 'orchestration.send',
+                            'state': 'completed',
+                            'receipt': {
+                                'message': {
+                                    'id': 'msg_fallback',
+                                    'from_handle': fam_pod.SERVICE_SENDER,
+                                    'to_handle': 'run:run_dir',
+                                    'run_id': 'run_dir',
+                                    'subject': 'CE owner handover (tg:88)',
+                                    'body': delivered_body,
+                                }
+                            },
+                        },
+                    }
+                return super().orca(*args, **kwargs)
+
+        with patch.object(fam_pod, 'Native', FallbackReceiptNative):
+            recovered = tr._direct_handover(
+                self.admin, summary='Retry check', words=words, update_id=88, message_id=77,
+                retry_request='req_fallback_123', prior_attempt=True, prefix=True,
+            )
+            self.assertTrue(recovered['delivered'])
+            self.assertEqual(recovered['run'], 'run_dir')
+            self.assertEqual(recovered['target'], 'the Director')
+            self.assertEqual(recovered['message'], 'msg_fallback')
+
+        # 7. a1.4: relay_work action='prefix', default_director=True, positive message_id routes both coordinator and fallback
+        import hashlib
+        words_prefix = 'To the orchestrator of os#123:\nCheck relay prefix'
+        req_prefix = {
+            'v': 1, 'op': 'relay.work', 'action': 'prefix', 'default_director': True, 'identity': 'ok',
+            'update_id': 91, 'message_id': 92, 'owner_words': words_prefix,
+            'ingress': {
+                'ok': True,
+                'message': {
+                    'kind': 'message', 'update_id': 91, 'message_id': 92, 'date': 1_798_850_000,
+                    'forwarded': False, 'via_bot': False,
+                    'owner_words': words_prefix,
+                    'text_sha256': hashlib.sha256(words_prefix.encode()).hexdigest(),
+                },
+            },
+        }
+        sent.clear()
+        with patch.object(fam_pod, 'Native', FakeNative), patch.object(fam_pod, 'send_to_run', fake_send):
+            res_ok = tr.relay_work(self.admin, req_prefix, {'kind': 'relay'})
+            self.assertTrue(res_ok['delivered'])
+            self.assertEqual(res_ok['run'], 'run_coord123')
+            self.assertEqual(res_ok['target'], 'the os#123 coordinator')
+            self.assertEqual(sent[-1][2], words_prefix)
+
+        sent.clear()
+        with patch.object(fam_pod, 'Native', EmptyNative), \
+                patch.object(fam_pod, 'send_to_run', fake_send), \
+                patch.object(tr, '_target_role_run', return_value=('run_dir', 'os')):
+            res_fb = tr.relay_work(self.admin, req_prefix, {'kind': 'relay'})
+            self.assertTrue(res_fb['delivered'])
+            self.assertEqual(res_fb['run'], 'run_dir')
+            self.assertEqual(res_fb['target'], 'the Director')
+            self.assertIn('OS could not verify the named recipient (os#123 coordinator):', sent[-1][2])
+            self.assertIn('Telegram message ID: 92.', sent[-1][2])
+
     def test_write_status_file_preserves_default_off_behavior_and_runs_optional_rollback_under_held_lock(self):
         import om_core as c
         import fcntl

@@ -19747,6 +19747,7 @@ assert.ok(omittedHtml.includes('Weekly delivery counters unavailable.'));
             'Update ce-operator-notes',
             'Send orchestration mail',
             'Check orchestration status',
+            'Run orca orchestration check',
         ):
             with self.subTest(title=false_title):
                 self.assertEqual(live_feed._infer_role(title=false_title), 'worker')
