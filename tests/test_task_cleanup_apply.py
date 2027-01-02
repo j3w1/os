@@ -363,10 +363,9 @@ class TestTaskCleanupApply(unittest.TestCase):
         self.assertIsNotNone(self.tca._is_excluded('demo', self.repo_root, self.home / 'worktrees/other/wt', 'om/any'))
 
     def test_a1_1_a1_2_saved_single_pane_strict_processless_and_real_agent_envelope(self):
+        # Multi-pane saved layout and live agent by worktreeId keep folder with 0 errors
         d1, br1, _ = self._make_job('multi-pane', 40)
         self.saved_tabs['tab-multi-pane'] = (f'demo::{d1}', ['leaf-multi-pane', 'leaf-extra'])
-        d2, br2, _ = self._make_job('writable-tab', 41, with_tab=False)
-        self._add_tab('writable-tab', d2, writable=True)
         d3, br3, _ = self._make_job('agent-wt', 42, with_tab=False)
         self.agents.append({'hostId': 'local', 'kind': 'claude', 'state': 'working',
                             'worktreeId': f'demo::{d3}', 'orcaSessionId': 'sess-1'})
@@ -375,11 +374,20 @@ class TestTaskCleanupApply(unittest.TestCase):
         self.assertEqual(d['errors'], [])
         self.assertEqual(d['removed'], [])
         self.assertEqual(self.closed_tabs, [])
-        for path, br in ((d1, br1), (d2, br2), (d3, br3)):
+        for path, br in ((d1, br1), (d3, br3)):
             self.assertTrue(path.exists() and self._branch_exists(br))
+        # Disconnected-but-writable terminal keeps tab & folder (a1.2 strict processless)
+        self.terminals.clear(); self.pres.clear(); self.saved_tabs.clear(); self.agents.clear()
+        self._cleanup_job('multi-pane', d1, br1); self._cleanup_job('agent-wt', d3, br3)
+        d2, br2, _ = self._make_job('writable-tab', 41, with_tab=False)
+        self._add_tab('writable-tab', d2, writable=True)
+        res2 = self.tca.run_cleanup(projects=['demo'], apply=True)
+        self.assertEqual(res2['projects']['demo']['removed'], [])
+        self.assertEqual(self.closed_tabs, [])
+        self.assertTrue(d2.exists() and self._branch_exists(br2))
 
     def test_a1_3_terminal_show_mismatch_bad_close_reply_and_tab_still_present(self):
-        for case in ('show_runtime', 'show_leaf', 'show_live', 'bad_close', 'still_present'):
+        for case in ('show-runtime', 'show-leaf', 'show-live', 'bad-close', 'still-present'):
             with self.subTest(case=case):
                 self.terminals.clear(); self.pres.clear(); self.saved_tabs.clear(); self.closed_tabs.clear()
                 self.show_override.clear(); self.show_runtime_id = None; self.close_reply_override = None
@@ -389,21 +397,21 @@ class TestTaskCleanupApply(unittest.TestCase):
                 try:
                     h = f'term_{name}'
                     row = dict(self.terminals[0])
-                    if case == 'show_runtime':
+                    if case == 'show-runtime':
                         self.show_runtime_id = 'rt-other-9999'
-                    elif case == 'show_leaf':
+                    elif case == 'show-leaf':
                         self.show_override[h] = {**row, 'leafId': 'leaf-different'}
-                    elif case == 'show_live':
+                    elif case == 'show-live':
                         self.show_override[h] = {**row, 'connected': True, 'writable': True, 'ptyId': 'pty-1'}
-                    elif case == 'bad_close':
+                    elif case == 'bad-close':
                         self.close_reply_override = {'ok': True, 'result': {'close': {'handle': h, 'closeMode': 'pane', 'ptyStopVerdict': None}}, '_meta': {'runtimeId': self.runtime_id}}
-                    elif case == 'still_present':
+                    elif case == 'still-present':
                         self.keep_tab_after_close = True
                     res = self.tca.run_cleanup(projects=['demo'], apply=True)
                     d = res['projects']['demo']
                     self.assertTrue(dest.exists() and self._branch_exists(br))
                     self.assertEqual([r for r in d['removed'] if r['kind'] in ('folder', 'local-branch')], [])
-                    if case.startswith('show_'):
+                    if case.startswith('show-'):
                         self.assertEqual(self.closed_tabs, [])
                         self.assertTrue(any('terminal show mismatch' in k['reason'] for k in d['kept']))
                     else:
@@ -444,7 +452,7 @@ class TestTaskCleanupApply(unittest.TestCase):
             self.tc.folder_procs(str(self.repo_root))
 
     def test_stop_between_preview_and_step1_tab_close(self):
-        cases = ('dirty', 'ignored', 'lock', 'new_commit', 'open_pod', 'open_pr', 'live_proc', 'role', 'runtime_changed')
+        cases = ('dirty', 'ignored', 'lock', 'new-commit', 'open-pod', 'open-pr', 'live-proc', 'role', 'runtime-changed')
         for idx, case in enumerate(cases):
             with self.subTest(case=case):
                 self.terminals.clear(); self.pres.clear(); self.saved_tabs.clear(); self.closed_tabs.clear()
@@ -461,20 +469,20 @@ class TestTaskCleanupApply(unittest.TestCase):
                             (dest / 'a.tmp').write_text('x\n', encoding='utf-8')
                         elif case == 'lock':
                             self._git(self.repo_root, 'worktree', 'lock', str(dest))
-                        elif case == 'new_commit':
+                        elif case == 'new-commit':
                             (dest / 'c2.txt').write_text('c2\n', encoding='utf-8')
                             self._git(dest, 'add', 'c2.txt'); self._git(dest, 'commit', '-m', 'c2')
-                        elif case == 'open_pod':
+                        elif case == 'open-pod':
                             self.pod_open.append({'objective': 'late-open', 'repository': 'example-owner/demo',
                                                   'worktree': str(dest), 'branch': br, 'run': None, 'pr': None,
                                                   'target': 'main', 'opened': '2026-01-04T00:00:00Z', 'unaccepted': []})
-                        elif case == 'open_pr':
+                        elif case == 'open-pr':
                             self.open_prs.append({'number': 500 + idx, 'state': 'open', 'head': {'ref': 'om/sub'}, 'base': {'ref': br}})
-                        elif case == 'live_proc':
+                        elif case == 'live-proc':
                             self.folder_procs_map[str(dest)] = {'held': True, 'reason': 'live process in folder'}
                         elif case == 'role':
                             self.roles['roles'][str(dest)] = 'reserved lead worktree'
-                        elif case == 'runtime_changed':
+                        elif case == 'runtime-changed':
                             self.runtime_id = f'rt-restarted-{idx}'
 
                     res = self.tca.run_cleanup(projects=['demo'], apply=True, on_preview=mutate_after_preview)
@@ -487,7 +495,7 @@ class TestTaskCleanupApply(unittest.TestCase):
                     self._cleanup_job(name, dest, br)
 
     def test_stop_between_step1_tab_close_and_step2_folder_remove(self):
-        cases = ('late_tab', 'live_proc', 'open_pr', 'role', 'inode_swap', 'dirty', 'lock', 'submodule', 'hidden_flag', 'new_commit')
+        cases = ('late-tab', 'live-proc', 'open-pr', 'role', 'inode-swap', 'dirty', 'lock', 'submodule', 'hidden-flag', 'new-commit')
         for idx, case in enumerate(cases):
             with self.subTest(case=case):
                 self.terminals.clear(); self.pres.clear(); self.saved_tabs.clear(); self.closed_tabs.clear()
@@ -498,15 +506,15 @@ class TestTaskCleanupApply(unittest.TestCase):
                 backup = self.tmp / f'moved-{idx}'
                 try:
                     def mutate_after_close(_h):
-                        if case == 'late_tab':
+                        if case == 'late-tab':
                             self._add_tab(f'late-{idx}', dest)
-                        elif case == 'live_proc':
+                        elif case == 'live-proc':
                             self.folder_procs_map[str(dest)] = {'held': True, 'reason': 'live process'}
-                        elif case == 'open_pr':
+                        elif case == 'open-pr':
                             self.open_prs.append({'number': 600 + idx, 'state': 'open', 'head': {'ref': br}, 'base': {'ref': 'main'}})
                         elif case == 'role':
                             self.roles['branches'][br] = 'reserved lead branch'
-                        elif case == 'inode_swap':
+                        elif case == 'inode-swap':
                             dest.rename(backup)
                             dest.mkdir()
                             (dest / '.git').write_text((backup / '.git').read_text(encoding='utf-8'), encoding='utf-8')
@@ -516,9 +524,9 @@ class TestTaskCleanupApply(unittest.TestCase):
                             self._git(self.repo_root, 'worktree', 'lock', str(dest))
                         elif case == 'submodule':
                             (dest / '.gitmodules').write_text('[submodule "x"]\n', encoding='utf-8')
-                        elif case == 'hidden_flag':
+                        elif case == 'hidden-flag':
                             self._git(dest, 'update-index', '--assume-unchanged', f'{name}.txt')
-                        elif case == 'new_commit':
+                        elif case == 'new-commit':
                             (dest / 'm2.txt').write_text('m2\n', encoding='utf-8')
                             self._git(dest, 'add', 'm2.txt'); self._git(dest, 'commit', '-m', 'm2')
 
@@ -543,7 +551,7 @@ class TestTaskCleanupApply(unittest.TestCase):
                 self.wt.execute(['git', '-C', str(self.repo_root), 'worktree', 'remove', str(self.wt_parent / 'absent')], quiet=True)
         self.assertEqual(qbuf.getvalue(), '')
 
-        for err_kind in ('called_process', 'timeout', 'os_gone'):
+        for err_kind in ('called-process', 'timeout', 'os-gone'):
             with self.subTest(err_kind=err_kind):
                 self.terminals.clear(); self.pres.clear(); self.saved_tabs.clear(); self.closed_tabs.clear()
                 self.on_after_close = None; self.on_before_remove = None
@@ -554,11 +562,11 @@ class TestTaskCleanupApply(unittest.TestCase):
                 try:
                     def fail_second(cmd, *, quiet=False):
                         if str(d_bad) in cmd:
-                            if err_kind == 'called_process':
+                            if err_kind == 'called-process':
                                 raise subprocess.CalledProcessError(1, cmd, output='fatal: simulated git error\n')
                             if err_kind == 'timeout':
                                 raise subprocess.TimeoutExpired(cmd, 30.0)
-                            if err_kind == 'os_gone':
+                            if err_kind == 'os-gone':
                                 self._git(self.repo_root, 'worktree', 'remove', '--force', str(d_bad))
                                 raise OSError('I/O failure')
                         return real_exec(cmd, quiet=quiet)
@@ -574,7 +582,7 @@ class TestTaskCleanupApply(unittest.TestCase):
                     self.assertTrue(self._branch_exists(br_bad))
                     self.assertNotIn(('local-branch', br_bad), [(r['kind'], r['name']) for r in d['removed']])
                     self.assertTrue(d['errors'])
-                    if err_kind == 'os_gone':
+                    if err_kind == 'os-gone':
                         self.assertTrue(any('folder state unknown after error' in e for e in d['errors']), msg=str(d))
                     else:
                         self.assertTrue(d_bad.exists())
@@ -584,7 +592,7 @@ class TestTaskCleanupApply(unittest.TestCase):
                     self._cleanup_job(bad_name, d_bad, br_bad)
 
     def test_stop_between_step2_folder_remove_and_step3_local_branch_delete(self):
-        cases = ('moved', 'symref', 'repo_lock', 'open_pr_base', 'role_branch', 'open_pod', 'checked_out', 'gh_fail')
+        cases = ('moved', 'symref', 'repo-lock', 'open-pr-base', 'role-branch', 'open-pod', 'checked-out', 'gh-fail')
         for idx, case in enumerate(cases):
             with self.subTest(case=case):
                 self.terminals.clear(); self.pres.clear(); self.saved_tabs.clear(); self.closed_tabs.clear()
@@ -601,20 +609,20 @@ class TestTaskCleanupApply(unittest.TestCase):
                             self._git(self.repo_root, 'update-ref', f'refs/heads/{br}', self._git(self.repo_root, 'rev-parse', 'main'))
                         elif case == 'symref':
                             self._git(self.repo_root, 'symbolic-ref', f'refs/heads/{br}', 'refs/heads/main')
-                        elif case == 'repo_lock':
+                        elif case == 'repo-lock':
                             (self.repo_root / '.git/packed-refs.lock').write_text('lock\n', encoding='utf-8')
-                        elif case == 'open_pr_base':
+                        elif case == 'open-pr-base':
                             self.open_prs.append({'number': 700 + idx, 'state': 'open', 'head': {'ref': 'om/sub'}, 'base': {'ref': br}})
-                        elif case == 'role_branch':
+                        elif case == 'role-branch':
                             self.roles['branches'][br] = 'reserved lead branch'
-                        elif case == 'open_pod':
+                        elif case == 'open-pod':
                             self.pod_open.append({'objective': 'late-pod', 'repository': 'example-owner/demo',
                                                   'worktree': str(self.wt_parent / 'other'), 'branch': 'om/other',
                                                   'run': None, 'pr': None, 'target': br,
                                                   'opened': '2026-01-04T00:00:00Z', 'unaccepted': []})
-                        elif case == 'checked_out':
+                        elif case == 'checked-out':
                             self._git(self.repo_root, 'worktree', 'add', str(co_dir), br)
-                        elif case == 'gh_fail':
+                        elif case == 'gh-fail':
                             self.gh_fail = True
 
                     self.on_after_remove = mutate_after_remove
@@ -624,7 +632,7 @@ class TestTaskCleanupApply(unittest.TestCase):
                     self.assertIn(('folder', name), [(r['kind'], r['name']) for r in d['removed']])
                     self.assertNotIn(('local-branch', br), [(r['kind'], r['name']) for r in d['removed']])
                     self.assertTrue(self._branch_exists(br), msg=case)
-                    if case == 'gh_fail':
+                    if case == 'gh-fail':
                         self.assertTrue(d['errors'])
                     else:
                         self.assertTrue(any(k['item'] == f'branch:{br}' for k in d['kept']), msg=str(d))

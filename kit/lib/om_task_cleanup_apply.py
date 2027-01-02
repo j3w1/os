@@ -174,11 +174,11 @@ def _apply_one(rn: str, root: pathlib.Path, p: dict[str, Any], rep: dict[str, An
             rep['kept'].append({'item': item, 'reason': f"tab closed, folder kept: {why3 or 'changed after tab close'}"}); return 'kept'
         s2 = s3
     def _final() -> None:
-        fresh_roles = tc._state('role-reservations', rn)
-        if not isinstance(fresh_roles.get('roles'), dict) or not isinstance(fresh_roles.get('branches'), dict): raise tc.ReadError('Role reservations malformed.')
+        fresh_roles, fresh_pres = tc._state('role-reservations', rn), tc._state('presentation', rn).get('records')
+        if not isinstance(fresh_roles.get('roles'), dict) or not isinstance(fresh_roles.get('branches'), dict) or not isinstance(fresh_pres, list): raise tc.ReadError('Role or presentation state malformed.')
         if why_ex := _is_excluded(rn, root, dest, p['branch'], fresh_roles, keep): raise ValueError('kept: ' + why_ex)
         if tc._protected_branch(p['branch'], fresh_roles, s2['default_br'], p['target']): raise ValueError(f"kept: protected or default branch ({p['branch']})")
-        if still_orca := tc._inspect_orca(dest, s2['pres'], allow_tabs=set()): raise ValueError('kept: ' + still_orca)
+        if still_orca := tc._inspect_orca(dest, fresh_pres, allow_tabs=set()): raise ValueError('kept: ' + still_orca)
         if why_local := tc._local_check(root, dest, p['sha'], p['branch'], expected_id=p['id']): raise ValueError('kept: ' + why_local)
     try:
         _final()
