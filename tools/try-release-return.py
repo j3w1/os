@@ -20,6 +20,19 @@ Cases:
     intent and executes the retained v1 copy directly via python3 -I without relying on the
     broken v2 candidate command; verifies restored v1 version, managed ledger integrity,
     working omctl, and active real systemd service.
+- box5:
+  - Broken v2 breaks Watch (om-monitor.service), Telegram relay (om-telegram-relay.service),
+    installed omctl, and installed om_admin_fam_pod.py on disk.
+  - Real systemd transient unit (om-release-install.service) executes ExecStopPost using the
+    frozen .pyz worker built before the swap, delivering the call for help to the lead Run
+    via the local Orca stub without Watch, Telegram relay, or installed v2 modules.
+- box7:
+  - Verifies om-release-recover.service is installed (not enabled) and manual start while
+    BOOT_RESUME_ENABLED=False is a clean no-op.
+  - Forces automatic return (in-container only, no env var read by production code), then
+    proves missing/broken settings.toml stops cleanly without substituting saved settings or
+    overwriting owner edits or leaving unit drop-ins, and that repairing settings.toml lets
+    real systemctl start om-release-recover.service complete recovery once (bounded one-try).
 """
 from __future__ import annotations
 
@@ -53,6 +66,7 @@ PATHS = frozenset({
     'kit/lib/om_release_jobs.py',
     'kit/lib/om_release_lane.py',
     'kit/lib/om_retention.py',
+    'kit/templates/om-release-recover.service',
     'tools/try-release-return.py',
     '.github/workflows/pr.yml',
 })
@@ -554,8 +568,342 @@ def run_case_box4(work_root: pathlib.Path) -> None:
     )
 
 
+def reset_container_trial_state() -> None:
+    """Clean container-only trial state between cases inside a single disposable container."""
+    for unit in (TRIAL_UNIT, 'om-monitor.service', 'om-telegram-relay.service',
+                 'om-release-recover.service', 'om-release-install.service'):
+        subprocess.run(['systemctl', 'stop', unit], capture_output=True)
+        subprocess.run(['systemctl', 'reset-failed', unit], capture_output=True)
+        unit_file = pathlib.Path('/etc/systemd/system') / unit
+        unit_file.unlink(missing_ok=True)
+        dropin_dir = pathlib.Path('/etc/systemd/system') / (unit + '.d')
+        if dropin_dir.exists():
+            shutil.rmtree(dropin_dir)
+    pathlib.Path('/etc/systemd/system/om-workloads.slice').unlink(missing_ok=True)
+    subprocess.run(['systemctl', 'daemon-reload'], capture_output=True)
+    for target in (
+        pathlib.Path('/usr/local/lib/om'),
+        pathlib.Path('/var/lib/om'),
+        pathlib.Path('/etc/om'),
+        pathlib.Path('/var/tmp/trial-orca-inbox'),
+    ):
+        if target.is_symlink() or target.is_file():
+            target.unlink(missing_ok=True)
+        elif target.exists():
+            shutil.rmtree(target)
+    for bin_file in (pathlib.Path('/usr/local/bin/omctl'), pathlib.Path('/usr/local/bin/orca-ide')):
+        bin_file.unlink(missing_ok=True)
+    for name in list(sys.modules):
+        if name == 'omctl' or name.startswith(('om_', 'omctl.')):
+            sys.modules.pop(name, None)
+
+
+def _install_failing_service(unit_name: str, description: str) -> None:
+    unit_path = pathlib.Path('/etc/systemd/system') / unit_name
+    unit_path.write_text(
+        f'[Unit]\nDescription={description}\n\n'
+        '[Service]\nType=oneshot\nExecStart=/usr/bin/false\nRestart=no\n',
+        encoding='utf-8',
+    )
+    unit_path.chmod(0o644)
+
+
+# ---------- Case: Box 5 (frozen ExecStopPost lead alert with Watch + Telegram relay broken) ----------
+
+def run_case_box5(work_root: pathlib.Path) -> None:
+    """Prove Box 5 of #168: frozen .pyz ExecStopPost mails the lead even when Watch, Telegram relay, and v2 kit fail."""
+    prepare_container_host(work_root)
+    installed = pathlib.Path('/usr/local/lib/om')
+    src_kit = work_root / 'kit'
+    install_kit_tree(src_kit, installed, version='0.6.900', commit='a' * 40)
+
+    # Provide om-workloads.slice so systemd-run admits om-release-install.service cleanly.
+    slice_path = pathlib.Path('/etc/systemd/system/om-workloads.slice')
+    slice_path.write_text('[Unit]\nDescription=Trial workloads slice\n\n[Slice]\n', encoding='utf-8')
+    slice_path.chmod(0o644)
+
+    # Install Watch (om-monitor.service) and Telegram relay (om-telegram-relay.service) initially healthy.
+    install_trial_service('om-monitor.service')
+    install_trial_service('om-telegram-relay.service')
+
+    sys.path.insert(0, str(installed / 'lib'))
+    import om_core as core
+    import om_release_jobs as jobs
+
+    # Install a local Orca stub at /usr/local/bin/orca-ide recording lead mail as the owner user.
+    inbox_dir = pathlib.Path('/var/tmp/trial-orca-inbox')
+    inbox_dir.mkdir(parents=True, exist_ok=True)
+    uid, gid = core.uidgid()
+    os.chown(inbox_dir, uid, gid)
+    inbox_dir.chmod(0o755)
+    inbox_file = inbox_dir / 'inbox.json'
+
+    orca_stub = pathlib.Path('/usr/local/bin/orca-ide')
+    orca_stub.write_text(
+        '#!/usr/bin/env python3\n'
+        'import json, pathlib, sys\n'
+        f'inbox = pathlib.Path({str(inbox_file)!r})\n'
+        'args = sys.argv[1:]\n'
+        'def opt(flag):\n'
+        '    return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else None\n'
+        'rows = json.loads(inbox.read_text(encoding="utf-8")) if inbox.exists() else []\n'
+        'rows.append({"argv": args, "to": opt("--to"), "subject": opt("--subject"), "body": opt("--body")})\n'
+        'inbox.write_text(json.dumps(rows, indent=2) + "\\n", encoding="utf-8")\n'
+        'print(json.dumps({"ok": True, "id": "req_trial_box5", "_meta": {"runtimeId": "rt_trial_box5"}, '
+        '"result": {"message": {"id": "msg_trial_box5"}}}))\n',
+        encoding='utf-8',
+    )
+    orca_stub.chmod(0o755)
+
+    # Queue the detached release job BEFORE the bad v2 swap so its frozen .pyz is built from good v1.
+    lead_run = 'run_trial_lead_box5'
+    bad_commit = 'b' * 40
+    with jobs._admission('install'):
+        job = jobs._queue('install', bad_commit, lead_run)
+    pyz_path = jobs._record('install', job['id']).with_suffix('.pyz')
+    assert pyz_path.is_file(), f'Expected frozen worker archive at {pyz_path}'
+
+    # Break Watch, break Telegram relay, break installed omctl, AND corrupt installed om_admin_fam_pod.py on disk.
+    _install_failing_service('om-monitor.service', 'Broken v2 Watch')
+    _install_failing_service('om-telegram-relay.service', 'Broken v2 Telegram relay')
+    subprocess.run(['systemctl', 'daemon-reload'], check=True)
+    subprocess.run(['systemctl', 'restart', 'om-monitor.service'], capture_output=True)
+    subprocess.run(['systemctl', 'restart', 'om-telegram-relay.service'], capture_output=True)
+    assert subprocess.run(['systemctl', 'is-failed', 'om-monitor.service'], capture_output=True, text=True).stdout.strip() == 'failed'
+    assert subprocess.run(['systemctl', 'is-failed', 'om-telegram-relay.service'], capture_output=True, text=True).stdout.strip() == 'failed'
+
+    broken_omctl = installed / 'bin/omctl'
+    broken_omctl.write_text('#!/bin/sh\necho "FAIL: broken v2 installer" >&2\nexit 99\n', encoding='utf-8')
+    broken_omctl.chmod(0o755)
+    (installed / 'lib/om_admin_fam_pod.py').write_text('def broken(:\n', encoding='utf-8')
+
+    # Submit via real systemd-run (ExecStopPost runs the frozen .pyz finish hook).
+    submitted = jobs._submit(job)
+    assert submitted.get('ok') is True, f'Failed to submit release job unit: {submitted}'
+
+    deadline = time.monotonic() + 60
+    final_job = None
+    while time.monotonic() < deadline:
+        rec = jobs._read(jobs._record('install', job['id']))
+        unit_state = subprocess.run(['systemctl', 'is-active', jobs._unit('install')], capture_output=True, text=True).stdout.strip()
+        if rec.get('mail') == 'msg_trial_box5' and unit_state not in ('active', 'activating', 'deactivating'):
+            final_job = rec
+            break
+        time.sleep(0.5)
+
+    assert final_job is not None, (
+        f'Frozen ExecStopPost did not confirm lead mail within timeout; job={jobs._read(jobs._record("install", job["id"]))}'
+    )
+    assert final_job['state'] == 'failed', f'Expected failed job state, got {final_job}'
+    assert final_job.get('child_exit') == 99, f'Expected broken installer child_exit 99, got {final_job}'
+    assert final_job['mail'] == 'msg_trial_box5', f'Expected confirmed mail receipt, got {final_job}'
+    assert inbox_file.is_file(), 'Local Orca stub received no call for help'
+    messages = json.loads(inbox_file.read_text(encoding='utf-8'))
+    assert len(messages) == 1, f'Expected exactly one lead mail, got {messages}'
+    msg = messages[0]
+    assert msg['to'] == 'run:' + lead_run, f'Unexpected mail recipient: {msg}'
+    assert '--type' in msg['argv'] and msg['argv'][msg['argv'].index('--type') + 1] == 'handoff', (
+        f'Expected wake handoff mail, got {msg["argv"]}'
+    )
+    assert 'failed' in (msg['subject'] or '').lower(), f'Unexpected mail subject: {msg}'
+    assert bad_commit in (msg['body'] or ''), f'Expected commit in mail body: {msg}'
+    assert 'broken v2 installer' in (msg['body'] or ''), f'Expected broken installer failure marker in body: {msg}'
+    print(
+        'PASS box5: broken Watch, broken Telegram relay, broken omctl, and broken installed om_admin_fam_pod.py; '
+        'frozen .pyz ExecStopPost still delivered the lead call for help.',
+        flush=True,
+    )
+
+
+# ---------- Case: Box 7 (forced auto-return, missing/broken/repaired settings, bounded boot resume) ----------
+
+def run_case_box7(work_root: pathlib.Path) -> None:
+    """Prove Box 7 of #168: auto-return, settings preservation, and bounded one-try boot resume."""
+    prepare_container_host(work_root)
+    installed = pathlib.Path('/usr/local/lib/om')
+    rollback = pathlib.Path('/var/lib/om/rollback')
+    src_kit = work_root / 'kit'
+
+    # 1. Install clean v1, production managed file + ledger, active service, and dormant om-release-recover.service.
+    install_kit_tree(src_kit, installed, version='0.6.900', commit='a' * 40)
+    install_trial_service(TRIAL_UNIT)
+    recover_unit = pathlib.Path('/etc/systemd/system/om-release-recover.service')
+    recover_unit.write_text((src_kit / 'templates/om-release-recover.service').read_text(encoding='utf-8'), encoding='utf-8')
+    recover_unit.chmod(0o644)
+    subprocess.run(['systemctl', 'daemon-reload'], check=True)
+    enabled_out = subprocess.run(['systemctl', 'is-enabled', 'om-release-recover.service'], capture_output=True, text=True).stdout.strip()
+    assert enabled_out == 'disabled', f'Expected om-release-recover.service disabled by default, got {enabled_out!r}'
+
+    sys.path.insert(0, str(installed / 'lib'))
+    import om_kit
+    import om_release as rel
+    import om_release_lane as lane
+
+    assert lane.INSTALL_LANE_ENABLED is False, 'INSTALL_LANE_ENABLED must default False'
+    assert lane.AUTO_RETURN_ENABLED is False, 'AUTO_RETURN_ENABLED must default False'
+    assert lane.BOOT_RESUME_ENABLED is False, 'BOOT_RESUME_ENABLED must default False'
+
+    managed_conf = pathlib.Path('/etc/om/trial-managed.conf')
+    install_managed_file(managed_conf, 'trial=v1\n', om_kit.INSTALL_FILES)
+    owner_note = pathlib.Path('/etc/om/owner-later-edit.conf')
+    owner_note.write_text('owner_edit=preserve_me\n', encoding='utf-8')
+
+    # 2. Swap to broken v2 (keeping verified v1 snapshot at rollback/kit-1) and force automatic return in-container.
+    tx_id = '7' * 32
+    tx = rel.Transaction(
+        tx_id, 'dev', '2027-01-02T00:00:00+00:00',
+        from_version='0.6.900', to_version='0.6.901', source_commit='b' * 40,
+        status='complete', completed_at='2027-01-02T00:00:02+00:00',
+        installed_release_changed=True, config_reconciled=True, pending_activation_unknown=False,
+        phases=[{'name': 'admin-migrate', 'status': 'done', 'effect': {'known': True, 'changed': False}}],
+        browser_engine={'state': 'absent'},
+        hermes={'state': 'current', 'managed_changed': False},
+    )
+    tx.save()
+
+    snap = rollback / 'kit-1'
+    with patch.object(lane, 'INSTALL_LANE_ENABLED', True):
+        prepared = lane.prepare(tx)
+    shutil.copytree(installed, snap, symlinks=False)
+    install_kit_tree(src_kit, installed, version='0.6.901', commit='b' * 40, break_omctl=True)
+    with patch.object(lane, 'INSTALL_LANE_ENABLED', True):
+        lane.record_candidate(prepared, installed)
+        lane.bind(prepared)
+
+    # Enable automatic return ONLY inside this disposable container via in-process patch (never an env var).
+    with (patch.object(lane, 'INSTALL_LANE_ENABLED', True),
+          patch.object(lane, 'AUTO_RETURN_ENABLED', True)):
+        settled = lane.evaluate_and_settle(
+            lane.load(),
+            tx=tx,
+            check_command=lambda: ('fail', 'candidate_command_failed'),
+            check_admission=lambda: ('fail', 'capabilities_admission_failed'),
+        )
+    assert settled['status'] == 'RESTORE' and settled['recovery'] == 'restore_intent_recorded', (
+        f'Expected forced auto-return to enter RESTORE, got {settled}'
+    )
+
+    # 3. Starting om-release-recover.service while BOOT_RESUME_ENABLED=False must be a clean no-op.
+    noop = subprocess.run(['systemctl', 'start', 'om-release-recover.service'], capture_output=True, text=True)
+    assert noop.returncode == 0, f'Expected no-op exit 0 when BOOT_RESUME_ENABLED=False: {noop.stderr}'
+    rec_after_noop = lane.load()
+    assert rec_after_noop['status'] == 'RESTORE' and 'boot_resume_attempts' not in rec_after_noop, (
+        f'Expected no mutation when BOOT_RESUME_ENABLED=False, got {rec_after_noop}'
+    )
+
+    # 4. Enable BOOT_RESUME_ENABLED ONLY in the disposable container's broken v2 copy (retained v1 snapshot untouched).
+    v2_lane = installed / 'lib/om_release_lane.py'
+    v2_text = v2_lane.read_text(encoding='utf-8')
+    assert 'BOOT_RESUME_ENABLED = False' in v2_text
+    v2_lane.write_text(v2_text.replace('BOOT_RESUME_ENABLED = False', 'BOOT_RESUME_ENABLED = True', 1), encoding='utf-8')
+
+    # 5. Missing settings.toml: both retained recover CLI (from rollback/kit-1, outside /usr/local/lib/om)
+    # and enabled boot-resume CLI/service stop cleanly with settings_unreadable without substituting defaults
+    # or consuming boot_resume_attempts.
+    settings_path = pathlib.Path('/etc/om/settings.toml')
+    saved_settings = settings_path.read_text(encoding='utf-8')
+    journal_before_faults = lane.RECORD.read_text(encoding='utf-8')
+    settings_path.unlink()
+
+    rec_missing_cli = subprocess.run(
+        ['/usr/bin/python3', '-I', str(snap / 'lib/om_release_lane.py'), 'recover', '--transaction', tx_id, '--json'],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert rec_missing_cli.returncode == 1, f'Expected retained recover exit 1 on missing settings: {rec_missing_cli.stderr}'
+    rec_missing_json = json.loads(rec_missing_cli.stdout.strip().splitlines()[-1])
+    assert (rec_missing_json['status'], rec_missing_json['code']) == ('RESTORE', 'settings_unreadable'), (
+        f'Expected RESTORE settings_unreadable from retained recover, got {rec_missing_json}'
+    )
+    br_missing_cli = subprocess.run(
+        ['/usr/bin/python3', '-I', str(v2_lane), 'boot-resume', '--json'],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert br_missing_cli.returncode == 1, f'Expected boot-resume exit 1 on missing settings: {br_missing_cli.stderr}'
+    br_missing_json = json.loads(br_missing_cli.stdout.strip().splitlines()[-1])
+    assert (br_missing_json['status'], br_missing_json['code']) == ('RESTORE', 'settings_unreadable'), (
+        f'Expected RESTORE settings_unreadable from boot-resume, got {br_missing_json}'
+    )
+    missing_res = subprocess.run(['systemctl', 'start', 'om-release-recover.service'], capture_output=True, text=True)
+    assert missing_res.returncode != 0, 'Expected boot resume service to stop cleanly on missing settings.toml'
+    assert not settings_path.exists(), 'Recovery must never substitute saved settings for missing settings.toml'
+    assert not pathlib.Path('/etc/systemd/system/om-release-recover.service.d').exists(), 'No unit extensions allowed'
+    assert lane.RECORD.read_text(encoding='utf-8') == journal_before_faults
+    rec_missing = lane.load()
+    assert rec_missing['status'] == 'RESTORE' and rec_missing.get('boot_resume_attempts', 0) == 0, (
+        f'Missing settings must leave RESTORE untouched without burning attempt: {rec_missing}'
+    )
+
+    # 6. Broken settings.toml (owner edit): both retained recover CLI and enabled boot-resume CLI/service
+    # stop cleanly with settings_unreadable without overwriting owner's broken file or burning attempt.
+    broken_owner_settings = '# owner edit in progress\nbroken = [invalid\n'
+    settings_path.write_text(broken_owner_settings, encoding='utf-8')
+    rec_broken_cli = subprocess.run(
+        ['/usr/bin/python3', '-I', str(snap / 'lib/om_release_lane.py'), 'recover', '--transaction', tx_id, '--json'],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert rec_broken_cli.returncode == 1, f'Expected retained recover exit 1 on broken settings: {rec_broken_cli.stderr}'
+    rec_broken_json = json.loads(rec_broken_cli.stdout.strip().splitlines()[-1])
+    assert (rec_broken_json['status'], rec_broken_json['code']) == ('RESTORE', 'settings_unreadable'), (
+        f'Expected RESTORE settings_unreadable from retained recover, got {rec_broken_json}'
+    )
+    br_broken_cli = subprocess.run(
+        ['/usr/bin/python3', '-I', str(v2_lane), 'boot-resume', '--json'],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert br_broken_cli.returncode == 1, f'Expected boot-resume exit 1 on broken settings: {br_broken_cli.stderr}'
+    br_broken_json = json.loads(br_broken_cli.stdout.strip().splitlines()[-1])
+    assert (br_broken_json['status'], br_broken_json['code']) == ('RESTORE', 'settings_unreadable'), (
+        f'Expected RESTORE settings_unreadable from boot-resume, got {br_broken_json}'
+    )
+    broken_res = subprocess.run(['systemctl', 'start', 'om-release-recover.service'], capture_output=True, text=True)
+    assert broken_res.returncode != 0, 'Expected boot resume service to stop cleanly on broken settings.toml'
+    assert settings_path.read_text(encoding='utf-8') == broken_owner_settings, (
+        'Recovery must never overwrite a broken or owner-edited settings.toml'
+    )
+    assert lane.RECORD.read_text(encoding='utf-8') == journal_before_faults
+    rec_broken = lane.load()
+    assert rec_broken['status'] == 'RESTORE' and rec_broken.get('boot_resume_attempts', 0) == 0, (
+        f'Broken settings must leave RESTORE untouched without burning attempt: {rec_broken}'
+    )
+
+    # 7. Repair settings.toml with a distinct valid owner edit -> real systemctl start om-release-recover.service
+    # completes recovery once while preserving the owner's distinct settings edit!
+    repaired_owner_settings = saved_settings.rstrip('\n') + '\n# owner-repaired-box7\n'
+    settings_path.write_text(repaired_owner_settings, encoding='utf-8')
+    resumed = subprocess.run(['systemctl', 'start', 'om-release-recover.service'], capture_output=True, text=True)
+    assert resumed.returncode == 0, f'Expected repaired boot resume to succeed: {resumed.stderr}'
+    rec_done = lane.load()
+    assert rec_done['status'] == 'FAILED_RESTORED' and rec_done.get('boot_resume_attempts') == 1, (
+        f'Expected FAILED_RESTORED with boot_resume_attempts=1, got {rec_done}'
+    )
+    assert (installed / 'VERSION').read_text(encoding='utf-8').strip() == '0.6.900'
+    assert settings_path.read_text(encoding='utf-8') == repaired_owner_settings
+    assert owner_note.read_text(encoding='utf-8') == 'owner_edit=preserve_me\n'
+    assert om_kit.integrity(installed) == ([], False)
+    assert subprocess.run(['/usr/local/bin/omctl', '--help'], capture_output=True, text=True, timeout=30).returncode == 0
+    assert subprocess.run(['systemctl', 'is-active', TRIAL_UNIT], capture_output=True, text=True).stdout.strip() == 'active'
+    assert not pathlib.Path('/etc/systemd/system/om-release-recover.service.d').exists()
+
+    # 8. Strict one-try bound: a RESTORE record already at boot_resume_attempts=1 settles HOLD (boot_resume_exhausted).
+    exhausted_rec = dict(rec_missing, boot_resume_attempts=1)
+    lane.save(exhausted_rec)
+    with patch.object(lane, 'BOOT_RESUME_ENABLED', True):
+        bound_res = lane.boot_resume()
+    assert bound_res['status'] == 'HOLD' and bound_res['reason'] == 'boot_resume_exhausted', (
+        f'Expected strict one-try bound HOLD (boot_resume_exhausted), got {bound_res}'
+    )
+    print(
+        'PASS box7: om-release-recover.service disabled & no-op while off; forced auto-return entered RESTORE; '
+        'missing/broken settings stopped cleanly without overwriting owner edits; repaired boot resume restored v1 once '
+        'and strict one-try bound settled HOLD (boot_resume_exhausted) on repeat.',
+        flush=True,
+    )
+
+
 CASES = {
     'box4': run_case_box4,
+    'box5': run_case_box5,
+    'box7': run_case_box7,
 }
 
 
@@ -620,20 +968,17 @@ def run_in_container(cases: list[str]) -> int:
 
         dexec(['touch', str(CONTAINER_MARKER)], timeout=30)
         dexec(['pacman', '-Sy', '--noconfirm', '--needed', 'python'], timeout=300)
+        cmd = [
+            'docker', 'exec',
+            '-e', 'GITHUB_ACTIONS=true',
+            '-e', 'RUNNER_ENVIRONMENT=github-hosted',
+            container,
+            'python3', '-B', '/work/tools/try-release-return.py', '--inside-container',
+        ]
         for case in cases:
-            proc = subprocess.run(
-                [
-                    'docker', 'exec',
-                    '-e', 'GITHUB_ACTIONS=true',
-                    '-e', 'RUNNER_ENVIRONMENT=github-hosted',
-                    container,
-                    'python3', '-B', '/work/tools/try-release-return.py', '--inside-container', '--case', case,
-                ],
-                timeout=300,
-            )
-            if proc.returncode != 0:
-                return proc.returncode
-        return 0
+            cmd.extend(['--case', case])
+        proc = subprocess.run(cmd, timeout=300)
+        return proc.returncode
     finally:
         subprocess.run(['docker', 'rm', '-f', container], capture_output=True, timeout=60)
 
@@ -647,7 +992,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.inside_container:
         _require_disposable_container()
         work_root = pathlib.Path(__file__).resolve().parents[1]
-        for case in cases:
+        for idx, case in enumerate(cases):
+            if idx > 0:
+                reset_container_trial_state()
             CASES[case](work_root)
         return 0
     return run_in_container(cases)

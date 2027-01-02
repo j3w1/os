@@ -1629,6 +1629,14 @@ class BrowserStagingTests(unittest.TestCase):
         self.assertIn('/etc/systemd/system/om-disk-hygiene.timer', written)
         self.assertIn('/etc/systemd/system/om-root-hygiene.service', written)
         self.assertIn('/etc/systemd/system/om-root-hygiene.timer', written)
+        # #168: om-release-recover.service is installed dormant (never enabled or started by ordinary install).
+        self.assertIn('/etc/systemd/system/om-release-recover.service', written)
+        rec_unit = written['/etc/systemd/system/om-release-recover.service']
+        self.assertIn('Type=oneshot', rec_unit)
+        self.assertIn('om_release_lane.py boot-resume', rec_unit)
+        for argv in argvs:
+            if argv[:2] in (['systemctl', 'enable'], ['systemctl', 'start'], ['systemctl', 'restart']):
+                self.assertNotIn('om-release-recover.service', argv)
         svc = written['/etc/systemd/system/om-disk-hygiene.service']
         tmr = written['/etc/systemd/system/om-disk-hygiene.timer']
         self.assertIn('User=j3w1', svc)
@@ -1650,6 +1658,7 @@ class BrowserStagingTests(unittest.TestCase):
         self.assertIn('om-disk-hygiene.timer', dev_units)
         self.assertIn('om-root-hygiene.service', dev_units)
         self.assertIn('om-root-hygiene.timer', dev_units)
+        self.assertIn('om-release-recover.service', dev_units)
         for argv in argvs:
             self.assertNotIn(pathlib.Path(argv[0]).name,
                              ('docker', 'podman', 'useradd', 'usermod', 'groupadd', 'groupmod', 'gpasswd', 'setfacl'))
