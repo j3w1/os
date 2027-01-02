@@ -1058,7 +1058,35 @@ def run_case_pod_return(work_root: pathlib.Path) -> None:
         res_fin = lane.resume_pod()
         assert res_fin['status'] == 'COMPLETE' and res_fin['pod']['state'] == 'placed'
         assert _run_as_user([str(home / '.local/bin/pod'), '--version']).stdout.strip() == '0.6.901'
-    print('PASS pod-return: real root as_owner handshake, busy return without killing caller, boot_resume no-burn, late retry x2 superseded, SIGKILL after proceed -> unfinished -> resumed COMPLETE.', flush=True)
+        # 3. Manual offline way back from COMPLETE: restore-pod -> recurring resume_pod() stays on old Pod -> prior OS restore.
+        man = subprocess.run(
+            ['/usr/bin/python3', '-I', str(installed / 'lib/om_release_lane.py'), 'restore-pod',
+             '--transaction', tx2_id, '--json'],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert man.returncode == 0, f'restore-pod failed: {man.returncode} {man.stdout} {man.stderr}'
+        man_doc = json.loads(man.stdout)
+        assert man_doc['code'] == 'pod_restored' and man_doc['pod']['state'] == 'restored', man_doc
+        assert _run_as_user([str(home / '.local/bin/pod'), '--version']).stdout.strip() == '0.23.115'
+        # Recurring check between restore-pod and OS return must NOT re-place 0.6.901.
+        noop_retry = lane.resume_pod()
+        assert noop_retry['code'] == 'no_pending_pod', f'resume_pod must respect restored state: {noop_retry}'
+        assert _run_as_user([str(home / '.local/bin/pod'), '--version']).stdout.strip() == '0.23.115'
+        # Idempotent repeat of restore-pod succeeds cleanly.
+        man2 = subprocess.run(
+            ['/usr/bin/python3', '-I', str(installed / 'lib/om_release_lane.py'), 'restore-pod',
+             '--transaction', tx2_id, '--json'],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert man2.returncode == 0 and json.loads(man2.stdout)['code'] == 'already_restored', man2.stdout + man2.stderr
+        # Restore prior OS kit offline (simulating repair_os) -> exact old pair (0.6.900 + standalone 0.23.115) intact.
+        om_install_mod = __import__('om_install')
+        om_install_mod.exchange_dirs(installed, snap2)
+        assert (installed / 'VERSION').read_text(encoding='utf-8').strip() == '0.6.900'
+        assert _run_as_user([str(home / '.local/bin/pod'), '--version']).stdout.strip() == '0.23.115'
+        assert json.loads((home / '.local/share/pod/install.json').read_text(encoding='utf-8'))['schema'] == 'pod-install/v1'
+        assert '# owner-v2-edit' in cfg.read_text(encoding='utf-8') and '{"n":1}' in jlog.read_text(encoding='utf-8')
+    print('PASS pod-return: real root as_owner handshake, busy return without killing caller, boot_resume no-burn, late retry x2 superseded, SIGKILL after proceed -> unfinished -> resumed COMPLETE, and manual restore-pod -> resume_pod no-op -> OS return keeps prior pair.', flush=True)
 
 
 CASES = {
