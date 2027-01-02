@@ -1443,6 +1443,53 @@ class UnattendedLockAndGateC1b2b2Tests(unittest.TestCase):
                 h7.mocks['sync_source'].assert_not_called()
             self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
 
+    def test_verify_unattended_in_lock_proof_comparison_and_pre_exchange_clear(self):
+        import contextlib, io
+        import om_admin_store as st
+        import om_release
+        import om_release_jobs as rj
+
+        after = st.INSTALLS_ON_EARLIEST + 60
+        on_store = self._FakeStore(installs='on')
+        proof = self._good_proof()
+        job = {'pre_proof': proof}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = pathlib.Path(tmp) / 'release-blocked-versions.json'
+            uid = os.getuid()
+            rj.ensure_blocked_versions_file(blocked)
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked):
+                # Mismatched proof between pre-lock and in-lock is refused without writing 'started'.
+                altered = {**proof, 'changed_blobs': {'kit/lib/om_release.py': '100644 ' + 'f' * 40}}
+                with self.assertRaisesRegex(ValueError, 'proof missing or changed'):
+                    rj.verify_unattended_in_lock(
+                        job, installed_version='0.6.19', target_version='0.6.20',
+                        target_commit='a' * 40, in_proof=altered, facts=self._good_facts(),
+                        now=after, store=on_store)
+                self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
+
+                # Matching proof records 'started'.
+                rj.verify_unattended_in_lock(
+                    job, installed_version='0.6.19', target_version='0.6.20',
+                    target_commit='a' * 40, in_proof=proof, facts=self._good_facts(),
+                    now=after, store=on_store)
+                self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['0.6.20']['status'], 'started')
+
+                # Pre-exchange refusal clears 'started' and raises ControlStopError.
+                with patch.object(rj, 'check_unattended_lock', return_value=(False, 'unattended_stopped')):
+                    with self.assertRaises(om_release.ControlStopError):
+                        om_release._unattended_pre_exchange_check('0.6.20', 'a' * 40)
+                self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
+
+                # If 'started' cannot be cleared (damaged ledger), reports warning and still raises ControlStopError.
+                blocked.write_text('{corrupt', encoding='utf-8')
+                buf = io.StringIO()
+                with patch.object(rj, 'check_unattended_lock', return_value=(False, 'unattended_stopped')), \
+                        contextlib.redirect_stdout(buf):
+                    with self.assertRaises(om_release.ControlStopError):
+                        om_release._unattended_pre_exchange_check('0.6.20', 'a' * 40)
+                self.assertIn('stays blocked', buf.getvalue())
+
 
 class SpecialChangesC2aTests(unittest.TestCase):
     def test_repo_special_changes_file_and_review_risk_protection(self):
@@ -1559,53 +1606,6 @@ class SpecialChangesC2aTests(unittest.TestCase):
             (tgt_root / 'kit/lib/om_release.py').write_text("INSTALL_LAYOUT = 'om-v3'\n", encoding='utf-8')
             facts_lay, _ = rj.read_release_facts(inst_root, tgt_root, target_record=verified)
             self.assertFalse(facts_lay['layout_compatible'])
-
-    def test_verify_unattended_in_lock_proof_comparison_and_pre_exchange_clear(self):
-        import contextlib, io
-        import om_admin_store as st
-        import om_release
-        import om_release_jobs as rj
-
-        after = st.INSTALLS_ON_EARLIEST + 60
-        on_store = self._FakeStore(installs='on')
-        proof = self._good_proof()
-        job = {'pre_proof': proof}
-
-        with tempfile.TemporaryDirectory() as tmp:
-            blocked = pathlib.Path(tmp) / 'release-blocked-versions.json'
-            uid = os.getuid()
-            rj.ensure_blocked_versions_file(blocked)
-            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked):
-                # Mismatched proof between pre-lock and in-lock is refused without writing 'started'.
-                altered = {**proof, 'changed_blobs': {'kit/lib/om_release.py': '100644 ' + 'f' * 40}}
-                with self.assertRaisesRegex(ValueError, 'proof missing or changed'):
-                    rj.verify_unattended_in_lock(
-                        job, installed_version='0.6.19', target_version='0.6.20',
-                        target_commit='a' * 40, in_proof=altered, facts=self._good_facts(),
-                        now=after, store=on_store)
-                self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
-
-                # Matching proof records 'started'.
-                rj.verify_unattended_in_lock(
-                    job, installed_version='0.6.19', target_version='0.6.20',
-                    target_commit='a' * 40, in_proof=proof, facts=self._good_facts(),
-                    now=after, store=on_store)
-                self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['0.6.20']['status'], 'started')
-
-                # Pre-exchange refusal clears 'started' and raises ControlStopError.
-                with patch.object(rj, 'check_unattended_lock', return_value=(False, 'unattended_stopped')):
-                    with self.assertRaises(om_release.ControlStopError):
-                        om_release._unattended_pre_exchange_check('0.6.20', 'a' * 40)
-                self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
-
-                # If 'started' cannot be cleared (damaged ledger), reports warning and still raises ControlStopError.
-                blocked.write_text('{corrupt', encoding='utf-8')
-                buf = io.StringIO()
-                with patch.object(rj, 'check_unattended_lock', return_value=(False, 'unattended_stopped')), \
-                        contextlib.redirect_stdout(buf):
-                    with self.assertRaises(om_release.ControlStopError):
-                        om_release._unattended_pre_exchange_check('0.6.20', 'a' * 40)
-                self.assertIn('stays blocked', buf.getvalue())
 
 
 if __name__ == '__main__':
