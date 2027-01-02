@@ -843,6 +843,12 @@ def lock_busy(p):
             return True
     finally:
         os.close(fd)
+def retire_pre_activation(entry, sf, st):
+    retired = dict(st, state='failed', error_code='interrupted_pre_activation')
+    tmp = entry / '.status.json.tmp'
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), 'w', encoding='utf-8') as f:
+        json.dump(retired, f); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, sf)
 if cmd == 'status':
     pending_exists = (state_dir / 'pending.json').exists()
     sf = releases_root / rel_id / 'status.json'
@@ -920,6 +926,20 @@ if cmd == 'undo':
     if subprocess.run(['sha256sum', '--check', '--strict', 'SHA256SUMS'], cwd=str(pkg),
                       stdin=subprocess.DEVNULL, capture_output=True).returncode != 0:
         emit({'ok': False, 'code': 'checksum_mismatch', 'changed': False})
+    if releases_root.is_dir():
+        for entry in sorted(releases_root.iterdir()):
+            sf = entry / 'status.json'
+            if not entry.is_dir() or not sf.is_file():
+                continue
+            try:
+                st_r = json.loads(sf.read_text('utf-8'))
+            except (OSError, ValueError):
+                emit({'ok': False, 'code': 'busy', 'changed': False})
+            if isinstance(st_r, dict) and st_r.get('state') == 'running' and st_r.get('changed') is False and st_r.get('before_version') == version:
+                try:
+                    retire_pre_activation(entry, sf, st_r)
+                except OSError:
+                    emit({'ok': False, 'code': 'busy', 'changed': False})
     try:
         done = subprocess.run([python_bin, '-I', str(pkg / 'scripts/undo.py')], cwd=str(pkg),
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300,
@@ -955,12 +975,8 @@ if cmd == 'preflight':
                 ust = unit_state(f'ce-edge-release-{entry.name}.service')
                 if ust == 'stopped':
                     if st.get('changed') is False and no_pending and live_ver and st.get('before_version') == live_ver:
-                        st['state'], st['error_code'] = 'failed', 'interrupted_pre_activation'
                         try:
-                            tmp = entry / '.status.json.tmp'
-                            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), 'w', encoding='utf-8') as f:
-                                json.dump(st, f); f.flush(); os.fsync(f.fileno())
-                            os.replace(tmp, sf)
+                            retire_pre_activation(entry, sf, st)
                         except OSError:
                             emit({'state': 'unknown', 'status': st, 'message': 'Could not retire stale pre-activation status.'})
                         continue

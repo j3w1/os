@@ -1193,8 +1193,21 @@ class EdgeReleaseOrchestrationAndRemoteScriptTests(unittest.TestCase):
             nostatus.rmdir()
             fake_sc.write_text('#!/bin/sh\necho "LoadState=not-found"\necho "ActiveState=inactive"\nexit 0\n')
 
+            # Pre-activation stale running status (0.1.4 -> 0.1.5) is retired by cmd=undo (0.1.4 -> 0.1.3)
+            # so a subsequent install from 0.1.3 is not deadlocked at preflight.
+            stale_u = releases / '0.1.5-cccccccccccc-op-444444444444'
+            stale_u.mkdir()
+            (stale_u / 'status.json').write_text(json.dumps({
+                'schema': 1, 'attempt_id': 'op-444444444444', 'state': 'running', 'stage': 'install',
+                'changed': False, 'before_version': '0.1.4', 'target_version': '0.1.5'}))
             res_ok = self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['undo', '_undo_', '_undo_', '0.1.4', EDGE_RELEASE_COMMIT], env)
             self.assertEqual((res_ok['ok'], res_ok['version'], res_ok['changed']), (True, '0.1.3', True))
+            retired_u = json.loads((stale_u / 'status.json').read_text('utf-8'))
+            self.assertEqual((retired_u['state'], retired_u['error_code']), ('failed', 'interrupted_pre_activation'))
+            rel_next, unit_next = edge._remote_ids('0.1.5', EDGE_RELEASE_COMMIT, 'op-888888888888')
+            self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_next, unit_next, '0.1.3'], env)['state'], 'ready')
+            (stale_u / 'status.json').unlink()
+            stale_u.rmdir()
 
             # Runner timeout (a3.3): check.py times out -> stays unknown WITHOUT calling undo.py.
             base = root / 'base-timeout'
