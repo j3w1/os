@@ -1070,6 +1070,8 @@ def _atomic_json_write(path: pathlib.Path, data: dict) -> None:
 
 def read_blocked_versions(path: pathlib.Path = BLOCKED_VERSIONS_PATH, *, expected_uid: int = 0) -> dict | None:
     """Read /var/lib/om/release-blocked-versions.json fail-closed. Missing, damaged, foreign-owned or writable => None."""
+    import om_auto_install as ai
+
     try:
         st_info = os.lstat(path)
     except OSError:
@@ -1086,7 +1088,7 @@ def read_blocked_versions(path: pathlib.Path = BLOCKED_VERSIONS_PATH, *, expecte
         return None
     failed, reversed_ = [], []
     for ver, entry in raw.items():
-        if (not isinstance(ver, str) or not core.os_version_key(ver)
+        if (ai.parse_version(ver) is None
                 or not isinstance(entry, dict) or entry.get('status') not in _BLOCKED_STATUSES):
             return None
         (reversed_ if entry['status'] == 'reversed' else failed).append(ver)
@@ -1103,9 +1105,11 @@ def ensure_blocked_versions_file(path: pathlib.Path = BLOCKED_VERSIONS_PATH) -> 
 
 def record_blocked_version(version: str, *, status: str, commit: str = '', reason: str = '',
                            path: pathlib.Path = BLOCKED_VERSIONS_PATH, expected_uid: int = 0) -> None:
+    import om_auto_install as ai
+
     if status not in _BLOCKED_STATUSES:
         raise ValueError(f'Unknown blocked version status: {status}')
-    if not isinstance(version, str) or not core.os_version_key(version):
+    if ai.parse_version(version) is None:
         raise ValueError(f'Invalid OS version: {version!r}')
     cur = read_blocked_versions(path, expected_uid=expected_uid)
     if cur is None:
@@ -1121,6 +1125,10 @@ def record_blocked_version(version: str, *, status: str, commit: str = '', reaso
 
 def settle_blocked_version(version: str, *, succeeded: bool, commit: str = '', reason: str = '',
                            path: pathlib.Path = BLOCKED_VERSIONS_PATH, expected_uid: int = 0) -> None:
+    import om_auto_install as ai
+
+    if ai.parse_version(version) is None:
+        raise ValueError(f'Invalid OS version: {version!r}')
     cur = read_blocked_versions(path, expected_uid=expected_uid)
     if cur is None:
         return
@@ -1169,10 +1177,12 @@ def collect_unattended_proof(installed_commit: str, target_commit: str, *,
     import om_auto_install_proof as proof_mod
     import om_review_risk as risk_mod
 
-    if not (COMMIT.fullmatch(installed_commit or '') and COMMIT.fullmatch(target_commit or '')):
+    if not (isinstance(installed_commit, str) and COMMIT.fullmatch(installed_commit)
+            and isinstance(target_commit, str) and COMMIT.fullmatch(target_commit)):
         return {'ok': False, 'timed_out': False, 'problems': ('Commits must be full 40-hex SHA1 strings.',)}
     repo = core.HOME / 'dev' / PROJECT if repo_dir is None else pathlib.Path(repo_dir)
     deadline = time.monotonic() + float(timeout)
+    mode_protected = set()
     if changed_paths is None:
         rem = deadline - time.monotonic()
         if rem <= 0:
@@ -1184,22 +1194,36 @@ def collect_unattended_proof(installed_commit: str, target_commit: str, *,
             cp = (subprocess.run if git_runner is None else git_runner)(
                 cmd, cwd='/', env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'},
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=rem, check=False)
+        except subprocess.TimeoutExpired:
+            return {'ok': False, 'timed_out': True, 'problems': ('git diff timed out',)}
         except (OSError, subprocess.SubprocessError):
-            return {'ok': False, 'timed_out': True, 'problems': ('git diff failed or timed out',)}
+            return {'ok': False, 'timed_out': False, 'problems': ('git diff failed',)}
         if cp.returncode != 0:
             return {'ok': False, 'timed_out': False, 'problems': ('git diff failed',)}
-        parts = os.fsdecode(cp.stdout).split('\0')[:-1]
+        if cp.stdout and not cp.stdout.endswith(b'\0'):
+            return {'ok': False, 'timed_out': False, 'problems': ('git diff output not NUL-terminated',)}
+        parts = os.fsdecode(cp.stdout).split('\0')[:-1] if cp.stdout else []
         if len(parts) % 2:
             return {'ok': False, 'timed_out': False, 'problems': ('git diff output malformed',)}
-        changed_paths = tuple(parts[1::2])
+        parsed_paths = []
+        for meta, path in zip(parts[::2], parts[1::2], strict=True):
+            fields = meta.split()
+            if len(fields) < 5 or not fields[0].startswith(':') or not path:
+                return {'ok': False, 'timed_out': False, 'problems': ('git diff metadata malformed',)}
+            old_mode, new_mode = fields[0], fields[1]
+            parsed_paths.append(path)
+            if not (new_mode == '100644' and old_mode in (':000000', ':100644')):
+                mode_protected.add(path)
+        changed_paths = tuple(parsed_paths)
     else:
         changed_paths = tuple(changed_paths)
     rem = deadline - time.monotonic()
     if rem <= 0:
         return {'ok': False, 'timed_out': True, 'problems': ('proof timeout before risk check',)}
-    protected = tuple(risk_runner(changed_paths) if risk_runner
-                      else (p for p in changed_paths if not risk_mod.is_light(p)))
-    program_changed = any(p.startswith(('kit/', '.github/workflows/', 'tools/')) or p.endswith('.py') for p in changed_paths)
+    risk_named = tuple(risk_runner(changed_paths) if risk_runner
+                       else (p for p in changed_paths if not risk_mod.is_light(p)))
+    protected = tuple(sorted(set(risk_named) | mode_protected))
+    program_changed = any(not risk_mod.is_light(p) for p in changed_paths)
     if program_changed and not protected:
         return {'ok': False, 'timed_out': False, 'risk_empty': True,
                 'problems': ('Program files changed but om_review_risk named no protected files.',)}

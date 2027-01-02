@@ -506,14 +506,18 @@ class UnattendedInstallerC1b1Tests(unittest.TestCase):
             self.assertEqual(rj.read_blocked_versions(p, expected_uid=uid)['failed'], ())
             self.assertEqual(rj.read_blocked_versions(p, expected_uid=uid)['reversed'], ())
 
-            # 3. Damaged JSON or invalid version keys -> None; record refuses invalid version.
+            # 3. Damaged JSON or invalid/non-canonical version keys -> None; record & settle refuse invalid/v-prefixed versions.
             p.write_text('{bad json', encoding='utf-8')
             self.assertIsNone(rj.read_blocked_versions(p, expected_uid=uid))
-            p.write_text(json.dumps({'not-a-version': {'status': 'failed'}}), encoding='utf-8')
-            self.assertIsNone(rj.read_blocked_versions(p, expected_uid=uid))
+            for bad_ver in ('not-a-version', 'v0.6.10', '0.06.10'):
+                p.write_text(json.dumps({bad_ver: {'status': 'failed'}}), encoding='utf-8')
+                self.assertIsNone(rj.read_blocked_versions(p, expected_uid=uid))
             p.write_text('{}', encoding='utf-8')
-            with self.assertRaises(ValueError):
-                rj.record_blocked_version('not-a-version', status='failed', path=p, expected_uid=uid)
+            for bad_ver in ('not-a-version', 'v0.6.10', '0.06.10', '', None):
+                with self.assertRaises(ValueError):
+                    rj.record_blocked_version(bad_ver, status='failed', path=p, expected_uid=uid)
+                with self.assertRaises(ValueError):
+                    rj.settle_blocked_version(bad_ver, succeeded=False, path=p, expected_uid=uid)
 
             # 4. Foreign owner -> None.
             self.assertIsNone(rj.read_blocked_versions(p, expected_uid=uid + 1))
@@ -559,9 +563,39 @@ class UnattendedInstallerC1b1Tests(unittest.TestCase):
             self.assertFalse(rj.record_auto_notice('0.6.20', 'blocked', 'refused', path=notices))
             self.assertTrue(rj.record_auto_notice('0.6.20', 'other', 'refused', path=notices))
 
-            # Non-40-hex commits rejected immediately.
-            bad = rj.collect_unattended_proof('HEAD', 'a' * 40)
-            self.assertFalse(bad['ok'])
+            # Non-40-hex or non-string commits rejected immediately without TypeError.
+            self.assertFalse(rj.collect_unattended_proof('HEAD', 'a' * 40)['ok'])
+            self.assertFalse(rj.collect_unattended_proof(ai.UNKNOWN, 'a' * 40)['ok'])
+
+            # Symlink/executable/deletion on a LIGHT path (README.md) is promoted to protected; non-NUL stdout fails closed.
+            sym_out = b':100644 120000 ' + (b'1' * 40) + b' ' + (b'2' * 40) + b' T\0README.md\0'
+            with patch.object(rj.core, 'as_owner', side_effect=lambda argv: argv):
+                seen_prot = []
+                def cap_reader(repo, inst, tgt, prot, *, timeout=None):
+                    seen_prot.append(prot)
+                    return {'installed_commit': inst, 'target_commit': tgt,
+                            'covered': {p: '120000 ' + '2' * 40 for p in prot}, 'uncovered': {},
+                            'waived_or_words': {}, 'problems': []}
+                sym_res = rj.collect_unattended_proof(
+                    'b' * 40, 'a' * 40, repo_dir=pathlib.Path(tmp),
+                    git_runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=sym_out, stderr=b''),
+                    proof_reader=cap_reader)
+                self.assertTrue(sym_res['ok'])
+                self.assertEqual(seen_prot, [('README.md',)])
+                bad_nul = rj.collect_unattended_proof(
+                    'b' * 40, 'a' * 40, repo_dir=pathlib.Path(tmp),
+                    git_runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=sym_out[:-1], stderr=b''),
+                    proof_reader=cap_reader)
+                self.assertFalse(bad_nul['ok'])
+
+            # Light-only change (static CSS) does NOT falsely trigger risk_empty=True.
+            light_res = rj.collect_unattended_proof(
+                'b' * 40, 'a' * 40, changed_paths=('kit/browser/ui/static/app.css',),
+                proof_reader=lambda r, i, t, p, *, timeout=None: {
+                    'installed_commit': i, 'target_commit': t, 'covered': {}, 'uncovered': {},
+                    'waived_or_words': {}, 'problems': []})
+            self.assertTrue(light_res['ok'])
+            self.assertFalse(light_res['risk_empty'])
 
             # Owner-run git diff with --raw -z --no-renames and timeout propagation to proof reader.
             seen_git, seen_timeouts = [], []
@@ -599,9 +633,18 @@ class UnattendedInstallerC1b1Tests(unittest.TestCase):
             dec = ai.decide(ai.InstallInputs(stage='in_lock', deep_reviewed_files=ai.UNKNOWN))
             self.assertTrue(any('no proof' in r.message for r in dec.reasons))
 
-            # om_auto_install_proof.read_deep_review_proof keeps old default timeout without timeout arg and rejects <=0/NaN.
-            self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], timeout=0))
-            self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], timeout=float('nan')))
+            # om_auto_install_proof.read_deep_review_proof keeps old default timeout, clamps >TIMEOUT, and rejects <=0/NaN.
+            seen_runner_timeouts = []
+            def timeout_runner(cmd, **kw):
+                seen_runner_timeouts.append(kw['timeout'])
+                return subprocess.CompletedProcess(cmd, 1, stdout=b'', stderr=b'')
+            with patch.object(auto_proof, '_pod_tree_trusted', return_value=True), \
+                    patch.object(auto_proof.c, 'as_owner', side_effect=lambda argv: argv):
+                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner))
+                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner, timeout=auto_proof.TIMEOUT + 100))
+                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner, timeout=0))
+                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner, timeout=float('nan')))
+            self.assertEqual(seen_runner_timeouts, [auto_proof.TIMEOUT, auto_proof.TIMEOUT])
 
 
 if __name__ == '__main__':
