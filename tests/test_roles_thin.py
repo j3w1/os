@@ -11684,7 +11684,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         rep_native, _ = self._missing_run_native_524(rec, untagged, new_run_id='run_rep524')
         self.store.update_state(lambda s: s.update(setup={'release': '4.0.0', 'by': 'owner-ssh'}, mode='normal'))
         policy_path = self.store.root / 'admin.json'
-        policy_path.write_text(json.dumps({'owner': {'telegram_user_id': 1, 'github_user_id': 1}}), encoding='utf-8')
+        policy_path.write_text(json.dumps({'owner': {'login': 'j3w1', 'github_id': 1000001}}), encoding='utf-8')
         owner = {'kind': 'owner', 'peer': 'owner', 'session': 'session-524.scope'}
         req = {'v': 3, 'capability': 'dev.roles.resume', 'args': {'role': 'lead', 'project': 'os'},
                'client_ref': 'resume-524-repeat'}
