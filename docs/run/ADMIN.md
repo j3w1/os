@@ -636,6 +636,7 @@ Steps that j3w1 runs without `sudo`, with redirected output or outside `omctl` a
 | `sudo omctl host admin setup apply` | Binds the owner, the edge and the native placements, and brings the administrator up once |
 | `sudo omctl host admin stop apply` | [Current control entry](../agents/ROLES.md#stop-pause-and-resume) |
 | `sudo omctl host admin resume apply` | [Owner-shell compatibility entry](../agents/ROLES.md#stop-pause-and-resume) |
+| `sudo omctl host admin installs off apply` | Turns automatic OS installs off at once without a card (stays off by default; turning on requires j3w1's own card, not before Jan 11) |
 | `sudo omctl host admin resolve op-… succeeded\|failed apply` | Settles an `unknown` operation from what you checked, frees its locks and runs nothing. When the preview selects `resolve_without_role`, your tap on a [confirmation card](#confirmation-cards) can also settle it. |
 | `sudo omctl host admin reconcile apply` | Retries deferred settlement, reads native outcomes and starts admitted waiters whose blockers have cleared |
 | `sudo omctl host admin monitor` | The monitor's last sweep, one line per area; `--json` adds incidents, what it held back and the outbox |

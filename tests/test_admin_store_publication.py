@@ -20,6 +20,7 @@ import unittest
 from unittest.mock import patch
 
 import support
+import om_admin_cli as acli
 import om_admin_store as st
 
 
@@ -568,6 +569,124 @@ class InstallsSwitchReaderTests(unittest.TestCase):
             self.assertFalse(st.installs_on(store.state()))
             self.assertEqual(st.installs_display(store.state()), 'off')
 
+
+
+class InstallsSwitchWriterTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.tmp = pathlib.Path(temp.name)
+        self.store = st.Store(self.tmp / 'admin', self.tmp / 'anchor/instance')
+        self.store.init()
+        self.after_jan11 = st.INSTALLS_ON_EARLIEST
+        self.before_jan11 = st.INSTALLS_ON_EARLIEST - 1
+
+    def test_on_requires_owner_card_normal_non_foreign_and_jan11_china_time(self):
+        with self.assertRaises(st.StoreError):
+            self.store.set_installs('on', by='owner-card', now=self.before_jan11)
+        for bad_by in ('owner-ssh', 'root', '', None, 'agent'):
+            with self.subTest(bad_by=bad_by), self.assertRaises(st.StoreError):
+                self.store.set_installs('on', by=bad_by, now=self.after_jan11)
+        for bad_val in ('ON', True, None, 'auto'):
+            with self.subTest(bad_val=bad_val), self.assertRaises(st.StoreError):
+                self.store.set_installs(bad_val, by='owner-card', now=self.after_jan11)
+        for bad_now in (-1, float('nan'), float('inf'), True, '2027-01-11'):
+            with self.subTest(bad_now=bad_now), self.assertRaises(st.StoreError):
+                self.store.set_installs('on', by='owner-card', now=bad_now)
+
+        # At exact Jan 11 00:00 +08:00 with owner-card in normal mode, turning ON succeeds and publishes no secret.
+        self.store.set_installs('on', by='owner-card', reason='PRIVATE-CARD-REASON', now=self.after_jan11)
+        self.assertTrue(st.installs_on(self.store.state()))
+        pub_text = (self.store.pub / 'status.json').read_text(encoding='utf-8')
+        self.assertEqual(json.loads(pub_text)['installs'], 'on')
+        self.assertNotIn('PRIVATE-CARD-REASON', pub_text)
+        self.assertNotIn('owner-card', pub_text)
+
+        # Unrelated epoch bump preserves installs.
+        self.store.bump_epoch(by='root', reason='other-update')
+        self.assertTrue(st.installs_on(self.store.state()))
+
+        # Stopped mode refuses turning ON and shows paused in status; OFF always works at once even before Jan 11.
+        self.store.set_mode('stopped', by='root', reason='pause')
+        self.assertFalse(st.installs_on(self.store.state()))
+        self.assertEqual(json.loads((self.store.pub / 'status.json').read_text(encoding='utf-8'))['installs'],
+                         'on, paused by Stop')
+        with self.assertRaises(st.StoreError):
+            self.store.set_installs('on', by='owner-card', now=self.after_jan11 + 10)
+        self.store.set_installs('off', by='root', reason='immediate off', now=self.before_jan11)
+        self.assertEqual(self.store.state()['installs']['state'], 'off')
+        self.assertEqual(json.loads((self.store.pub / 'status.json').read_text(encoding='utf-8'))['installs'], 'off')
+
+    def test_foreign_store_refuses_on_reports_off_and_allows_off(self):
+        self.store.set_installs('on', by='owner-card', now=self.after_jan11)
+        self.store.anchor.write_text('other-instance\n', encoding='utf-8')
+        self.assertTrue(self.store.foreign())
+        self.store.publish()
+        self.assertEqual(json.loads((self.store.pub / 'status.json').read_text(encoding='utf-8'))['installs'], 'off')
+        with self.assertRaises(st.StoreError):
+            self.store.set_installs('on', by='owner-card', now=self.after_jan11 + 1)
+        self.store.set_installs('off', by='root', now=self.before_jan11)
+        self.assertEqual(self.store.state()['installs']['state'], 'off')
+
+    def test_repair_witness_resets_installs_to_off(self):
+        self.store.set_installs('on', by='owner-card', now=self.after_jan11)
+        self.assertTrue(st.installs_on(self.store.state()))
+        self.store.witness_path.write_text('{corrupt', encoding='utf-8')
+        repaired = self.store.repair_witness(by='owner-ssh')
+        self.assertIsNotNone(repaired)
+        state = self.store.state()
+        self.assertNotIn('installs', state)
+        self.assertFalse(st.installs_on(state))
+        self.assertEqual(st.installs_display(state), 'off')
+
+    def test_missing_or_unreadable_installs_counts_as_off_everywhere(self):
+        pub_path = self.store.pub / 'status.json'
+        for payload in (
+            {'schema': st.SCHEMA, 'mode': 'normal', 'epoch': 1, 'ready': True},
+            {'schema': st.SCHEMA, 'mode': 'normal', 'epoch': 1, 'ready': True, 'installs': 'bogus'},
+            {'schema': st.SCHEMA, 'mode': 'normal', 'epoch': 1, 'ready': True, 'installs': None},
+        ):
+            st.write_atomic(pub_path, st.canonical(payload), mode=0o644)
+            with patch.object(acli, '_store', return_value=self.store), \
+                    patch.object(acli.os, 'geteuid', return_value=os.getuid() or 1):
+                model = acli.status_model()
+            self.assertEqual(model['installs'], 'off')
+            self.assertIn('  Installs             off', acli.render_status(model))
+
+        # Unreadable public status file never reports installs on.
+        pub_path.write_text('{not-json', encoding='utf-8')
+        with patch.object(acli, '_store', return_value=self.store), \
+                patch.object(acli.os, 'geteuid', return_value=os.getuid() or 1):
+            bad_model = acli.status_model()
+        self.assertFalse(bad_model['readable'])
+        self.assertNotEqual(bad_model.get('installs'), 'on')
+
+        # Store view with missing 'installs' field reports 'off'.
+        raw = json.loads(self.store.state_path.read_text(encoding='utf-8'))
+        raw.pop('installs', None)
+        st.write_atomic(self.store.state_path, st.canonical(raw))
+        with patch.object(acli, '_store', return_value=self.store), \
+                patch.object(acli.os, 'geteuid', return_value=0):
+            store_model = acli.status_model()
+        self.assertEqual(store_model['installs'], 'off')
+
+    def test_cli_refuses_installs_on_and_allows_immediate_off_without_card(self):
+        with self.assertRaises(acli.Refused):
+            acli.installs('on', True)
+        with self.assertRaises(acli.Refused):
+            acli.installs('on', False)
+        with self.assertRaises(ValueError):
+            acli.installs('maybe', False)
+
+        self.store.set_installs('on', by='owner-card', now=self.after_jan11)
+        self.store.set_mode('stopped', by='root', reason='stop')
+        with patch.object(acli, '_store', return_value=self.store), \
+                patch.object(acli, 'need_root'), \
+                patch.object(acli, 'echo'):
+            self.assertEqual(acli.installs('off', False), 0)
+            self.assertEqual(self.store.state()['installs']['state'], 'on')
+            self.assertEqual(acli.installs('off', True), 0)
+        self.assertEqual(self.store.state()['installs']['state'], 'off')
 
 if __name__ == '__main__':
     unittest.main()
