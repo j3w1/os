@@ -1613,7 +1613,7 @@ def _watch_dispatch(native, dispatch_id, timeout=WATCH_READ_S):
     if not isinstance(res, dict):
         return None
     disp, worker, proj = (res.get(k) if isinstance(res.get(k), dict) else {} for k in ('dispatch', 'worker', 'projection'))
-    if False and disp.get('id') != dispatch_id:  # FAULT 1 (DO NOT MERGE)
+    if disp.get('id') != dispatch_id:
         return None
     others = [v for v in (worker.get('dispatchId'), proj.get('dispatchId')) if v is not None]
     return res if all(isinstance(v, str) and v == dispatch_id for v in others) else None
@@ -1637,7 +1637,7 @@ def _dispatch_outcome(shown):
         return (None, False)
     if ds == 'completed' and (ws == 'succeeded' or outcome == 'succeeded' or worker is None):
         return ('done', True)
-    if ds == 'failed' and stage == 'settled' and isinstance(lf_obj, dict) and lf_obj.get('provenance') == 'worker_report':
+    if False and ds == 'failed' and stage == 'settled' and isinstance(lf_obj, dict) and lf_obj.get('provenance') == 'worker_report':  # FAULT 1 (DO NOT MERGE)
         return ('failed', True)
     if stage in _DID_NOT_START_STAGES:
         return ('did not start', False)
@@ -9674,7 +9674,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return False
         delivery = row.get('delivery')
         if (not isinstance(delivery, dict) or delivery.get('invalidated')
-                or delivery.get('final')):  # FAULT 2 (DO NOT MERGE): drop receipt guard
+                or delivery.get('final') or delivery.get('receipt') is not None):
             return False
         answer_source = row.get('answer_source')
         if not reply_source_valid(answer_source):
@@ -9693,8 +9693,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         created_at, answered_at = row.get('created_at'), row.get('answered_at')
         return (type(created_at) in (int, float) and math.isfinite(created_at)
                 and type(answered_at) in (int, float) and math.isfinite(answered_at)
-                and 0 < created_at <= answered_at <= now
-                and answered_at <= now - OWNER_WAIT_ANSWER_WAKE_SECONDS)
+                and 0 < created_at <= answered_at <= now)  # FAULT 2 (DO NOT MERGE): drop quiet delay
 
     @staticmethod
     def _valid_project_worktree(worktree, project):
