@@ -871,6 +871,12 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
                     watch['standstill_search'] = cleaned_search
                 else:
                     watch.pop('standstill_search', None)
+            if 'cut_release_red' in watch:
+                cleaned_cut = _clean_cut_release_red(watch['cut_release_red'])
+                if cleaned_cut:
+                    watch['cut_release_red'] = cleaned_cut
+                else:
+                    watch.pop('cut_release_red', None)
             watch.pop('sidebar_placement_scan', None)
             watch.pop('unread_worker_pending_reports', None)
             watch.pop('bad_address_scan', None)
@@ -1160,6 +1166,109 @@ def _clean_standstill_search(raw):
     return cleaned
 
 
+def _clean_cut_release_red(raw):
+    cleaned = {}
+    for p, e in (raw.items() if isinstance(raw, dict) else ()):
+        if (isinstance(p, str) and p and isinstance(e, dict)
+                and isinstance(e.get('oid'), str) and re.fullmatch(r'[0-9a-f]{40}', e['oid'])
+                and type(e.get('at')) in (int, float)
+                and isinstance(e.get('text'), str) and 0 < len(e['text']) <= 512):
+            try:
+                if math.isfinite(float(e['at'])):
+                    cleaned[p] = {'oid': e['oid'], 'at': e['at'], 'text': e['text']}
+            except OverflowError:
+                pass
+    return cleaned
+
+
+def _is_cut_release_workflow(suite) -> bool:
+    path = ((suite.get('workflowRun') or {}).get('file') or {}).get('path')
+    return isinstance(path, str) and (path == 'cut-release.yml' or path.endswith('/cut-release.yml'))
+
+
+def _clean_workflow_name(suite) -> str:
+    wrun = suite.get('workflowRun') or {}
+    path = (wrun.get('file') or {}).get('path')
+    for raw in ((wrun.get('workflow') or {}).get('name'),
+                path.rsplit('/', 1)[-1] if isinstance(path, str) and path else '',
+                (suite.get('app') or {}).get('name')):
+        if isinstance(raw, str):
+            clean = ' '.join(''.join(' ' if ord(ch) < 32 or ord(ch) == 127 else ch for ch in raw).split())[:80]
+            if clean:
+                return clean
+    return ''
+
+
+def _clean_run_url(suite, repo) -> str:
+    url = (suite.get('workflowRun') or {}).get('url')
+    if not (isinstance(url, str) and isinstance(repo, str) and '/' in repo and len(url) <= 200 and url.startswith('https://github.com/')):
+        return ''
+    tail, prefix = url[19:], repo + '/actions/runs/'
+    return url if tail[:len(prefix)].lower() == prefix.lower() and re.fullmatch(r'[0-9]+', tail[len(prefix):]) else ''
+
+
+def _format_failure_details(failures, running_keys, repo) -> str:
+    parts = []
+    for s in sorted(failures, key=lambda x: (_clean_workflow_name(x), _ci_updated_at(x))):
+        wf_id = ((s.get('workflowRun') or {}).get('workflow') or s.get('app') or s).get('id')
+        name, url = _clean_workflow_name(s), _clean_run_url(s, repo)
+        part = f'{name} ({url})' if name and url else (name or url)
+        if wf_id in running_keys:
+            part = f'{part} (being repeated)' if part else 'being repeated'
+        if part:
+            parts.append(part)
+    return '; '.join(parts)
+
+
+def _eval_cut_release_history(target, branch_name, repo, now, open_cut_red, *, head_red_text=None):
+    from om_telegram_relay import format_china_time
+    freeze = lambda repeating=False: (
+        (open_cut_red, ('red:' + open_cut_red['oid'], open_cut_red['text']), (now - open_cut_red['at'] >= 3600) and not repeating)
+        if open_cut_red else (None, None, False))
+    history = target.get('history')
+    if not isinstance(history, dict) or not isinstance(history.get('nodes'), list):
+        return freeze()
+    open_oid, saw_incomplete, nodes = (open_cut_red['oid'] if open_cut_red else None), False, [target]
+    for n in history['nodes']:
+        if not isinstance(n, dict) or not isinstance(n.get('oid'), str):
+            saw_incomplete = True
+        elif n['oid'] != target['oid']:
+            nodes.append(n)
+    for cm in nodes:
+        oid, cs = cm['oid'], cm.get('checkSuites')
+        if not isinstance(cs, dict) or not isinstance(cs.get('nodes'), list) or len(cs['nodes']) != cs.get('totalCount'):
+            if open_oid and oid == open_oid:
+                return freeze()
+            saw_incomplete = True
+            continue
+        cut_runs = [r for r in cs['nodes'] if (r.get('branch') or {}).get('name') == branch_name
+                    and (r.get('checkRuns') or {}).get('totalCount', 0) > 0 and _is_cut_release_workflow(r)]
+        cut_finished = [r for r in cut_runs if r.get('status') == 'COMPLETED']
+        cut_running = any(r.get('status') != 'COMPLETED' for r in cut_runs)
+        if not cut_finished:
+            if open_oid and oid == open_oid:
+                return freeze(cut_running)
+            continue
+        latest_cut = max(cut_finished, key=_ci_updated_at)
+        conclusion = latest_cut.get('conclusion')
+        if conclusion == 'SUCCESS':
+            return None, None, False
+        if conclusion in ('FAILURE', 'TIMED_OUT'):
+            if saw_incomplete and (not open_oid or oid != open_oid):
+                return freeze()
+            at = _ci_updated_at(latest_cut)
+            wf_id = ((latest_cut.get('workflowRun') or {}).get('workflow') or latest_cut.get('app') or latest_cut).get('id')
+            details = _format_failure_details([latest_cut], {wf_id} if cut_running else set(), repo)
+            if oid == target['oid']:
+                text = head_red_text or (f'{branch_name} is red since {format_china_time(at, now)}' + (f' — {details}' if details else ''))
+                return {'oid': oid, 'at': at, 'text': text[:512]}, None, False
+            text = f'{branch_name} cut-release.yml failed on {oid[:12]} since {format_china_time(at, now)}' + (f' — {details}' if details else '')
+            return {'oid': oid, 'at': at, 'text': text[:512]}, ('red:' + oid, text), now - at >= 3600 and not cut_running
+        if open_oid and oid == open_oid:
+            return freeze(cut_running)
+    return freeze()
+
+
 class _GitHubSearchError(Exception):
     """Fixed-kind failure of Watch's GitHub standstill search; never carries response content."""
 
@@ -1338,7 +1447,10 @@ def _open_work(native, repo, heads, *, owned_prs=(), owned_branches=(), aliases=
       repository(owner:$owner,name:$name) { HEADS defaultBranchRef { name target { ... on Commit {
         oid associatedPullRequests(first:5) { nodes { number mergeCommit { oid } } }
         checkSuites(first:100) { totalCount nodes { id branch { name } status conclusion updatedAt
-          workflowRun { workflow { id } } app { id } checkRuns(first:1) { totalCount } } }
+          workflowRun { url file { path } workflow { id name } } app { id name } checkRuns(first:1) { totalCount } } }
+        history(first:20) { nodes { oid
+          checkSuites(first:20) { totalCount nodes { id branch { name } status conclusion updatedAt
+            workflowRun { url file { path } workflow { id name } } app { id name } checkRuns(first:1) { totalCount } } } } }
       } } } }
     }""" + checks_fragment).replace('HEADS', objects)
 
@@ -5697,7 +5809,7 @@ class Monitor:
                     if section == 'rows' and key.startswith('unread-action:') and not previous:
                         for item in stored['replaced_mail_marks']:
                             w['seen'][item + ':queued'] = stored['epoch']
-                elif section == 'standstill_search' and not bucket:
+                elif section in ('standstill_search', 'cut_release_red') and not bucket:
                     w.pop(section, None)
                 if previous and mark == key and key.startswith('standstill:'):
                     for item in previous.get('standstill_marks', ()):
@@ -6563,7 +6675,8 @@ class Monitor:
             return False
         return '0::/system.slice/om-monitor.service' in cgroup
 
-    def _standstill_items(self, project, repo, jobs, logs, github, panes, conn, cards, now, seen, *, github_error=None):
+    def _standstill_items(self, project, repo, jobs, logs, github, panes, conn, cards, now, seen, *, github_error=None,
+                          open_cut_red=None, cut_release_updates=None):
         import om_pod_reads as pod
         from om_release_waits import bound_run_panes
         from om_telegram_relay import format_china_time
@@ -6589,10 +6702,16 @@ class Monitor:
                 suites = target['checkSuites']
                 if len(suites['nodes']) != suites['totalCount']:
                     errors.add('GitHub default branch')
+                    if open_cut_red:
+                        items['red:' + open_cut_red['oid']] = open_cut_red['text']
+                        if now - open_cut_red['at'] >= 3600:
+                            items['list:red:' + open_cut_red['oid']] = open_cut_red['text']
                 else:
                     runs = [r for r in suites['nodes'] if (r['branch'] or {}).get('name') == name
                             and r['checkRuns']['totalCount'] > 0]
                     finished = [r for r in runs if r['status'] == 'COMPLETED']
+                    running_keys = {((r.get('workflowRun') or {}).get('workflow') or r.get('app') or r)['id']
+                                    for r in runs if r['status'] != 'COMPLETED'}
                     latest = {}
                     for suite in sorted(finished, key=_ci_updated_at):
                         workflow = (suite.get('workflowRun') or {}).get('workflow')
@@ -6602,10 +6721,22 @@ class Monitor:
                         key, at = 'red:' + target['oid'], min(map(_ci_updated_at, failures))
                         pr = next((p['number'] for p in target['associatedPullRequests']['nodes']
                                    if (p['mergeCommit'] or {}).get('oid') == target['oid']), None)
-                        text = f'{name} is red since {format_china_time(at, now)}' + (f', after PR {pr} was merged' if pr else '')
+                        details = _format_failure_details(failures, running_keys, repo)
+                        text = (f'{name} is red since {format_china_time(at, now)}'
+                                + (f', after PR {pr} was merged' if pr else '')
+                                + (f' — {details}' if details else ''))
                         items[key] = text
                         if now - at >= 3600 and len(runs) == len(finished):
                             items['list:' + key] = text
+                    new_cut, cut_item, cut_escalate = _eval_cut_release_history(
+                        target, name, repo, now, open_cut_red,
+                        head_red_text=items.get('red:' + target['oid']))
+                    if cut_release_updates is not None:
+                        cut_release_updates[project] = new_cut
+                    if cut_item:
+                        items.setdefault(cut_item[0], cut_item[1])
+                        if cut_escalate:
+                            items.setdefault('list:' + cut_item[0], cut_item[1])
         for item in (github or {}).values():
             if item['__typename'] == 'PullRequest' and 'commits' in item:
                 commit_obj = item['commits']['nodes'][0]['commit']
@@ -6713,7 +6844,7 @@ class Monitor:
         return items, ', '.join(sorted(errors))
 
     def _standstill_read(self, native, now, deadline, seen, only=None, *, retried=None, search_failures=None,
-                         search_ok=None, retired_projects=None):
+                         search_ok=None, retired_projects=None, cut_release_red=None, cut_release_updates=None):
         from om_core import _open_orca_db_ro
         from om_hermes_broker import canonical_origin_repository
         from om_owner_requests import Requests, effective_state
@@ -6851,6 +6982,8 @@ class Monitor:
                         items, error = self._standstill_items(
                             project, repo, jobs, logs, github, panes, conn, cards, now, seen,
                             github_error=github_error,
+                            open_cut_red=(cut_release_red or {}).get(project),
+                            cut_release_updates=cut_release_updates,
                         )
                         if deadline is not None and time.monotonic() >= deadline:
                             items, error = {}, 'time budget'
@@ -6926,9 +7059,12 @@ class Monitor:
         search_failures = {}
         search_ok = set()
         retired_projects = set()
+        cut_release_updates = {}
         readings = self._standstill_read(native, now, deadline, seen, retried=retried,
                                          search_failures=search_failures, search_ok=search_ok,
-                                         retired_projects=retired_projects)
+                                         retired_projects=retired_projects,
+                                         cut_release_red=watch.get('cut_release_red', {}),
+                                         cut_release_updates=cut_release_updates)
         pending = [key for key in watch['rows'] if key.startswith('standstill:')]
         affected = {p for p, r in readings.items() if dict(notices(p, r))}
         affected.update(k.split(':')[1] for k in pending)
@@ -6936,9 +7072,12 @@ class Monitor:
             fresh_failures = {}
             fresh_ok = set()
             fresh_retired = set()
+            fresh_cut = {}
             fresh = self._standstill_read(native, now, deadline, seen, only=affected, retried=retried,
                                           search_failures=fresh_failures, search_ok=fresh_ok,
-                                          retired_projects=fresh_retired)
+                                          retired_projects=fresh_retired,
+                                          cut_release_red=watch.get('cut_release_red', {}),
+                                          cut_release_updates=fresh_cut)
             if director:
                 try:
                     director = director if director == self.answer_alert_target() else None
@@ -6949,8 +7088,11 @@ class Monitor:
                     readings.pop(p, None)
                     search_failures.pop(p, None)
                     search_ok.discard(p)
+                    cut_release_updates.pop(p, None)
                     retired_projects.add(p)
                     continue
+                if p in fresh_cut:
+                    cut_release_updates[p] = fresh_cut[p]
                 lead, items, prev_problem = readings[p]
                 current_lead, current, problem = fresh.get(p, (None, {}, 'lead binding'))
                 if p in fresh_failures:
@@ -6992,6 +7134,8 @@ class Monitor:
                 save('rows', key)
             if project in watch.get('standstill_search', {}):
                 save('standstill_search', project)
+            if project in watch.get('cut_release_red', {}):
+                save('cut_release_red', project)
         if retired_projects:
             pending = [key for key in pending if key.split(':')[1] not in retired_projects]
         for project, (_, _, problem) in readings.items():
@@ -7004,6 +7148,12 @@ class Monitor:
                 save('standstill_search', project, search_failures[project])
             elif project in search_ok and project in watch.get('standstill_search', {}):
                 save('standstill_search', project)
+            if project in cut_release_updates:
+                updated_cut = cut_release_updates[project]
+                if updated_cut is None and project in watch.get('cut_release_red', {}):
+                    save('cut_release_red', project)
+                elif updated_cut is not None and updated_cut != watch.get('cut_release_red', {}).get(project):
+                    save('cut_release_red', project, updated_cut)
         desired = {k: v for p, r in readings.items() for k, v in notices(p, r)}
         for key in sorted(set(pending) | desired.keys(), reverse=True):
             row = watch['rows'].get(key)
