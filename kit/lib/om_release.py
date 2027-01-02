@@ -3370,10 +3370,141 @@ def write_sweep_ready(tx, *, save_tx=True):
     atomic(RECORD.with_name(SWEEP_READY_NAME), raw, 0o644)
 
 
-def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=False) -> int:
+def _read_unattended_browser_busy():
+    """No live non-blocking browser-busy reader exists yet; returns UNKNOWN (fail-closed) until Piece C2."""
+    import om_auto_install as ai
+    return ai.UNKNOWN
+
+
+def _read_unattended_cut_in_progress():
+    """Release cuts run in GitHub Actions (outside om_admin_store); returns UNKNOWN (fail-closed) until Piece C2."""
+    import om_auto_install as ai
+    return ai.UNKNOWN
+
+
+def _read_unattended_hermes_backup_busy():
+    """Hermes backups run outside om_admin_store (under /run/om-hermes-management.lock); returns UNKNOWN until Piece C2."""
+    import om_auto_install as ai
+    return ai.UNKNOWN
+
+
+def _unattended_in_lock_facts(p, tx, protected_source, job, *, orca_recovery: bool = False, store=None) -> dict:
+    import shutil
+    import om_admin_store as st
+    import om_auto_install as ai
+    import om_core
+    import om_neighbour_restart as nr
+    import om_release_jobs as rj
+
+    verified = bool(protected_source and protected_source.get('origin') == 'github-release'
+                    and protected_source.get('state') == 'verified')
+    hand_edited = tuple(c.subject for c in p.by_class(GENERATED_CONFIG)
+                        if c.action in ('conflict', 'not_tested'))
+    try:
+        disk_ok: object = shutil.disk_usage(inst.DEST.parent).free >= 256 * 1024 * 1024
+    except OSError:
+        disk_ok = ai.UNKNOWN
+
+    # Release-property facts come from the verified unattended job record;
+    # missing or non-bool values become UNKNOWN and fail closed.
+    rel_facts = rj._extract_release_facts(job.get('release_facts') if isinstance(job, dict) else None)
+
+    # Dynamic runtime facts read live under lock; strict=True fails closed on any corrupt op record.
+    try:
+        s = st.Store() if store is None else store
+        ops = s.list(states={'starting', 'running', 'cancel-requested', 'unknown'}, strict=True)
+        if not isinstance(ops, list):
+            raise ValueError('unreadable ops')
+        maint_busy: object = bool(p.maintenance or tx.maintenance
+                                  or any(o.get('capability') in ('dev.system.maintain', 'dev.orca.maintain')
+                                         for o in ops))
+        reboot_op = any(o.get('capability') == 'dev.reboot' for o in ops)
+    except Exception:
+        maint_busy = ai.UNKNOWN
+        reboot_op = None
+
+    try:
+        cut_busy: object = _read_unattended_cut_in_progress()
+    except Exception:
+        cut_busy = ai.UNKNOWN
+
+    try:
+        backup_busy: object = _read_unattended_hermes_backup_busy()
+    except Exception:
+        backup_busy = ai.UNKNOWN
+
+    try:
+        pend = om_core.reboot_pending()
+        if reboot_op is None or pend is None:
+            reboot_busy: object = ai.UNKNOWN
+        else:
+            reboot_busy = bool(reboot_op or pend)
+    except Exception:
+        reboot_busy = ai.UNKNOWN
+
+    try:
+        neighbour: object = nr.restart_blocker()
+    except Exception:
+        neighbour = ai.UNKNOWN
+
+    try:
+        browser_busy: object = _read_unattended_browser_busy()
+    except Exception:
+        browser_busy = ai.UNKNOWN
+
+    return {
+        'hold_active': False,             # proven: om_hold.assert_no_hold('release.promote') just succeeded under lock
+        'cut_origin_verified': verified,
+        'archive_verified': verified,
+        'disk_space_ok': disk_ok,
+        'hand_edited_files': hand_edited,
+        'install_in_progress': False,     # proven: this process holds transaction_lock('dev') as the active install job
+        'cut_in_progress': cut_busy,
+        'hermes_backup_in_progress': backup_busy,
+        'maintenance_in_progress': maint_busy,
+        'reboot_in_progress': reboot_busy,
+        'recovery_in_progress': bool(orca_recovery or p.resume_of),  # proven: checked orca_recovery & resume_of under lock
+        'neighbour_blocker': neighbour,
+        'browser_busy': browser_busy,
+        'hermes_restart_needed': bool(p.by_class(HERMES)),
+        **rel_facts,
+    }
+
+
+def _clear_unattended_started(version: str | None, commit: str | None) -> None:
+    import om_release_jobs as rj
+    if version and rj.BLOCKED_VERSIONS_PATH.parent.exists() and os.access(rj.BLOCKED_VERSIONS_PATH.parent, os.W_OK):
+        try:
+            cleared = rj.settle_blocked_version(
+                version, succeeded=True, commit=commit or '',
+                path=rj.BLOCKED_VERSIONS_PATH, expected_uid=os.geteuid())
+            if not cleared:
+                echo(f'Blocked-versions record {rj.BLOCKED_VERSIONS_PATH} could not clear started entry; version {version} stays blocked.')
+        except (ValueError, OSError):
+            echo(f'Blocked-versions record {rj.BLOCKED_VERSIONS_PATH} could not clear started entry; version {version} stays blocked.')
+
+
+def _unattended_pre_exchange_check(version: str | None, commit: str | None, *, clear: bool = True) -> None:
+    import om_release_jobs as rj
+    ok, code = rj.check_unattended_lock()
+    if ok:
+        return
+    if clear:
+        _clear_unattended_started(version, commit)
+    raise ControlStopError(f'Unattended install stopped before exchange ({code}); nothing was changed.')
+
+
+def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=False, unattended=False) -> int:
     """Install and reconcile the reviewed release; compose maintenance only on request."""
     scope = for_role(scope, role)
     maintenance = bool(scope)
+    if unattended:
+        if role != 'dev' or maintenance or missing:
+            raise ValueError('Unattended install supports dev release updates only (no maintenance or missing tools).')
+        import om_release_jobs as rj
+        ok, code = rj.check_unattended_lock()
+        if not ok:
+            raise ValueError(f'Unattended install refused ({code}); nothing was changed.')
     if role == 'dev':
         import om_hold
         om_hold.assert_no_hold('release.apply')
@@ -3460,6 +3591,10 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
             om_hold.assert_no_hold('release.apply')
         lane_prepared = None
         prior_installed = om_kit.installed_release() if role == 'dev' else None
+        unattended_job = None
+        if unattended:
+            import om_release_jobs as rj
+            unattended_job = rj.verify_unattended_job(tx.source_commit, tx.to_version)
         try:
             try:
                 if role == 'dev':
@@ -3482,19 +3617,43 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                     om_hold.assert_no_hold('release.promote')
                 prev_highest = lane.highest_attempted() if role == 'dev' and lane.INSTALL_LANE_ENABLED else None
                 lane_prepared = lane.prepare(tx) if role == 'dev' and lane.INSTALL_LANE_ENABLED else None
+                if unattended:
+                    import om_release_jobs as rj
+                    prior_commit = (prior_installed or {}).get('source_commit') or ''
+                    try:
+                        in_proof = rj.collect_unattended_proof(prior_commit, tx.source_commit or '')
+                        rj.verify_unattended_in_lock(
+                            unattended_job,
+                            installed_version=(prior_installed or {}).get('version') or '',
+                            target_version=tx.to_version or '',
+                            target_commit=tx.source_commit or '',
+                            in_proof=in_proof,
+                            facts=_unattended_in_lock_facts(p, tx, protected_source, unattended_job,
+                                                            orca_recovery=orca_recovery),
+                        )
+                    except BaseException:
+                        if lane_prepared is not None:
+                            lane.abort_before_exchange(lane_prepared, prev_highest)
+                        raise
                 before_exchange = None
-                if lane_prepared is not None:
+                if lane_prepared is not None or unattended:
                     def before_exchange(stage=None):
                         import om_hold
-                        if stage is not None:
+                        if lane_prepared is not None and stage is not None:
                             lane.record_candidate(lane_prepared, stage)
                         try:
                             om_hold.assert_no_hold('release.promote')
-                            now_stop = _read_control_stop()
-                            if now_stop[0] != 'normal' or now_stop[1] != start_stop[1]:
-                                raise ControlStopError('Administrator control state stopped or epoch changed before exchange; nothing was changed.')
+                            if lane_prepared is not None:
+                                now_stop = _read_control_stop()
+                                if now_stop[0] != 'normal' or now_stop[1] != start_stop[1]:
+                                    raise ControlStopError('Administrator control state stopped or epoch changed before exchange; nothing was changed.')
+                            if unattended:
+                                _unattended_pre_exchange_check(tx.to_version, tx.source_commit, clear=False)
                         except (ControlStopError, om_hold.StageDHoldError):
-                            lane.abort_before_exchange(lane_prepared, prev_highest)
+                            if unattended:
+                                _clear_unattended_started(tx.to_version, tx.source_commit)
+                            if lane_prepared is not None:
+                                lane.abort_before_exchange(lane_prepared, prev_highest)
                             raise
                     before_exchange()
                 tx.begin('promote-source')
@@ -3694,7 +3853,8 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
             deferred_verdict = (os.environ.get('OM_DETACHED_RELEASE') == '1'
                                 and (lane_prepared is not None or lane.INSTALL_LANE_ENABLED))
             if (role == 'dev' and result_code == 0 and tx.status == 'complete'
-                    and not tx.pending_activation_unknown and not pending_recover and not deferred_verdict):
+                    and not tx.pending_activation_unknown and not pending_recover and not deferred_verdict
+                    and not unattended):
                 import om_release_jobs as rj
                 if rj.BLOCKED_VERSIONS_PATH.parent.exists() and os.access(rj.BLOCKED_VERSIONS_PATH.parent, os.W_OK):
                     note = rj.reconcile_ordinary_blocked_versions(

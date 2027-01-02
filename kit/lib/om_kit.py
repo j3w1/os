@@ -1073,6 +1073,7 @@ def update_parser() -> argparse.ArgumentParser:
     ap.add_argument('--activate', action='store_true')
     ap.add_argument('--detach', action='store_true')
     ap.add_argument('--resume-job', metavar='JOB')
+    ap.add_argument('--unattended', action='store_true')
     ap.add_argument('--json', action='store_true')
     # Only these developer tools, at their newest, with this release's installers: no release, no Arch transaction.
     ap.add_argument('--only', type=_only)
@@ -1156,6 +1157,8 @@ def relaunch_argv(a, no_pull: bool = False) -> list:
         argv.append('--check-only')
     if a.tag:
         argv += ['--tag', a.tag]
+    if getattr(a, 'unattended', False):
+        argv.append('--unattended')
     if a.commit:
         # The handover answers it; a child that hands over again is told the same commit.
         argv += ['--commit', a.commit]
@@ -1238,6 +1241,19 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
     from om_machine_update import ORCA
     scope = scope_of(a)
     root = here or INSTALLED
+    if a.unattended:
+        if (a.action != 'apply' or role != 'dev' or scope or a.check_only or a.detach or a.resume_job
+                or a.only or a.missing or a.activate or a.json or a.pull or a.tag
+                or not (a.no_pull and a.commit and a.yes)):
+            raise Refused('--unattended is internal to an active unattended dev release job.')
+        import om_release_jobs as rj
+        ok, code = rj.check_unattended_lock()
+        if not ok:
+            raise Refused(f'Unattended install refused ({code}); nothing was changed.')
+        try:
+            rj.verify_unattended_job(a.commit, None, require_version=False)
+        except ValueError as err:
+            raise Refused(str(err)) from None
     if a.check_only:
         if (a.action != 'apply' or role != 'dev' or scope or a.only or a.missing or a.activate or a.detach
                 or a.resume_job or a.yes or a.json or a.pull or a.no_pull or a.commit):
@@ -1418,7 +1434,8 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
     try:
         with release_lock if release_lock is not None else nullcontext():
             return _install_noted(root.parent, lambda: om_release.apply(
-                role, scope=scope, activate=a.activate, missing=a.missing))
+                role, scope=scope, activate=a.activate, missing=a.missing,
+                unattended=bool(getattr(a, 'unattended', False))))
     except InstallLockBusy as error:
         print(f'error: {error}', file=sys.stderr, flush=True)
         try:

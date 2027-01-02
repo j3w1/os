@@ -374,7 +374,8 @@ def queue_install_relaunch(commit, ident, base):
         previous = _jobs('install', commit)
         if (not previous or previous[0]['id'] != ident or _active('install') != ident
                 or previous[0]['state'] != 'running' or previous[0]['step'] != 'install'
-                or previous[0].get('resumes') or clean_install_base(commit) != base):
+                or previous[0].get('resumes') or previous[0].get('mode') == 'unattended'
+                or clean_install_base(commit) != base):
             return False
         # The next detached install request can pick up the queued launch.
         # The old worker is still responsible for finishing and mailing its own failed receipt.
@@ -521,8 +522,10 @@ def _install(job):
         env.pop('OM_RELEASE_RETRY_BASE', None)
         if expected is not None:
             env['OM_RELEASE_RETRY_BASE'] = expected
-        rc = _execute(job, 'install', [INSTALL, 'host', 'update', 'apply', '--no-pull', '--commit', commit, '--yes'],
-                      env=env)
+        apply_argv = [INSTALL, 'host', 'update', 'apply', '--no-pull', '--commit', commit, '--yes']
+        if job.get('mode') == 'unattended':
+            apply_argv.append('--unattended')
+        rc = _execute(job, 'install', apply_argv, env=env)
         if rc:
             job['child_exit'] = rc
             _install_failure(job, rc)
@@ -1202,10 +1205,9 @@ def reconcile_ordinary_blocked_versions(prior_version: str | None, target_versio
                                         prior_commit: str = '', path: pathlib.Path | None = None,
                                         expected_uid: int = 0) -> str | None:
     """Update blocked-versions ledger after a successful hand-started install. Never raises."""
-    import om_auto_install as ai
-
     try:
         path = BLOCKED_VERSIONS_PATH if path is None else pathlib.Path(path)
+        import om_auto_install as ai
         try:
             os.lstat(path)
             existed = True
@@ -1235,7 +1237,7 @@ def reconcile_ordinary_blocked_versions(prior_version: str | None, target_versio
         if created:
             return f'Created automatic-install blocked-versions record at {path}.'
         return None
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, ImportError):
         return f'Blocked-versions record {path} could not be updated; left untouched (automatic installs stay refused).'
 
 
@@ -1343,6 +1345,217 @@ def collect_unattended_proof(installed_commit: str, target_commit: str, *,
             'protected': protected, 'changed_blobs': changed_blobs,
             'reviewed_blobs': reviewed_blobs, 'waived_or_words': waived,
             'problems': tuple(res.get('problems') or ())}
+
+
+def check_unattended_lock(*, now=None, store=None) -> tuple[bool, str]:
+    """Own lock for unattended installs (store installs_on + normal + not foreign + >= Jan 11), independent of INSTALL_LANE_ENABLED."""
+    import math
+    import om_admin_store as st
+
+    cur_now = time.time() if now is None else now
+    if type(cur_now) not in (int, float) or not math.isfinite(float(cur_now)) or cur_now < st.INSTALLS_ON_EARLIEST:
+        return False, 'unattended_before_earliest'
+    try:
+        s = st.Store() if store is None else store
+        if s.foreign():
+            return False, 'unattended_store_foreign'
+        state = s.state()
+    except Exception:
+        return False, 'unattended_store_unreadable'
+    if not isinstance(state, dict) or state.get('mode') != 'normal':
+        return False, 'unattended_stopped'
+    if not st.installs_on(state):
+        return False, 'unattended_installs_off'
+    return True, ''
+
+
+def _proof_signature(proof) -> tuple | None:
+    if not isinstance(proof, dict) or proof.get('ok') is not True:
+        return None
+    prot = proof.get('protected')
+    changed = proof.get('changed_blobs')
+    reviewed = proof.get('reviewed_blobs')
+    if not (isinstance(prot, (list, tuple)) and isinstance(changed, dict) and isinstance(reviewed, dict)):
+        return None
+    return (tuple(sorted(str(p) for p in prot)),
+            tuple(sorted((str(k), str(v)) for k, v in changed.items())),
+            tuple(sorted((str(k), str(v)) for k, v in reviewed.items())))
+
+
+def _unattended_decide(stage: str, *, installed_version: str, target_version: str,
+                       proof: dict, blocked: dict, state: dict, store_foreign: bool,
+                       facts: dict | None = None):
+    import om_auto_install as ai
+
+    f = facts if isinstance(facts, dict) else {}
+    return ai.decide(ai.InstallInputs(
+        stage=stage,
+        admin_state=state,
+        store_foreign=store_foreign,
+        hold_active=f.get('hold_active', ai.UNKNOWN),
+        cut_origin_verified=f.get('cut_origin_verified', ai.UNKNOWN),
+        archive_verified=f.get('archive_verified', ai.UNKNOWN),
+        layout_compatible=f.get('layout_compatible', ai.UNKNOWN),
+        installed_version=installed_version,
+        target_version=target_version,
+        failed_versions=blocked['failed'],
+        reversed_versions=blocked['reversed'],
+        disk_space_ok=f.get('disk_space_ok', ai.UNKNOWN),
+        hand_edited_files=f.get('hand_edited_files', ai.UNKNOWN),
+        requires_reboot=f.get('requires_reboot', ai.UNKNOWN),
+        irreversible_layout_change=f.get('irreversible_layout_change', ai.UNKNOWN),
+        requires_spending=f.get('requires_spending', ai.UNKNOWN),
+        changes_passwords=f.get('changes_passwords', ai.UNKNOWN),
+        risks_data_loss=f.get('risks_data_loss', ai.UNKNOWN),
+        changed_files=proof.get('changed_blobs', ai.UNKNOWN) if isinstance(proof, dict) else ai.UNKNOWN,
+        protected_files=proof.get('protected', ai.UNKNOWN) if isinstance(proof, dict) else ai.UNKNOWN,
+        deep_reviewed_files=proof.get('reviewed_blobs', ai.UNKNOWN) if isinstance(proof, dict) else ai.UNKNOWN,
+        install_in_progress=f.get('install_in_progress', ai.UNKNOWN),
+        cut_in_progress=f.get('cut_in_progress', ai.UNKNOWN),
+        hermes_backup_in_progress=f.get('hermes_backup_in_progress', ai.UNKNOWN),
+        maintenance_in_progress=f.get('maintenance_in_progress', ai.UNKNOWN),
+        reboot_in_progress=f.get('reboot_in_progress', ai.UNKNOWN),
+        recovery_in_progress=f.get('recovery_in_progress', ai.UNKNOWN),
+        neighbour_blocker=f.get('neighbour_blocker', ai.UNKNOWN),
+        browser_busy=f.get('browser_busy', ai.UNKNOWN),
+        hermes_restart_needed=f.get('hermes_restart_needed', ai.UNKNOWN),
+    ))
+
+
+def _first_decision_reason(decision):
+    for r in decision.reasons:
+        if r.kind == decision.action:
+            return r
+    return decision.reasons[0] if decision.reasons else None
+
+
+RELEASE_FACT_KEYS = (
+    'layout_compatible', 'requires_reboot', 'irreversible_layout_change',
+    'requires_spending', 'changes_passwords', 'risks_data_loss',
+)
+
+
+def _extract_release_facts(facts) -> dict:
+    import om_auto_install as ai
+    src = facts if isinstance(facts, dict) else {}
+    return {k: src[k] if type(src.get(k)) is bool else ai.UNKNOWN for k in RELEASE_FACT_KEYS}
+
+
+def start_unattended(version: str, commit: str, run: str, *, pre_proof: dict,
+                     installed_version: str, facts: dict | None = None,
+                     now=None, store=None) -> dict:
+    """Queue and start a detached unattended OS install job after passing the own lock and pre-lock decision."""
+    import om_admin_store as st
+    import om_auto_install as ai
+
+    if ai.parse_version(version) is None:
+        raise ValueError(f'Invalid OS version: {version!r}')
+    if not COMMIT.fullmatch(commit):
+        raise ValueError('Supply the full release commit.')
+    if not re.fullmatch(r'run_[A-Za-z0-9_-]{1,96}', run):
+        raise ValueError('The caller has no verified Orca Run.')
+    if os.geteuid() != 0:
+        raise ValueError('Run unattended install with root privilege.')
+    ok, code = check_unattended_lock(now=now, store=store)
+    if not ok:
+        return {'ok': False, 'action': 'refuse', 'code': code, 'reason': f'Unattended install locked: {code}.'}
+    if _proof_signature(pre_proof) is None:
+        return {'ok': False, 'action': 'refuse', 'code': 'proof_unreadable',
+                'reason': 'Pre-lock unattended proof is missing or incomplete.'}
+    blocked = read_blocked_versions(expected_uid=os.geteuid())
+    if blocked is None:
+        return {'ok': False, 'action': 'refuse', 'code': 'blocked_versions_unreadable',
+                'reason': 'Blocked-versions ledger is missing, damaged, or untrusted.'}
+    try:
+        s = st.Store() if store is None else store
+        state, foreign = s.state(), bool(s.foreign())
+    except Exception:
+        return {'ok': False, 'action': 'refuse', 'code': 'unattended_store_unreadable',
+                'reason': 'Admin store is unreadable.'}
+    decision = _unattended_decide(
+        'pre_download', installed_version=installed_version, target_version=version,
+        proof=pre_proof, blocked=blocked, state=state, store_foreign=foreign, facts=facts)
+    if not decision.allow_install:
+        first = _first_decision_reason(decision)
+        return {'ok': False, 'action': decision.action,
+                'code': first.code if first else 'unattended_refused',
+                'reason': first.message if first else 'Unattended install refused.'}
+    release_facts = {k: bool(facts[k]) for k in RELEASE_FACT_KEYS}
+    with _admission('install'):
+        if _active('install'):
+            return {'ok': False, 'action': 'defer', 'code': 'install_job_active',
+                    'reason': 'A detached install job already owns the unit.'}
+        stored_proof = {
+            'ok': True,
+            'protected': list(pre_proof['protected']),
+            'changed_blobs': dict(pre_proof['changed_blobs']),
+            'reviewed_blobs': dict(pre_proof['reviewed_blobs']),
+        }
+        return _submit(_queue('install', commit, run, mode='unattended', version=version,
+                              pre_proof=stored_proof, release_facts=release_facts))
+
+
+def verify_unattended_job(commit: str | None, version: str | None, *,
+                          job_id: str | None = None, active: str | None = None,
+                          cgroup_path: pathlib.Path | None = None,
+                          require_version: bool = True) -> dict:
+    """Verify this process belongs to the active running unattended release job for this exact commit and version."""
+    if os.environ.get('OM_DETACHED_RELEASE') != '1':
+        raise ValueError('Unattended install requires a detached release job; hand-typed --unattended is refused.')
+    if not os.environ.get('INVOCATION_ID'):
+        raise ValueError('Unattended install must run inside its systemd release job unit.')
+    cg_file = pathlib.Path('/proc/self/cgroup') if cgroup_path is None else pathlib.Path(cgroup_path)
+    try:
+        cgroup = cg_file.read_text(encoding='utf-8').strip()
+    except OSError:
+        raise ValueError('Cannot verify release job unit cgroup for unattended install.') from None
+    if not cgroup.endswith('/' + _unit('install')):
+        raise ValueError('Unattended install must run inside om-release-install.service.')
+    jid = os.environ.get('OM_RELEASE_JOB_ID') if job_id is None else job_id
+    if not isinstance(jid, str) or not JOB.fullmatch(jid):
+        raise ValueError('Unattended install requires a valid release job id.')
+    active_id = _active('install') if active is None else active
+    if active_id != jid:
+        raise ValueError('Unattended install job is not the active systemd release job.')
+    job = _read(_record('install', jid))
+    if (not isinstance(job, dict) or job.get('id') != jid
+            or job.get('state') != 'running' or job.get('mode') != 'unattended'
+            or not commit or job.get('commit') != commit
+            or (require_version and (not version or job.get('version') != version))):
+        raise ValueError('Unattended install job record does not match the running unattended commit and version.')
+    return job
+
+
+def verify_unattended_in_lock(job: dict, *, installed_version: str, target_version: str,
+                              target_commit: str, in_proof: dict, facts: dict | None = None,
+                              now=None, store=None) -> None:
+    """Re-verify own lock, pre-lock vs in-lock proof, and pure decision under the release lock, then mark started."""
+    import om_admin_store as st
+
+    ok, code = check_unattended_lock(now=now, store=store)
+    if not ok:
+        raise ValueError(f'Unattended install locked in lock: {code}.')
+    pre_sig = _proof_signature(job.get('pre_proof'))
+    in_sig = _proof_signature(in_proof)
+    if pre_sig is None or in_sig is None or pre_sig != in_sig:
+        raise ValueError('Unattended release proof missing or changed between pre-lock and in-lock checks.')
+    blocked = read_blocked_versions(expected_uid=os.geteuid())
+    if blocked is None:
+        raise ValueError('Blocked-versions ledger is missing, damaged, or untrusted.')
+    try:
+        s = st.Store() if store is None else store
+        state, foreign = s.state(), bool(s.foreign())
+    except Exception:
+        raise ValueError('Unattended install locked in lock: unattended_store_unreadable.') from None
+    decision = _unattended_decide(
+        'in_lock', installed_version=installed_version, target_version=target_version,
+        proof=in_proof, blocked=blocked, state=state, store_foreign=foreign, facts=facts)
+    if not decision.allow_install:
+        first = _first_decision_reason(decision)
+        raise ValueError(f"Unattended install refused in lock ({first.code if first else 'refused'}).")
+    record_blocked_version(
+        target_version, status='started', commit=target_commit,
+        reason='unattended_started', expected_uid=os.geteuid())
 
 
 if __name__ == '__main__':

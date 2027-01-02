@@ -1032,5 +1032,464 @@ class DetachedAndLaneBlockedVersionsC1b2b1Tests(unittest.TestCase):
             self.assertEqual(res3['status'], 'FAILED_RESTORED')
 
 
+class UnattendedLockAndGateC1b2b2Tests(unittest.TestCase):
+    class _FakeStore:
+        def __init__(self, *, mode='normal', installs='off', foreign=False, ops=(), corrupt=False):
+            self._mode = mode
+            self._installs = installs
+            self._foreign = foreign
+            self._ops = list(ops)
+            self._corrupt = corrupt
+
+        def foreign(self):
+            return self._foreign
+
+        def list(self, states=None, *, strict=False):
+            if self._corrupt and strict:
+                import om_admin_store as st
+                raise st.StoreError('corrupt op record')
+            if states is None:
+                return list(self._ops)
+            return [o for o in self._ops if o.get('state', 'running') in states]
+
+        def state(self):
+            import om_admin_store as st
+            out = {'mode': self._mode}
+            if self._installs == 'on':
+                out['installs'] = {'state': 'on', 'since': st.INSTALLS_ON_EARLIEST, 'by': 'owner-card'}
+            return out
+
+    def _good_facts(self):
+        return {
+            'hold_active': False, 'cut_origin_verified': True, 'archive_verified': True,
+            'layout_compatible': True, 'disk_space_ok': True, 'hand_edited_files': (),
+            'requires_reboot': False, 'irreversible_layout_change': False,
+            'requires_spending': False, 'changes_passwords': False, 'risks_data_loss': False,
+            'install_in_progress': False, 'cut_in_progress': False,
+            'hermes_backup_in_progress': False, 'maintenance_in_progress': False,
+            'reboot_in_progress': False, 'recovery_in_progress': False,
+            'neighbour_blocker': None, 'browser_busy': False, 'hermes_restart_needed': False,
+        }
+
+    def _good_proof(self):
+        return {
+            'ok': True,
+            'protected': ('kit/lib/om_release.py',),
+            'changed_blobs': {'kit/lib/om_release.py': '100644 ' + 'a' * 40},
+            'reviewed_blobs': {'kit/lib/om_release.py': '100644 ' + 'a' * 40},
+        }
+
+    def test_own_lock_refuses_off_and_before_jan11_with_install_lane_enabled_true(self):
+        import om_admin_store as st
+        import om_release
+        import om_release_jobs as rj
+        import om_release_lane as lane
+
+        after = st.INSTALLS_ON_EARLIEST + 60
+        before = st.INSTALLS_ON_EARLIEST - 60
+        with patch.object(lane, 'INSTALL_LANE_ENABLED', True), \
+                patch.object(os, 'geteuid', return_value=0):
+            # Default installs=off refused even after Jan 11 and with INSTALL_LANE_ENABLED=True.
+            off_store = self._FakeStore(installs='off')
+            self.assertEqual(rj.check_unattended_lock(now=after, store=off_store), (False, 'unattended_installs_off'))
+            res = rj.start_unattended('0.6.20', 'a' * 40, 'run_test', pre_proof=self._good_proof(),
+                                      installed_version='0.6.19', facts=self._good_facts(),
+                                      now=after, store=off_store)
+            self.assertFalse(res['ok'])
+            self.assertEqual(res['code'], 'unattended_installs_off')
+
+            # Before Jan 11 refused even if store had installs=on and INSTALL_LANE_ENABLED=True.
+            on_store = self._FakeStore(installs='on')
+            self.assertEqual(rj.check_unattended_lock(now=before, store=on_store), (False, 'unattended_before_earliest'))
+            res2 = rj.start_unattended('0.6.20', 'a' * 40, 'run_test', pre_proof=self._good_proof(),
+                                       installed_version='0.6.19', facts=self._good_facts(),
+                                       now=before, store=on_store)
+            self.assertFalse(res2['ok'])
+            self.assertEqual(res2['code'], 'unattended_before_earliest')
+
+            # Foreign store and stopped mode refused.
+            self.assertEqual(rj.check_unattended_lock(now=after, store=self._FakeStore(installs='on', foreign=True)),
+                             (False, 'unattended_store_foreign'))
+            self.assertEqual(rj.check_unattended_lock(now=after, store=self._FakeStore(mode='stopped', installs='on')),
+                             (False, 'unattended_stopped'))
+
+            # om_release.apply('dev', unattended=True) enforces the own lock even with INSTALL_LANE_ENABLED=True.
+            with patch.object(st, 'Store', return_value=off_store), \
+                    patch.object(rj.time, 'time', return_value=after):
+                with self.assertRaisesRegex(ValueError, 'unattended_installs_off'):
+                    om_release.apply('dev', unattended=True)
+            with patch.object(st, 'Store', return_value=on_store), \
+                    patch.object(rj.time, 'time', return_value=before):
+                with self.assertRaisesRegex(ValueError, 'unattended_before_earliest'):
+                    om_release.apply('dev', unattended=True)
+
+    def test_no_caller_of_start_unattended_in_kit(self):
+        repo_root = pathlib.Path(__file__).resolve().parents[1]
+        kit_root = repo_root / 'kit'
+        hits = []
+        for path in kit_root.rglob('*'):
+            if not path.is_file() or '__pycache__' in path.parts or path.name == 'om_release_jobs.py':
+                continue
+            try:
+                text = path.read_text(encoding='utf-8')
+            except UnicodeDecodeError:
+                continue
+            if 'start_unattended' in text:
+                hits.append(str(path.relative_to(repo_root)))
+        self.assertEqual(hits, [])
+
+    def test_hand_typed_unattended_refused_and_job_binding_verified(self):
+        import om_kit
+        import om_release_jobs as rj
+        from omctl.model import Refused
+
+        commit = 'b' * 40
+        jid = f"{commit}-{'1' * 32}"
+        good_job = {'id': jid, 'state': 'running', 'mode': 'unattended', 'commit': commit, 'version': '0.6.20'}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            good_cg = pathlib.Path(tmp) / 'good-cgroup'
+            good_cg.write_text('0::/system.slice/om-release-install.service\n', encoding='utf-8')
+            bad_cg = pathlib.Path(tmp) / 'bad-cgroup'
+            bad_cg.write_text('0::/user.slice/user-1000.slice\n', encoding='utf-8')
+
+            # Hand-typed (no OM_DETACHED_RELEASE=1) is refused.
+            with patch.dict(os.environ, {}, clear=True):
+                with self.assertRaises(ValueError):
+                    rj.verify_unattended_job(commit, '0.6.20', cgroup_path=good_cg)
+
+            # Missing INVOCATION_ID or wrong cgroup is refused.
+            with patch.dict(os.environ, {'OM_DETACHED_RELEASE': '1', 'OM_RELEASE_JOB_ID': jid}, clear=True):
+                with self.assertRaises(ValueError):
+                    rj.verify_unattended_job(commit, '0.6.20', active=jid, cgroup_path=good_cg)
+            with patch.dict(os.environ, {'OM_DETACHED_RELEASE': '1', 'OM_RELEASE_JOB_ID': jid, 'INVOCATION_ID': 'inv1'}, clear=True):
+                with self.assertRaises(ValueError):
+                    rj.verify_unattended_job(commit, '0.6.20', active=jid, cgroup_path=bad_cg)
+                with patch.object(rj, '_read', return_value=good_job):
+                    with self.assertRaises(ValueError):
+                        rj.verify_unattended_job(commit, '0.6.20', active='other-job', cgroup_path=good_cg)
+                    self.assertEqual(rj.verify_unattended_job(commit, '0.6.20', active=jid, cgroup_path=good_cg), good_job)
+                    with self.assertRaises(ValueError):
+                        rj.verify_unattended_job('c' * 40, '0.6.20', active=jid, cgroup_path=good_cg)
+                    with self.assertRaises(ValueError):
+                        rj.verify_unattended_job(commit, '0.6.21', active=jid, cgroup_path=good_cg)
+                with patch.object(rj, '_read', return_value={**good_job, 'id': 'wrong'}):
+                    with self.assertRaises(ValueError):
+                        rj.verify_unattended_job(commit, '0.6.20', active=jid, cgroup_path=good_cg)
+                with patch.object(rj, '_read', return_value={**good_job, 'mode': 'ordinary'}):
+                    with self.assertRaises(ValueError):
+                        rj.verify_unattended_job(commit, '0.6.20', active=jid, cgroup_path=good_cg)
+                with patch.object(rj, '_read', return_value={**good_job, 'state': 'queued'}):
+                    with self.assertRaises(ValueError):
+                        rj.verify_unattended_job(commit, '0.6.20', active=jid, cgroup_path=good_cg)
+
+        # om_kit.update_main rejects hand-typed and incompatible --unattended invocations up front.
+        import omctl.cli as omctl_cli
+        with patch.object(omctl_cli, 'detect_role', return_value='dev'):
+            for argv in (
+                ['plan', '--unattended'],
+                ['apply', '--unattended', '--check-only'],
+                ['apply', '--unattended', '--detach', '--no-pull', '--commit', commit, '--yes'],
+                ['apply', '--unattended', '--pull', '--commit', commit, '--yes'],
+                ['apply', '--unattended', '--no-pull', '--commit', commit, '--yes'],
+            ):
+                with self.assertRaises(Refused):
+                    om_kit.update_main(argv)
+
+    def test_start_unattended_queues_and_install_forwards_flag_and_import_error(self):
+        import contextlib, sys
+        import om_admin_store as st
+        import om_release_jobs as rj
+
+        after = st.INSTALLS_ON_EARLIEST + 60
+        on_store = self._FakeStore(installs='on')
+        commit = 'a' * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = pathlib.Path(tmp) / 'release-blocked-versions.json'
+            uid = os.getuid()
+            rj.ensure_blocked_versions_file(blocked)
+            queued = {}
+
+            def fake_queue(kind, c, run, **kw):
+                queued.update(kind=kind, commit=c, run=run, **kw)
+                return queued
+
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(os, 'geteuid', return_value=0), \
+                    patch.object(rj, 'read_blocked_versions', return_value={'failed': (), 'reversed': (), 'entries': {}}), \
+                    patch.object(rj, '_admission', lambda kind: contextlib.nullcontext()), \
+                    patch.object(rj, '_active', return_value=None), \
+                    patch.object(rj, '_queue', side_effect=fake_queue), \
+                    patch.object(rj, '_submit', side_effect=lambda j: {'ok': True, 'job': j}):
+                res = rj.start_unattended('0.6.20', commit, 'run_test', pre_proof=self._good_proof(),
+                                          installed_version='0.6.19', facts=self._good_facts(),
+                                          now=after, store=on_store)
+            self.assertTrue(res['ok'])
+            self.assertEqual(queued['mode'], 'unattended')
+            self.assertEqual(queued['version'], '0.6.20')
+            self.assertEqual(queued['release_facts'], {k: self._good_facts()[k] for k in rj.RELEASE_FACT_KEYS})
+
+            # _install forwards --unattended when job['mode'] == 'unattended'.
+            seen_argv = []
+
+            def fake_exec(job, step, argv, env=None):
+                seen_argv.extend(argv)
+                return 1
+
+            with patch.object(rj, '_completed_transaction', return_value=None), \
+                    patch.object(rj, '_execute', side_effect=fake_exec), \
+                    patch.object(rj, '_install_failure'):
+                rj._install({'id': f"{commit}-{'1' * 32}", 'commit': commit, 'mode': 'unattended'})
+            self.assertIn('--unattended', seen_argv)
+
+            # reconcile_ordinary_blocked_versions catches ImportError and formats resolved path.
+            with patch.dict(sys.modules, {'om_auto_install': None}):
+                msg = rj.reconcile_ordinary_blocked_versions('0.6.19', '0.6.20', path=blocked, expected_uid=uid)
+            self.assertIn(str(blocked), msg)
+
+    def test_real_unattended_apply_in_lock_and_before_exchange(self):
+        import om_admin_store as st
+        import om_core
+        import om_kit
+        import om_neighbour_restart as nr
+        import om_release
+        import om_release_jobs as rj
+        import om_release_lane as lane
+        from test_release_transaction import Harness, SOURCE_CHANGE, a_plan
+
+        after = st.INSTALLS_ON_EARLIEST + 60
+        on_store = self._FakeStore(installs='on')
+        proof = self._good_proof()
+        commit = 'a' * 40
+        rel_facts = {k: self._good_facts()[k] for k in rj.RELEASE_FACT_KEYS}
+        job = {'id': f"{commit}-{'1' * 32}", 'mode': 'unattended', 'state': 'running',
+               'commit': commit, 'version': '2.16.0', 'pre_proof': proof, 'release_facts': rel_facts}
+        protected = {'origin': 'github-release', 'state': 'verified', 'commit': commit}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = pathlib.Path(tmp) / 'release-blocked-versions.json'
+            uid = os.getuid()
+            rj.ensure_blocked_versions_file(blocked)
+
+            # 1. With INSTALL_LANE_ENABLED=False and all live readers clear, apply(unattended=True) passes
+            # before_exchange to sync_source, records 'started', and does NOT run reconcile_ordinary_blocked_versions.
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', False), \
+                    patch.object(st, 'Store', return_value=on_store), \
+                    patch.object(rj.time, 'time', return_value=after), \
+                    patch.object(rj, 'verify_unattended_job', return_value=job), \
+                    patch.object(rj, 'collect_unattended_proof', return_value=proof), \
+                    patch.object(om_core, 'reboot_pending', return_value=False), \
+                    patch.object(nr, 'restart_blocker', return_value=None), \
+                    patch.object(om_release, '_read_unattended_cut_in_progress', return_value=False), \
+                    patch.object(om_release, '_read_unattended_hermes_backup_busy', return_value=False), \
+                    patch.object(om_release, '_read_unattended_browser_busy', return_value=False), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '9' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
+                    patch.object(om_kit, 'require_release_base'), \
+                    patch.object(om_kit, 'release_matches', return_value=True), \
+                    Harness(a_plan([SOURCE_CHANGE])) as h:
+                rc = om_release.apply('dev', unattended=True)
+                self.assertEqual(rc, 0)
+                self.assertIn('before_exchange', h.mocks['sync_source'].call_args.kwargs)
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.16.0']['status'], 'started')
+
+            # 2. If own lock flips off before exchange, before_exchange clears 'started' and raises ControlStopError.
+            rj.settle_blocked_version('2.16.0', succeeded=True, path=blocked, expected_uid=uid)
+            lock_results = iter([(True, ''), (True, ''), (False, 'unattended_stopped')])
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', False), \
+                    patch.object(st, 'Store', return_value=on_store), \
+                    patch.object(rj, 'check_unattended_lock', side_effect=lambda **kw: next(lock_results)), \
+                    patch.object(rj, 'verify_unattended_job', return_value=job), \
+                    patch.object(rj, 'collect_unattended_proof', return_value=proof), \
+                    patch.object(om_core, 'reboot_pending', return_value=False), \
+                    patch.object(nr, 'restart_blocker', return_value=None), \
+                    patch.object(om_release, '_read_unattended_cut_in_progress', return_value=False), \
+                    patch.object(om_release, '_read_unattended_hermes_backup_busy', return_value=False), \
+                    patch.object(om_release, '_read_unattended_browser_busy', return_value=False), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '9' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
+                    patch.object(om_kit, 'require_release_base'), \
+                    Harness(a_plan([SOURCE_CHANGE])) as h2:
+                with self.assertRaises(om_release.ControlStopError):
+                    om_release.apply('dev', unattended=True)
+                h2.mocks['sync_source'].assert_not_called()
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
+
+            # 3. Hand-edited GENERATED_CONFIG conflict is refused in lock without writing 'started'.
+            conflict = om_release.Change(om_release.GENERATED_CONFIG, '/etc/om/AGENTS.md', 'conflict', 'hand-edited')
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', False), \
+                    patch.object(st, 'Store', return_value=on_store), \
+                    patch.object(rj.time, 'time', return_value=after), \
+                    patch.object(rj, 'verify_unattended_job', return_value=job), \
+                    patch.object(rj, 'collect_unattended_proof', return_value=proof), \
+                    patch.object(om_core, 'reboot_pending', return_value=False), \
+                    patch.object(nr, 'restart_blocker', return_value=None), \
+                    patch.object(om_release, '_read_unattended_cut_in_progress', return_value=False), \
+                    patch.object(om_release, '_read_unattended_hermes_backup_busy', return_value=False), \
+                    patch.object(om_release, '_read_unattended_browser_busy', return_value=False), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '9' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
+                    patch.object(om_kit, 'require_release_base'), \
+                    Harness(a_plan([SOURCE_CHANGE, conflict])) as h3:
+                with self.assertRaisesRegex(ValueError, 'refused in lock'):
+                    om_release.apply('dev', unattended=True)
+                h3.mocks['sync_source'].assert_not_called()
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
+
+            # 4. Job record without release_facts refuses fail-closed with nothing changed and no 'started' left.
+            job_no_facts = {k: v for k, v in job.items() if k != 'release_facts'}
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', False), \
+                    patch.object(st, 'Store', return_value=on_store), \
+                    patch.object(rj.time, 'time', return_value=after), \
+                    patch.object(rj, 'verify_unattended_job', return_value=job_no_facts), \
+                    patch.object(rj, 'collect_unattended_proof', return_value=proof), \
+                    patch.object(om_core, 'reboot_pending', return_value=False), \
+                    patch.object(nr, 'restart_blocker', return_value=None), \
+                    patch.object(om_release, '_read_unattended_cut_in_progress', return_value=False), \
+                    patch.object(om_release, '_read_unattended_hermes_backup_busy', return_value=False), \
+                    patch.object(om_release, '_read_unattended_browser_busy', return_value=False), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '9' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
+                    patch.object(om_kit, 'require_release_base'), \
+                    Harness(a_plan([SOURCE_CHANGE])) as h4:
+                with self.assertRaisesRegex(ValueError, 'refused in lock'):
+                    om_release.apply('dev', unattended=True)
+                h4.mocks['sync_source'].assert_not_called()
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
+
+            # 5. Dynamic fact turning true between pre-lock and in-lock (real dev.system.maintain op in store) refuses cleanly.
+            busy_store = self._FakeStore(installs='on', ops=[{'id': 'op-1', 'capability': 'dev.system.maintain', 'state': 'running'}])
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', False), \
+                    patch.object(st, 'Store', return_value=busy_store), \
+                    patch.object(rj.time, 'time', return_value=after), \
+                    patch.object(rj, 'verify_unattended_job', return_value=job), \
+                    patch.object(rj, 'collect_unattended_proof', return_value=proof), \
+                    patch.object(om_core, 'reboot_pending', return_value=False), \
+                    patch.object(nr, 'restart_blocker', return_value=None), \
+                    patch.object(om_release, '_read_unattended_cut_in_progress', return_value=False), \
+                    patch.object(om_release, '_read_unattended_hermes_backup_busy', return_value=False), \
+                    patch.object(om_release, '_read_unattended_browser_busy', return_value=False), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '9' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
+                    patch.object(om_kit, 'require_release_base'), \
+                    Harness(a_plan([SOURCE_CHANGE])) as h5:
+                with self.assertRaisesRegex(ValueError, 'refused in lock'):
+                    om_release.apply('dev', unattended=True)
+                h5.mocks['sync_source'].assert_not_called()
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
+
+            # 6. Unreadable live reader (strict=True StoreError on corrupt op, or reboot_pending OSError) refuses.
+            corrupt_store = self._FakeStore(installs='on', corrupt=True)
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', False), \
+                    patch.object(st, 'Store', return_value=corrupt_store), \
+                    patch.object(rj.time, 'time', return_value=after), \
+                    patch.object(rj, 'verify_unattended_job', return_value=job), \
+                    patch.object(rj, 'collect_unattended_proof', return_value=proof), \
+                    patch.object(om_core, 'reboot_pending', return_value=False), \
+                    patch.object(nr, 'restart_blocker', return_value=None), \
+                    patch.object(om_release, '_read_unattended_cut_in_progress', return_value=False), \
+                    patch.object(om_release, '_read_unattended_hermes_backup_busy', return_value=False), \
+                    patch.object(om_release, '_read_unattended_browser_busy', return_value=False), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '9' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
+                    patch.object(om_kit, 'require_release_base'), \
+                    Harness(a_plan([SOURCE_CHANGE])) as h6a:
+                with self.assertRaisesRegex(ValueError, 'refused in lock'):
+                    om_release.apply('dev', unattended=True)
+                h6a.mocks['sync_source'].assert_not_called()
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
+
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', False), \
+                    patch.object(st, 'Store', return_value=on_store), \
+                    patch.object(rj.time, 'time', return_value=after), \
+                    patch.object(rj, 'verify_unattended_job', return_value=job), \
+                    patch.object(rj, 'collect_unattended_proof', return_value=proof), \
+                    patch.object(om_core, 'reboot_pending', side_effect=OSError('unreadable')), \
+                    patch.object(nr, 'restart_blocker', return_value=None), \
+                    patch.object(om_release, '_read_unattended_cut_in_progress', return_value=False), \
+                    patch.object(om_release, '_read_unattended_hermes_backup_busy', return_value=False), \
+                    patch.object(om_release, '_read_unattended_browser_busy', return_value=False), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '9' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
+                    patch.object(om_kit, 'require_release_base'), \
+                    Harness(a_plan([SOURCE_CHANGE])) as h6:
+                with self.assertRaisesRegex(ValueError, 'refused in lock'):
+                    om_release.apply('dev', unattended=True)
+                h6.mocks['sync_source'].assert_not_called()
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
+
+            # Default unpatched open-for-C2 readers (cut/backup/browser) return UNKNOWN and refuse fail-closed.
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', False), \
+                    patch.object(st, 'Store', return_value=on_store), \
+                    patch.object(rj.time, 'time', return_value=after), \
+                    patch.object(rj, 'verify_unattended_job', return_value=job), \
+                    patch.object(rj, 'collect_unattended_proof', return_value=proof), \
+                    patch.object(om_core, 'reboot_pending', return_value=False), \
+                    patch.object(nr, 'restart_blocker', return_value=None), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '9' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
+                    patch.object(om_kit, 'require_release_base'), \
+                    Harness(a_plan([SOURCE_CHANGE])) as h7:
+                with self.assertRaisesRegex(ValueError, 'refused in lock'):
+                    om_release.apply('dev', unattended=True)
+                h7.mocks['sync_source'].assert_not_called()
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
+
+    def test_verify_unattended_in_lock_proof_comparison_and_pre_exchange_clear(self):
+        import contextlib, io
+        import om_admin_store as st
+        import om_release
+        import om_release_jobs as rj
+
+        after = st.INSTALLS_ON_EARLIEST + 60
+        on_store = self._FakeStore(installs='on')
+        proof = self._good_proof()
+        job = {'pre_proof': proof}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = pathlib.Path(tmp) / 'release-blocked-versions.json'
+            uid = os.getuid()
+            rj.ensure_blocked_versions_file(blocked)
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked):
+                # Mismatched proof between pre-lock and in-lock is refused without writing 'started'.
+                altered = {**proof, 'changed_blobs': {'kit/lib/om_release.py': '100644 ' + 'f' * 40}}
+                with self.assertRaisesRegex(ValueError, 'proof missing or changed'):
+                    rj.verify_unattended_in_lock(
+                        job, installed_version='0.6.19', target_version='0.6.20',
+                        target_commit='a' * 40, in_proof=altered, facts=self._good_facts(),
+                        now=after, store=on_store)
+                self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
+
+                # Matching proof records 'started'.
+                rj.verify_unattended_in_lock(
+                    job, installed_version='0.6.19', target_version='0.6.20',
+                    target_commit='a' * 40, in_proof=proof, facts=self._good_facts(),
+                    now=after, store=on_store)
+                self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['0.6.20']['status'], 'started')
+
+                # Pre-exchange refusal clears 'started' and raises ControlStopError.
+                with patch.object(rj, 'check_unattended_lock', return_value=(False, 'unattended_stopped')):
+                    with self.assertRaises(om_release.ControlStopError):
+                        om_release._unattended_pre_exchange_check('0.6.20', 'a' * 40)
+                self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
+
+                # If 'started' cannot be cleared (damaged ledger), reports warning and still raises ControlStopError.
+                blocked.write_text('{corrupt', encoding='utf-8')
+                buf = io.StringIO()
+                with patch.object(rj, 'check_unattended_lock', return_value=(False, 'unattended_stopped')), \
+                        contextlib.redirect_stdout(buf):
+                    with self.assertRaises(om_release.ControlStopError):
+                        om_release._unattended_pre_exchange_check('0.6.20', 'a' * 40)
+                self.assertIn('stays blocked', buf.getvalue())
+
+
 if __name__ == '__main__':
     unittest.main()
