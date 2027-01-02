@@ -935,41 +935,201 @@ class UnattendedLockAndGateC1b2b2Tests(unittest.TestCase):
         repo_root = pathlib.Path(__file__).resolve().parents[1]
         kit_root = repo_root / 'kit'
         hits = []
-        for path in kit_root.rglob('*.py'):
-            if path.name == 'om_release_jobs.py':
+        for path in kit_root.rglob('*'):
+            if not path.is_file() or '__pycache__' in path.parts or path.name == 'om_release_jobs.py':
                 continue
-            if 'start_unattended' in path.read_text(encoding='utf-8'):
+            try:
+                text = path.read_text(encoding='utf-8')
+            except UnicodeDecodeError:
+                continue
+            if 'start_unattended' in text:
                 hits.append(str(path.relative_to(repo_root)))
         self.assertEqual(hits, [])
 
     def test_hand_typed_unattended_refused_and_job_binding_verified(self):
+        import om_kit
         import om_release_jobs as rj
+        from omctl.model import Refused
 
         commit = 'b' * 40
         jid = f"{commit}-{'1' * 32}"
         good_job = {'id': jid, 'state': 'running', 'mode': 'unattended', 'commit': commit, 'version': '0.6.20'}
 
-        # Hand-typed (no OM_DETACHED_RELEASE=1) is refused.
-        with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaises(ValueError):
-                rj.verify_unattended_job(commit, '0.6.20')
+        with tempfile.TemporaryDirectory() as tmp:
+            good_cg = pathlib.Path(tmp) / 'good-cgroup'
+            good_cg.write_text('0::/system.slice/om-release-install.service\n', encoding='utf-8')
+            bad_cg = pathlib.Path(tmp) / 'bad-cgroup'
+            bad_cg.write_text('0::/user.slice/user-1000.slice\n', encoding='utf-8')
 
-        # Mismatched active job, wrong mode, wrong commit, wrong version, or non-running state are refused.
-        with patch.dict(os.environ, {'OM_DETACHED_RELEASE': '1', 'OM_RELEASE_JOB_ID': jid}, clear=True):
-            with patch.object(rj, '_read', return_value=good_job):
+            # Hand-typed (no OM_DETACHED_RELEASE=1) is refused.
+            with patch.dict(os.environ, {}, clear=True):
                 with self.assertRaises(ValueError):
-                    rj.verify_unattended_job(commit, '0.6.20', active='other-job')
-                self.assertEqual(rj.verify_unattended_job(commit, '0.6.20', active=jid), good_job)
+                    rj.verify_unattended_job(commit, '0.6.20', cgroup_path=good_cg)
+
+            # Missing INVOCATION_ID or wrong cgroup is refused.
+            with patch.dict(os.environ, {'OM_DETACHED_RELEASE': '1', 'OM_RELEASE_JOB_ID': jid}, clear=True):
                 with self.assertRaises(ValueError):
-                    rj.verify_unattended_job('c' * 40, '0.6.20', active=jid)
+                    rj.verify_unattended_job(commit, '0.6.20', active=jid, cgroup_path=good_cg)
+            with patch.dict(os.environ, {'OM_DETACHED_RELEASE': '1', 'OM_RELEASE_JOB_ID': jid, 'INVOCATION_ID': 'inv1'}, clear=True):
                 with self.assertRaises(ValueError):
-                    rj.verify_unattended_job(commit, '0.6.21', active=jid)
-            with patch.object(rj, '_read', return_value={**good_job, 'mode': 'ordinary'}):
-                with self.assertRaises(ValueError):
-                    rj.verify_unattended_job(commit, '0.6.20', active=jid)
-            with patch.object(rj, '_read', return_value={**good_job, 'state': 'queued'}):
-                with self.assertRaises(ValueError):
-                    rj.verify_unattended_job(commit, '0.6.20', active=jid)
+                    rj.verify_unattended_job(commit, '0.6.20', active=jid, cgroup_path=bad_cg)
+                with patch.object(rj, '_read', return_value=good_job):
+                    with self.assertRaises(ValueError):
+                        rj.verify_unattended_job(commit, '0.6.20', active='other-job', cgroup_path=good_cg)
+                    self.assertEqual(rj.verify_unattended_job(commit, '0.6.20', active=jid, cgroup_path=good_cg), good_job)
+                    with self.assertRaises(ValueError):
+                        rj.verify_unattended_job('c' * 40, '0.6.20', active=jid, cgroup_path=good_cg)
+                    with self.assertRaises(ValueError):
+                        rj.verify_unattended_job(commit, '0.6.21', active=jid, cgroup_path=good_cg)
+                with patch.object(rj, '_read', return_value={**good_job, 'id': 'wrong'}):
+                    with self.assertRaises(ValueError):
+                        rj.verify_unattended_job(commit, '0.6.20', active=jid, cgroup_path=good_cg)
+                with patch.object(rj, '_read', return_value={**good_job, 'mode': 'ordinary'}):
+                    with self.assertRaises(ValueError):
+                        rj.verify_unattended_job(commit, '0.6.20', active=jid, cgroup_path=good_cg)
+                with patch.object(rj, '_read', return_value={**good_job, 'state': 'queued'}):
+                    with self.assertRaises(ValueError):
+                        rj.verify_unattended_job(commit, '0.6.20', active=jid, cgroup_path=good_cg)
+
+        # om_kit.update_main rejects hand-typed and incompatible --unattended invocations up front.
+        with patch.object(om_kit, 'host_role', return_value='dev'):
+            for argv in (
+                ['plan', '--unattended'],
+                ['apply', '--unattended', '--check-only'],
+                ['apply', '--unattended', '--detach', '--no-pull', '--commit', commit, '--yes'],
+                ['apply', '--unattended', '--pull', '--commit', commit, '--yes'],
+                ['apply', '--unattended', '--no-pull', '--commit', commit, '--yes'],
+            ):
+                with self.assertRaises(Refused):
+                    om_kit.update_main(argv)
+
+    def test_start_unattended_queues_and_install_forwards_flag_and_import_error(self):
+        import contextlib
+        import om_admin_store as st
+        import om_release_jobs as rj
+
+        after = st.INSTALLS_ON_EARLIEST + 60
+        on_store = self._FakeStore(installs='on')
+        commit = 'a' * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = pathlib.Path(tmp) / 'release-blocked-versions.json'
+            uid = os.getuid()
+            rj.ensure_blocked_versions_file(blocked)
+            queued = {}
+
+            def fake_queue(kind, c, run, **kw):
+                queued.update(kind=kind, commit=c, run=run, **kw)
+                return queued
+
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(os, 'geteuid', return_value=uid), \
+                    patch.object(rj, 'read_blocked_versions', side_effect=lambda *a, **kw: {'failed': (), 'reversed': (), 'entries': {}}):
+                pass
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(os, 'geteuid', return_value=0), \
+                    patch.object(rj, 'read_blocked_versions', return_value={'failed': (), 'reversed': (), 'entries': {}}), \
+                    patch.object(rj, '_admission', lambda kind: contextlib.nullcontext()), \
+                    patch.object(rj, '_active', return_value=None), \
+                    patch.object(rj, '_queue', side_effect=fake_queue), \
+                    patch.object(rj, '_submit', side_effect=lambda j: {'ok': True, 'job': j}):
+                res = rj.start_unattended('0.6.20', commit, 'run_test', pre_proof=self._good_proof(),
+                                          installed_version='0.6.19', facts=self._good_facts(),
+                                          now=after, store=on_store)
+            self.assertTrue(res['ok'])
+            self.assertEqual(queued['mode'], 'unattended')
+            self.assertEqual(queued['version'], '0.6.20')
+
+            # _install forwards --unattended when job['mode'] == 'unattended'.
+            seen_argv = []
+
+            def fake_exec(job, step, argv, env=None):
+                seen_argv.extend(argv)
+                return 1
+
+            with patch.object(rj, '_completed_transaction', return_value=None), \
+                    patch.object(rj, '_execute', side_effect=fake_exec), \
+                    patch.object(rj, '_install_failure'):
+                rj._install({'id': f"{commit}-{'1' * 32}", 'commit': commit, 'mode': 'unattended'})
+            self.assertIn('--unattended', seen_argv)
+
+            # reconcile_ordinary_blocked_versions catches ImportError and formats resolved path.
+            with patch.dict(sys.modules, {'om_auto_install': None}):
+                msg = rj.reconcile_ordinary_blocked_versions('0.6.19', '0.6.20', path=blocked, expected_uid=uid)
+            self.assertIn(str(blocked), msg)
+
+    def test_real_unattended_apply_in_lock_and_before_exchange(self):
+        import om_admin_store as st
+        import om_kit
+        import om_release
+        import om_release_jobs as rj
+        import om_release_lane as lane
+        from test_release_transaction import Harness, SOURCE_CHANGE, a_plan
+
+        after = st.INSTALLS_ON_EARLIEST + 60
+        on_store = self._FakeStore(installs='on')
+        proof = self._good_proof()
+        commit = 'a' * 40
+        job = {'id': f"{commit}-{'1' * 32}", 'mode': 'unattended', 'state': 'running',
+               'commit': commit, 'version': '2.16.0', 'pre_proof': proof}
+        protected = {'origin': 'github-release', 'state': 'verified', 'commit': commit}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = pathlib.Path(tmp) / 'release-blocked-versions.json'
+            uid = os.getuid()
+            rj.ensure_blocked_versions_file(blocked)
+
+            # 1. With INSTALL_LANE_ENABLED=False, apply(unattended=True) passes before_exchange to sync_source,
+            # records 'started', and does NOT prematurely run reconcile_ordinary_blocked_versions.
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', False), \
+                    patch.object(st, 'Store', return_value=on_store), \
+                    patch.object(rj.time, 'time', return_value=after), \
+                    patch.object(rj, 'verify_unattended_job', return_value=job), \
+                    patch.object(rj, 'collect_unattended_proof', return_value=proof), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '9' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
+                    patch.object(om_kit, 'require_release_base'), \
+                    patch.object(om_kit, 'release_matches', return_value=True), \
+                    Harness(a_plan([SOURCE_CHANGE])) as h:
+                rc = om_release.apply('dev', unattended=True)
+                self.assertEqual(rc, 0)
+                self.assertIn('before_exchange', h.mocks['sync_source'].call_args.kwargs)
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.16.0']['status'], 'started')
+
+            # 2. If own lock flips off before exchange, before_exchange clears 'started' and raises ControlStopError.
+            rj.settle_blocked_version('2.16.0', succeeded=True, path=blocked, expected_uid=uid)
+            lock_results = iter([(True, ''), (True, ''), (False, 'unattended_stopped')])
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', False), \
+                    patch.object(st, 'Store', return_value=on_store), \
+                    patch.object(rj, 'check_unattended_lock', side_effect=lambda **kw: next(lock_results)), \
+                    patch.object(rj, 'verify_unattended_job', return_value=job), \
+                    patch.object(rj, 'collect_unattended_proof', return_value=proof), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '9' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
+                    patch.object(om_kit, 'require_release_base'), \
+                    Harness(a_plan([SOURCE_CHANGE])) as h2:
+                with self.assertRaises(om_release.ControlStopError):
+                    om_release.apply('dev', unattended=True)
+                h2.mocks['sync_source'].assert_not_called()
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
+
+            # 3. Hand-edited GENERATED_CONFIG conflict is refused in lock without writing 'started'.
+            conflict = om_release.Change(om_release.GENERATED_CONFIG, '/etc/om/AGENTS.md', 'conflict', 'hand-edited')
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', False), \
+                    patch.object(st, 'Store', return_value=on_store), \
+                    patch.object(rj.time, 'time', return_value=after), \
+                    patch.object(rj, 'verify_unattended_job', return_value=job), \
+                    patch.object(rj, 'collect_unattended_proof', return_value=proof), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '9' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
+                    patch.object(om_kit, 'require_release_base'), \
+                    Harness(a_plan([SOURCE_CHANGE, conflict])) as h3:
+                with self.assertRaisesRegex(ValueError, 'refused in lock'):
+                    om_release.apply('dev', unattended=True)
+                h3.mocks['sync_source'].assert_not_called()
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries'], {})
 
     def test_verify_unattended_in_lock_proof_comparison_and_pre_exchange_clear(self):
         import contextlib, io

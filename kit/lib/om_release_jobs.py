@@ -1159,8 +1159,8 @@ def reconcile_ordinary_blocked_versions(prior_version: str | None, target_versio
                                         expected_uid: int = 0) -> str | None:
     """Update blocked-versions ledger after a successful hand-started install. Never raises."""
     try:
-        import om_auto_install as ai
         path = BLOCKED_VERSIONS_PATH if path is None else pathlib.Path(path)
+        import om_auto_install as ai
         try:
             os.lstat(path)
             existed = True
@@ -1190,7 +1190,7 @@ def reconcile_ordinary_blocked_versions(prior_version: str | None, target_versio
         if created:
             return f'Created automatic-install blocked-versions record at {path}.'
         return None
-    except OSError:
+    except (OSError, ValueError, TypeError, ImportError):
         return f'Blocked-versions record {path} could not be updated; left untouched (automatic installs stay refused).'
 
 
@@ -1375,6 +1375,13 @@ def _unattended_decide(stage: str, *, installed_version: str, target_version: st
     ))
 
 
+def _first_decision_reason(decision):
+    for r in decision.reasons:
+        if r.kind == decision.action:
+            return r
+    return decision.reasons[0] if decision.reasons else None
+
+
 def start_unattended(version: str, commit: str, run: str, *, pre_proof: dict,
                      installed_version: str, facts: dict | None = None,
                      now=None, store=None) -> dict:
@@ -1400,12 +1407,17 @@ def start_unattended(version: str, commit: str, run: str, *, pre_proof: dict,
     if blocked is None:
         return {'ok': False, 'action': 'refuse', 'code': 'blocked_versions_unreadable',
                 'reason': 'Blocked-versions ledger is missing, damaged, or untrusted.'}
-    s = st.Store() if store is None else store
+    try:
+        s = st.Store() if store is None else store
+        state, foreign = s.state(), bool(s.foreign())
+    except Exception:
+        return {'ok': False, 'action': 'refuse', 'code': 'unattended_store_unreadable',
+                'reason': 'Admin store is unreadable.'}
     decision = _unattended_decide(
         'pre_download', installed_version=installed_version, target_version=version,
-        proof=pre_proof, blocked=blocked, state=s.state(), store_foreign=bool(s.foreign()), facts=facts)
+        proof=pre_proof, blocked=blocked, state=state, store_foreign=foreign, facts=facts)
     if not decision.allow_install:
-        first = decision.reasons[0] if decision.reasons else None
+        first = _first_decision_reason(decision)
         return {'ok': False, 'action': decision.action,
                 'code': first.code if first else 'unattended_refused',
                 'reason': first.message if first else 'Unattended install refused.'}
@@ -1423,10 +1435,21 @@ def start_unattended(version: str, commit: str, run: str, *, pre_proof: dict,
 
 
 def verify_unattended_job(commit: str | None, version: str | None, *,
-                          job_id: str | None = None, active: str | None = None) -> dict:
+                          job_id: str | None = None, active: str | None = None,
+                          cgroup_path: pathlib.Path | None = None,
+                          require_version: bool = True) -> dict:
     """Verify this process belongs to the active running unattended release job for this exact commit and version."""
     if os.environ.get('OM_DETACHED_RELEASE') != '1':
         raise ValueError('Unattended install requires a detached release job; hand-typed --unattended is refused.')
+    if not os.environ.get('INVOCATION_ID'):
+        raise ValueError('Unattended install must run inside its systemd release job unit.')
+    cg_file = pathlib.Path('/proc/self/cgroup') if cgroup_path is None else pathlib.Path(cgroup_path)
+    try:
+        cgroup = cg_file.read_text(encoding='utf-8').strip()
+    except OSError:
+        raise ValueError('Cannot verify release job unit cgroup for unattended install.') from None
+    if not cgroup.endswith('/' + _unit('install')):
+        raise ValueError('Unattended install must run inside om-release-install.service.')
     jid = os.environ.get('OM_RELEASE_JOB_ID') if job_id is None else job_id
     if not isinstance(jid, str) or not JOB.fullmatch(jid):
         raise ValueError('Unattended install requires a valid release job id.')
@@ -1434,9 +1457,10 @@ def verify_unattended_job(commit: str | None, version: str | None, *,
     if active_id != jid:
         raise ValueError('Unattended install job is not the active systemd release job.')
     job = _read(_record('install', jid))
-    if (job.get('state') != 'running' or job.get('mode') != 'unattended'
+    if (not isinstance(job, dict) or job.get('id') != jid
+            or job.get('state') != 'running' or job.get('mode') != 'unattended'
             or not commit or job.get('commit') != commit
-            or not version or job.get('version') != version):
+            or (require_version and (not version or job.get('version') != version))):
         raise ValueError('Unattended install job record does not match the running unattended commit and version.')
     return job
 
@@ -1457,12 +1481,16 @@ def verify_unattended_in_lock(job: dict, *, installed_version: str, target_versi
     blocked = read_blocked_versions(expected_uid=os.geteuid())
     if blocked is None:
         raise ValueError('Blocked-versions ledger is missing, damaged, or untrusted.')
-    s = st.Store() if store is None else store
+    try:
+        s = st.Store() if store is None else store
+        state, foreign = s.state(), bool(s.foreign())
+    except Exception:
+        raise ValueError('Unattended install locked in lock: unattended_store_unreadable.') from None
     decision = _unattended_decide(
         'in_lock', installed_version=installed_version, target_version=target_version,
-        proof=in_proof, blocked=blocked, state=s.state(), store_foreign=bool(s.foreign()), facts=facts)
+        proof=in_proof, blocked=blocked, state=state, store_foreign=foreign, facts=facts)
     if not decision.allow_install:
-        first = decision.reasons[0] if decision.reasons else None
+        first = _first_decision_reason(decision)
         raise ValueError(f"Unattended install refused in lock ({first.code if first else 'refused'}).")
     record_blocked_version(
         target_version, status='started', commit=target_commit,

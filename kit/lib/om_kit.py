@@ -1241,6 +1241,19 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
     from om_machine_update import ORCA
     scope = scope_of(a)
     root = here or INSTALLED
+    if a.unattended:
+        if (a.action != 'apply' or role != 'dev' or scope or a.check_only or a.detach or a.resume_job
+                or a.only or a.missing or a.activate or a.json or a.pull or a.tag
+                or not (a.no_pull and a.commit and a.yes)):
+            raise Refused('--unattended is internal to an active unattended dev release job.')
+        import om_release_jobs as rj
+        ok, code = rj.check_unattended_lock()
+        if not ok:
+            raise Refused(f'Unattended install refused ({code}); nothing was changed.')
+        try:
+            rj.verify_unattended_job(a.commit, None, require_version=False)
+        except ValueError as err:
+            raise Refused(str(err)) from None
     if a.check_only:
         if (a.action != 'apply' or role != 'dev' or scope or a.only or a.missing or a.activate or a.detach
                 or a.resume_job or a.yes or a.json or a.pull or a.no_pull or a.commit):
@@ -1383,8 +1396,6 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
             from omctl.cli import replace_process
             replace_process(root / 'bin/omctl', relaunch_argv(a, no_pull=True))
     if a.action == 'apply':
-        if getattr(a, 'unattended', False) and role != 'dev':
-            raise Refused('--unattended is only supported for dev host updates.')
         if role == 'dev':
             import om_hold
             om_hold.assert_no_hold('host.update.apply')
