@@ -194,35 +194,36 @@ class TestTaskCleanupApply(unittest.TestCase):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         subprocess.run(['git', '-C', str(self.repo_root), 'branch', '-D', br],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        (self.home / '.local/state/pod/objectives' / f'{name}.jsonl').unlink(missing_ok=True)
+        (self.home / '.local/state/pod/objectives/example-owner-demo' / f'{name}.jsonl').unlink(missing_ok=True)
 
     def _write_pod_log(self, obj_id: str, dest: pathlib.Path, br: str, pr: int | None, *,
                        merged: bool = True, dropped: bool = False, delivery: str | None = None,
                        at: str = '2026-01-01T00:00:00Z', intent_pr: int | None = None,
                        intent_head: str | None = None, target: str = 'main',
                        intent_target: str | None = None) -> None:
-        log_dir = self.home / '.local/state/pod/objectives'
+        log_dir = self.home / '.local/state/pod/objectives/example-owner-demo'
         log_dir.mkdir(parents=True, exist_ok=True)
-        lines = [json.dumps({
-            'at': at, 'event': 'opened', 'objective': obj_id, 'repository': 'example-owner/demo',
-            'worktree': str(dest), 'branch': br, 'target': target,
-            **({'pr': pr} if pr is not None else {}),
-        })]
-        if merged:
-            lines.append(json.dumps({
-                'at': at, 'event': 'merge', 'kind': 'intent', 'pr': intent_pr if intent_pr is not None else pr,
-                'head': intent_head, 'target': intent_target if intent_target is not None else target,
-            }))
-            lines.append(json.dumps({
-                'at': at, 'event': 'merge', 'kind': 'outcome', 'effect': 'merged',
-                'pr': intent_pr if intent_pr is not None else pr, 'merge_commit': 'b' * 40,
-            }))
-            lines.append(json.dumps({
-                'at': at, 'event': 'closed', **({'delivery': delivery} if delivery is not None else {}),
-            }))
-        elif dropped:
-            lines.append(json.dumps({'at': at, 'event': 'dropped'}))
-        (log_dir / f'{obj_id}.jsonl').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        first: dict = {'kind': 'objective', 'id': obj_id, 'repository': 'example-owner/demo',
+                       'worktree': str(dest), 'branch': br, 'target': target, 'at': at}
+        if pr is not None:
+            first['pr'] = pr
+        if delivery is not None:
+            first['delivery'] = delivery
+        rows = [first]
+        if dropped:
+            rows.append({'kind': 'objective', 'dropped': True, 'at': at})
+        elif merged:
+            intent: dict = {'kind': 'effect', 'id': 'm1', 'phase': 'intent', 'effect': 'merge', 'at': at}
+            if (ipr := intent_pr if intent_pr is not None else pr) is not None:
+                intent['pr'] = ipr
+            if intent_head is not None:
+                intent['head'] = intent_head
+            if (itgt := intent_target if intent_target is not None else target) is not None:
+                intent['target'] = itgt
+            rows.append(intent)
+            rows.append({'kind': 'effect', 'id': 'm1', 'phase': 'outcome', 'effect': 'merge',
+                         'merged': True, 'merge_commit': 'b' * 40, 'at': at})
+        (log_dir / f'{obj_id}.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
 
     def _make_job(self, name: str, pr: int, *, with_tab: bool = True, merged: bool = True,
                   branch: str | None = None, obj_pr: int | None = ..., target: str = 'main') -> tuple[pathlib.Path, str, str]:
@@ -465,7 +466,8 @@ class TestTaskCleanupApply(unittest.TestCase):
                             self._git(dest, 'add', 'c2.txt'); self._git(dest, 'commit', '-m', 'c2')
                         elif case == 'open_pod':
                             self.pod_open.append({'objective': 'late-open', 'repository': 'example-owner/demo',
-                                                  'worktree': str(dest), 'branch': br, 'target': 'main'})
+                                                  'worktree': str(dest), 'branch': br, 'run': None, 'pr': None,
+                                                  'target': 'main', 'opened': '2026-01-04T00:00:00Z', 'unaccepted': []})
                         elif case == 'open_pr':
                             self.open_prs.append({'number': 500 + idx, 'state': 'open', 'head': {'ref': 'om/sub'}, 'base': {'ref': br}})
                         elif case == 'live_proc':
@@ -607,7 +609,9 @@ class TestTaskCleanupApply(unittest.TestCase):
                             self.roles['branches'][br] = 'reserved lead branch'
                         elif case == 'open_pod':
                             self.pod_open.append({'objective': 'late-pod', 'repository': 'example-owner/demo',
-                                                  'worktree': str(self.wt_parent / 'other'), 'branch': 'om/other', 'target': br})
+                                                  'worktree': str(self.wt_parent / 'other'), 'branch': 'om/other',
+                                                  'run': None, 'pr': None, 'target': br,
+                                                  'opened': '2026-01-04T00:00:00Z', 'unaccepted': []})
                         elif case == 'checked_out':
                             self._git(self.repo_root, 'worktree', 'add', str(co_dir), br)
                         elif case == 'gh_fail':
