@@ -642,6 +642,8 @@ Steps that j3w1 runs without `sudo`, with redirected output or outside `omctl` a
 | `sudo omctl host admin monitor` | The monitor's last sweep, one line per area; `--json` adds incidents, what it held back and the outbox |
 | `sudo omctl host admin probe` | The [boundary probe](#the-boundary-probe); `--evidence DIR` records the result |
 
+The unattended deep-review proof reads Pod logs as the `j3w1` account; this proof trusts the same account as the merge itself does and is no protection against that account.
+
 Each `--json` result (`status`, `capabilities`, `ops`, `show`, `probe`, `monitor`) carries the same
 top-level `contract` as the `CE` server's results, read fresh, and their text ends with one line naming the release
 and the guide, such as `OS 4.4.2 · CE guide for omctl 4.4.2`.
