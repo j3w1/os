@@ -45,7 +45,7 @@ const DISPATCH_ID_RE = /^ctx_[A-Za-z0-9_-]{1,124}$/;
 const COORDINATOR_RUN_RE = /^coordinator:(run_[A-Za-z0-9-]{1,96})$/;
 const RUN_ID_RE = /^run_[A-Za-z0-9-]{1,96}$/;
 const POD_TASK_MARKER_RE = /^\[([^\]\n]+):(a[0-9]+(?:\.[0-9]+)*)\]\s*/i;
-const LEADING_ROLE_RE = /^(?:Director|Lead|Coordinator|Operator|Analyst|Designer|Builder|Implementer|Reviewer|Scout|Challenger|Tester|Worker|Release[- ]train)(?:\s*\([^)\n]{1,24}\))?\s*[·│|]\s*/i;
+const LEADING_ROLE_RE = /^(?:Director|Lead|Coordinator|Operator|Orchestrator|Analyst|Designer|Builder|Implementer|Reviewer|Scout|Challenger|Tester|Worker|Release[- ]train)(?:\s*\([^)\n]{1,24}\))?\s*[·│|]\s*/i;
 const ROUTE_TOKEN_RE = /^[a-z0-9][a-z0-9._-]*\/(?:low|med|medium|high|xhigh|max|minimal|ultra)(?:\s*[·│|]\s*(?:\.{3}|…)?|\s*$)/i;
 const TRUNCATED_ROUTE_RE = /^[a-z0-9][a-z0-9._-]*\/[a-z]{1,6}(?:\.{3}|…)$/i;
 const TRAILING_ROUTE_RE = /\s*[·│|]\s*[a-z0-9][a-z0-9._-]*\/(?:low|med|medium|high|xhigh|max|minimal|ultra)$/;
@@ -70,6 +70,7 @@ const ROLE_MAP = Object.freeze({
   lead: 'lead',
   coordinator: 'coordinator',
   operator: 'coordinator',
+  orchestrator: 'coordinator',
   train: 'coordinator',
   analyst: 'analyst',
   designer: 'designer',
