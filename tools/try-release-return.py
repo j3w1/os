@@ -1461,7 +1461,7 @@ def _setup_exact_pair_host(work_root: pathlib.Path, meta: dict) -> tuple[str, pa
     _seed_exact_standalone_pod_from_tarball(
         rehearsal_dir / meta['pod_tarball'], home=home, uid=uid, gid=gid, work_root=work_root,
     )
-    lock_path = pathlib.Path('/var/lib/om/machine-lock.json')
+    lock_path = pathlib.Path('/var/lib/om/toolchain-lock.json')
     lock_path.write_text(json.dumps({
         'schema_version': 1, 'updated_at': '2027-01-02T00:00:00Z', 'scope': 'all',
         'versions': {'pod': REHEARSAL_POD_VERSION}, 'arch_packages': {},
@@ -1569,6 +1569,8 @@ def _run_one_exact_pair_round(
             assert (lane_rec.get('pod') or {}).get('state') == 'waiting_place', f'Expected waiting_place: {lane_rec}'
             assert 'Pod machine lock left unchanged: standalone Pod 0.23.115 is still in use (waiting for placement).' in fwd.stdout, fwd.stdout
             assert '⚠ Pod machine lock not reconciled' not in fwd.stdout, fwd.stdout
+            lock_mid = json.loads(pathlib.Path('/var/lib/om/toolchain-lock.json').read_text(encoding='utf-8'))
+            assert lock_mid['versions']['pod'] == REHEARSAL_POD_VERSION, lock_mid
             mid = _snapshot_exact_pair(installed, home, uid, gid)
             assert mid['os_version'] == meta['candidate_version'], mid
             assert mid['pod_version'] == REHEARSAL_POD_VERSION and mid['pod_receipt_schema'] == 'pod-install/v1', mid
@@ -1592,7 +1594,7 @@ def _run_one_exact_pair_round(
             steps_run.append('busy_pod_placed_by_regular_check')
         else:
             assert (lane_rec.get('pod') or {}).get('state') == 'placed', f'Expected placed: {lane_rec}'
-            lock_after = json.loads(pathlib.Path('/var/lib/om/machine-lock.json').read_text(encoding='utf-8'))
+            lock_after = json.loads(pathlib.Path('/var/lib/om/toolchain-lock.json').read_text(encoding='utf-8'))
             assert lock_after['versions']['pod'] == meta['candidate_version'], lock_after
             steps_run.append('idle_pod_placed_during_apply')
 
