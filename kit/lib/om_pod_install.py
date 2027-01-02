@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
-import fcntl, grp, hashlib, json, os, pwd, re, shlex, shutil, stat, subprocess, sys, tempfile, time
+import fcntl, grp, hashlib, json, os, pwd, re, secrets, select, shlex, shutil, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 
 import om_core as c
@@ -12,6 +12,8 @@ import om_toolchain as tc
 
 RECEIPT_SCHEMA, LEGACY_RECEIPT_SCHEMA, SNAPSHOT_SCHEMA = 'os-pod-install/v1', 'pod-install/v1', 'os-pod-snapshot/v1'
 LAUNCHER_MARKER, OS_REPAIR = '# os-pod-launcher/v1', 'sudo omctl host update apply'
+DEFER_STATE_PLACE, DEFER_STATE_RESTORE = 'Pod not placed yet', 'OS is back, Pod not yet'
+DEFAULT_NEXT_TRY = 'retry via OS release lane (omctl host update apply / resume) after active Pod callers exit'
 UPSTREAM_ATTRIBUTION = {
     'repo': 'https://github.com/j3w1/pod.git', 'commit': '27b88a53a33bd16c5dfcfee460bba7592db54d9e',
     'version': '0.23.115', 'bundle_digest': '97e4d4abe7db92ff68573ae07f98301ab5aa83f61a55bea4ac0a07aa8bb574c8',
@@ -22,7 +24,9 @@ LOCK_BOUNDARIES = {'install_lock': '.install.lock', 'runtime_lock': '.runtime.lo
                    'writer_mode': 'exclusive_nonblocking_defer', 'caller_mode': 'shared_bounded_wait',
                    'critical_section_no_pod_import': True}
 _VER_RE, _SHA1_RE, _SHA256_RE = re.compile(r'\d+\.\d+\.\d+\Z'), re.compile(r'[0-9a-f]{40}\Z'), re.compile(r'[0-9a-f]{64}\Z')
+_ATTEMPT_ID_RE, _TX_ID_RE = re.compile(r'[0-9a-f]{32}\Z'), re.compile(r'[A-Za-z0-9._-]{1,64}\Z')
 _POD_CANDIDATE_RE = re.compile(r'^(?:python(?:\d+(?:\.\d+)*)?|pod|sh|dash|bash)$')
+_PATH_ENV_KEYS = ('XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'POD_CONFIG_HOME', 'POD_STATE_HOME')
 _DFLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FFLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
@@ -33,6 +37,15 @@ class PodInstallError(ValueError):
 
 class PodInstallDeferred(PodInstallError):
     """Conflicting active caller or uncertain handoff; nothing was changed."""
+    def __init__(self, reason: str, *, state: str = DEFER_STATE_PLACE,
+                 blocker: Mapping[str, object] | None = None, next_try: str = DEFAULT_NEXT_TRY) -> None:
+        super().__init__(reason)
+        self.state, self.reason, self.next_try = state, reason, next_try
+        self.blocker = dict(blocker) if blocker else {'kind': 'uncertain', 'pid': None, 'name': None, 'detail': reason}
+
+    def to_dict(self) -> dict:
+        return {'action': 'deferred', 'state': self.state, 'reason': self.reason,
+                'blocker': dict(self.blocker), 'next_try': self.next_try, 'written': False}
 
 
 def resolve_paths(home: Path | None = None, *, env: Mapping[str, str] | None = None) -> dict[str, Path]:
@@ -333,12 +346,14 @@ def _lock_exclusive(path: Path, label: str, *, create: bool = False) -> int | No
             return None
         raise
     except OSError as exc:
-        raise PodInstallDeferred(f'Uncertain handoff: cannot access {label}: {exc}') from exc
+        raise PodInstallDeferred(f'Uncertain handoff: cannot access {label}: {exc}',
+                                 blocker={'kind': 'uncertain', 'pid': None, 'name': label, 'detail': str(exc)}) from exc
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(fd)
-        raise PodInstallDeferred(f'Busy: active process holds {label}') from None
+        raise PodInstallDeferred(f'Busy: active process holds {label}',
+                                 blocker={'kind': 'lock', 'pid': None, 'name': label, 'detail': f'active process holds {label}'}) from None
     if create:
         return fd
     fcntl.flock(fd, fcntl.LOCK_UN)
@@ -356,67 +371,98 @@ def _proc_exited(pid_dir: Path) -> bool:
     return (end := raw.rfind(')')) != -1 and raw[end + 2:end + 3] in ('Z', 'X', 'x')
 
 
-def _check_active_callers(paths: dict[str, Path], *, owner_uid: int, proc_root: Path = Path('/proc')) -> None:
+def _descendant_pids(root_pid: int, proc_root: Path = Path('/proc')) -> set[int]:
+    """Return `root_pid` and its live descendants from `proc_root` so host scans skip our own `as_owner` child."""
+    children: dict[int, list[int]] = {}
+    try: entries = list(proc_root.iterdir())
+    except OSError: return {root_pid}
+    for pid_dir in entries:
+        if not pid_dir.name.isdigit(): continue
+        try:
+            raw = (pid_dir / 'stat').read_text(encoding='utf-8', errors='replace')
+            parts = raw[raw.rfind(')') + 2:].split() if ')' in raw else []
+            if len(parts) >= 2 and parts[1].lstrip('-').isdigit():
+                children.setdefault(int(parts[1]), []).append(int(pid_dir.name))
+        except OSError: continue
+    seen, stack = {root_pid}, [root_pid]
+    while stack:
+        for ch in children.get(stack.pop(), ()):
+            if ch not in seen: seen.add(ch); stack.append(ch)
+    return seen
+
+
+def _check_state_locks(paths: dict[str, Path]) -> None:
     for sub, pat in (('objectives', '*/*.jsonl'), ('run-locks', '*.lock')):
         folder = paths['state'] / sub
-        if folder.is_symlink():
-            raise PodInstallError(f'Refuse redirected Pod state directory: {folder}')
+        if folder.is_symlink(): raise PodInstallError(f'Refuse redirected Pod state directory: {folder}')
         for path in sorted(folder.glob(pat)) if folder.is_dir() else ():
-            if path.parent != folder and path.parent.is_symlink():
-                raise PodInstallError(f'Refuse redirected Pod state directory: {path.parent}')
+            if path.parent != folder and path.parent.is_symlink(): raise PodInstallError(f'Refuse redirected Pod state directory: {path.parent}')
             _lock_exclusive(path, path.name)
+
+
+def _defer_proc(msg: str, kind: str, pid: int, name: str | None) -> None:
+    raise PodInstallDeferred(msg, blocker={'kind': kind, 'pid': pid, 'name': name, 'detail': msg})
+
+
+def _check_host_proc(
+    paths: dict[str, Path], *, owner_uid: int, proc_root: Path = Path('/proc'),
+    exclude_pids: set[int] | None = None, resolve_canonical: bool = True,
+) -> None:
     if not proc_root.is_dir():
         raise PodInstallDeferred(f'Uncertain handoff: process table unavailable at {proc_root}')
     targets = {str(paths['canonical']), str(paths['claude_link']), str(paths['launcher']), str(paths['runtime_lock'])}
-    if paths['canonical'].exists():
-        targets.add(str(paths['canonical'].resolve(strict=False)))
-    self_pid, matches = str(os.getpid()), lambda text: any(text == t or text.startswith(t + '/') or t in text for t in targets)
+    if resolve_canonical and paths['canonical'].exists(): targets.add(str(paths['canonical'].resolve(strict=False)))
+    excluded = {str(os.getpid())} | {str(p) for p in (exclude_pids or ())}
+    matches = lambda text: any(text == t or text.startswith(t + '/') or t in text for t in targets)
     try:
         entries = list(proc_root.iterdir())
     except OSError as exc:
         raise PodInstallDeferred(f'Uncertain handoff: cannot list {proc_root}: {exc}') from exc
     for pid_dir in entries:
-        if not pid_dir.name.isdigit() or pid_dir.name == self_pid:
-            continue
+        if not pid_dir.name.isdigit() or pid_dir.name in excluded: continue
+        pid_num = int(pid_dir.name)
         try:
-            if pid_dir.stat().st_uid != owner_uid or _proc_exited(pid_dir):
-                continue
+            if pid_dir.stat().st_uid != owner_uid or _proc_exited(pid_dir): continue
             argv = [p.decode('utf-8', 'replace') for p in (pid_dir / 'cmdline').read_bytes().split(b'\x00') if p]
         except (FileNotFoundError, ProcessLookupError):
             continue
         except OSError as exc:
-            if _proc_exited(pid_dir):
-                continue
-            raise PodInstallDeferred(f'Uncertain handoff: owner process {pid_dir.name} unreadable: {exc}') from exc
+            if _proc_exited(pid_dir): continue
+            _defer_proc(f'Uncertain handoff: owner process {pid_dir.name} unreadable: {exc}', 'uncertain', pid_num, None)
+        try: comm = (pid_dir / 'comm').read_text(encoding='utf-8', errors='replace').strip()
+        except OSError: comm = ''
+        pname = comm or (Path(argv[0]).name if argv else None)
         if any(matches(arg) for arg in argv):
-            raise PodInstallDeferred(f'Busy: active Pod process {pid_dir.name} matches target path')
-        try:
-            comm = (pid_dir / 'comm').read_text(encoding='utf-8', errors='replace').strip()
-        except OSError:
-            comm = ''
+            _defer_proc(f'Busy: active Pod process {pid_dir.name} matches target path', 'process', pid_num, pname)
         candidate = not argv or bool(_POD_CANDIDATE_RE.fullmatch(comm) or _POD_CANDIDATE_RE.fullmatch(Path(argv[0]).name))
         for probe in ('cwd', 'fd', 'maps'):
             item = pid_dir / probe
             try:
                 if probe == 'cwd' and matches(os.readlink(item)):
-                    raise PodInstallDeferred(f'Busy: process {pid_dir.name} cwd is inside Pod')
+                    _defer_proc(f'Busy: process {pid_dir.name} cwd is inside Pod', 'process', pid_num, pname)
                 if probe == 'fd':
                     for fde in item.iterdir():
                         try:
                             if matches(os.readlink(fde)):
-                                raise PodInstallDeferred(f'Busy: process {pid_dir.name} holds open Pod file')
+                                _defer_proc(f'Busy: process {pid_dir.name} holds open Pod file', 'process', pid_num, pname)
                         except (FileNotFoundError, ProcessLookupError):
                             continue
                 elif probe == 'maps' and matches(item.read_text(encoding='utf-8', errors='replace')):
-                    raise PodInstallDeferred(f'Busy: process {pid_dir.name} maps Pod path')
+                    _defer_proc(f'Busy: process {pid_dir.name} maps Pod path', 'process', pid_num, pname)
             except (FileNotFoundError, ProcessLookupError):
                 continue
             except OSError as exc:
                 if candidate:
                     time.sleep(0.01)
-                    if _proc_exited(pid_dir):
-                        break
-                    raise PodInstallDeferred(f'Uncertain handoff: owner Pod-candidate {pid_dir.name} ({probe}) unreadable: {exc}') from exc
+                    if _proc_exited(pid_dir): break
+                    _defer_proc(f'Uncertain handoff: owner Pod-candidate {pid_dir.name} ({probe}) unreadable: {exc}', 'uncertain', pid_num, pname)
+
+
+def _check_active_callers(
+    paths: dict[str, Path], *, owner_uid: int, proc_root: Path = Path('/proc'), exclude_pids: set[int] | None = None,
+) -> None:
+    _check_state_locks(paths)
+    _check_host_proc(paths, owner_uid=owner_uid, proc_root=proc_root, exclude_pids=exclude_pids)
 
 
 def _run_isolated(python: Path, parent_dir: Path, program: str, *args: str, env: Mapping[str, str]) -> subprocess.CompletedProcess:
@@ -467,22 +513,86 @@ def _artifacts_match(paths: dict[str, Path], bundle_digest: str, link_target: st
         return False
 
 
+def new_attempt_id() -> str: return secrets.token_hex(16)
+def _defer_with_phase(exc: PodInstallDeferred, phase: str, next_try: str) -> PodInstallDeferred:
+    return PodInstallDeferred(exc.reason, state=(DEFER_STATE_RESTORE if phase == 'restore' else DEFER_STATE_PLACE),
+                              blocker=exc.blocker, next_try=next_try)
+def _superseded(attempt: Mapping[str, object] | None, reason: str, *, phase: str) -> dict:
+    m = attempt if isinstance(attempt, Mapping) else {}
+    return {'action': 'superseded', 'reason': reason, 'phase': phase, 'written': False,
+            'transaction_id': m.get('transaction_id'), 'attempt_id': m.get('attempt_id')}
+
+
+def _validate_attempt(attempt: Mapping[str, object], expected_phase: str) -> dict:
+    if not isinstance(attempt, Mapping): raise PodInstallError('Pod attempt identity must be a mapping')
+    tx, aid, phase = attempt.get('transaction_id'), attempt.get('attempt_id'), attempt.get('phase')
+    if not isinstance(tx, str) or not _TX_ID_RE.fullmatch(tx): raise PodInstallError(f'Invalid Pod attempt transaction_id: {tx!r}')
+    if not isinstance(aid, str) or not _ATTEMPT_ID_RE.fullmatch(aid): raise PodInstallError(f'Invalid Pod attempt attempt_id: {aid!r}')
+    if phase != expected_phase: raise PodInstallError(f'Pod attempt phase {phase!r} does not match operation {expected_phase!r}')
+    out: dict[str, object] = {'transaction_id': tx, 'attempt_id': aid, 'phase': phase}
+    if attempt.get('expected_os_release') is not None:
+        if not _valid_os_release(attempt['expected_os_release']): raise PodInstallError('Invalid expected_os_release in Pod attempt identity')
+        out['expected_os_release'] = dict(attempt['expected_os_release'])
+    if attempt.get('current_release_root') is not None:
+        if not Path(str(attempt['current_release_root'])).is_absolute(): raise PodInstallError('current_release_root must be absolute')
+        out['current_release_root'] = str(attempt['current_release_root'])
+    if 'expected_receipt_sha256' in attempt:
+        sha = attempt['expected_receipt_sha256']
+        if sha is not None and (not isinstance(sha, str) or not _SHA256_RE.fullmatch(sha)): raise PodInstallError(f'Invalid expected_receipt_sha256: {sha!r}')
+        out['expected_receipt_sha256'] = sha
+    if 'expected_receipt_schema' in attempt:
+        sch = attempt['expected_receipt_schema']
+        if sch is not None and sch not in (LEGACY_RECEIPT_SCHEMA, RECEIPT_SCHEMA): raise PodInstallError(f'Invalid expected_receipt_schema: {sch!r}')
+        out['expected_receipt_schema'] = sch
+    return out
+
+def _read_installed_os_release(release_root: Path) -> dict | None:
+    try:
+        real_root = Path(os.path.realpath(release_root))
+        doc = json.loads(_read_regular_nofollow(real_root / 'release.json', limit=64 * 1024).decode('utf-8')) if real_root.is_dir() else None
+    except (OSError, UnicodeError, ValueError, PodInstallError): return None
+    if not isinstance(doc, dict): return None
+    rel = {'version': doc.get('version'), 'commit': doc.get('source_commit'), 'tree': doc.get('source_tree'), 'manifest_digest': doc.get('manifest_digest')}
+    return rel if _valid_os_release(rel) else None
+
+def _check_attempt_under_lock(
+    paths: dict[str, Path], attempt: dict | None, guard_check: Callable[[Mapping[str, object]], str | None] | None, *, phase: str,
+) -> dict | None:
+    if guard_check is not None and (reason := guard_check(attempt or {})): return _superseded(attempt, str(reason), phase=phase)
+    if attempt is None: return None
+    if attempt.get('expected_os_release') is not None and attempt.get('current_release_root'):
+        if _read_installed_os_release(Path(str(attempt['current_release_root']))) != attempt['expected_os_release']:
+            return _superseded(attempt, f'installed OS release changed (expected {attempt["expected_os_release"]["version"]})', phase=phase)
+    if 'expected_receipt_sha256' in attempt or 'expected_receipt_schema' in attempt:
+        if paths['receipt'].is_symlink(): raise PodInstallError(f'Installation receipt is redirected: {paths["receipt"]}')
+        try: rbytes = _read_regular_nofollow(paths['receipt']) if paths['receipt'].exists() else None
+        except OSError as exc: raise PodInstallError(f'Installation receipt is unreadable: {exc}') from exc
+        rec = _parse_receipt_bytes(rbytes) if rbytes is not None else None
+        if 'expected_receipt_sha256' in attempt and (None if rbytes is None else _sha256(rbytes)) != attempt['expected_receipt_sha256']:
+            return _superseded(attempt, 'Pod receipt digest changed before placement', phase=phase)
+        if 'expected_receipt_schema' in attempt and (None if rec is None else rec.get('schema')) != attempt['expected_receipt_schema']:
+            return _superseded(attempt, 'Pod receipt schema changed before placement', phase=phase)
+    return None
+
+
 def _commit_placement(
     paths: dict[str, Path], *, files: Mapping[str, tuple[bytes, int]] | None, bundle_digest: str | None,
     link_target: str | None, launcher_bytes: bytes | None, launcher_digest: str | None,
     owner_uid: int, proc_root: Path, stage_prefix: str,
     prepare_under_lock: Callable[[], tuple[dict | None, bytes, bytes, Callable[[], dict]]],
-    validate_stage: Callable[[Path, Path], None] | None = None,
-    post_launcher: Callable[[], None] | None = None,
-    interrupt_hook: Callable[[str], None] | None = None,
+    validate_stage: Callable[[Path, Path], None] | None = None, post_launcher: Callable[[], None] | None = None,
+    interrupt_hook: Callable[[str], None] | None = None, phase: str = 'place', attempt: dict | None = None,
+    guard_check: Callable[[Mapping[str, object]], str | None] | None = None, next_try: str = DEFAULT_NEXT_TRY,
+    host_gate: Callable[[], dict | None] | None = None, check_proc: bool = True,
 ) -> dict:
-    """One locked exchange path for both `place()` and `restore_prior()`: stage, lock, swap, verify, receipt last."""
+    """One locked exchange path for both `place()` and `restore_prior()`: stage, lock, guard, swap, verify, receipt last."""
     hook = interrupt_hook or (lambda _step: None)
-    for key in ('install_lock', 'runtime_lock'):
-        if paths[key].exists(): _lock_exclusive(paths[key], paths[key].name)
-    _check_active_callers(paths, owner_uid=owner_uid, proc_root=proc_root)
     stage_root = stage_pod = install_fd = runtime_fd = None
     try:
+        for key in ('install_lock', 'runtime_lock'):
+            if paths[key].exists(): _lock_exclusive(paths[key], paths[key].name)
+        _check_state_locks(paths)
+        if check_proc: _check_host_proc(paths, owner_uid=owner_uid, proc_root=proc_root)
         if files is not None:
             paths['canonical'].parent.mkdir(parents=True, exist_ok=True, mode=0o755)
             stage_root = Path(tempfile.mkdtemp(prefix=stage_prefix, dir=paths['canonical'].parent))
@@ -501,7 +611,13 @@ def _commit_placement(
         paths['data'].mkdir(parents=True, exist_ok=True, mode=0o700)
         install_fd = _lock_exclusive(paths['install_lock'], '.install.lock', create=True)
         runtime_fd = _lock_exclusive(paths['runtime_lock'], '.runtime.lock', create=True)
-        _check_active_callers(paths, owner_uid=owner_uid, proc_root=proc_root)
+        _check_state_locks(paths)
+        if check_proc: _check_host_proc(paths, owner_uid=owner_uid, proc_root=proc_root)
+        if host_gate is not None:
+            gated = host_gate()
+            if gated is not None: return gated
+        sup = _check_attempt_under_lock(paths, attempt, guard_check, phase=phase)
+        if sup is not None: return sup
         short_result, interim_bytes, final_bytes, finish_result = prepare_under_lock()
         if short_result is not None: return short_result
         if interim_bytes:
@@ -535,6 +651,8 @@ def _commit_placement(
         else:
             _atomic_bytes(paths['receipt'], final_bytes, mode=0o600)
         hook('after_final_receipt')
+    except PodInstallDeferred as exc:
+        raise _defer_with_phase(exc, phase, next_try) from None
     finally:
         for fd in (runtime_fd, install_fd):
             if fd is not None: os.close(fd)
@@ -543,14 +661,16 @@ def _commit_placement(
 
 
 def place(
-    release_root: Path, *, home: Path | None = None, env: Mapping[str, str] | None = None,
-    python: Path | None = None, expected_release_owner_uid: int | None = None,
-    owner_uid: int | None = None, proc_root: Path = Path('/proc'),
-    interrupt_hook: Callable[[str], None] | None = None,
+    release_root: Path, *, home: Path | None = None, env: Mapping[str, str] | None = None, python: Path | None = None,
+    expected_release_owner_uid: int | None = None, owner_uid: int | None = None, proc_root: Path = Path('/proc'),
+    interrupt_hook: Callable[[str], None] | None = None, attempt: Mapping[str, object] | None = None,
+    guard_check: Callable[[Mapping[str, object]], str | None] | None = None, next_try: str = DEFAULT_NEXT_TRY,
+    host_gate: Callable[[], dict | None] | None = None, check_proc: bool = True,
 ) -> dict:
     """Place, upgrade, repeat or repair Pod offline from a verified installed OS release."""
     if os.geteuid() == 0:
         raise PodInstallError('Pod placement must run as the owner, never as root')
+    norm_attempt = _validate_attempt(attempt, 'place') if attempt is not None else None
     verified = verify_release_source(release_root, expected_owner_uid=expected_release_owner_uid)
     paths = resolve_paths(home, env=os.environ if env is None else env)
     _refuse_redirected(paths)
@@ -559,9 +679,11 @@ def place(
         raise PodInstallError(f'Python executable unavailable: {py}')
     launcher_bytes = launcher_template(py, paths['canonical'])
     launcher_digest = _sha256(launcher_bytes)
-    action, prior = _classify_existing(paths, verified, launcher_digest)
-    if action == 'current':
-        return _result('current', verified, paths, launcher_digest, prior, 'kept')
+    action = 'pending'
+    if norm_attempt is None and guard_check is None and host_gate is None:
+        action, prior = _classify_existing(paths, verified, launcher_digest)
+        if action == 'current':
+            return _result('current', verified, paths, launcher_digest, prior, 'kept')
     target_uid = paths['home'].stat().st_uid if owner_uid is None else owner_uid
     st: dict = {'default_prefs': b'', 'first': False, 'prefs_created': False, 'action': action, 'record': None}
 
@@ -625,7 +747,8 @@ def place(
         link_target=os.path.relpath(paths['canonical'], paths['claude_link'].parent),
         launcher_bytes=launcher_bytes, launcher_digest=launcher_digest, owner_uid=target_uid, proc_root=proc_root,
         stage_prefix='.pod-stage-', prepare_under_lock=_prepare, validate_stage=_validate,
-        post_launcher=_seed_prefs, interrupt_hook=interrupt_hook,
+        post_launcher=_seed_prefs, interrupt_hook=interrupt_hook, phase='place',
+        attempt=norm_attempt, guard_check=guard_check, next_try=next_try, host_gate=host_gate, check_proc=check_proc,
     )
 
 
@@ -645,7 +768,10 @@ def snapshot_prior(
         _verify_solo_owner_group(uid, gid)
     if paths['receipt'].is_symlink():
         raise PodInstallError(f'Installation receipt is redirected: {paths["receipt"]}')
-    rbytes = _read_regular_nofollow(paths['receipt']) if paths['receipt'].exists() else None
+    try:
+        rbytes = _read_regular_nofollow(paths['receipt']) if paths['receipt'].exists() else None
+    except OSError as exc:
+        raise PodInstallError(f'Prior Pod receipt unreadable during snapshot: {exc}') from exc
     receipt = _parse_receipt_bytes(rbytes) if rbytes is not None else None
     dest.parent.mkdir(parents=True, exist_ok=True)
     stage = dest.parent / f'.pod-snap-{os.getpid()}-{time.time_ns()}'
@@ -664,7 +790,11 @@ def snapshot_prior(
             bdigest, clink = bundle_digest_from_map(raw), paths['claude_link']
             if bdigest != receipt['target']['digest']:
                 raise PodInstallError('Prior Pod bundle digest disagrees with receipt')
-            if not clink.is_symlink() or (clink.parent / (link_target := os.readlink(clink))).resolve(strict=False) != paths['canonical'].resolve(strict=False):
+            try:
+                link_target = os.readlink(clink) if clink.is_symlink() else ''
+            except OSError as exc:
+                raise PodInstallError(f'Prior Pod Claude skill link unreadable during snapshot: {exc}') from exc
+            if not link_target or (clink.parent / link_target).resolve(strict=False) != paths['canonical'].resolve(strict=False):
                 raise PodInstallError('Prior Pod Claude skill link is missing or redirected')
             lbytes = _read_regular_nofollow(paths['launcher'], limit=64 * 1024)
             lsha, exp_lsha = _sha256(lbytes), receipt.get('launcher_digest')
@@ -731,15 +861,22 @@ def verify_snapshot(
         raise PodInstallError(f'Prior Pod snapshot manifest unreadable: {exc}') from exc
     if not isinstance(meta, dict) or meta.get('schema') != SNAPSHOT_SCHEMA or type(meta.get('present')) is not bool:
         raise PodInstallError('Prior Pod snapshot manifest has unsupported schema')
-    if {p.name for p in root.iterdir()} != ({'bundle', 'launcher', 'receipt.json', 'snapshot.json'} if meta['present'] else {'snapshot.json'}):
+    try:
+        top_entries = {p.name for p in root.iterdir()}
+    except OSError as exc:
+        raise PodInstallError(f'Prior Pod snapshot directory unreadable: {exc}') from exc
+    if top_entries != ({'bundle', 'launcher', 'receipt.json', 'snapshot.json'} if meta['present'] else {'snapshot.json'}):
         raise PodInstallError('Prior Pod snapshot contains unexpected or missing top-level entries')
     if not meta['present']:
         return {'meta': meta, 'manifest_sha256': msha, 'files': {}, 'launcher_bytes': b'', 'receipt_bytes': b'', 'receipt': None}
     for name in ('launcher', 'receipt.json'): _safe(root / name)
     _safe(root / 'bundle', is_dir=True)
-    for cur, dirs, fnames in os.walk(root / 'bundle', onerror=om_install._raise_walk_error, followlinks=False):
-        _safe(Path(cur), is_dir=True)
-        for p, d in [*((Path(cur) / n, True) for n in dirs), *((Path(cur) / n, False) for n in fnames)]: _safe(p, is_dir=d)
+    try:
+        for cur, dirs, fnames in os.walk(root / 'bundle', onerror=om_install._raise_walk_error, followlinks=False):
+            _safe(Path(cur), is_dir=True)
+            for p, d in [*((Path(cur) / n, True) for n in dirs), *((Path(cur) / n, False) for n in fnames)]: _safe(p, is_dir=d)
+    except OSError as exc:
+        raise PodInstallError(f'Prior Pod snapshot bundle unreadable: {exc}') from exc
     files = _walk_pod_tree(root / 'bundle', strict_modes=False)
     raw = {rel: data for rel, (data, _) in files.items()}
     lbytes, rbytes, link_target = _read_regular_nofollow(root / 'launcher', limit=64 * 1024), _read_regular_nofollow(root / 'receipt.json'), meta.get('claude_link_target')
@@ -791,12 +928,14 @@ def restore_prior(
     snapshot_dir: Path, *, home: Path | None = None, env: Mapping[str, str] | None = None,
     expected_manifest_sha256: str | None = None, expected_snapshot_uid: int | None = None,
     allowed_current_digests: set[str] | None = None, allowed_current_launchers: set[str] | None = None,
-    owner_uid: int | None = None, proc_root: Path = Path('/proc'),
-    interrupt_hook: Callable[[str], None] | None = None,
+    owner_uid: int | None = None, proc_root: Path = Path('/proc'), interrupt_hook: Callable[[str], None] | None = None,
+    attempt: Mapping[str, object] | None = None, guard_check: Callable[[Mapping[str, object]], str | None] | None = None,
+    next_try: str = DEFAULT_NEXT_TRY, host_gate: Callable[[], dict | None] | None = None, check_proc: bool = True,
 ) -> dict:
-    """Restore a verified prior Pod snapshot offline via `_commit_placement` (dormant until A1b), preserving preferences/state."""
+    """Restore a verified prior Pod snapshot offline via `_commit_placement`, preserving preferences/state."""
     if os.geteuid() == 0:
         raise PodInstallError('Pod restore must run as the owner, never as root')
+    norm_attempt = _validate_attempt(attempt, 'restore') if attempt is not None else None
     paths = resolve_paths(home, env=os.environ if env is None else env)
     _refuse_redirected(paths)
     target_uid = paths['home'].stat().st_uid if owner_uid is None else owner_uid
@@ -808,9 +947,10 @@ def restore_prior(
     base_res = {'version': meta['version'], 'receipt_schema': meta['receipt_schema'], 'bundle_digest': meta['bundle_digest'],
                 'launcher_digest': meta['launcher_sha256'], 'receipt_sha256': meta['receipt_sha256'],
                 'paths': {k: str(v) for k, v in paths.items()}, 'preferences': 'preserved'}
-    if _matches_snapshot(paths, snap):
-        return {'action': 'already_restored', **base_res}
-    _check_no_later_edit(paths, snap, allowed_d, allowed_l)
+    if norm_attempt is None and guard_check is None and host_gate is None:
+        if _matches_snapshot(paths, snap):
+            return {'action': 'already_restored', **base_res}
+        _check_no_later_edit(paths, snap, allowed_d, allowed_l)
 
     def _prepare():
         if _matches_snapshot(paths, snap):
@@ -833,5 +973,162 @@ def restore_prior(
         paths, files=(snap['files'] if meta['present'] else None), bundle_digest=meta['bundle_digest'],
         link_target=meta['claude_link_target'], launcher_bytes=(snap['launcher_bytes'] if meta['present'] else None),
         launcher_digest=meta['launcher_sha256'], owner_uid=target_uid, proc_root=proc_root,
-        stage_prefix='.pod-restore-', prepare_under_lock=_prepare, interrupt_hook=interrupt_hook,
+        stage_prefix='.pod-restore-', prepare_under_lock=_prepare, interrupt_hook=interrupt_hook, phase='restore',
+        attempt=norm_attempt, guard_check=guard_check, next_try=next_try, host_gate=host_gate, check_proc=check_proc,
     )
+
+
+def _write_all_fd(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view: view = view[os.write(fd, view):]
+
+def _read_line_fd(fd: int, *, timeout: float | None = None, limit: int = 65536) -> bytes:
+    buf, deadline = bytearray(), (None if timeout is None else time.monotonic() + timeout)
+    while True:
+        if deadline is not None:
+            rem = deadline - time.monotonic()
+            if rem <= 0 or not select.select([fd], [], [], rem)[0]: raise PodInstallError('Host handshake timed out')
+        chunk = os.read(fd, 1)
+        if not chunk: return bytes(buf)
+        buf.extend(chunk)
+        if len(buf) > limit: raise PodInstallError('Host handshake message exceeded limit')
+        if chunk == b'\n': return bytes(buf)
+
+def _make_handshake_gate(fd_in: int, fd_out: int, attempt: dict | None, phase: str, next_try: str) -> Callable[[], dict | None]:
+    if fd_in < 3 or fd_out < 3 or fd_in == fd_out: raise PodInstallError('Invalid handshake file descriptors')
+    def _gate() -> dict | None:
+        try:
+            _write_all_fd(fd_out, b'LOCKED\n')
+            raw = _read_line_fd(fd_in, timeout=60.0)
+            msg = json.loads(raw.decode('utf-8')) if raw else None
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise PodInstallError(f'Host handshake failed: {exc}') from exc
+        if not isinstance(msg, dict): raise PodInstallError('Host handshake aborted or invalid verdict')
+        st = msg.get('status')
+        if st == 'proceed': return None
+        if st == 'superseded': return _superseded(attempt, str(msg.get('reason') or 'Superseded by host guard'), phase=phase)
+        if st == 'deferred':
+            raise PodInstallDeferred(str(msg.get('reason') or 'Busy'),
+                                     state=(DEFER_STATE_RESTORE if phase == 'restore' else DEFER_STATE_PLACE),
+                                     blocker=(msg.get('blocker') if isinstance(msg.get('blocker'), dict) else None), next_try=next_try)
+        raise PodInstallError(str(msg.get('reason') or 'Host handshake refused placement'))
+    return _gate
+
+def _run_as_owner(
+    subcmd: str, spec: dict[str, object], *, home: Path | None = None, env: Mapping[str, str] | None = None,
+    python: Path | None = None, owner_uid: int | None = None, proc_root: Path = Path('/proc'),
+    attempt: Mapping[str, object] | None = None, guard_check: Callable[[Mapping[str, object]], str | None] | None = None,
+    next_try: str = DEFAULT_NEXT_TRY, timeout: float = 60.0,
+) -> dict:
+    """Invoke `main()` via `om_core.as_owner` while parent checks `guard_check` and host `/proc` under held locks."""
+    phase = 'restore' if subcmd == 'restore' else 'place'
+    norm_attempt = _validate_attempt(attempt, phase)
+    env_sub = ({k: str(env[k]) for k in _PATH_ENV_KEYS if k in env} if env is not None else ({} if home is not None else None))
+    paths, as_root = resolve_paths(home, env=env_sub), (os.geteuid() == 0)
+    try: target_uid = (c.uidgid()[0] if home is None and as_root else paths['home'].stat().st_uid) if owner_uid is None else owner_uid
+    except OSError as exc: raise PodInstallError(f'Owner home unavailable: {exc}') from exc
+    py = Path(getattr(sys, '_base_executable', None) or sys.executable) if python is None else Path(python)
+    if not py.is_absolute() or not os.access(py, os.X_OK): raise PodInstallError(f'Python executable unavailable: {py}')
+    payload = {**spec, 'home': (str(home) if home is not None else None), 'env': env_sub,
+               'owner_uid': owner_uid, 'attempt': norm_attempt, 'next_try': next_try}
+    p_r, c_w = os.pipe(); c_r, p_w = os.pipe()
+    open_fds, proc = {p_r, c_w, c_r, p_w}, None
+    def _close(fd: int) -> None:
+        if fd in open_fds:
+            open_fds.discard(fd)
+            try: os.close(fd)
+            except OSError: pass
+    try:
+        cmd = [str(py), '-I', '-B', '-c',
+               'import sys; sys.path.insert(0, sys.argv[1]); import om_pod_install; raise SystemExit(om_pod_install.main(sys.argv[2:]))',
+               str(Path(__file__).resolve().parent), subcmd, json.dumps(payload, sort_keys=True), str(c_r), str(c_w)]
+        proc = subprocess.Popen(c.as_owner(cmd), cwd='/', stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                pass_fds=(c_r, c_w), text=True, env=(None if as_root else (dict(os.environ) if env is None else dict(env))))
+        _close(c_r); _close(c_w)
+        token = _read_line_fd(p_r, timeout=timeout)
+        if token == b'LOCKED\n':
+            try:
+                if guard_check is not None and (sup := guard_check(norm_attempt)): verdict: dict = {'status': 'superseded', 'reason': str(sup)}
+                else:
+                    _check_host_proc(paths, owner_uid=target_uid, proc_root=proc_root,
+                                     exclude_pids=_descendant_pids(proc.pid, proc_root) | {os.getpid()}, resolve_canonical=False)
+                    verdict = {'status': 'proceed'}
+            except PodInstallDeferred as exc: verdict = {'status': 'deferred', 'reason': exc.reason, 'blocker': exc.blocker}
+            except Exception as exc: verdict = {'status': 'error', 'reason': str(exc)}
+            try: _write_all_fd(p_w, (json.dumps(verdict, sort_keys=True) + '\n').encode('utf-8'))
+            except OSError: pass
+            _close(p_w)
+        elif token == b'': _close(p_w)
+        else: _close(p_w); proc.kill(); proc.communicate(timeout=10); raise PodInstallError('Unexpected host handshake token from owner helper')
+        try: out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc: proc.kill(); proc.communicate(timeout=10); raise PodInstallError('Timed out waiting for owner Pod helper') from exc
+    except OSError as exc: raise PodInstallError(f'Failed to launch owner Pod helper: {exc}') from exc
+    finally:
+        for fd in list(open_fds): _close(fd)
+        if proc is not None and proc.poll() is None:
+            try: proc.kill(); proc.wait(timeout=5)
+            except OSError: pass
+    try: parsed = json.loads(out) if out.strip() else None
+    except ValueError: parsed = None
+    if proc.returncode == 0 and isinstance(parsed, dict): return parsed
+    if proc.returncode == 3 and isinstance(parsed, dict) and parsed.get('action') == 'deferred':
+        raise PodInstallDeferred(str(parsed.get('reason') or 'Busy'),
+                                 state=str(parsed.get('state') or (DEFER_STATE_RESTORE if phase == 'restore' else DEFER_STATE_PLACE)),
+                                 blocker=(parsed.get('blocker') if isinstance(parsed.get('blocker'), dict) else None),
+                                 next_try=str(parsed.get('next_try') or next_try))
+    detail = (parsed.get('error') if isinstance(parsed, dict) else None) or err.strip() or out.strip() or f'exit {proc.returncode}'
+    raise PodInstallError(f'Owner Pod helper failed: {detail}')
+
+def place_as_owner(release_root: Path, *, python: Path | None = None, expected_release_owner_uid: int | None = None, **kw) -> dict:
+    """Root-safe wrapper running `place()` via `om_core.as_owner` with host-`/proc` + under-lock guard handshake."""
+    return _run_as_owner('place', {'release_root': str(release_root), 'python': (str(python) if python is not None else None),
+                                   'expected_release_owner_uid': expected_release_owner_uid}, python=python, **kw)
+
+def restore_as_owner(
+    snapshot_dir: Path, *, expected_manifest_sha256: str | None = None, expected_snapshot_uid: int | None = None,
+    allowed_current_digests: set[str] | None = None, allowed_current_launchers: set[str] | None = None, **kw,
+) -> dict:
+    """Root-safe wrapper running `restore_prior()` via `om_core.as_owner` with host-`/proc` + under-lock guard handshake."""
+    return _run_as_owner('restore', {'snapshot_dir': str(snapshot_dir), 'expected_manifest_sha256': expected_manifest_sha256,
+                                     'expected_snapshot_uid': expected_snapshot_uid, 'allowed_current_digests': sorted(allowed_current_digests or ()),
+                                     'allowed_current_launchers': sorted(allowed_current_launchers or ())}, **kw)
+
+def main(argv: list[str] | None = None) -> int:
+    """Internal owner-side CLI: `main([cmd, spec_json])` or `main([cmd, spec_json, fd_in, fd_out])`."""
+    args = sys.argv[1:] if argv is None else list(argv)
+    try:
+        if len(args) not in (2, 4) or args[0] not in ('place', 'restore'):
+            raise PodInstallError('Usage: om_pod_install (place|restore) SPEC_JSON [HANDSHAKE_IN HANDSHAKE_OUT]')
+        cmd_name = args[0]
+        try: spec = json.loads(args[1])
+        except ValueError as exc: raise PodInstallError(f'Invalid spec JSON: {exc}') from exc
+        if not isinstance(spec, dict): raise PodInstallError('Spec JSON must be an object')
+        req = {'release_root'} if cmd_name == 'place' else {'snapshot_dir'}
+        opt = ({'python', 'expected_release_owner_uid'} if cmd_name == 'place' else {'expected_manifest_sha256', 'expected_snapshot_uid', 'allowed_current_digests', 'allowed_current_launchers'}) | {'home', 'env', 'owner_uid', 'proc_root', 'attempt', 'next_try'}
+        try: c.checked_keys(spec, req, opt)
+        except ValueError as exc: raise PodInstallError(str(exc)) from exc
+        env, next_try = spec.get('env'), str(spec.get('next_try') or DEFAULT_NEXT_TRY)
+        if env is not None and (not isinstance(env, dict) or not set(env) <= set(_PATH_ENV_KEYS)): raise PodInstallError('Disallowed keys in env')
+        for k in ('home', 'python', 'proc_root'):
+            if spec.get(k) is not None and not isinstance(spec[k], str): raise PodInstallError(f'{k} must be a path string')
+        norm_att = _validate_attempt(spec.get('attempt'), cmd_name)
+        try: fds = (int(args[2]), int(args[3])) if len(args) == 4 else None
+        except ValueError as exc: raise PodInstallError('Handshake descriptors must be integers') from exc
+        gate = _make_handshake_gate(fds[0], fds[1], norm_att, cmd_name, next_try) if fds is not None else None
+        common = {'home': (Path(spec['home']) if spec.get('home') is not None else None), 'env': env, 'owner_uid': spec.get('owner_uid'),
+                  'proc_root': Path(spec.get('proc_root') or '/proc'), 'attempt': norm_att, 'next_try': next_try, 'host_gate': gate, 'check_proc': (gate is None)}
+        if cmd_name == 'place':
+            if not isinstance(spec['release_root'], str): raise PodInstallError('release_root must be a path string')
+            res = place(Path(spec['release_root']), python=(Path(spec['python']) if spec.get('python') is not None else None),
+                        expected_release_owner_uid=spec.get('expected_release_owner_uid'), **common)
+        else:
+            if not isinstance(spec['snapshot_dir'], str): raise PodInstallError('snapshot_dir must be a path string')
+            digs, lnch = spec.get('allowed_current_digests') or [], spec.get('allowed_current_launchers') or []
+            if not isinstance(digs, list) or not isinstance(lnch, list): raise PodInstallError('allowed lists must be arrays')
+            res = restore_prior(Path(spec['snapshot_dir']), expected_manifest_sha256=spec.get('expected_manifest_sha256'),
+                                expected_snapshot_uid=spec.get('expected_snapshot_uid'), allowed_current_digests=set(digs), allowed_current_launchers=set(lnch), **common)
+        print(json.dumps(res, sort_keys=True)); return 0
+    except PodInstallDeferred as exc: print(json.dumps(exc.to_dict(), sort_keys=True)); return 3
+    except PodInstallError as exc: print(json.dumps({'action': 'error', 'error': str(exc), 'written': False}, sort_keys=True)); return 2
+
+if __name__ == '__main__': raise SystemExit(main())

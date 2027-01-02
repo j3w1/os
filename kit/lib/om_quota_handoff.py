@@ -1519,10 +1519,112 @@ def _reconcile_agy_pools(admin, records, assessments: dict, *, now: float, hold_
     }
 
 
+_CONDITIONAL_PAUSE_POOLS = frozenset(('claude-max', 'codex', 'agy-gemini', 'agy-claude'))
+_CONDITIONAL_PAUSE_RE = re.compile(
+    r'^until (claude-max|codex|agy-gemini|agy-claude) at ([1-9][0-9]?)% left$', re.ASCII,
+)
+
+
+def parse_conditional_pause_reason(reason) -> dict | None:
+    """Parse exact whole-reason conditional pause: 'until <pool> at <1..99>% left' (weekly remainder)."""
+    m = _CONDITIONAL_PAUSE_RE.fullmatch(reason) if isinstance(reason, str) else None
+    if not m:
+        return None
+    return {'pool': m.group(1), 'threshold_percent': float(int(m.group(2))), 'reason': reason, 'window': 'weekly'}
+
+
+def _default_conditional_unpause_runner(target: str, *, reason: str, owner: str | None = None) -> dict:
+    from om_admin_fam_pod import Native, RELAY_PROJECT
+    return Native(RELAY_PROJECT).pod_conditional_unpause(target, reason=reason, owner=owner)
+
+
+def _weekly_pool_readings(assessments: dict | None, snap, now: float) -> dict[str, tuple[float, float]]:
+    def _num(v, lo: float, hi: float, *, strict_lo: bool = False):
+        if type(v) not in (int, float) or not math.isfinite(v):
+            return None
+        return float(v) if (lo < v <= hi if strict_lo else lo <= v <= hi) else None
+    out: dict[str, tuple[float, float]] = {}
+    pools = snap.get('pools') if isinstance(snap, dict) and snap.get('schema') == 'ce-orca-quota/v1' and snap.get('ok') is True else None
+    if isinstance(pools, dict):
+        for pool in _CONDITIONAL_PAUSE_POOLS:
+            e = pools.get(pool)
+            w = e.get('weekly') if isinstance(e, dict) and e.get('state') == 'ok' and e.get('available') is True and e.get('stale') is False else None
+            reset_ok = isinstance(w, dict) and w.get('expired') is not True and (w.get('resets_at') is None or _num(w.get('resets_at'), now, math.inf, strict_lo=True) is not None)
+            rem = _num(w.get('remaining_percent'), 0.0, 100.0) if reset_ok else None
+            obs = _num(e.get('updated_at'), now - 600.0, now + 60.0, strict_lo=True) if rem is not None else None
+            if obs is not None:
+                out[pool] = (rem, obs)
+    for key, pool, req_win in (('claude', 'claude-max', 'seven_day'), ('codex', 'codex', None),
+                               ('agy-gemini', 'agy-gemini', 'weekly'), ('agy-claude', 'agy-claude', 'weekly')):
+        info = assessments.get(key) if isinstance(assessments, dict) and pool not in out else None
+        if isinstance(info, dict) and info.get('stage', 'unknown') != 'unknown' and (not req_win or info.get('window') == req_win):
+            reset_ok = info.get('resets_at') is None or _num(info.get('resets_at'), now, math.inf, strict_lo=True) is not None
+            rem = _num(info.get('weekly_remaining_percent'), 0.0, 100.0) if reset_ok else None
+            obs = _num(info.get('observed_at'), now - 600.0, now + 60.0, strict_lo=True) if rem is not None else None
+            if obs is not None:
+                out[pool] = (rem, obs)
+    return out
+
+
+def _reconcile_conditional_pauses(admin, records, holds: dict | None, readings: dict[str, tuple[float, float]], *,
+                                  read_holds, runner, now: float) -> tuple[list[dict], dict | None]:
+    if not isinstance(holds, dict) or not holds.get('ok'):
+        return [], holds
+    raw_cp = _read_records_snapshot(records).get('conditional_pauses')
+    tracked = dict(raw_cp) if isinstance(raw_cp, dict) else {}
+    meta = holds.get('paused_meta') or {}
+    active = {t: (meta[t], c) for t in (holds.get('paused_agents') or ())
+              if t in _CONDITIONAL_PAUSE_POOLS and isinstance(meta.get(t), dict)
+              and (c := parse_conditional_pause_reason(meta[t].get('reason'))) is not None}
+    for old in [t for t in tracked if t not in active]:
+        _update_paused_providers(records, lambda d, t=old: (d.get('conditional_pauses') or {}).pop(t, None) if isinstance(d.get('conditional_pauses'), dict) else None)
+    actions, latest = [], holds
+    for target, (hold, cond) in active.items():
+        owner, prev = hold.get('owner'), tracked.get(target)
+        seen_at = prev.get('seen_at') if isinstance(prev, dict) else None
+        if not (isinstance(prev, dict) and prev.get('reason') == hold['reason'] and prev.get('owner') == owner
+                and type(seen_at) in (int, float) and math.isfinite(seen_at)):
+            _update_paused_providers(records, lambda d, t=target, r=hold['reason'], o=owner, ts=now:
+                                     d.setdefault('conditional_pauses', {}).__setitem__(t, {'reason': r, 'owner': o, 'seen_at': ts}))
+            continue
+        reading = readings.get(cond['pool'])
+        if reading is None or reading[1] <= float(seen_at) or reading[0] > cond['threshold_percent']:
+            continue
+        before = read_holds()
+        live = (before.get('paused_meta') or {}).get(target) if isinstance(before, dict) and before.get('ok') else None
+        if not (isinstance(before, dict) and before.get('ok') and target in before['paused_agents']
+                and isinstance(live, dict) and live.get('reason') == hold['reason'] and live.get('owner') == owner):
+            continue
+        try:
+            if callable(runner):
+                ok = runner(['pod', 'models', '--unpause', target] + (['--owner', owner] if owner else []))[0] == 0
+                code_hint = None
+            else:
+                res = _default_conditional_unpause_runner(target, reason=hold['reason'], owner=owner)
+                if isinstance(res, dict) and res.get('code') == 'hold_changed':
+                    continue
+                ok, code_hint = bool(isinstance(res, dict) and res.get('ok')), None
+        except Exception:
+            ok, code_hint = False, 'unpause_failed'
+        after = read_holds()
+        latest = after if isinstance(after, dict) and after.get('ok') else latest
+        ended = ok and isinstance(after, dict) and after.get('ok') and target not in after['paused_agents']
+        if ended:
+            _update_paused_providers(records, lambda d, t=target: (d.get('conditional_pauses') or {}).pop(t, None) if isinstance(d.get('conditional_pauses'), dict) else None)
+        actions.append({'action': 'unpause', 'target': target, 'trigger': 'conditional_pause', 'condition': cond['reason'],
+                        'pool': cond['pool'], 'ok': ended,
+                        **({'remaining_percent': reading[0]} if ended else {'code': code_hint or ('unpause_failed' if not ok else 'readback_unclear')})})
+        _notify(admin, f"cond-unpause:{target}:{int(now)}" if ended else f"cond-unpause-err:{target}:{hold['reason']}",
+                f"Ended conditional pause on {target} ({cond['reason']} weekly; read {reading[0]:g}% left)." if ended
+                else f"Could not confirm ending conditional pause on {target} ({cond['reason']} weekly); left as is for this round.")
+    return actions, latest
+
+
 def reconcile_paused_agents(admin, records, assessments: dict, *, paused_now=None,
                             runner=None, now=None, config_path=None,
                             pod_config_reader=None, agy_hold_runner=None,
-                            overlay_end_runner=None, _extra_weekly_pools=None) -> dict:
+                            overlay_end_runner=None, _extra_weekly_pools=None,
+                            _quota_snapshot=None) -> dict:
     """Reconcile Claude's two-stage holds and AGY's exact-zero pauses.
 
     Pod readback verifies AGY ownership before transitions and after mutations.
@@ -1617,6 +1719,10 @@ def reconcile_paused_agents(admin, records, assessments: dict, *, paused_now=Non
                 if ours and result['ok']:
                     _notify(admin, f'undrain:{provider}:{int(resets_at or now)}', f'OS resumed provider {provider}.')
             elif is_paused:
+                meta = (initial_holds.get('paused_meta') or {}).get(provider) if isinstance(initial_holds, dict) else None
+                if isinstance(meta, dict) and (parse_conditional_pause_reason(meta.get('reason')) is not None
+                                               or (not tracked and (meta.get('reason') or meta.get('owner')))):
+                    continue
                 tracked_reset = tracked.get('resets_at') if tracked else None
                 reset_due = type(tracked_reset) in (int, float) and now >= tracked_reset
                 own_pause = bool(tracked) and tracked.get('stage') == 'paused'
@@ -1676,6 +1782,18 @@ def reconcile_paused_agents(admin, records, assessments: dict, *, paused_now=Non
         if paused_now is None and isinstance(last_holds, dict) and last_holds.get('ok'):
             paused = [a for a in last_holds['paused_agents'] if a in HOLD_TARGETS]
             soft_drained = [a for a in last_holds['soft_drained_agents'] if a in HOLD_TARGETS]
+    else:
+        last_holds = None
+    cond_holds = last_holds if isinstance(last_holds, dict) and last_holds.get('ok') else (None if metered_mutated else initial_holds)
+    if cond_holds is None and paused_now is None and config_path is None and (has_agy or callable(pod_config_reader)):
+        cond_holds = _read_holds()
+    cond_actions, final_holds = _reconcile_conditional_pauses(
+        admin, records, cond_holds, _weekly_pool_readings(assessments, _quota_snapshot, now),
+        read_holds=_read_holds, runner=runner, now=now)
+    actions.extend(cond_actions)
+    if paused_now is None and isinstance(final_holds, dict) and final_holds.get('ok'):
+        paused = [a for a in final_holds['paused_agents'] if a in HOLD_TARGETS]
+        soft_drained = [a for a in final_holds['soft_drained_agents'] if a in HOLD_TARGETS]
 
     active_overlay_runner = overlay_end_runner if callable(overlay_end_runner) else None
     overlay_ends = _deliver_pending_reset_overlays(records, overlay_runner=active_overlay_runner, now=now)
@@ -1725,6 +1843,7 @@ def upkeep(admin, records=None, quota=None, *, codex_usage=None, agy_usage=None,
         admin, records, assessments, paused_now=paused_now, runner=runner, now=now,
         config_path=config_path, pod_config_reader=pod_config_reader, agy_hold_runner=agy_hold_runner,
         overlay_end_runner=overlay_end_runner, _extra_weekly_pools=extra_weekly_pools,
+        _quota_snapshot=agy_usage,
     )
     return {'assessments': assessments, **reconciled, **({'agy_log': agy_log} if agy_log is not None else {})}
 

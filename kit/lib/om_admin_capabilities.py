@@ -632,6 +632,7 @@ _EDGE_RELEASE_DEPS = (
     'j3w1/ce-edge signed GitHub release (cut-release.yml on refs/heads/main)',
 )
 _EDGE_RELEASE_TAG = re.compile(r'v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\Z')
+_EDGE_RELEASE_VER = re.compile(r'(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\Z')
 _EDGE_SHA256 = re.compile(r'[0-9a-f]{64}\Z')
 _EDGE_TEST_TARGET = re.compile(r'(?:[0-9]{1,3}\.){3}[0-9]{1,3}:[1-9][0-9]{0,4}\Z')
 
@@ -992,6 +993,20 @@ CAPABILITIES = (
                implemented='M2',
                note='Requires owner confirmation per update, optional edge_release policy user and gateway-owner-key placement. '
                     'Step 2 closes all network destinations except the pinned gateway IP (IPAddressDeny=any + IPAddressAllow=<edge.address>).'),
+
+    Capability('edge.release.undo', 'E', 'Roll back a j3w1/ce-edge release on the gateway to the directly preceding version.', 'M', 'required',
+               {'tag': F('regex', pattern=_EDGE_RELEASE_TAG, help='Release tag currently live on the gateway (e.g. v0.1.4).'),
+                'commit': _SHA,
+                'expected_previous': F('regex', pattern=_EDGE_RELEASE_VER, help='Directly preceding version to roll back to (e.g. 0.1.3).')},
+               EDGE_HOST, 'govx',
+               'gateway-only om-govx scripts/undo.py from the verified release directory after verifying live version and unit quiescence',
+               'edge.health version readback matching expected_previous',
+               audience=('gateway-owner-key', 'gateway-key'), dependencies=_EDGE_RELEASE_DEPS,
+               locks=('edge:nginx',), idempotency='record', cancel='none',
+               positive=({'tag': 'v0.1.4', 'commit': 'a' * 40, 'expected_previous': '0.1.3'},),
+               negative=(({'tag': 'v0.1.4', 'commit': 'bad', 'expected_previous': '0.1.3'}, 'format'),),
+               implemented='M2',
+               note='Requires owner confirmation per undo binding both live version and target rollback version. Refuses with no change if live version differs.'),
 
     # ---- A: the administrator's own controls ----
     Capability('admin.op.cancel', 'A', 'Stop one operation: a run ends at its next safe boundary, an owner.exec unit '
