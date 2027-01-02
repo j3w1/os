@@ -1469,7 +1469,7 @@ def _role_capabilities():
             positive=({'role': 'director'}, {'role': 'lead', 'project': 'os'}),
             negative=(({'role': 'lead'}, 'role'), ({'role': 'director', 'project': 'os'}, 'role'),
                       ({'role': 'supervisor'}, 'choice'))))
-    rows.append(Capability('dev.roles.switch', 'R', 'Switch, restart or bring back the Director or repository leads.',
+    rows.append(Capability('dev.roles.switch', 'R', 'Switch or bring back the Director or repository leads.',
         'M', 'required', {'targets': F('objects', min=1, max=SWITCH_BATCH_MAX,
                                       help='Each target names role and exact project for a lead. Use action "bring-back" '
                                            'to resume a stopped seat\'s retained session, action "restart" to restart one '
