@@ -82,9 +82,11 @@ jobs:
       - *python
       - *node
       - name: Prepare shell and browser fixtures
+        timeout-minutes: 5
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends zsh age zstd git-lfs
+          apt_opts=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=3)
+          sudo apt-get "${apt_opts[@]}" update
+          sudo apt-get "${apt_opts[@]}" install --yes --no-install-recommends zsh age zstd git-lfs
           if [[ ! -x /usr/lib/chromium/chromium ]]; then
             sudo mkdir -p /usr/lib/chromium
             sudo ln -s "$(command -v google-chrome)" /usr/lib/chromium/chromium
@@ -174,6 +176,10 @@ jobs:
       - *python
       - *node
       - name: Install zsh for Pod installer shell tests
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends zsh
+        timeout-minutes: 4
+        run: |
+          apt_opts=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=3)
+          sudo apt-get "${apt_opts[@]}" update
+          sudo apt-get "${apt_opts[@]}" install --yes --no-install-recommends zsh
       - name: Run Pod static checks, suites and clean installed smoke
         run: python3 -B tests/pod/run_pod_checks.py --jobs 4
