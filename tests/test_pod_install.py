@@ -1976,10 +1976,11 @@ class PodAttemptAndAsOwnerA1bTests(unittest.TestCase):
 
             # 3. Altered refusal sentence still raises PodInstallPrewriteRefusal via main() JSON boundary.
             buf = io.StringIO()
+            path_env = {k: v for k, v in env.items() if k in om_pod_install._PATH_ENV_KEYS}
             with (patch.object(om_pod_install, 'restore_prior',
                                side_effect=om_pod_install.PodInstallPrewriteRefusal('completely different words', code='later_edit')),
                   contextlib.redirect_stdout(buf)):
-                rc = om_pod_install.main(['restore', json.dumps({'snapshot_dir': str(snap_dir), 'home': str(home), 'env': env, 'attempt': att_r})])
+                rc = om_pod_install.main(['restore', json.dumps({'snapshot_dir': str(snap_dir), 'home': str(home), 'env': path_env, 'attempt': att_r})])
             self.assertEqual(rc, 2)
             payload = json.loads(buf.getvalue())
             self.assertTrue(payload['prewrite'])
