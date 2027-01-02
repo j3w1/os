@@ -667,7 +667,7 @@ class AutoInstallOnCardTests(unittest.TestCase):
             self.assertEqual(store.state()['installs']['by'], 'owner-card')
 
             # Stopped mode and foreign store both refuse and leave installs OFF.
-            store.set_installs('off', by='owner', reason='reset', now=st.INSTALLS_ON_EARLIEST)
+            store.set_installs('off', by='root', reason='reset', now=st.INSTALLS_ON_EARLIEST)
             store.set_mode('stopped', by='owner', reason='test-stop')
             with self.assertRaises(fam_dev.PlanError):
                 fam_dev.plan_auto_install_on({}, {'store': store, 'now': st.INSTALLS_ON_EARLIEST})
