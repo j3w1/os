@@ -2235,12 +2235,26 @@ def build_quota_report(snapshot: dict | None, holds: dict | None, *, now: float 
         else:
             view_state = 'UNKNOWN'
 
+        pause_condition, pause_note = None, None
         if holds_ok:
-            is_paused: bool | None = any(t in paused_set for t in _POOL_PAUSE_TARGETS[pool])
+            from om_quota_handoff import parse_conditional_pause_reason
+            paused_meta = holds.get('paused_meta') if isinstance(holds.get('paused_meta'), dict) else {}
+            matched = [t for t in _POOL_PAUSE_TARGETS[pool] if t in paused_set]
+            is_paused: bool | None = bool(matched)
             pause_state = 'paused' if is_paused else 'not_paused'
+            if is_paused:
+                conds = [
+                    parse_conditional_pause_reason(paused_meta[t].get('reason'))
+                    if t in POOLS and isinstance(paused_meta.get(t), dict) else None
+                    for t in matched
+                ]
+                if all(c is not None for c in conds):
+                    pause_condition = conds[0]
+                    pause_note = f"ends when {pause_condition['pool']} weekly <= {pause_condition['threshold_percent']:g}%"
+                else:
+                    pause_note = 'plain pause, ends only by hand'
         else:
-            is_paused = None
-            pause_state = 'UNKNOWN'
+            is_paused, pause_state = None, 'UNKNOWN'
 
         pools_out[pool] = {
             'pool': pool,
@@ -2251,6 +2265,8 @@ def build_quota_report(snapshot: dict | None, holds: dict | None, *, now: float 
             'age': age_text,
             'paused': is_paused,
             'pause_state': pause_state,
+            'pause_note': pause_note,
+            'pause_condition': pause_condition,
             'weekly': weekly,
             'five_hour': five_hour,
         }
@@ -2335,7 +2351,8 @@ def format_quota_report(report: dict) -> str:
 
         age_txt = f'{age} (stale)' if stale_with_age else age
         paused = p.get('paused')
-        paused_txt = 'yes' if paused is True else 'no' if paused is False else 'UNKNOWN'
+        note = p.get('pause_note') if isinstance(p.get('pause_note'), str) and p.get('pause_note') else 'plain pause, ends only by hand'
+        paused_txt = f'yes ({note})' if paused is True else 'no' if paused is False else 'UNKNOWN'
         lines.append(f'{pool:<11} weekly: {w_txt}  5h: {s_txt}  age: {age_txt}  paused: {paused_txt}')
     return '\n'.join(lines)
 

@@ -855,7 +855,7 @@ an audit or a separate approval. A measurement or probe that registers an Orca f
   - and removes the task worktree (`omctl tasks remove PROJECT TASK apply`), its local branch (`git branch -d`), its
     GitHub branch (`git push origin --delete BRANCH`), its scratch folder (`~/.cache/om/tasks/PROJECT/TASK`) and
     its completed evidence and archive, without backups or archives.
-- `tasks remove` refuses and names what holds a folder: an open objective, a release job, a live tab or agent, unsaved
+- `tasks remove` refuses and names what holds a folder: an open objective, a live tab or agent, unsaved
   work, a role or a lock. Python's `__pycache__` folders are not unsaved work. A review folder goes when its review is
   finished.
 - For the release notice, count what is finished but still there: folders (`git worktree list`), their tabs
