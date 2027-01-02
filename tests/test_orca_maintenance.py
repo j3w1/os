@@ -7508,5 +7508,198 @@ class TaskCleanupUnknownCompensationTests(Harness):
                         self.assertFalse(receipt.exists())
 
 
+class PodDrainOwnerMigrationTests(unittest.TestCase):
+    """#362 part 2: new holds use om-drain/om-drained; legacy ce-dev-drain/ce-dev-drained holds stay recognized and releasable."""
+
+    def _make_store(self):
+        import om_admin_store as st
+        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store = st.Store(tmp / 'admin', tmp / 'anchor')
+        store.init()
+        return store
+
+    @staticmethod
+    def _status_payload(paused, drained):
+        return json.dumps({
+            'schema': 'pod-models/v1',
+            'status': {'preferences': {
+                'status': 'ok',
+                'paused_agents': list(paused),
+                'paused_meta': copy.deepcopy(paused),
+                'soft_drained_agents': list(drained),
+                'soft_drained_meta': copy.deepcopy(drained),
+            }},
+        })
+
+    def _fake_pod_models(self, paused, drained, calls):
+        def fake(*words):
+            calls.append(list(words))
+            if words == ('status', '--json'):
+                return 0, self._status_payload(paused, drained)
+            if '--unpause' in words:
+                owner = words[words.index('--owner') + 1]
+                targets = [words[i + 1] for i, w in enumerate(words) if w == '--unpause']
+                for agent in targets:
+                    entry = drained.get(agent)
+                    if entry is None:
+                        continue
+                    if entry.get('owner') != owner:
+                        return 1, f'owner mismatch for {agent}: expected {entry.get("owner")}, got {owner}'
+                for agent in targets:
+                    drained.pop(agent, None)
+                return 0, 'ok'
+            if '--drain' in words:
+                owner = words[words.index('--owner') + 1]
+                reason = words[words.index('--reason') + 1]
+                ttl = int(words[words.index('--ttl') + 1])
+                targets = [words[i + 1] for i, w in enumerate(words) if w == '--drain']
+                for agent in targets:
+                    drained[agent] = {
+                        'agent': agent, 'owner': owner, 'reason': reason, 'ttl': ttl,
+                        'until': om_orca_window.utc(1_700_000_000 + ttl),
+                    }
+                return 0, 'ok'
+            return 1, 'unexpected command'
+        return fake
+
+    def test_new_maint_hold_uses_om_drain_owner(self):
+        self.assertEqual(om.POD_MAINT_OWNER, 'om-drain')
+        self.assertEqual(om.POD_DRAIN_OWNER, 'om-drained')
+        store = self._make_store()
+        paused, drained, calls = {}, {}, []
+        with patch.object(om, 'pod_models', side_effect=self._fake_pod_models(paused, drained, calls)):
+            res = om._acquire_maint_pod_hold(store, 'op-111111111111', 600, now=1_700_000_000.0)
+        self.assertEqual(res['state'], 'held')
+        self.assertEqual(set(res['agents']), set(om.POD_DRAIN_AGENTS))
+        for agent in om.POD_DRAIN_AGENTS:
+            self.assertEqual(drained[agent]['owner'], 'om-drain')
+        drain_calls = [c for c in calls if '--drain' in c]
+        self.assertEqual(len(drain_calls), 1)
+        self.assertEqual(drain_calls[0][drain_calls[0].index('--owner') + 1], 'om-drain')
+
+    def test_legacy_maint_hold_recognized_adopted_and_released_after_update(self):
+        import om_admin_store as st
+        for with_receipt in (True, False):
+            with self.subTest(with_receipt=with_receipt):
+                store = self._make_store()
+                until = om_orca_window.utc(1_700_001_200)
+                drained = {
+                    agent: {
+                        'agent': agent, 'owner': om.LEGACY_POD_MAINT_OWNER,
+                        'reason': 'Orca drain op-old000000001', 'ttl': 1200, 'until': until,
+                    }
+                    for agent in om.POD_DRAIN_AGENTS
+                }
+                receipt = om._maint_pod_hold_path(store)
+                if with_receipt:
+                    st.write_atomic(receipt, st.canonical({
+                        'op': 'op-old000000001', 'agents': list(om.POD_DRAIN_AGENTS),
+                        'state': 'held', 'holds': copy.deepcopy(drained),
+                    }))
+                paused, calls = {}, []
+                with patch.object(om, 'pod_models', side_effect=self._fake_pod_models(paused, drained, calls)):
+                    inspected = om._inspect_maint_pod_hold(store, now=1_700_000_000.0)
+                    self.assertEqual(inspected['state'], 'active')
+                    self.assertEqual(set(inspected['active_agents']), set(om.POD_DRAIN_AGENTS))
+                    self.assertFalse(om._independent_hold(paused, drained, 'codex', 1_700_000_000.0))
+
+                    adopted = om._acquire_maint_pod_hold(
+                        store, 'op-new000000002', 600, now=1_700_000_000.0, required_until=1_700_000_600.0,
+                    )
+                    self.assertEqual(adopted['state'], 'preserved')
+                    self.assertTrue(adopted['adopted'])
+
+                    released = om._release_maint_pod_hold(store, now=1_700_000_000.0)
+                self.assertFalse(released['failed'])
+                self.assertEqual(set(released['released']), set(om.POD_DRAIN_AGENTS))
+                self.assertEqual(drained, {})
+                self.assertFalse(receipt.exists())
+                unpause_calls = [c for c in calls if '--unpause' in c]
+                self.assertEqual(unpause_calls, [[
+                    '--unpause', 'codex', '--unpause', 'claude', '--unpause', 'antigravity',
+                    '--owner', 'ce-dev-drain',
+                ]])
+
+    def test_mixed_legacy_and_new_maint_holds_release_each_with_its_own_owner(self):
+        store = self._make_store()
+        until = om_orca_window.utc(1_700_001_200)
+        drained = {
+            'codex': {
+                'agent': 'codex', 'owner': om.LEGACY_POD_MAINT_OWNER,
+                'reason': 'Orca drain op-old', 'ttl': 1200, 'until': until,
+            },
+            'claude': {
+                'agent': 'claude', 'owner': om.POD_MAINT_OWNER,
+                'reason': 'Orca drain op-new', 'ttl': 1200, 'until': until,
+            },
+            'antigravity': {
+                'agent': 'antigravity', 'owner': om.POD_MAINT_OWNER,
+                'reason': 'Orca drain op-new', 'ttl': 1200, 'until': until,
+            },
+        }
+        paused, calls = {}, []
+        with patch.object(om, 'pod_models', side_effect=self._fake_pod_models(paused, drained, calls)):
+            inspected = om._inspect_maint_pod_hold(store, now=1_700_000_000.0)
+            self.assertEqual(inspected['state'], 'active')
+            self.assertEqual(set(inspected['active_agents']), set(om.POD_DRAIN_AGENTS))
+
+            released = om._release_maint_pod_hold(store, now=1_700_000_000.0)
+        self.assertFalse(released['failed'])
+        self.assertEqual(set(released['released']), set(om.POD_DRAIN_AGENTS))
+        self.assertEqual(drained, {})
+        unpause_calls = [c for c in calls if '--unpause' in c]
+        self.assertEqual(unpause_calls, [
+            ['--unpause', 'claude', '--unpause', 'antigravity', '--owner', 'om-drain'],
+            ['--unpause', 'codex', '--owner', 'ce-dev-drain'],
+        ])
+
+    def test_legacy_drained_card_hold_never_released_by_ordinary_restart_path_and_releases_via_card_path(self):
+        import om_admin_store as st
+        store = self._make_store()
+        until = om_orca_window.utc(1_700_003_600)
+        card_id = 'oq-legacy-362'
+        # Even without the 'DRAINED card ' reason prefix, owner ce-dev-drained must still be treated as a DRAINED hold.
+        drained = {
+            agent: {
+                'agent': agent, 'owner': om.LEGACY_POD_DRAIN_OWNER,
+                'reason': 'legacy drained hold', 'ttl': 3600, 'until': until,
+            }
+            for agent in om.POD_DRAIN_AGENTS
+        }
+        paused, calls = {}, []
+        with patch.object(om, 'pod_models', side_effect=self._fake_pod_models(paused, drained, calls)):
+            inspected = om._inspect_maint_pod_hold(store, now=1_700_000_000.0)
+            self.assertEqual(inspected['state'], 'card')
+            self.assertEqual(set(inspected['card_agents']), set(om.POD_DRAIN_AGENTS))
+
+            with self.assertRaises(ex.StepError):
+                om._acquire_maint_pod_hold(store, 'op-standalone', 600, now=1_700_000_000.0)
+
+            released = om._release_maint_pod_hold(store, now=1_700_000_000.0)
+            self.assertFalse(released['failed'])
+            self.assertEqual(released['released'], [])
+            self.assertEqual(set(drained), set(om.POD_DRAIN_AGENTS))
+            self.assertEqual([c for c in calls if '--unpause' in c], [])
+
+            record = {
+                'card': card_id, 'epoch': 1, 'ttl': 3600,
+                'holds': copy.deepcopy(drained),
+            }
+            st.write_atomic(om._pod_hold_path(store), st.canonical(record))
+            om.check_pod_drain_hold(store, card_id, now=1_700_000_000.0)
+
+            admin = Mock()
+            admin.store = store
+            admin.state.return_value = {'mode': 'normal', 'epoch': 1}
+            admin._active_drain_hold.return_value = None
+            self.assertTrue(om._release_pod_hold(admin, record))
+        self.assertEqual(drained, {})
+        self.assertFalse(om._pod_hold_path(store).exists())
+        self.assertEqual([c for c in calls if '--unpause' in c], [[
+            '--unpause', 'codex', '--unpause', 'claude', '--unpause', 'antigravity',
+            '--owner', 'ce-dev-drained',
+        ]])
+
+
 if __name__ == '__main__':
     unittest.main()
