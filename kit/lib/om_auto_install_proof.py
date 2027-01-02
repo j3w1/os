@@ -41,9 +41,10 @@ for entry in sorted(obj_dir.glob('*.jsonl')) if obj_dir.is_dir() else ():
     try: state = proof.fold(log.read(entry))
     except (OSError, PodError, ValueError, KeyError, TypeError) as exc:
         problems.append(f'Unreadable objective log {entry.name}: {exc}'); continue
-    for fact in state.of('effect'):
-        if fact.get('effect') == 'merge' and fact.get('phase') == 'outcome' and fact.get('merged') is True and fact.get('merge_commit') in range_commits:
-            by_merge[fact['merge_commit']] = state
+    for eff in state.merges():
+        mc = (eff.get('outcome') or {}).get('merge_commit')
+        if state.merged(eff) and mc in range_commits:
+            by_merge[mc] = state
 covered, uncovered, waived_or_words, trees = {}, {}, {}, {}
 for path in sorted(set(protected)):
     blob = target_blobs.get(path)

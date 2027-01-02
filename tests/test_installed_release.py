@@ -279,7 +279,8 @@ class AutoInstallProofTests(unittest.TestCase):
                 {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-deep',
                  'route': 'antigravity/gemini-4-neon/high', 'effective': 'antigravity/gemini-4-neon/high',
                  'profile_routes': ['antigravity/gemini-4-neon/high']},
-                {'kind': 'review', 'reviewer': 'a1', 'commit': c1, 'paths': ['kit/lib/covered.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c1, 'paths': ['kit/lib/covered.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'm1'},
                 {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm1', 'merged': True, 'merge_commit': c1},
             ])
 
@@ -291,7 +292,8 @@ class AutoInstallProofTests(unittest.TestCase):
                 {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-deep',
                  'route': 'antigravity/gemini-4-neon/high', 'effective': 'antigravity/gemini-4-neon/high',
                  'profile_routes': ['antigravity/gemini-4-neon/high']},
-                {'kind': 'review', 'reviewer': 'a1', 'commit': c2_rev, 'paths': ['kit/lib/changed.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c2_rev, 'paths': ['kit/lib/changed.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'm2'},
                 {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm2', 'merged': True, 'merge_commit': c2_merge},
             ])
 
@@ -302,8 +304,9 @@ class AutoInstallProofTests(unittest.TestCase):
                 {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-deep',
                  'route': 'antigravity/gemini-4-neon/high', 'effective': 'antigravity/gemini-4-neon/high',
                  'profile_routes': ['antigravity/gemini-4-neon/high']},
-                {'kind': 'review', 'reviewer': 'a1', 'commit': c3, 'paths': ['kit/lib/open_find.py'], 'verdict': 'fail',
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c3, 'paths': ['kit/lib/open_find.py'], 'verdict': 'fail',
                  'findings': [{'id': 'a1.1', 'path': 'kit/lib/open_find.py', 'required': True, 'text': 'bug'}]},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'm3'},
                 {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm3', 'merged': True, 'merge_commit': c3},
             ])
 
@@ -312,7 +315,8 @@ class AutoInstallProofTests(unittest.TestCase):
             self._write_log(obj_dir, 'obj-fast-only', [
                 {'kind': 'objective', 'id': 'obj-fast-only', 'target': 'main'},
                 {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-fast'},
-                {'kind': 'review', 'reviewer': 'a1', 'commit': c4, 'paths': ['kit/lib/fast_only.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c4, 'paths': ['kit/lib/fast_only.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'm4'},
                 {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm4', 'merged': True, 'merge_commit': c4},
             ])
 
@@ -323,11 +327,12 @@ class AutoInstallProofTests(unittest.TestCase):
                 {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-deep',
                  'route': 'antigravity/gemini-4-neon/high', 'effective': 'antigravity/gemini-4-neon/high',
                  'profile_routes': ['antigravity/gemini-4-neon/high']},
-                {'kind': 'review', 'reviewer': 'a1', 'commit': c5, 'paths': ['kit/lib/carried_ok.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c5, 'paths': ['kit/lib/carried_ok.py'], 'verdict': 'pass', 'findings': []},
             ])
             self._write_log(obj_dir, 'obj-carried-ok', [
                 {'kind': 'objective', 'id': 'obj-carried-ok', 'target': 'main'},
-                {'kind': 'review', 'carried': 'obj-source-ok', 'commit': c5, 'paths': ['kit/lib/carried_ok.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'fact', 'fact': 'review', 'carried': 'obj-source-ok', 'commit': c5, 'paths': ['kit/lib/carried_ok.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'm5'},
                 {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm5', 'merged': True, 'merge_commit': c5},
             ])
 
@@ -335,7 +340,8 @@ class AutoInstallProofTests(unittest.TestCase):
             c6 = self._commit(repo, {'kit/lib/carried_missing.py': 'v1\n'}, 'pr6')
             self._write_log(obj_dir, 'obj-carried-missing', [
                 {'kind': 'objective', 'id': 'obj-carried-missing', 'target': 'main'},
-                {'kind': 'review', 'carried': 'obj-gone', 'commit': c6, 'paths': ['kit/lib/carried_missing.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'fact', 'fact': 'review', 'carried': 'obj-gone', 'commit': c6, 'paths': ['kit/lib/carried_missing.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'm6'},
                 {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm6', 'merged': True, 'merge_commit': c6},
             ])
 
@@ -347,7 +353,8 @@ class AutoInstallProofTests(unittest.TestCase):
                  'explicit_route': True, 'route': 'claude/claude-opus-5-6/high',
                  'effective': 'claude/claude-opus-5-6/high',
                  'review_exception': {'kind': 'words', 'words': 'owner approved route'}},
-                {'kind': 'review', 'reviewer': 'a1', 'commit': c7, 'paths': ['kit/lib/words_ok.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c7, 'paths': ['kit/lib/words_ok.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'm7'},
                 {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm7', 'merged': True, 'merge_commit': c7},
             ])
 
