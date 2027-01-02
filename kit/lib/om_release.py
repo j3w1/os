@@ -84,6 +84,7 @@ OM_COMMS_AFFECTING = frozenset({
     'lib/om_work/link_latency.py',
     'lib/om_work/live_feed.py',
     'lib/om_work/projection.py',
+    'lib/om_orca_quota.py',
     'lib/om_browser_ui/system_view.py',
     'lib/om_roles_thin.py',
     'lib/om_admin_store.py',

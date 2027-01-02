@@ -921,6 +921,54 @@ class TestAgentsQuotaCommand(unittest.TestCase):
             self.assertEqual(qh.detect_quota_limit(sample), expected)
             self.assertEqual(relay.detect_quota_limit(sample), expected)
 
+    def test_launcher_quota_refresh_delegates_to_om_orca_quota_and_usage_js_pools_match(self):
+        import re
+        import om_coordinator_launch as launch
+
+        cached = oq.parse_rate_limits(_fresh_orca_payload(), now=NOW)
+        # 1) live ok=False preserves cached snapshot and sets codex_refresh_failure.
+        live_err = oq._error_snapshot(now=NOW + 5, state='error', code='timeout')
+        merged_err = launch._merge_coordinator_quota_refresh(cached, live_err)
+        self.assertEqual(merged_err, oq.merge_quota_refresh(cached, live_err))
+        self.assertEqual(merged_err['codex_refresh_failure'], 'timeout')
+        self.assertEqual(merged_err['pools']['claude-max']['weekly']['remaining_percent'], 86.0)
+
+        # 2) live rate_limited claude is preserved, while missing agy-claude falls back to cache.
+        partial = _fresh_orca_payload()
+        partial['result']['rateLimits']['claude']['status'] = 'rate_limited'
+        partial['result']['rateLimits']['antigravity']['buckets'] = [
+            b for b in partial['result']['rateLimits']['antigravity']['buckets']
+            if b['group'] != 'Claude and GPT models'
+        ]
+        live_partial = oq.parse_rate_limits(partial, now=NOW + 5)
+        merged_partial = launch._merge_coordinator_quota_refresh(cached, live_partial)
+        self.assertEqual(merged_partial, oq.merge_quota_refresh(cached, live_partial))
+        self.assertEqual(merged_partial['providers']['claude']['status'], 'rate_limited')
+        self.assertEqual(merged_partial['pools']['agy-claude']['weekly']['remaining_percent'], 0.0)
+
+        # 3) _read_coordinator_quota delegates custom quota_reader and expired-codex refresh to read_shared_quota.
+        self.assertEqual(launch._read_coordinator_quota(quota_reader=lambda: cached), cached)
+        expired_payload = _fresh_orca_payload()
+        expired_payload['result']['rateLimits']['codex']['weekly']['resetsAt'] = NOW_MS - 1000
+        expired_snap = oq.parse_rate_limits(expired_payload, now=NOW)
+        with (
+            mock.patch.object(oq, 'read_cached_quota', return_value=expired_snap),
+            mock.patch.object(oq, 'fetch_rate_limits', side_effect=RuntimeError('boom')),
+        ):
+            res = launch._read_coordinator_quota(now=NOW, refresh_expired_codex=True)
+        self.assertEqual(res['codex_refresh_failure'], 'read_failed')
+
+        # 4) Usage page JS AGY_POOLS and PROVIDERS stay in sync with om_orca_quota.
+        js_text = (ROOT / 'kit/browser/ui/static/om-page-usage.js').read_text(encoding='utf-8')
+        m_agy = re.search(r"const AGY_POOLS = \[([^\]]+)\];", js_text)
+        self.assertIsNotNone(m_agy)
+        js_agy_pools = tuple(re.findall(r"'([^']+)'", m_agy.group(1)))
+        self.assertEqual(js_agy_pools, oq.AGY_POOLS)
+        m_prov = re.search(r"const PROVIDERS = new Set\(\[([^\]]+)\]\);", js_text)
+        self.assertIsNotNone(m_prov)
+        js_providers = tuple(re.findall(r"'([^']+)'", m_prov.group(1)))
+        self.assertEqual(js_providers, oq.PROVIDERS)
+
     def test_agents_main_guide_directs_quota_reads_to_omctl_agents_quota(self):
         guide = (ROOT / 'kit/templates/AGENTS.md').read_text(encoding='utf-8')
         self.assertIn('Read AI quotas only with `omctl agents quota`', guide)
