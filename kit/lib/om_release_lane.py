@@ -485,8 +485,8 @@ def _finish(record, status, reason):
                         ver, succeeded=False, commit=commit,
                         reason='lane_return' if status == 'FAILED_RESTORED' else 'lane_failed',
                         path=rj.BLOCKED_VERSIONS_PATH, expected_uid=ROOT_UID)
-            except (ImportError, AttributeError, ValueError, OSError, TypeError):
-                pass
+            except (ImportError, AttributeError, ValueError, OSError, TypeError) as exc:
+                print(f'WARNING: blocked-versions ledger could not be updated for {ver}: {exc}', file=sys.stderr)
     return _result(record, reason)
 
 

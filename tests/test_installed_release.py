@@ -1118,6 +1118,30 @@ class DetachedAndLaneBlockedVersionsC1b2b1Tests(unittest.TestCase):
                 res3 = lane._finish(rec3, 'FAILED_RESTORED', '')
             self.assertEqual(res3['status'], 'FAILED_RESTORED')
 
+    def test_lane_finish_warns_on_unreadable_blocked_versions_ledger(self):
+        import contextlib
+        import io
+        import om_release_jobs as rj
+        import om_release_lane as lane
+
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = pathlib.Path(tmp) / 'release-blocked-versions.json'
+            blocked.write_text('{corrupt', encoding='utf-8')
+            rec = {'transaction_id': 'tx-warn', 'status': 'RESTORE',
+                   'candidate': {'version': '2.19.0', 'commit': 'f' * 40}}
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(lane, 'ROOT_UID', os.getuid()), \
+                    patch.object(lane, 'save'), \
+                    contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                res = lane._finish(rec, 'FAILED_RESTORED', '')
+            self.assertEqual(res['status'], 'FAILED_RESTORED')
+            self.assertEqual(out.getvalue(), '')
+            lines = err.getvalue().splitlines()
+            self.assertEqual(len(lines), 1)
+            self.assertIn('WARNING: blocked-versions ledger could not be updated for 2.19.0:', lines[0])
+
 
 class UnattendedLockAndGateC1b2b2Tests(unittest.TestCase):
     class _FakeStore:
