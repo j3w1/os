@@ -493,7 +493,8 @@ class PodReturnContinuityTests(unittest.TestCase):
         self.pod('record', '-o', 'sibling', '--decision', 'Sibling decided on 0.6.901', '--met', 'c1', '--why', 'verified on new')
         sib_new = self.pod('status', '--local', '-o', 'sibling')
         self.assertEqual(sib_new['state'], 'closed')
-        self.assertIn('Sibling decided on 0.6.901', sib_new['decisions'])
+        self.assertEqual([e['text'] for e in self.entries('sibling') if e.get('fact') == 'decision'],
+                         ['Sibling decided on 0.6.901'])
 
         # Interruption AFTER durable append before reply: record a durable decision on issue-5,
         # simulating the caller crashing after the JSONL write before reading stdout.
@@ -507,12 +508,14 @@ class PodReturnContinuityTests(unittest.TestCase):
         # Sibling's latest state written on new version is preserved intact after return.
         sib_after = self.pod('status', '--local', '-o', 'sibling')
         self.assertEqual(sib_after['state'], 'closed')
-        self.assertEqual(sib_after['decisions'], ['Sibling decided on 0.6.901'])
+        self.assertEqual([e['text'] for e in self.entries('sibling') if e.get('fact') == 'decision'],
+                         ['Sibling decided on 0.6.901'])
         self.assertTrue(any('c1 met' in c for c in sib_after['criteria']))
 
         # Durable decision on issue-5 is preserved cleanly (exactly 1 durable decision).
         st_ret = self.pod('status', '--local', '-o', 'issue-5')
-        self.assertEqual(st_ret['decisions'], ['Use single durable decision'])
+        self.assertEqual([e['text'] for e in self.entries('issue-5') if e.get('fact') == 'decision'],
+                         ['Use single durable decision'])
         self.assertEqual([w['value'] for w in st_ret['waits']], ['pending-check'])
 
         # Retry Action 1 (after remote success): reuses original request ID, never mints a 2nd worker.
@@ -532,8 +535,10 @@ class PodReturnContinuityTests(unittest.TestCase):
 
         # Re-upgrade old -> new: state across both jobs remains consistent with zero duplicates.
         self.upgrade_to_new('d' * 32)
-        self.assertEqual(self.pod('status', '--local', '-o', 'sibling')['decisions'], ['Sibling decided on 0.6.901'])
-        self.assertEqual(self.pod('status', '--local', '-o', 'issue-5')['decisions'], ['Use single durable decision'])
+        self.assertEqual([e['text'] for e in self.entries('sibling') if e.get('fact') == 'decision'],
+                         ['Sibling decided on 0.6.901'])
+        self.assertEqual([e['text'] for e in self.entries('issue-5') if e.get('fact') == 'decision'],
+                         ['Use single durable decision'])
         self.assertTrue(self.pod('dispatch', '-o', 'issue-5', '--retry', 'a1')['already'])
         self.assertEqual(self.orca()['starts'], 2)
 
@@ -605,7 +610,7 @@ class PodReturnContinuityTests(unittest.TestCase):
         self.assertEqual(len(self.entries('issue-5')), entries_before)
 
         # 4b. Read-back gate withdrawal across upgrade + return.
-        self.upgrade_to_new('1' * 32)
+        rec1 = self.upgrade_to_new('1' * 32)
         self.set_gh(lose_status_reply=True)
         gerr = self.pod('deliver', '-o', 'issue-5', code=2)
         self.assertEqual(gerr['code'], 'gate_status_failed')
@@ -613,8 +618,7 @@ class PodReturnContinuityTests(unittest.TestCase):
         self.assertEqual(self.gh().get('merges', 0), 0)
 
         # Return to old, move head -> deliver withdraws Pod gate on old head before judging new head.
-        rec2 = self.upgrade_to_new('2' * 32)
-        self.return_to_old(rec2)
+        self.return_to_old(rec1)
         self.set_gh(lose_status_reply=False)
         commit2 = self.commit({'src/a.py': 'v2\n'}, 'second commit')
         self.pull_request(7, head=commit2)
@@ -865,7 +869,7 @@ class PodReturnContinuityTests(unittest.TestCase):
         self.return_to_old(rec)
 
         with (patch.object(coord_launch, '_local_call', side_effect=_fake_local_call),
-              patch.object(coord_launch._LocalOrcaAdapter, 'orca', side_effect=lambda _s, *w, **kw: _fake_orca_call(*w, **kw))):
+              patch.object(coord_launch._LocalOrcaAdapter, 'orca', side_effect=_fake_orca_call)):
             # 1. Live holder -> takeover REFUSED.
             self.set_orca(live_terminals=['term_one'])
             with self.assertRaises(coord_launch.Refused) as ctx1:
