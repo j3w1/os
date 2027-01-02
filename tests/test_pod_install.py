@@ -9,6 +9,7 @@ import os
 import pathlib
 import select
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ import importlib.util
 from support import ROOT
 
 import om_fallback_drill
+import om_install
 import om_inventory
 import om_machine_update
 import om_pod_install
@@ -453,11 +455,16 @@ class PodInstallPoD3Tests(unittest.TestCase):
             with self.assertRaises(om_pod_install.PodInstallError):
                 om_pod_install.place(incomplete, home=home, env=env)
 
-            # Wrong mode on scripts/pod.py fails.
-            bad_mode = _build_verified_installed_release(root / 'bad-mode')
-            os.chmod(bad_mode / 'lib/pod/scripts/pod.py', 0o644)
-            with self.assertRaises(om_pod_install.PodInstallError):
-                om_pod_install.place(bad_mode, home=home, env=env)
+            # Real unsafe modes fail: group/world-writable scripts/pod.py and executable non-script file.
+            bad_write = _build_verified_installed_release(root / 'bad-write')
+            os.chmod(bad_write / 'lib/pod/scripts/pod.py', 0o666)
+            with self.assertRaisesRegex(om_pod_install.PodInstallError, 'Unsafe or unexpected mode'):
+                om_pod_install.place(bad_write, home=home, env=env)
+
+            bad_exec = _build_verified_installed_release(root / 'bad-exec')
+            os.chmod(bad_exec / 'lib/pod/errors.py', 0o755)
+            with self.assertRaisesRegex(om_pod_install.PodInstallError, 'Unsafe or unexpected mode'):
+                om_pod_install.place(bad_exec, home=home, env=env)
 
             # Symlinked release root fails.
             valid = _build_verified_installed_release(root / 'valid')
@@ -503,6 +510,35 @@ class PodInstallPoD3Tests(unittest.TestCase):
             (h4 / '.agents/skills/pod/foreign.txt').write_text('unowned\n', encoding='utf-8')
             with self.assertRaisesRegex(om_pod_install.PodInstallError, 'foreign'):
                 om_pod_install.place(rel, home=h4, env=_scrubbed_env(h4))
+
+            # Root invocation is strictly refused (owner-only placement; 1D invokes via as_owner).
+            h_root = root / 'h-root'
+            h_root.mkdir()
+            with patch.object(os, 'geteuid', return_value=0):
+                with self.assertRaisesRegex(om_pod_install.PodInstallError, 'owner, never as root'):
+                    om_pod_install.place(rel, home=h_root, env=_scrubbed_env(h_root))
+            self.assertEqual(_snapshot_tree(h_root), [])
+
+            # Redirected ancestor outside home (XDG_DATA_HOME via symlinked ancestor) is refused.
+            h_ext = root / 'h-ext'
+            h_ext.mkdir()
+            real_ext = root / 'real-ext'
+            real_ext.mkdir()
+            link_ext = root / 'link-ext'
+            link_ext.symlink_to(real_ext, target_is_directory=True)
+            with self.assertRaisesRegex(om_pod_install.PodInstallError, 'redirected'):
+                om_pod_install.place(rel, home=h_ext, env=_scrubbed_env(h_ext, {'XDG_DATA_HOME': str(link_ext / 'share')}))
+
+            # Symlinked repo directory under objectives/<repo> is refused.
+            h_symobj = root / 'h-symobj'
+            h_symobj.mkdir()
+            ext_repo = root / 'ext-repo'
+            ext_repo.mkdir()
+            (ext_repo / 'issue-1.jsonl').write_text('{"n":0}\n', encoding='utf-8')
+            (h_symobj / '.local/state/pod/objectives').mkdir(parents=True)
+            (h_symobj / '.local/state/pod/objectives/evil').symlink_to(ext_repo, target_is_directory=True)
+            with self.assertRaisesRegex(om_pod_install.PodInstallError, 'redirected'):
+                om_pod_install.place(rel, home=h_symobj, env=_scrubbed_env(h_symobj))
 
             # Damaged standalone v1 placement cannot be repaired as owned.
             h5 = root / 'h5'
@@ -847,6 +883,121 @@ class PodInstallPoD4Tests(unittest.TestCase):
                     os.chmod(p_py / 'fd', 0o700)
             finally:
                 os.chmod(p_agent / 'fd', 0o700)
+
+    def test_real_om_install_modes_os_dev_claude_symlink_and_upgrade_across_file_removal(self):
+        """Regression proofs for a1.1 (real om_install 0o644 scripts/pod.py), a1.2 (~/.claude symlink + c.env_values),
+        a1.3 (OS-managed upgrade removing a Pod bundle file), a1.4 (first-placement active reader without .runtime.lock),
+        and a1.5 (FIFO and NaN wait safety on .runtime.lock)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+
+            # a1.1: Build a real installed OS tree using om_install._sync_source('dev') (writes scripts/pod.py at 0o644).
+            src_kit = root / 'src-kit'
+            shutil.copytree(ROOT / 'kit/lib/pod', src_kit / 'lib/pod', ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+            dest = root / 'installed-om'
+            bindir = root / 'usr-local-bin'
+            bindir.mkdir()
+            doc = {'schema_version': 1, 'version': '0.6.690', 'source_commit': SAMPLE_COMMIT,
+                   'source_tree': SAMPLE_TREE, 'manifest_digest': SAMPLE_MANIFEST_DIGEST}
+            with (patch.object(om_install, 'KIT', src_kit),
+                  patch.object(om_install, 'DEST', dest),
+                  patch.object(om_install, 'ROLLBACK', root / 'rollback'),
+                  patch.object(om_install, 'BINDIR', bindir),
+                  patch.object(om_install, 'policy_sources', return_value={}),
+                  patch.object(om_install, 'require_docker_free_kit', return_value=None),
+                  patch.object(om_install, 'release_document', return_value=doc)):
+                om_install._sync_source('dev')
+            self.assertEqual(stat.S_IMODE((dest / 'lib/pod/scripts/pod.py').lstat().st_mode), 0o644)
+
+            # a1.2: Simulated real OS dev home where ~/.claude -> .local/state/claude; env=None pulls c.env_values().
+            home = root / 'dev-home'
+            (home / '.local/state/claude').mkdir(parents=True)
+            (home / '.claude').symlink_to('.local/state/claude', target_is_directory=True)
+            with (patch.object(om_pod_install.c, 'HOME', home),
+                  patch.dict(os.environ, {'HOME': str(home), 'PATH': '/usr/bin:/bin'}, clear=True)):
+                res = om_pod_install.place(dest)
+                self.assertEqual(res['action'], 'installed')
+                self.assertEqual(res['version'], '0.6.690')
+                self.assertEqual(stat.S_IMODE((home / '.agents/skills/pod/scripts/pod.py').lstat().st_mode), 0o755)
+                self.assertEqual(res['paths']['claude_link'], str(home / '.local/state/claude/skills/pod'))
+                self.assertTrue((home / '.local/state/claude/skills/pod').is_symlink())
+                # Disagreeing CLAUDE_CONFIG_DIR or XDG_DATA_HOME is refused rather than silently overridden.
+                with self.assertRaisesRegex(om_pod_install.PodInstallError, 'disagrees with OS value'):
+                    om_pod_install.place(dest, env={'CLAUDE_CONFIG_DIR': str(home / '.other-claude')})
+                with self.assertRaisesRegex(om_pod_install.PodInstallError, 'disagrees with OS value'):
+                    om_pod_install.place(dest, env={'XDG_DATA_HOME': str(home / '.other-share')})
+
+            # a1.3: Healthy OS-managed upgrade across a Pod bundle file removal succeeds cleanly.
+            h_rm = root / 'h-rm'
+            h_rm.mkdir()
+            env_rm = _scrubbed_env(h_rm)
+            rel_plus = _build_verified_installed_release(
+                root / 'rel-plus', version='0.6.691',
+                pod_edits={'obsolete_helper.py': b'"""Temporary helper removed in next release."""\n'},
+            )
+            rel_minus = _build_verified_installed_release(
+                root / 'rel-minus', version='0.6.692', commit='2' * 40, tree='3' * 40,
+            )
+            r1 = om_pod_install.place(rel_plus, home=h_rm, env=env_rm)
+            self.assertEqual(r1['action'], 'installed')
+            self.assertTrue((h_rm / '.agents/skills/pod/obsolete_helper.py').is_file())
+            r2 = om_pod_install.place(rel_minus, home=h_rm, env=env_rm)
+            self.assertEqual(r2['action'], 'upgraded')
+            self.assertEqual(r2['version'], '0.6.692')
+            self.assertFalse((h_rm / '.agents/skills/pod/obsolete_helper.py').exists())
+
+            # a1.4: Very first placement where a reader has an open file inside canonical and no .runtime.lock exists yet.
+            h_first = root / 'h-first'
+            h_first.mkdir()
+            old = _place_standalone_v1(h_first, version='0.23.115')
+            before_first = _snapshot_tree(h_first)
+            reader = subprocess.Popen(
+                [sys.executable, '-IB', '-c',
+                 'import os, sys; f = open(os.environ["POD_READ_FILE"], "rb"); print("OPEN", flush=True); sys.stdin.readline(); f.close()'],
+                cwd=root, env=_scrubbed_env(h_first, {'POD_READ_FILE': str(old['canonical'] / 'SKILL.md')}),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                self.assertEqual(reader.stdout.readline().strip(), 'OPEN')
+                with self.assertRaises(om_pod_install.PodInstallDeferred):
+                    om_pod_install.place(rel_minus, home=h_first, env=_scrubbed_env(h_first))
+                self.assertEqual(_snapshot_tree(h_first), before_first)
+                self.assertFalse((h_first / '.local/share/pod/.runtime.lock').exists())
+            finally:
+                reader.stdin.write('DONE\n')
+                reader.stdin.flush()
+                reader.communicate(timeout=10)
+            self.assertEqual(om_pod_install.place(rel_minus, home=h_first, env=_scrubbed_env(h_first))['action'], 'upgraded')
+
+            # a1.5: FIFO at .runtime.lock fails immediately (no open() hang) and NaN wait falls back to finite timeout.
+            rt_lock = h_rm / '.local/share/pod/.runtime.lock'
+            fd = os.open(rt_lock, os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                t0 = time.monotonic()
+                nan_res = subprocess.run(
+                    [str(h_rm / '.local/bin/pod'), '--version'],
+                    cwd=h_rm, env=_scrubbed_env(h_rm, {'POD_RUNTIME_LOCK_WAIT_S': 'nan'}),
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertLess(time.monotonic() - t0, 8.0)
+                self.assertEqual(nan_res.returncode, 2)
+                self.assertIn('Pod is being updated or repaired by OS', nan_res.stderr)
+            finally:
+                os.close(fd)
+
+            rt_lock.unlink()
+            os.mkfifo(rt_lock)
+            fifo_l = subprocess.run([str(h_rm / '.local/bin/pod'), '--version'], cwd=h_rm, env=env_rm,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(fifo_l.returncode, 2)
+            self.assertIn('not a regular file', fifo_l.stderr)
+            fifo_d = subprocess.run(
+                [sys.executable, '-IB', '-c', om_fallback_drill.POD_DRILL_CONFIG, str(h_rm / '.agents/skills')],
+                cwd=h_rm, env=env_rm, capture_output=True, text=True, timeout=5,
+            )
+            self.assertNotEqual(fifo_d.returncode, 0)
+            self.assertIn('not a regular file', fifo_d.stderr)
 
 
 if __name__ == '__main__':

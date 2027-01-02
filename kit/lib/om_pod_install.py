@@ -40,14 +40,17 @@ def resolve_paths(home: Path | None = None, *, env: Mapping[str, str] | None = N
     base = c.HOME if home is None else Path(home)
     if not base.is_absolute():
         raise PodInstallError('Owner home must be an absolute path')
+    os_env = c.env_values() if base == c.HOME else {}
 
     def env_dir(name: str, fallback: Path) -> Path:
         raw = mapping.get(name)
         if raw is None:
-            return fallback
+            return Path(os_env[name]) if name in ('CLAUDE_CONFIG_DIR', 'XDG_DATA_HOME') and name in os_env else fallback
         p = Path(raw)
         if not raw or len(raw) > 4096 or '\x00' in raw or not p.is_absolute() or (p.exists() and not p.is_dir()):
             raise PodInstallError(f'{name} must be an absolute directory path')
+        if name in ('CLAUDE_CONFIG_DIR', 'XDG_DATA_HOME') and name in os_env and p != Path(os_env[name]):
+            raise PodInstallError(f'{name} disagrees with OS value {os_env[name]}')
         return p
 
     data = env_dir('XDG_DATA_HOME', base / '.local/share') / 'pod'
@@ -72,7 +75,7 @@ def _refuse_redirected(paths: dict[str, Path]) -> None:
         paths['claude_link'].parent, paths['codex'], paths['canonical'].parent, paths['launcher'].parent,
         paths['receipt'], paths['install_lock'], paths['runtime_lock'],
     ):
-        stop = home if str(target).startswith(str(home) + os.sep) else target.parent
+        stop = home if str(target).startswith(str(home) + os.sep) else Path('/')
         cur = target
         while True:
             if cur.is_symlink():
@@ -137,7 +140,7 @@ def _walk_pod_tree(
                         if not stat.S_ISREG(est.st_mode) or not tc.pod_bundle_name(rel) or (allowed_names is not None and rel not in allowed_names):
                             raise PodInstallError(f'Refuse foreign or non-regular entry in Pod tree: {rel}')
                         mode = stat.S_IMODE(est.st_mode)
-                        if strict_modes and (est.st_mode & 0o7000 or mode & 0o002 or (rel == 'scripts/pod.py') != bool(mode & 0o100)
+                        if strict_modes and (est.st_mode & 0o7000 or mode & 0o022
                                              or (rel != 'scripts/pod.py' and (mode & 0o111))):
                             raise PodInstallError(f'Unsafe or unexpected mode on {rel}: {oct(mode)}')
                         data, err = c.read_regular_file(fd, entry.name, 2 * 1024 * 1024)
@@ -304,14 +307,14 @@ def _classify_existing(paths: dict[str, Path], verified: dict, launcher_digest: 
         if receipt['status'] != 'installed' or actual != receipt['target']['digest'] or lstate != 'owned' or not claude_link.is_symlink():
             raise PodInstallError('Refuse repair of unverified standalone Pod placement; only verified owned placements may be repaired')
         return 'upgraded', receipt
-    if canonical.is_dir():
-        _walk_pod_tree(canonical, strict_modes=False, allowed_names=set(verified['files']), require_entries=False)
     actual, rt_ok = (_optional_digest(canonical) if canonical.is_dir() else None), (not paths['runtime_lock'].is_symlink() and paths['runtime_lock'].is_file())
     if (receipt['status'] == 'installed' and actual == verified['bundle_digest'] and receipt.get('os_release') == verified['os_release']
             and _launcher_state(launcher, {launcher_digest}) == 'owned' and claude_link.is_symlink() and rt_ok):
         return 'current', receipt
     if receipt['status'] == 'installed' and actual == receipt['target']['digest'] and lstate == 'owned' and claude_link.is_symlink() and rt_ok:
         return 'upgraded', receipt
+    if canonical.is_dir():
+        _walk_pod_tree(canonical, strict_modes=False, allowed_names=set(verified['files']), require_entries=False)
     return 'repaired', receipt
 
 
@@ -355,10 +358,12 @@ def _check_active_callers(paths: dict[str, Path], *, owner_uid: int, proc_root: 
         if folder.is_symlink():
             raise PodInstallError(f'Refuse redirected Pod state directory: {folder}')
         for path in sorted(folder.glob(pat)) if folder.is_dir() else ():
+            if path.parent != folder and path.parent.is_symlink():
+                raise PodInstallError(f'Refuse redirected Pod state directory: {path.parent}')
             _lock_exclusive(path, path.name)
     if not proc_root.is_dir():
         raise PodInstallDeferred(f'Uncertain handoff: process table unavailable at {proc_root}')
-    targets = {str(paths['canonical']), str(paths['claude_link']), str(paths['launcher'])}
+    targets = {str(paths['canonical']), str(paths['claude_link']), str(paths['launcher']), str(paths['runtime_lock'])}
     if paths['canonical'].exists():
         targets.add(str(paths['canonical'].resolve(strict=False)))
     self_pid, matches = str(os.getpid()), lambda text: any(text == t or text.startswith(t + '/') or t in text for t in targets)
@@ -412,10 +417,7 @@ def _check_active_callers(paths: dict[str, Path], *, owner_uid: int, proc_root: 
 
 def _run_isolated(python: Path, parent_dir: Path, program: str, *args: str, env: Mapping[str, str]) -> subprocess.CompletedProcess:
     cmd = [str(python), '-I', '-B', '-c', 'import sys\nsys.path.insert(0, sys.argv[1])\n' + program, str(parent_dir), *args]
-    kw = dict(cwd='/', stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
-    if os.geteuid() == 0:
-        return subprocess.run(c.as_owner(['/usr/bin/env', *[f'{k}={v}' for k, v in env.items()], *cmd]), **kw)
-    return subprocess.run(cmd, env=dict(env), **kw)
+    return subprocess.run(cmd, cwd='/', env=dict(env), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
 
 
 def _result(action: str, verified: dict, paths: dict[str, Path], launcher_digest: str, receipt: dict, prefs: str) -> dict:
@@ -431,6 +433,8 @@ def place(
     owner_uid: int | None = None, proc_root: Path = Path('/proc'),
 ) -> dict:
     """Place, upgrade, repeat or repair Pod offline from a verified installed OS release."""
+    if os.geteuid() == 0:
+        raise PodInstallError('Pod placement must run as the owner, never as root')
     verified = verify_release_source(release_root, expected_owner_uid=expected_release_owner_uid)
     paths = resolve_paths(home, env=os.environ if env is None else env)
     _refuse_redirected(paths)
@@ -451,7 +455,6 @@ def place(
     paths['canonical'].parent.mkdir(parents=True, exist_ok=True, mode=0o755)
     stage_root = Path(tempfile.mkdtemp(prefix='.pod-stage-', dir=paths['canonical'].parent))
     install_fd = runtime_fd = None
-    created_rt_lock = False
     try:
         stage_pod = stage_root / 'pod'
         stage_pod.mkdir(mode=0o755)
@@ -481,7 +484,6 @@ def place(
         action, prior = _classify_existing(paths, verified, launcher_digest)
         if action == 'current':
             return _result('current', verified, paths, launcher_digest, prior, 'kept')
-        created_rt_lock = not paths['runtime_lock'].exists()
         runtime_fd = _lock_exclusive(paths['runtime_lock'], '.runtime.lock', create=True)
         _check_active_callers(paths, owner_uid=target_uid, proc_root=proc_root)
         # Critical section: pure filesystem mutations only; zero child subprocesses importing `pod`.
@@ -517,10 +519,7 @@ def place(
         record['status'] = 'installed'
         record.pop('first', None)
         _atomic_bytes(paths['receipt'], (json.dumps(record, sort_keys=True, indent=2) + '\n').encode(), mode=0o600)
-        created_rt_lock = False
     finally:
-        if created_rt_lock:
-            paths['runtime_lock'].unlink(missing_ok=True)
         for fd in (runtime_fd, install_fd):
             if fd is not None:
                 os.close(fd)

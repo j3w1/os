@@ -9,7 +9,9 @@ prerequisites hold.
 import fcntl
 import importlib.util
 import json
+import math
 import os
+import stat
 import sys
 import time
 
@@ -27,13 +29,18 @@ def _acquire_runtime_lock():
     xdg = os.environ.get("XDG_DATA_HOME")
     base = xdg if xdg and os.path.isabs(xdg) else os.path.join(os.path.expanduser("~"), ".local", "share")
     try:
-        fd = os.open(os.path.join(base, "pod", ".runtime.lock"), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(os.path.join(base, "pod", ".runtime.lock"),
+                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except (FileNotFoundError, NotADirectoryError):
         return
     except OSError as exc:
         raise RuntimeError("Pod runtime lock is redirected or unreadable: %s" % exc)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise RuntimeError("Pod runtime lock is not a regular file")
     try:
-        wait = min(max(float(os.environ.get("POD_RUNTIME_LOCK_WAIT_S") or 5.0), 0.05), 10.0)
+        raw_wait = float(os.environ.get("POD_RUNTIME_LOCK_WAIT_S") or 5.0)
+        wait = min(max(raw_wait, 0.05), 10.0) if math.isfinite(raw_wait) else 5.0
     except ValueError:
         wait = 5.0
     deadline = time.monotonic() + wait

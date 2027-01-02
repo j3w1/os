@@ -1026,7 +1026,7 @@ POD_IMPORT_VERSION = '0.23.115'
 POD_IMPORT_DIGEST = '97e4d4abe7db92ff68573ae07f98301ab5aa83f61a55bea4ac0a07aa8bb574c8'
 POD_IMPORT_LICENSE_BLOB = 'c564043ce5df2c440ad5e9bce07deff942b21b27'
 #: Reviewed OS distribution edits over the frozen 39-file map (#469); the other 35 files remain byte-identical.
-POD_MANAGED_SOURCE_DIGEST = 'ed579ff0fafe882b3c9e303335b5321e540dd2028a019b6bcca6a365916de032'
+POD_MANAGED_SOURCE_DIGEST = '88967c55d0f6c30b02744e29cb8ad2b89677492414610da95dd851e37bc8ae9e'
 POD_DISTRIBUTION_EDITS = {
     '__init__.py': (
         '778317a173ea75b9097547fc4ce0734cb489d2802ab01b08f7a523af2a1e1b59',
@@ -1044,8 +1044,8 @@ POD_DISTRIBUTION_EDITS = {
         'Doctor support for os-pod-install/v1 receipt, runtime lock check and OS repair advice',
     ),
     'scripts/pod.py': (
-        '24cd64df89e0ee5c66796d51cc57908ddf06e96d75e3e2e718844ac775f93915',
-        '3ede5219a0dd50bcb5cde72e969a3f6d74c33405',
+        'debae0a00f0f53a541c80579a68018484b8d439649ffc7712d267f0d706b0d8e',
+        '491648ab3e467f050e9d40a470986c9c7b6b5e72',
         'Acquire shared .runtime.lock before first import and emit OS repair advice when managed',
     ),
 }

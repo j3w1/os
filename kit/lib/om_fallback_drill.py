@@ -25,21 +25,25 @@ COORDINATOR_TIERS = ('standard', 'complex')
 # `pod config --json` can end due overlays and flush notices. Use the installed
 # parser and derive the applicable profiles in memory, as the calling owner.
 POD_DRILL_CONFIG = '''
-import fcntl, json, os, sys, time
+import fcntl, json, math, os, stat, sys, time
 from pathlib import Path
 
 if os.geteuid() != 0:
     _xdg = os.environ.get('XDG_DATA_HOME')
     _lp = (Path(_xdg) if _xdg and Path(_xdg).is_absolute() else Path.home() / '.local/share') / 'pod/.runtime.lock'
     try:
-        _lock_fd = os.open(_lp, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        _lock_fd = os.open(_lp, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except (FileNotFoundError, NotADirectoryError):
         _lock_fd = None
     except OSError as _exc:
         sys.exit(f'pod: runtime lock unsafe ({_exc})')
     if _lock_fd is not None:
+        if not stat.S_ISREG(os.fstat(_lock_fd).st_mode):
+            os.close(_lock_fd)
+            sys.exit('pod: runtime lock unsafe (not a regular file)')
         try:
-            _wait = min(max(float(os.environ.get('POD_RUNTIME_LOCK_WAIT_S') or 5.0), 0.05), 10.0)
+            _raw = float(os.environ.get('POD_RUNTIME_LOCK_WAIT_S') or 5.0)
+            _wait = min(max(_raw, 0.05), 10.0) if math.isfinite(_raw) else 5.0
         except ValueError:
             _wait = 5.0
         _end = time.monotonic() + _wait
