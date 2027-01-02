@@ -13407,8 +13407,8 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
         self.worktree = self.root / 'worktrees/pod/lead'
         self.worktree.mkdir(parents=True)
         self.place = {'role': 'lead', 'project': 'pod', 'worktree': str(self.worktree), 'branch': 'os/pod-lead'}
-        self.old_proc = {'pid': 4100, 'start_ticks': 12345}
-        self.new_proc = {'pid': 4200, 'start_ticks': 67890}
+        self.old_proc = {'pid': 4100, 'start_ticks': '12345'}
+        self.new_proc = {'pid': 4200, 'start_ticks': '67890'}
         self.existing = self.records.change('lead', 'pod', lambda _row: None, create={
             'schema': rt.SCHEMA,
             **self.place,
@@ -13574,7 +13574,7 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
 
         return RestartNative()
 
-    def _scope_check(self, args, *, switch_on: bool):
+    def _scope_check(self, args, *, switch_on: bool, operation=None, locked=False):
         import om_admin_callers as callers
         import om_admin_capabilities as caps
 
@@ -13587,9 +13587,10 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
             'caller': {'role': 'director', 'target': {'role': 'director', 'project': 'os'}},
             'authority': {'duty': callers.DIRECTOR_DUTY},
         }
-        callers._scope(admin, cap, args, proof)
+        callers._scope(admin, cap, args, proof, operation=operation, locked=locked)
 
-    def _run_restart(self, native, *, inspect_side_effect=None, bg_side_effect=None):
+    def _run_restart(self, native, *, inspect_side_effect=None, bg_side_effect=None,
+                     card_check=None, operation_id=None, sidebar_side_effect=None):
         def default_inspect(_adapter, _runtime, pane, _record, _route, **_kw):
             return 'live_provider', dict(self.old_proc)
 
@@ -13606,10 +13607,11 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
             patch.object(rt, '_prove_session_absent', side_effect=lambda *_a, **_kw: native.old_closed),
             patch.object(rt, '_rebind_prior_exited', side_effect=lambda *_a, **_kw: native.old_closed),
             patch.object(rt, '_brought_back_provider', side_effect=fake_brought_back),
-            patch.object(rt, '_sidebar_best_effort'),
+            patch.object(rt, '_sidebar_best_effort', side_effect=sidebar_side_effect),
             patch.object(rt, '_lead_parent_best_effort'),
         ):
-            return rt.lifecycle('restart', 'lead', 'pod', store=self.store, native=native)
+            return rt.lifecycle('restart', 'lead', 'pod', store=self.store, native=native,
+                                card_check=card_check, operation_id=operation_id)
 
     def test_c1_single_idle_seat_restarts_without_card_when_switch_on(self):
         import om_decisions as decisions
@@ -13618,11 +13620,27 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
         self.assertTrue(decisions.is_single_seat_restart('dev.roles.switch', args))
         # Standing delegation admits without a confirmation card when the switch is ON.
         self._scope_check(args, switch_on=True)
+        op = self.store.create_unique({
+            'capability': 'dev.roles.switch', 'args': args, 'state': 'running',
+            'initiator': {'kind': 'typed-caller'}, 'client_ref': 'c1-restart-pod',
+            'request_digest': st.digest({'args': args, 'ref': 'c1-restart-pod'}),
+        })[0]
+        auth_checks = []
+
+        def check_authority():
+            auth_checks.append(1)
+            self._scope_check(args, switch_on=True, operation=op, locked=True)
+
+        # Exercise post-publish writes_checked calling check_authority after runtime_history records kind='restart' (a1.4).
+        def sidebar_probe(presented, _saved, **_kw):
+            presented.orca('worktree', 'set', write=True)
 
         native = self._make_native()
-        result = self._run_restart(native)
+        result = self._run_restart(native, card_check=check_authority, operation_id=op['id'],
+                                   sidebar_side_effect=sidebar_probe)
         self.assertTrue(result['ok'], result)
         self.assertEqual(result['code'], 'started')
+        self.assertGreaterEqual(len(auth_checks), 3)
         self.assertIn('Session-only wakes cannot be read from outside', result['message'])
         self.assertEqual(native.closed, [self.OLD_HANDLE])
         self.assertEqual(len(native.created_commands), 1)
@@ -13638,6 +13656,7 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
         self.assertEqual(saved['effective_route'], self.ROUTE)
         self.assertEqual(saved['requested_route'], self.ROUTE)
         self.assertEqual(saved['runtime_history'][-1]['kind'], 'restart')
+        self.assertEqual(saved['runtime_history'][-1]['operation'], op['id'])
 
     def test_c2_switch_off_refuses_standing_duty_and_routes_to_card(self):
         import om_admin_callers as callers
@@ -13678,14 +13697,18 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
         children_file.write_bytes(b'')
         stats = {
             self.old_proc['pid']: {'pid': self.old_proc['pid'], 'start_ticks': self.old_proc['start_ticks']},
-            4150: {'pid': 4150, 'start_ticks': 55555, 'parent': self.old_proc['pid']},
+            4150: {'pid': 4150, 'start_ticks': '55555', 'parent': self.old_proc['pid']},
         }
         (proc / '4150' / 'task' / '4150').mkdir(parents=True)
         (proc / '4150' / 'task' / '4150' / 'children').write_bytes(b'')
 
         orig_bg = rt._require_no_background_work
         with patch.object(rt, 'process_stat', side_effect=lambda pid, **_kw: stats[pid]):
-            # 1) Zero children -> passes.
+            # 0) Non-str (int) start_ticks fails closed (a1.1 regression); real decimal str passes.
+            with self.assertRaises(rt.RoleProblem) as bad_ticks:
+                orig_bg({'pid': self.old_proc['pid'], 'start_ticks': 12345}, self.ROUTE, self.SESSION, proc=proc)
+            self.assertEqual(bad_ticks.exception.code, 'background_work_unverified')
+            # 1) Zero children -> passes with real decimal str start_ticks.
             orig_bg(self.old_proc, self.ROUTE, self.SESSION, proc=proc)
 
             # 2) Running background child (non-idle) -> holds with seat_background_work and closes nothing.
@@ -13761,6 +13784,38 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
         aged.update(created_at=old_iso, updated_at=old_iso)
         st.write_atomic(self.store.path_of(recent_op['id']), st.canonical(aged))
         self._scope_check(pod_args, switch_on=True)
+        # 4) Pending Director restart or multi-seat restart also blocks cardless restart, and effected multi-seat
+        # restart triggers the 10-minute cooldown for the same lead (a1.3 regression).
+        dir_args = {'targets': [{'role': 'director', 'action': 'restart'}]}
+        dir_op = self.store.create_unique({
+            'capability': 'dev.roles.switch', 'args': dir_args, 'state': 'running',
+            'initiator': {'kind': 'owner-card'}, 'client_ref': 'restart-dir-1',
+            'request_digest': st.digest({'args': dir_args, 'ref': 'restart-dir-1'}),
+        })[0]
+        with self.assertRaises(callers.Refused) as err_dir:
+            self._scope_check(pod_args, switch_on=True)
+        self.assertIn('confirmation card', str(err_dir.exception))
+        self.store.update(dir_op['id'], lambda row: row.update(state='succeeded'))
+
+        multi_args = {'targets': [{'role': 'lead', 'project': 'os', 'action': 'restart'},
+                                  {'role': 'lead', 'project': 'pod', 'action': 'restart'}]}
+        multi_op = self.store.create_unique({
+            'capability': 'dev.roles.switch', 'args': multi_args, 'state': 'running',
+            'initiator': {'kind': 'owner-card'}, 'client_ref': 'restart-multi-1',
+            'request_digest': st.digest({'args': multi_args, 'ref': 'restart-multi-1'}),
+        })[0]
+        with self.assertRaises(callers.Refused) as err_mp:
+            self._scope_check(pod_args, switch_on=True)
+        self.assertIn('confirmation card', str(err_mp.exception))
+        self.store.update(multi_op['id'], lambda row: row.update(state='succeeded'))
+        with self.assertRaises(callers.Refused) as err_mc:
+            self._scope_check(pod_args, switch_on=True)
+        self.assertIn('confirmation card', str(err_mc.exception))
+        aged_multi = self.store.read(multi_op['id'])
+        aged_multi.update(created_at=old_iso, updated_at=old_iso)
+        st.write_atomic(self.store.path_of(multi_op['id']), st.canonical(aged_multi))
+        self._scope_check(pod_args, switch_on=True)
+
         # Runtime history restart within 10 minutes also triggers cooldown.
         self.records.change('lead', 'pod', lambda row: row.update(
             runtime_history=[{'kind': 'restart', 'observed_at': time.time() - 60}]))
@@ -13890,7 +13945,7 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
         def changed_provider(*_a, **_kw):
             inspect_calls.append(1)
             return 'live_provider', (dict(self.old_proc) if len(inspect_calls) == 1
-                                     else {'pid': self.old_proc['pid'], 'start_ticks': self.old_proc['start_ticks'] + 99})
+                                     else {'pid': self.old_proc['pid'], 'start_ticks': '12444'})
 
         native_pid = self._make_native()
         res_pid = self._run_restart(native_pid, inspect_side_effect=changed_provider)

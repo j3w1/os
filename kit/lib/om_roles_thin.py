@@ -5841,11 +5841,12 @@ def _require_no_background_work(proc_info: dict, route: dict, session: str, *,
                                 proc: pathlib.Path = pathlib.Path('/proc')) -> None:
     """Hold unless the exact provider process has no running child work (normal idle Claude services excepted)."""
     from om_admin_fam_pod import LauncherScan
+    from om_coordinator_launch import _identity
 
-    pid = proc_info.get('pid') if isinstance(proc_info, dict) else None
-    start_ticks = proc_info.get('start_ticks') if isinstance(proc_info, dict) else None
-    if type(pid) is not int or pid <= 1 or type(start_ticks) is not int:
+    ident = _identity(proc_info)
+    if ident is None or ident['pid'] <= 1:
         raise RoleProblem('held', 'background_work_unverified', 'Provider process identity unavailable for background-work check.')
+    pid, start_ticks = ident['pid'], ident['start_ticks']
     budget = LauncherScan()
     read = budget.call
 
@@ -5877,6 +5878,8 @@ def _require_no_background_work(proc_info: dict, route: dict, session: str, *,
                 queue.extend(direct_children(child_pid))
                 continue
             raise RoleProblem('held', 'seat_background_work', f'The seat has running background work (child pid {child_pid}); nothing was restarted.')
+        if read(process_stat, pid, proc=proc, include_session=True).get('start_ticks') != start_ticks:
+            raise RoleProblem('held', 'role_pane_changed', 'The provider process changed while checking background work.')
     except RoleProblem:
         raise
     except (OSError, ValueError, KeyError, TypeError, RecordError, subprocess.TimeoutExpired):
@@ -5887,6 +5890,7 @@ def _verify_idle_seat_for_restart(adapter, runtime: str, existing: dict, route: 
                                   expected_provider=None) -> dict:
     """Prove one live seat is exact, unique, idle, has no background child work, and has an empty input line."""
     from om_admin_fam_pod import _reply_runtime
+    from om_coordinator_launch import _identity
 
     show_reply = _local_role_call(adapter, 'terminal', 'show', '--terminal', existing['terminal'])
     pane = _native_field(show_reply, 'terminal')
@@ -5898,11 +5902,12 @@ def _verify_idle_seat_for_restart(adapter, runtime: str, existing: dict, route: 
     pane_state, pane_proc = _inspect_live_role_pane(adapter, runtime, pane, existing, route)
     if pane_state != 'live_provider':
         raise RoleProblem('held', 'restart_seat_unverified', 'The recorded role pane does not hold the live provider process.')
-    if not isinstance(pane_proc, dict) or type(pane_proc.get('pid')) is not int or type(pane_proc.get('start_ticks')) is not int:
+    ident = _identity(pane_proc)
+    if ident is None or ident['pid'] <= 1:
         raise RoleProblem('held', 'provider_process_unverified', 'The recorded provider process identity could not be verified.')
-    if expected_provider is not None and (pane_proc['pid'], pane_proc['start_ticks']) != (expected_provider.get('pid'), expected_provider.get('start_ticks')):
+    if expected_provider is not None and _identity(expected_provider) != ident:
         raise RoleProblem('held', 'role_pane_changed', 'The recorded provider process changed before restart.')
-    _require_no_background_work(pane_proc, route, existing['provider_session'])
+    _require_no_background_work(ident, route, existing['provider_session'])
     waiting = pane.get('agentWait')
     if isinstance(waiting, dict) and str(waiting.get('state') or '').lower() in ('running', 'working', 'busy'):
         raise RoleProblem('held', 'seat_mid_turn', 'The seat is busy mid-turn; nothing was restarted.')
@@ -7189,7 +7194,8 @@ def _reconcile_bring_back(records, adapter, existing, place, *, allow_run_use, e
         draft.update(terminal=receipt['terminal'], incarnation=receipt.get('incarnation'),
                      orca_runtime=receipt['orca_runtime'], run=pending['run'])
         saved = _complete_bring_back(_RoleLaunch(records, role, project, existing, effect_check), adapter, existing, draft,
-                                     allow_run_use=allow_run_use, vanished_exit=pending.get('vanished_exit') is True)
+                                     allow_run_use=allow_run_use, vanished_exit=pending.get('vanished_exit') is True,
+                                     publish_action=pending.get('action', 'bring-back'))
     except RoleProblem as problem:
         return _result('reconcile', role, project, existing, outcome=problem.outcome,
                        code=problem.code, message=problem.message)
@@ -7444,7 +7450,7 @@ def _diagnose_parked_lead_run(adapter, existing: dict, project: str, action: str
 def lifecycle(action: str, role: str, project: str | None = None, *, store=None, native=None,
               agent: str | None = None, model: str | None = None, effort: str | None = None,
               handoff: str | None = None, admin=None, source=None, rebind: bool = False,
-              card_check=None, card_target=None, effect_check=None,
+              card_check=None, card_target=None, effect_check=None, operation_id=None,
               director_relaunch: bool = False, reassociate: bool = False, **_extra) -> dict:
     """Idempotent standing-role lifecycle (start, status, park, resume, reconcile, retire, reestablish, switch, bring-back).
 
@@ -7843,7 +7849,7 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                                      cross_runtime=cross_runtime_bring_back,
                                      effect_check=effect_check, vanished_running=vanished_running, vanished_proved=vanished_proved,
                                      fresh_session=fresh_session, listed_tab=listed_tab,
-                                     allow_forward_generation=allow_forward_generation)
+                                     allow_forward_generation=allow_forward_generation, operation_id=operation_id)
         except RoleProblem as problem:
             latest = None
             with contextlib.suppress(OSError, ValueError, st.StoreError):
@@ -8420,7 +8426,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
                  effect_check=None, before_create=None,
                  vanished_running: bool = False, vanished_proved: bool = False, fresh_session: bool = False,
                  allow_forward_generation: bool = False, recovery: bool = False, listed_tab: bool = False,
-                 deadline=None):
+                 deadline=None, operation_id=None):
     from om_admin_fam_pod import _reply_runtime
 
     if existing.get('worktree') != place['worktree'] or existing.get('host') != 'local':
@@ -8612,7 +8618,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
                 _wait_seat_ready(adapter, handle, deadline=settle_deadline)
             return _complete_bring_back(attempt, adapter, existing, draft, checked, allow_run_use=True,
                                         vanished_exit=vanished_running, settle=True,
-                                        settle_deadline=settle_deadline, publish_action=action)
+                                        settle_deadline=settle_deadline, publish_action=action, operation_id=operation_id)
         draft['run_generation'] = _bind_run(adapter, existing, draft, checked, attempt.remember_effect, guard=guard,
                                             pane_key=draft['pane_key'] if listed_tab else None,
                                             exit_proof=exit_proof, vanished_exit=vanished_running)
@@ -8662,7 +8668,7 @@ def _brought_back_pane_waiting(rows, existing, draft, pending_pane, route) -> bo
 def _complete_bring_back(attempt, adapter, existing, draft, snapshot=None, *, allow_run_use,
                          vanished_exit=False, settle=False,
                          settle_s=BRING_BACK_SETTLE_S, settle_poll_s=BRING_BACK_SETTLE_POLL_S,
-                         settle_deadline=None, publish_action: str = 'bring-back'):
+                         settle_deadline=None, publish_action: str = 'bring-back', operation_id=None):
     pending = attempt.saved['pending']
     runtime = pending['runtime']
     route = draft['requested_route']
@@ -8724,11 +8730,11 @@ def _complete_bring_back(attempt, adapter, existing, draft, snapshot=None, *, al
             _confirm_role_run(adapter, runtime, draft['run'], expected, pane_key)
             _publish_role_launch(attempt, existing, draft, publish_action,
                                  exit_proof=pending_exit or existing.get('exit_proof'),
-                                 reason='vanished_pane_resumed' if vanished_exit else None)
+                                 reason='vanished_pane_resumed' if vanished_exit else None, operation_id=operation_id)
     return attempt.saved
 
 
-def _publish_role_launch(attempt, existing, draft, action, *, exit_proof=None, reason=None):
+def _publish_role_launch(attempt, existing, draft, action, *, exit_proof=None, reason=None, operation_id=None):
     def publish(current):
         if current.get('provider_session') != draft['provider_session']:
             current.pop('session_observation', None)
@@ -8738,6 +8744,7 @@ def _publish_role_launch(attempt, existing, draft, action, *, exit_proof=None, r
         if action == 'bring-back' or exit_proof is not None:
             history = current.setdefault('runtime_history', [])
             history.append({'prior': runtime_binding(existing), 'kind': action, 'observed_at': time.time(),
+                            **({'operation': operation_id} if operation_id is not None else {}),
                             **({'reason': reason} if reason is not None else {}),
                             **({'exit': exit_proof} if exit_proof is not None else {})})
             del history[:-16]
@@ -9599,7 +9606,8 @@ def _front_role(op, args, who, *, admin=None):
                     raise om_admin.Refusal('switch_target_unknown', 'The Director stays available while an earlier effect is unresolved.')
                 with st.admission_lock(admin.store):
                     check_authority()
-                result = run(target, card_check=check_authority, card_target=(expected_targets or {}).get(f'{role}:{project}'))
+                result = run(target, card_check=check_authority, card_target=(expected_targets or {}).get(f'{role}:{project}'),
+                             operation_id=op['id'])
             except om_admin.Refusal as refused:
                 result = _result(verb, role, project, None, outcome='held', code=refused.code, message=str(refused))
             except (BrokerRefusal, PeerRefusal, KeyError, OSError, subprocess.TimeoutExpired, ValueError, st.StoreError):

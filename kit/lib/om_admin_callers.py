@@ -492,6 +492,7 @@ def _cardless_restart_available(admin, args, *, operation=None, locked=False) ->
     from om_roles_thin import RoleRecords, _stamp
 
     current_op_id = operation.get('id') if isinstance(operation, dict) else None
+    target = args['targets'][0]
     now = time.time()
     try:
         ops = admin.store.list(strict=True)
@@ -500,15 +501,18 @@ def _cardless_restart_available(admin, args, *, operation=None, locked=False) ->
     for prior in ops:
         if current_op_id is not None and prior.get('id') == current_op_id:
             continue
-        if not decisions.is_single_seat_restart(prior.get('capability'), prior.get('args')):
+        if prior.get('capability') != 'dev.roles.switch':
+            continue
+        prior_targets = (prior.get('args') or {}).get('targets')
+        if not isinstance(prior_targets, list) or not any(
+                isinstance(t, dict) and t.get('action') == 'restart' for t in prior_targets):
             continue
         if prior.get('state') not in st.TERMINAL:
             return False
-        if prior.get('args') == args and st.may_have_effect(prior):
+        if target in prior_targets and st.may_have_effect(prior):
             when = _stamp(prior.get('updated_at')) or _stamp(prior.get('created_at'))
             if when is None or now - when < SINGLE_SEAT_RESTART_COOLDOWN_SECONDS:
                 return False
-    target = args['targets'][0]
     try:
         records = RoleRecords(admin.store)
         row = (records.get_locked if locked else records.get)('lead', target['project'], strict=True)
@@ -517,6 +521,8 @@ def _cardless_restart_available(admin, args, *, operation=None, locked=False) ->
     if isinstance(row, dict):
         for entry in row.get('runtime_history') or ():
             if isinstance(entry, dict) and entry.get('kind') == 'restart':
+                if current_op_id is not None and entry.get('operation') == current_op_id:
+                    continue
                 when = _stamp(entry.get('observed_at'))
                 if when is None or now - when < SINGLE_SEAT_RESTART_COOLDOWN_SECONDS:
                     return False
