@@ -11382,9 +11382,10 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         updates = {'orca_runtime': 'rt-524-old'}
         if not same_boot:
             updates['boot_id'] = '11111111-1111-4111-8111-111111111111'
-        if with_exit_proof:
-            updates['exit_proof'] = {'kind': 'terminal_close', 'binding': rt.runtime_binding(rec)}
         rec = self.records.change('lead', 'os', lambda row: row.update(updates))
+        if with_exit_proof:
+            proof = {'kind': 'terminal_close', 'binding': rt.runtime_binding(rec)}
+            rec = self.records.change('lead', 'os', lambda row: row.update(exit_proof=proof))
         return rec, place
 
     def _missing_run_native_524(self, rec, missing_reply: dict, *, runtime: str = 'rt-524-live', new_run_id: str = 'run_fresh524'):
@@ -11550,7 +11551,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertTrue(res_err['message'])
         self.assertEqual(native.mutations(), [])
 
-        # 4) Live pane in the lead worktree -> holds role_pane_conflict.
+        # 4) Live pane in the lead worktree -> holds with inspection advice and zero mutations.
         rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
         native, _ = self._missing_run_native_524(rec, untagged)
         native.panes[native.new['handle']] = dict(native.new, connected=True)
@@ -11559,7 +11560,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 stack.enter_context(ctx)
             res_live = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
         self.assertEqual((res_live['ok'], res_live['outcome'], res_live['code']),
-                         (False, 'held', 'role_pane_conflict'), res_live)
+                         (False, 'held', 'run_not_found'), res_live)
+        self.assertIn('Inspect', res_live['message'])
         self.assertEqual(native.mutations(), [])
 
         # 5) Retired Run -> nothing starts, sentence names what to do next (without bring-back/reestablish).
@@ -11619,7 +11621,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             stack.enter_context(patch.object(st, 'Store', return_value=self.store))
             out = io.StringIO()
             with patch('sys.stdout', out):
-                rc = rt.main(['lead', 'os', 'resume', 'apply', '--json'])
+                rc = rt.main(['lead', 'os', 'resume', '--json', 'apply'])
         self.assertEqual(rc, 0)
         cli_res = json.loads(out.getvalue())
         self.assertEqual((cli_res['ok'], cli_res['action'], cli_res['code']), (True, 'resume', 'started'))
@@ -11708,7 +11710,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                                              return_value=('live_provider', {'pid': 300, 'start_ticks': '700'})))
             out = io.StringIO()
             with patch('sys.stdout', out):
-                rc = rt.main(['lead', 'os', 'resume', 'apply', '--json'])
+                rc = rt.main(['lead', 'os', 'resume', '--json', 'apply'])
         self.assertEqual(rc, 0)
         cli_rep = json.loads(out.getvalue())
         self.assertEqual((cli_rep['ok'], cli_rep['code']), (True, 'already_running'), cli_rep)

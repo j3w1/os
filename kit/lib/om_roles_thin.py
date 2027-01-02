@@ -7782,8 +7782,7 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                 if any(existing['terminal'] in inv
                        or any(row['worktreePath'] == existing['worktree'] for row in inv.values())
                        for inv in (before_rows, after_rows)):
-                    raise RoleProblem('held', 'role_pane_conflict',
-                                      'A live or unproved pane occupies the role or its previous handle.')
+                    raise RoleProblem('held', 'run_not_found', 'The retained Run is gone. Inspect the tab in Orca.')
                 parked_lead_resume_missing = True
                 launch_action = 'reestablish'
                 cross_runtime_bring_back = after_rt
