@@ -2008,7 +2008,8 @@ class QuotaHandoffTests(unittest.TestCase):
     def test_a31_pool_helpers_support_pool_keys_and_owner_semantics(self):
         """#752 a3.1 regression: helpers admit AGY pools while keeping manual unowned holds intact."""
         now = 1_790_000_000.0
-        calls = []
+        calls, notices, state = [], [], {}
+        admin = types.SimpleNamespace(relay=lambda payload: notices.append(payload) or {'ok': True})
         runner = lambda argv: (calls.append(list(argv)), (0, b'ok', b''))[1]
 
         # 1) Pool-aware CLI helpers accept PROVIDERS + AGY_POOLS and reject invalid targets.

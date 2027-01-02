@@ -499,8 +499,7 @@ def _parse_antigravity(raw, *, now: float, fresh_window_s: float, source: str = 
 
 
 def _pool_entry(pool: str, provider_doc: dict, *, weekly: dict | None, session: dict | None = None,
-                group: str | None = None, extra: dict | None = None,
-                session_absent: bool = False) -> dict:
+                group: str | None = None, extra: dict | None = None) -> dict:
     p_state = provider_doc['state']
     p_stale = provider_doc['stale']
     p_code = provider_doc['code']
@@ -534,8 +533,6 @@ def _pool_entry(pool: str, provider_doc: dict, *, weekly: dict | None, session: 
         'weekly': weekly,
         'session': session,
     }
-    if session_absent:
-        entry['session_absent'] = True
     if provider_doc.get('source') in _ALLOWED_AGY_SOURCES:
         entry['source'] = provider_doc['source']
     if extra:
@@ -566,32 +563,18 @@ def _build_pools(providers: dict) -> dict:
     codex = providers['codex']
     agy = providers['antigravity']
     pools = {
-        'claude-max': _pool_entry(
-            'claude-max', claude, weekly=claude.get('weekly'), session=claude.get('session'),
-            session_absent=bool(claude.get('session_absent')),
-        ),
+        'claude-max': _pool_entry('claude-max', claude, weekly=claude.get('weekly'), session=claude.get('session')),
         'codex': _pool_entry(
             'codex', codex, weekly=codex.get('weekly'), session=codex.get('session'),
             extra={'reset_credits': codex.get('reset_credits'), 'extra_usage': codex.get('extra_usage')},
-            session_absent=bool(codex.get('session_absent')),
         ),
     }
     for pool in AGY_POOLS:
         src_doc = _agy_pool_provider(agy, pool)
         grp = (src_doc.get('groups') or {}).get(pool) or {}
-        grp_weekly = grp.get('weekly')
-        pool_session_absent = (
-            src_doc.get('readable_buckets') is True
-            and src_doc.get('invalid_buckets') is not True
-            and pool not in (src_doc.get('invalid_bucket_pools') or ())
-            and isinstance(grp_weekly, dict)
-            and grp_weekly.get('expired') is not True
-            and grp.get('session') is None
-        )
         pools[pool] = _pool_entry(
-            pool, src_doc, weekly=grp_weekly, session=grp.get('session'),
+            pool, src_doc, weekly=grp.get('weekly'), session=grp.get('session'),
             group=grp.get('group'),
-            session_absent=pool_session_absent,
         )
     return pools
 
@@ -2172,6 +2155,34 @@ def _window_summary(window: dict | None, *, fresh: bool, now: float,
     }
 
 
+def _pool_session_explicitly_absent(snapshot: dict, pool: str) -> bool:
+    providers = snapshot.get('providers')
+    if not isinstance(providers, dict):
+        return False
+    if pool == 'claude-max':
+        prov = providers.get('claude')
+        return isinstance(prov, dict) and prov.get('session_absent') is True
+    if pool == 'codex':
+        prov = providers.get('codex')
+        return isinstance(prov, dict) and prov.get('session_absent') is True
+    if pool in AGY_POOLS:
+        agy = providers.get('antigravity')
+        if not isinstance(agy, dict):
+            return False
+        src_doc = _agy_pool_provider(agy, pool)
+        grp = (src_doc.get('groups') or {}).get(pool) or {}
+        grp_weekly = grp.get('weekly')
+        return (
+            src_doc.get('readable_buckets') is True
+            and src_doc.get('invalid_buckets') is not True
+            and pool not in (src_doc.get('invalid_bucket_pools') or ())
+            and isinstance(grp_weekly, dict)
+            and grp_weekly.get('expired') is not True
+            and grp.get('session') is None
+        )
+    return False
+
+
 def build_quota_report(snapshot: dict | None, holds: dict | None, *, now: float | None = None) -> dict:
     """Build the sanitized agent quota view from one ``om_orca_quota`` snapshot and Pod holds."""
     if now is not None:
@@ -2207,7 +2218,7 @@ def build_quota_report(snapshot: dict | None, holds: dict | None, *, now: float 
             and entry_state == 'ok'
             and weekly['status'] == 'ok'
             and entry.get('session') is None
-            and entry.get('session_absent') is True
+            and _pool_session_explicitly_absent(snap, pool)
         )
         five_hour = _window_summary(
             entry.get('session'),
