@@ -12205,7 +12205,25 @@ class RetainedRunReassociation1165Tests(unittest.TestCase):
             self.assertEqual((item['status'], item['fenced'], item['associated']), ('back', True, True), item)
             self.bound()
 
-            # 4. Malformed Pod log in objectives dir fails closed: seat stays where it is.
+            # 4. Regression for a1.2: a clean Orca run-use refusal holds without setting bind_unproved,
+            # so a subsequent recovery pass can still succeed.
+            seat_on_objective('run_obj-merged')
+            self.orca.before[('orchestration', 'run-use')] = lambda _: self.orca.refuse('run_use_denied')
+            refused_item = self.recover()
+            self.assertEqual((refused_item['status'], refused_item['code'], refused_item.get('bind_unproved')),
+                             ('held', 'run_current_mismatch', None), refused_item)
+            self.assertIn('run_use_denied', refused_item['message'])
+            del self.orca.before[('orchestration', 'run-use')]
+            retry_item = self.recover()
+            self.assertEqual((retry_item['status'], retry_item['fenced'], retry_item['associated']),
+                             ('back', True, True), retry_item)
+
+            # 5. Regression for a1.3: a standing Run naming this handle with a different pane key stays held.
+            seat_on_objective('run_obj-merged')
+            self.orca.runs[self.RUN]['coordinator_pane_key'] = 'tab9:leaf9'
+            self.untouched(self.recover(), 'run_current_mismatch')
+
+            # 6. Malformed Pod log in objectives dir fails closed: seat stays where it is.
             (obj_dir / 'bad-log.jsonl').write_text('{not-json\n', encoding='utf-8')
             seat_on_objective('run_obj-merged')
             self.untouched(self.recover(), 'run_current_mismatch')
@@ -12874,12 +12892,12 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                 if words[:2] == ('terminal', 'show'):
                     native.calls.append((words, write))
                     return {'ok': True, '_meta': {'runtimeId': 'rt-1'}, 'result': {'terminal': dict(native.pane)}}
-                if words[:2] == ('orchestration', 'run-show'):
+                if words[:2] in (('orchestration', 'run-show'), ('orchestration', 'run-current')):
                     native.calls.append((words, write))
                     return {'ok': True, '_meta': {'runtimeId': 'rt-1'}, 'result': {'run': dict(native.runs[rec['run']])}}
                 return orig_orca(*words, write=write, timeout=timeout)
 
-            def run_preview(*words):
+            def run_reconcile(*words):
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
                     self.assertEqual(rt.main(['lead', 'acme', 'reconcile', *words]), 0)
@@ -12889,10 +12907,11 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                   patch.object(rt.st, 'Store', return_value=self.store),
                   patch.object(rt, 'Native', return_value=native),
                   patch.object(rt, '_reconcile_process_observation', return_value=seen),
-                  patch.object(rt, '_check_role_process')):
+                  patch.object(rt, '_check_role_process'),
+                  patch.object(rt, 'run_coordinator_handles', return_value=frozenset({rec['terminal']}))):
                 native.calls.clear()
-                plan = json.loads(run_preview('--json'))
-                text = run_preview()
+                plan = json.loads(run_reconcile('--json'))
+                text = run_reconcile()
                 self.assertEqual(plan['changes'], [])
                 self.assertEqual(plan['sidebar_parent'], {
                     'lead': 'acme lead',
@@ -12906,13 +12925,13 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                 self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
                 self.assertEqual([w for w, is_write in native.calls if is_write], [])
 
-                # Running reconcile apply from the same state moves acme lead under acme Director.
-                applied = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+                # Running CLI reconcile apply (rebind=True, reassociate=True) moves acme lead under acme Director.
+                applied = json.loads(run_reconcile('apply', '--json'))
                 self.assertEqual(applied['sidebar_parent'], 'set to acme Director')
                 self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
 
                 # Follow-up preview reports no sidebar parent move.
-                after = json.loads(run_preview('--json'))
+                after = json.loads(run_reconcile('--json'))
                 self.assertNotIn('sidebar_parent', after)
 
     def test_dead_parent_counts_as_missing_and_unapplied_placement_warns_in_reconcile(self):

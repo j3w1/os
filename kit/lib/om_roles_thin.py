@@ -6005,7 +6005,7 @@ def _run_seat_state_with_current(adapter, seat, run_id, *, former, generation, a
     current_id = current.get('id') if isinstance(current, dict) else None
     other_closed = allow_closed_objective_run and isinstance(current_id, str) and current_id != run_id
     if other_closed:
-        agree = True
+        agree = binding[0] != seat.handle or _run_matches(run, run_id, binding, seat.pane_key)
     elif binding[0] != seat.handle:
         # A pane Orca kept answers with the seat's own Run while that Run still names the pane's former handle.
         agree = current is None or binding[0] is not None and _run_matches(
@@ -6035,8 +6035,7 @@ def reassociate_run(adapter, seat, run_id, *, former, generation, guard, post_ch
     if allow_closed_objective_run:
         read_before = lambda: _run_seat_state_with_current(
             adapter, seat, run_id, former=former, generation=generation, allow_closed_objective_run=True)
-        read_after = lambda: _run_seat_state_with_current(
-            adapter, seat, run_id, former=former, generation=generation, allow_closed_objective_run=False)
+        read_after = read_before
     else:
         read_before = lambda: (run_seat_state(adapter, seat, run_id, former=former, generation=generation), run_id)
         read_after = read_before

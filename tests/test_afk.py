@@ -405,6 +405,7 @@ class AfkUnitTests(unittest.TestCase):
         )
         with (mock.patch.object(self.store, 'foreign', return_value=False),
               mock.patch('om_hermes_broker.canonical_origin_repository', return_value='j3w1/os')):
+            self.service.native.orca.return_value = {'ok': True, 'result': {'run': None}}
             for name, payload, sender, current_run, standing_run, held_text in cases:
                 with (self.subTest(case=name),
                       mock.patch.object(oq, 'verify_sender', return_value=sender),
@@ -425,6 +426,23 @@ class AfkUnitTests(unittest.TestCase):
                 msg = str(cm.exception)
                 self.assertIn('requires a verified live standing lead or Director seat', msg)
                 self.assertNotIn('run_lead-standing', msg)
+
+            # Regression for a1.1: unread/outage or mismatched-holder run-current is not misclassified as no Run.
+            for bad_name, bad_reply in (
+                ('outage', {'ok': False, 'code': 'runtime_unavailable'}),
+                ('mismatched_holder', {'ok': True, 'result': {'run': {
+                    'id': 'run_lead-standing', 'coordinator_handle': 'term_other'}}}),
+            ):
+                self.service.native.orca.return_value = bad_reply
+                with (self.subTest(bad_run_current=bad_name),
+                      mock.patch.object(oq, 'verify_sender', return_value=lead_sender)):
+                    with self.assertRaises(oq.Unavailable) as cm_u:
+                        self.service.internal(claim_req, who, self.peer)
+                    self.assertNotIn('run_current_mismatch', str(cm_u.exception))
+                    with self.assertRaises(oq.Refused) as cm_r:
+                        self.service.internal(select_req, who, self.peer)
+                    self.assertIn('requires a verified lead or Director seat', str(cm_r.exception))
+                    self.assertNotIn('run_current_mismatch', str(cm_r.exception))
 
     def test_afk_select_cli_validates_arguments_and_sends_request(self):
         sent = []

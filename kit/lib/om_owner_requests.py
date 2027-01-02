@@ -4046,6 +4046,13 @@ def answer_run(native, handle):
     return answer_run_detail(native, handle)[0]
 
 
+def _proved_no_current_run(native, handle) -> bool:
+    """True only when Orca answered ok=True with an explicit result.run=None."""
+    current = native.orca('orchestration', 'run-current', '--from', handle)
+    result = current.get('result') if isinstance(current, dict) and current.get('ok') is True else None
+    return isinstance(result, dict) and 'run' in result and result['run'] is None
+
+
 def _run_owner_child(name, argv):
     """Run j3w1's command with its terminal intact; return its exit status, end time and one-line receipt."""
     import signal
@@ -4876,10 +4883,11 @@ class Service:
         seat = _role_seat_for_path(sender, project)
         record = None
         if seat:
+            proved_none = run is None and _proved_no_current_run(native, sender['handle'])
             with self.admin.store.lock():
                 verified = _verified_role_record_locked(self.admin.store, *seat, sender, run) if run else None
-                mismatch = None if verified else _standing_run_mismatch_refusal(
-                    self.admin.store, *seat, sender, run, settled_only=True)
+                mismatch = (None if verified or (run is None and not proved_none)
+                            else _standing_run_mismatch_refusal(self.admin.store, *seat, sender, run, settled_only=True))
             if mismatch is not None:
                 raise mismatch
             if run is None:
@@ -4922,10 +4930,11 @@ class Service:
         run = answer_run(native, sender['handle']) if seat else None
         if not seat:
             raise Refused('An AFK selection requires a verified lead or Director seat.')
+        proved_none = run is None and _proved_no_current_run(native, sender['handle'])
         with self.admin.store.lock():
             verified = _verified_role_record_locked(self.admin.store, *seat, sender, run) if run else None
-            mismatch = None if verified else _standing_run_mismatch_refusal(
-                self.admin.store, *seat, sender, run, settled_only=True)
+            mismatch = (None if verified or (run is None and not proved_none)
+                        else _standing_run_mismatch_refusal(self.admin.store, *seat, sender, run, settled_only=True))
         if mismatch is not None:
             raise mismatch
         if not run:
@@ -5798,11 +5807,12 @@ class Service:
         caller_run = answer_run(native, sender['handle'])
         if _role_seat_for_path(sender, project) != ('director', 'os'):
             raise Refused('Only the current verified Director can retire an orphaned answer with a reason.')
+        proved_none = caller_run is None and _proved_no_current_run(native, sender['handle'])
         with self.admin.store.lock():
             verified = (_verified_role_record_locked(self.admin.store, 'director', 'os', sender, caller_run)
                         if caller_run else None)
-            mismatch = None if verified else _standing_run_mismatch_refusal(
-                self.admin.store, 'director', 'os', sender, caller_run)
+            mismatch = (None if verified or (caller_run is None and not proved_none)
+                        else _standing_run_mismatch_refusal(self.admin.store, 'director', 'os', sender, caller_run))
         if mismatch is not None:
             raise mismatch
         if verified is None:
