@@ -13557,6 +13557,11 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
                     return self._reply(terminal=dict(new_pane))
                 if words[:2] == ('orchestration', 'run-show'):
                     return self._reply(run=dict(self.run))
+                if words[:2] == ('orchestration', 'run-current'):
+                    flag = '--from' if '--from' in words else '--terminal'
+                    handle = words[words.index(flag) + 1] if flag in words else None
+                    cur = dict(self.run) if handle and self.run.get('coordinator_handle') == handle else None
+                    return self._reply(run=cur)
                 if words[:2] == ('orchestration', 'run-use'):
                     flag = '--from' if '--from' in words else '--terminal'
                     handle = words[words.index(flag) + 1]
