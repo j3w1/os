@@ -324,6 +324,9 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         self.folder_procs_map: dict[str, dict] = {}
         self.git_cmds: list[list[str]] = []
         self.gh_fail = False
+        self.gh_ref_errors: dict[str, tuple[int, str, str]] = {}
+        self.gh_ref_override: dict[str, dict] = {}
+        self.gh_compare_errors: dict[tuple[str, str], tuple[int, str, str]] = {}
         self.orca_fail = False
         self.proc_fail = False
 
@@ -347,11 +350,17 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
                     return 0, json.dumps(self.repo_meta), ''
                 if '/git/ref/heads/' in ep:
                     ref_name = ep.split('/git/ref/heads/', 1)[1]
+                    if ref_name in self.gh_ref_errors:
+                        return self.gh_ref_errors[ref_name]
+                    if ref_name in self.gh_ref_override:
+                        return 0, json.dumps(self.gh_ref_override[ref_name]), ''
                     if ref_name not in self.gh_refs:
                         return 1, '{"message":"Not Found","status":"404"}', 'gh: Not Found (HTTP 404)'
                     return 0, json.dumps({'ref': f'refs/heads/{ref_name}', 'object': {'type': 'commit', 'sha': self.gh_refs[ref_name]}}), ''
                 if '/compare/' in ep:
                     base_s, head_s = ep.split('/compare/', 1)[1].split('...', 1)
+                    if (base_s, head_s) in self.gh_compare_errors:
+                        return self.gh_compare_errors[(base_s, head_s)]
                     if (base_s, head_s) not in self.gh_compares:
                         return 1, '{"message":"Not Found","status":"404"}', 'gh: Not Found (HTTP 404)'
                     return 0, json.dumps({'status': self.gh_compares[(base_s, head_s)]}), ''
@@ -931,14 +940,19 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
             self.assertEqual(by_f['rel-symref']['status'], 'stays')
             self.assertIn('reflog unreadable', by_f['rel-symref']['reason'])
 
-        # List-only before PR 2: apply caller passing meta={} must stay
+        # PR 2a: apply caller passing meta={} now gets can_go with id, gd, tabs, target populated
         wt_rows = self.tc._worktrees(self.repo_root)
         snap = self.tc._snapshot('demo', self.repo_root, wt_rows)
         row_ff = next(r for r in wt_rows if pathlib.Path(r['worktree']) == d_ff)
-        item_apply, err_apply = self.tc._evaluate(self.repo_root, d_ff, row_ff, snap, meta={})
+        meta_apply: dict = {}
+        item_apply, err_apply = self.tc._evaluate(self.repo_root, d_ff, row_ff, snap, meta=meta_apply)
         self.assertIsNone(err_apply)
-        self.assertEqual(item_apply['status'], 'stays')
-        self.assertIn('list-only', item_apply['reason'])
+        self.assertEqual(item_apply['status'], 'can_go')
+        self.assertEqual(item_apply['target'], 'main')
+        self.assertEqual(meta_apply['target'], 'main')
+        self.assertEqual(meta_apply['tabs'], [])
+        self.assertIsInstance(meta_apply['id'], tuple)
+        self.assertTrue(meta_apply['gd'].is_dir())
 
     def test_no_pod_canonical_integration_branch_rules(self):
         # Create an integration branch 'develop' checked out in canonical checkout with origin upstream
@@ -995,6 +1009,58 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         by_f_wt = {it['folder']: it for it in res_wt['projects']['demo']['items']}
         self.assertEqual(by_f_wt['rel-integ']['status'], 'stays')
         self.assertEqual(by_f_wt['task-on-dev']['status'], 'stays')
+
+    def test_no_pod_pr523_advisories_partial_target_error_canonical_guards_and_non_404(self):
+        # Set up canonical integration branch 'develop' + two no-Pod release folders
+        self._git(self.repo_root, 'checkout', '-b', 'develop', 'main')
+        self._git(self.repo_root, 'config', 'branch.develop.remote', 'origin')
+        self._git(self.repo_root, 'config', 'branch.develop.merge', 'refs/heads/develop')
+        _, _, sha1, _ = self._make_no_pod_wt('rel-a1', base='develop')
+        _, _, sha2, _ = self._make_no_pod_wt('rel-a2', base='develop')
+        self.gh_refs['main'] = sha1
+        self.gh_refs['develop'] = sha2
+        self.gh_compares[(sha1, sha1)] = 'identical'
+        self.gh_compares[(sha1, sha2)] = 'identical'
+
+        # a1.1 + a1.3: default_br succeeds, integ_br fails with non-404 HTTP 500 -> BOTH folders stay with errors
+        self.gh_ref_errors['develop'] = (1, '{"message":"Server Error","status":"500"}', 'gh: Internal Server Error (HTTP 500)')
+        res_500 = self.tc.list_cleanup(projects=['demo'])
+        d500 = res_500['projects']['demo']
+        self.assertEqual(len(d500['errors']), 2, msg=str(d500))
+        self.assertTrue(all(it['status'] == 'stays' for it in d500['items']), msg=str(d500))
+        self.gh_ref_errors.clear()
+
+        # a1.3: direct non-404 HTTP 500 on compare call -> stays with error
+        self.gh_compare_errors[(sha1, sha1)] = (1, '{"message":"Server Error","status":"500"}', 'gh: Internal Server Error (HTTP 500)')
+        res_c500 = self.tc.list_cleanup(projects=['demo'])
+        dc500 = res_c500['projects']['demo']
+        by_c = {it['folder']: it for it in dc500['items']}
+        self.assertEqual(by_c['rel-a1']['status'], 'stays')
+        self.assertTrue(any('rel-a1' in e for e in dc500['errors']), msg=str(dc500))
+        self.gh_compare_errors.clear()
+
+        # a1.2: mismatched ref['ref'] returned by GitHub -> ReadError, stays with error
+        self.gh_ref_override['main'] = {'ref': 'refs/heads/other', 'object': {'type': 'commit', 'sha': sha1}}
+        res_badref = self.tc.list_cleanup(projects=['demo'])
+        self.assertTrue(res_badref['projects']['demo']['errors'])
+        self.assertTrue(all(it['status'] == 'stays' for it in res_badref['projects']['demo']['items']))
+        self.gh_ref_override.clear()
+
+        # a1.2: canonical checkout on a reserved role branch ignored as integration target
+        import om_coordinator_launch as launch
+        reserved_br = next(b for b in sorted(launch.RESERVED_ROLE_BRANCHES) if not b.startswith(('om/', 'os/', 'release/', 'train/')))
+        self._git(self.repo_root, 'checkout', '-b', reserved_br, 'develop')
+        self._git(self.repo_root, 'config', f'branch.{reserved_br}.remote', 'origin')
+        self._git(self.repo_root, 'config', f'branch.{reserved_br}.merge', 'refs/heads/develop')
+        wt_rows = self.tc._worktrees(self.repo_root)
+        self.assertIsNone(self.tc._canonical_target(self.repo_root, 'demo', wt_rows, self.roles, 'main', {}))
+
+        # a1.2: branch.<cur>.merge containing '..' segment rejected
+        self._git(self.repo_root, 'checkout', '-b', 'canon-bad', 'develop')
+        self._git(self.repo_root, 'config', 'branch.canon-bad.remote', 'origin')
+        self._git(self.repo_root, 'config', 'branch.canon-bad.merge', 'refs/heads/a/../develop')
+        wt_rows = self.tc._worktrees(self.repo_root)
+        self.assertIsNone(self.tc._canonical_target(self.repo_root, 'demo', wt_rows, self.roles, 'main', {}))
 
 
 if __name__ == '__main__':

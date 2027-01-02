@@ -2278,6 +2278,8 @@ def _codex_weekly_file(path, owner, registered, now):
         return None
     if offset > len(head):
         tail = tail.partition(b'\n')[2]
+    from om_orca_quota import FRESH_WINDOW_S, WEEKLY_WINDOW_MINUTES
+
     latest = None
     for raw in tail.split(b'\n')[:-1]:
         if b'"token_count"' not in raw:
@@ -2293,8 +2295,6 @@ def _codex_weekly_file(path, owner, registered, now):
                 or not at or not 0 <= now - at.timestamp() <= 7 * 86400):
             continue
         stamp = at.timestamp()
-        from om_orca_quota import FRESH_WINDOW_S, WEEKLY_WINDOW_MINUTES
-
         windows = [_dict(limits.get(name)) for name in ('primary', 'secondary')]
         weekly = [window for window in windows if type(window.get('window_minutes')) is int and window['window_minutes'] == WEEKLY_WINDOW_MINUTES]
         if len(weekly) == 1:
