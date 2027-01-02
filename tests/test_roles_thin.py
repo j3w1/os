@@ -11225,14 +11225,15 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         native.runtime = 'rt-364-new'
         native.panes.clear()
 
-        # Case 1: Run is positively gone (run_not_found with verified runtime) on another Orca runtime
+        # Case 1: Run is positively gone (run_not_found with verified runtime) on another Orca runtime:
+        # bring-back still holds run_not_found naming reestablish (resume is covered by test_524_*).
         native.overrides[('orchestration', 'run-show')] = lambda words: {
             'ok': False, 'code': 'run_not_found', '_meta': {'runtimeId': native.runtime},
         }
         with contextlib.ExitStack() as stack:
             for ctx in self.host_patches():
                 stack.enter_context(ctx)
-            for action in ('resume', 'bring-back'):
+            for action in ('bring-back',):
                 res = rt.lifecycle(action, 'lead', 'os', store=self.store, native=native)
                 self.assertEqual((res['ok'], res['outcome'], res['code']), (False, 'held', 'run_not_found'), res)
                 self.assertIn('reestablish', res['message'])
@@ -11257,16 +11258,16 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         native.overrides.pop(('terminal', 'list'), None)
         self.assertEqual(native.mutations(), [])
 
-        # Case 2: Outage or missing runtime stays unknown and does not name reestablish
-        for bad_reply in (
-            {'ok': False, 'code': 'orca_unavailable', 'outage': True},
-            {'ok': False, 'code': 'run_not_found'},
+        # Case 2: Outage stays unknown for both resume and bring-back; untagged run_not_found still holds for bring-back
+        for bad_reply, actions in (
+            ({'ok': False, 'code': 'orca_unavailable', 'outage': True}, ('resume', 'bring-back')),
+            ({'ok': False, 'code': 'run_not_found'}, ('bring-back',)),
         ):
             native.overrides[('orchestration', 'run-show')] = lambda words, r=bad_reply: dict(r)
             with contextlib.ExitStack() as stack:
                 for ctx in self.host_patches():
                     stack.enter_context(ctx)
-                for action in ('resume', 'bring-back'):
+                for action in actions:
                     res = rt.lifecycle(action, 'lead', 'os', store=self.store, native=native)
                     self.assertEqual((res['ok'], res['outcome']), (False, 'held'), res)
                     self.assertNotEqual(res['code'], 'run_not_found', res)
@@ -11347,11 +11348,13 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             for ctx in self.host_patches():
                 stack.enter_context(ctx)
             res_reboot_gone = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
-            self.assertEqual((res_reboot_gone['ok'], res_reboot_gone['code']), (False, 'run_not_found'), res_reboot_gone)
-            self.assertIn('reestablish', res_reboot_gone['message'])
-            self.assertEqual(native.mutations(), [])
-            res_reest = rt.lifecycle('reestablish', 'lead', 'os', store=self.store, native=native)
-            self.assertTrue(res_reest['ok'], res_reest)
+            self.assertEqual((res_reboot_gone['ok'], res_reboot_gone['code']), (True, 'started'), res_reboot_gone)
+            self.assertEqual(
+                res_reboot_gone['message'],
+                'Started fresh: the old work list was gone, so the old conversation does not continue.',
+            )
+            self.assertEqual(res_reboot_gone['record']['run'], 'run_fresh364')
+            self.assertNotEqual(res_reboot_gone['record']['provider_session'], parked['provider_session'])
 
         # Case 4: ADMIN.md describes reestablish accurately (parked or retired, fresh session) and its command works
         admin_doc = (pathlib.Path(__file__).resolve().parents[1] / 'docs' / 'run' / 'ADMIN.md').read_text(encoding='utf-8')
@@ -11364,6 +11367,376 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         plan = json.loads(out.getvalue())
         self.assertEqual((plan['ok'], plan['plan'], plan['role'], plan['project'], plan['action']),
                          (True, True, 'lead', 'os', 'reestablish'))
+
+    def _fixture_missing_run_524(self, answer_key: str) -> dict:
+        from om_admin_fam_pod import parse_orca
+        fixture = json.loads(
+            (pathlib.Path(__file__).resolve().parents[1] / 'tests' / 'fixtures' / 'orca-orchestration-1.4.251.json')
+            .read_text(encoding='utf-8')
+        )
+        ans = fixture['orca_1_4_251']['answers'][answer_key]
+        return parse_orca(ans['rc'], json.dumps(ans['stdout']).encode('utf-8'), b'', orchestration=True)
+
+    def _parked_lead_524(self, *, same_boot: bool = True, with_exit_proof: bool = True):
+        rec, place = self._make_lead_record_923(state='parked', run_generation=6)
+        updates = {'orca_runtime': 'rt-524-old'}
+        if not same_boot:
+            updates['boot_id'] = '11111111-1111-4111-8111-111111111111'
+        rec = self.records.change('lead', 'os', lambda row: row.update(updates))
+        if with_exit_proof:
+            proof = {'kind': 'terminal_close', 'binding': rt.runtime_binding(rec)}
+            rec = self.records.change('lead', 'os', lambda row: row.update(exit_proof=proof))
+        return rec, place
+
+    def _missing_run_native_524(self, rec, missing_reply: dict, *, runtime: str = 'rt-524-live', new_run_id: str = 'run_fresh524'):
+        native = RunWriterNative(rec, live=False)
+        native.runtime = runtime
+        native.panes.clear()
+        created_runs = {}
+
+        def run_show(words):
+            rid = words[words.index('--id') + 1]
+            if rid in created_runs:
+                return native.reply(run=dict(created_runs[rid]))
+            reply = dict(missing_reply)
+            if '_meta' in reply:
+                reply['_meta'] = {'runtimeId': native.runtime}
+            return reply
+
+        def run_current(words):
+            handle = words[words.index('--from') + 1]
+            matched = next((r for r in created_runs.values() if r['coordinator_handle'] == handle), None)
+            return native.reply(run=dict(matched) if matched else None)
+
+        def run_create(words):
+            handle = words[words.index('--from') + 1]
+            row = {'id': new_run_id, 'coordinator_handle': handle, 'consumer_generation': 1, 'legacy': 0}
+            created_runs[new_run_id] = row
+            return native.reply(run=dict(row))
+
+        native.overrides[('orchestration', 'run-show')] = run_show
+        native.overrides[('orchestration', 'run-current')] = run_current
+        native.overrides[('orchestration', 'run-create')] = run_create
+        return native, created_runs
+
+    def test_524_parked_lead_resume_missing_run_uses_real_fixture_shapes_and_other_roles_still_hold(self):
+        untagged = self._fixture_missing_run_524('run-show-missing')
+        tagged = self._fixture_missing_run_524('run-show-missing-full')
+        self.assertNotIn('_meta', untagged)
+        self.assertEqual((untagged['ok'], untagged['code']), (False, 'run_not_found'))
+        self.assertEqual((tagged['ok'], tagged['code']), (False, 'run_not_found'))
+
+        # 1) Parked lead resume succeeds in one request for both untagged and tagged real fixture replies,
+        # on both same-boot (with exit proof) and cross-boot.
+        for label_case, reply_shape, same_boot in (
+            ('untagged-same-boot', untagged, True),
+            ('untagged-cross-boot', untagged, False),
+            ('tagged-same-boot', tagged, True),
+        ):
+            with self.subTest(case=label_case):
+                rec, _ = self._parked_lead_524(same_boot=same_boot, with_exit_proof=True)
+                native, _ = self._missing_run_native_524(rec, reply_shape, new_run_id='run_fresh524a')
+                with contextlib.ExitStack() as stack:
+                    for ctx in self.host_patches():
+                        stack.enter_context(ctx)
+                    res = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+                self.assertEqual((res['ok'], res['code']), (True, 'started'), res)
+                self.assertEqual(
+                    res['message'],
+                    'Started fresh: the old work list was gone, so the old conversation does not continue.',
+                )
+                self.assertEqual(res['record']['run'], 'run_fresh524a')
+                self.assertNotEqual(res['record']['provider_session'], rec['provider_session'])
+                self.assertEqual(res['record']['session_reuse'], {'mode': 'started'})
+                self.assertEqual(native.mutations(), [('terminal', 'create'), ('orchestration', 'run-create')])
+
+        # 2) Opt-in guard: bring-back and Director still hold run_runtime_unverified on the same untagged reply.
+        rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
+        bb_native, _ = self._missing_run_native_524(rec, untagged)
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_bb = rt.lifecycle('bring-back', 'lead', 'os', store=self.store, native=bb_native)
+        self.assertEqual((res_bb['ok'], res_bb['outcome'], res_bb['code']),
+                         (False, 'held', 'run_runtime_unverified'), res_bb)
+        self.assertEqual(bb_native.mutations(), [])
+
+        dir_rec = dict(rec, role='director', project='os', worktree=rt.placement('director')['worktree'],
+                       branch=rt.placement('director')['branch'], title='Director')
+        self.records.change('director', None, lambda r: (r.clear(), r.update(dir_rec)), create=dir_rec)
+        dir_native, _ = self._missing_run_native_524(dir_rec, untagged)
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_dir = rt.lifecycle('reestablish', 'director', None, store=self.store, native=dir_native)
+        self.assertEqual((res_dir['ok'], res_dir['outcome'], res_dir['code']),
+                         (False, 'held', 'run_runtime_unverified'), res_dir)
+        self.assertEqual(dir_native.mutations(), [])
+
+    def test_524_parked_lead_resume_existing_run_continues_old_conversation(self):
+        rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
+        native = RunWriterNative(rec, live=False)
+        native.runtime = rec['orca_runtime']
+        native.panes.clear()
+        native.run.update(coordinator_handle=None, consumer_generation=rec['run_generation'])
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+        self.assertEqual((res['ok'], res['code']), (True, 'started'), res)
+        self.assertEqual(res['message'], 'Continued the old conversation.')
+        self.assertEqual(res['record']['run'], rec['run'])
+        self.assertEqual(res['record']['provider_session'], rec['provider_session'])
+        self.assertEqual(res['record']['session_reuse'], {'mode': 'resumed', 'session': rec['provider_session']})
+        self.assertEqual(native.mutations(), [('terminal', 'create'), ('orchestration', 'run-use')])
+
+    def test_524_parked_lead_resume_holds_on_unclear_runtime_change_live_pane_retired_and_unproved_exit(self):
+        untagged = self._fixture_missing_run_524('run-show-missing')
+
+        # 1) Runtime changes between before-inventory and after-inventory -> holds with retry guidance.
+        rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
+        native, _ = self._missing_run_native_524(rec, untagged, runtime='rt-524-a')
+        list_calls = 0
+        orig_orca = native.orca
+
+        def list_flip(*words, **kwargs):
+            nonlocal list_calls
+            if words[:2] == ('terminal', 'list'):
+                list_calls += 1
+                if list_calls == 2:
+                    native.runtime = 'rt-524-b'
+            return orig_orca(*words, **kwargs)
+
+        native.orca = list_flip
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_rt = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+        self.assertEqual((res_rt['ok'], res_rt['outcome'], res_rt['code']),
+                         (False, 'held', 'rebind_runtime_changed'), res_rt)
+        self.assertIn('send the same request again', res_rt['message'].lower())
+        self.assertEqual(native.mutations(), [])
+
+        # 2) Run appears on the second reading -> holds with retry guidance.
+        rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
+        native, _ = self._missing_run_native_524(rec, untagged)
+        show_calls = 0
+
+        def show_reappears(words):
+            nonlocal show_calls
+            show_calls += 1
+            if show_calls == 1:
+                return dict(untagged)
+            return native.reply(run={'id': rec['run'], 'coordinator_handle': None,
+                                     'consumer_generation': rec['run_generation'], 'legacy': 0})
+
+        native.overrides[('orchestration', 'run-show')] = show_reappears
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_reappear = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+        self.assertEqual((res_reappear['ok'], res_reappear['outcome'], res_reappear['code']),
+                         (False, 'held', 'run_binding_changed'), res_reappear)
+        self.assertIn('send the same request again', res_reappear['message'].lower())
+        self.assertEqual(native.mutations(), [])
+
+        # 3) Unclear error reply -> starts nothing and names reason.
+        rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
+        native, _ = self._missing_run_native_524(rec, {'ok': False, 'code': 'internal_error', 'outage': False})
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_err = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+        self.assertEqual((res_err['ok'], res_err['outcome']), (False, 'held'), res_err)
+        self.assertTrue(res_err['message'])
+        self.assertEqual(native.mutations(), [])
+
+        # 4) Live pane in the lead worktree -> holds with inspection advice and zero mutations.
+        rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
+        native, _ = self._missing_run_native_524(rec, untagged)
+        native.panes[native.new['handle']] = dict(native.new, connected=True)
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_live = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+        self.assertEqual((res_live['ok'], res_live['outcome'], res_live['code']),
+                         (False, 'held', 'run_not_found'), res_live)
+        self.assertIn('Inspect', res_live['message'])
+        self.assertEqual(native.mutations(), [])
+
+        # 5) Retired Run -> nothing starts, sentence names what to do next (without bring-back/reestablish).
+        rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
+        native = RunWriterNative(rec, live=False)
+        native.runtime = rec['orca_runtime']
+        native.panes.clear()
+        native.overrides[('orchestration', 'run-show')] = lambda words: native.reply(
+            run={'id': rec['run'], 'coordinator_handle': None, 'consumer_generation': 6,
+                 'legacy': 0, 'status': 'retired'})
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_ret = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+        self.assertEqual((res_ret['ok'], res_ret['outcome'], res_ret['code']),
+                         (False, 'held', 'run_unverified'), res_ret)
+        self.assertIn('reconcile or retire', res_ret['message'].lower())
+        self.assertNotIn('bring-back', res_ret['message'])
+        self.assertNotIn('reestablish', res_ret['message'])
+        self.assertEqual(native.mutations(), [])
+
+        # 6) Unproved exit of old session on same boot -> holds retained_exit_unproved.
+        rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=False)
+        native, _ = self._missing_run_native_524(rec, untagged)
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_exit = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+        self.assertEqual((res_exit['ok'], res_exit['outcome'], res_exit['code']),
+                         (False, 'held', 'retained_exit_unproved'), res_exit)
+        self.assertEqual(native.mutations(), [])
+
+        # 7) Session absence re-checked right before launch (first check passes, second check before create fails).
+        rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
+        native, _ = self._missing_run_native_524(rec, untagged)
+        absence_checks = iter((True, False))
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            stack.enter_context(patch.object(rt, '_prove_session_absent', side_effect=lambda *a, **kw: next(absence_checks)))
+            res_abs = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+        self.assertEqual((res_abs['ok'], res_abs['outcome'], res_abs['code']),
+                         (False, 'held', 'rebind_process_unverified'), res_abs)
+        self.assertEqual(native.mutations(), [])
+
+    def test_524_host_command_and_dev_roles_resume_behave_same_and_route_choice_keeps_card(self):
+        import om_decisions as dec
+        untagged = self._fixture_missing_run_524('run-show-missing')
+
+        # 1) Host CLI and dev.roles.resume both start fresh on missing Run with identical message.
+        rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
+        cli_native, _ = self._missing_run_native_524(rec, untagged, new_run_id='run_cli524')
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            stack.enter_context(patch.object(rt, 'Native', return_value=cli_native))
+            stack.enter_context(patch.object(st, 'Store', return_value=self.store))
+            out = io.StringIO()
+            with patch('sys.stdout', out):
+                rc = rt.main(['lead', 'os', 'resume', '--json', 'apply'])
+        self.assertEqual(rc, 0)
+        cli_res = json.loads(out.getvalue())
+        self.assertEqual((cli_res['ok'], cli_res['action'], cli_res['code']), (True, 'resume', 'started'))
+        self.assertEqual(
+            cli_res['message'],
+            'Started fresh: the old work list was gone, so the old conversation does not continue.',
+        )
+
+        rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
+        cap_native, _ = self._missing_run_native_524(rec, untagged, new_run_id='run_cap524')
+        admin = adm.Admin(store=self.store, registered=['os'], runner=lambda argv, **kw: (0, b'', b''))
+        op = self.store.create({'capability': 'dev.roles.resume', 'args': {'role': 'lead', 'project': 'os'}, 'state': 'starting'})
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            stack.enter_context(patch.object(rt, 'Native', return_value=cap_native))
+            cap_out = rt._front_role(op, {'role': 'lead', 'project': 'os'}, {}, admin=admin)
+        self.assertTrue(cap_out['ok'])
+        self.assertEqual(cap_out['role_result']['message'], cli_res['message'])
+        self.assertEqual(cap_out['op']['verdict'], cli_res['message'])
+
+        # 2) Chosen model, effort or agent on dev.roles.resume still requires its confirmation card.
+        self.assertIsNone(dec.confirm_row('dev.roles.resume', {'role': 'lead', 'project': 'os'}))
+        for extra in ({'model': 'claude-opus-5-6'}, {'effort': 'high'},
+                      {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'high'}):
+            with self.subTest(extra=extra):
+                self.assertIsNotNone(dec.confirm_row('dev.roles.resume', {'role': 'lead', 'project': 'os', **extra}))
+
+    def test_524_never_two_sessions_or_runs_on_lost_reply_repeat_or_interruption(self):
+        untagged = self._fixture_missing_run_524('run-show-missing')
+
+        # (a) Lost reply on run-create replays exact run_request -> 1 terminal create, 1 Run.
+        rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
+        native, created_runs = self._missing_run_native_524(rec, untagged, new_run_id='run_replay524')
+
+        def run_create_lost(words):
+            handle = words[words.index('--from') + 1]
+            row = {'id': 'run_replay524', 'coordinator_handle': handle, 'consumer_generation': 1, 'legacy': 0}
+            if '--retry-request' in words:
+                self.assertEqual(words[words.index('--retry-request') + 1], native.request)
+                return native.reply(run=dict(row))
+            created_runs['run_replay524'] = row
+            return {'ok': False, 'code': 'runtime_timeout', 'run_request': native.request}
+
+        native.overrides[('orchestration', 'run-create')] = run_create_lost
+        native.overrides[('orchestration', 'request-show')] = lambda words: native.reply(
+            requestId=native.request, method='orchestration.runCreate', state='completed',
+        )
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_lost = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+        self.assertEqual((res_lost['ok'], res_lost['code']), (True, 'started'), res_lost)
+        self.assertEqual(res_lost['record']['run'], 'run_replay524')
+        self.assertEqual(len([m for m in native.mutations() if m == ('terminal', 'create')]), 1)
+
+        # (b) Repeated request after fresh start: dev.roles.resume (same client_ref) returns same result,
+        # and host command returns already_running; neither starts a second session or Run.
+        rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
+        rep_native, _ = self._missing_run_native_524(rec, untagged, new_run_id='run_rep524')
+        self.store.update_state(lambda s: s.update(setup={'release': '4.0.0', 'by': 'owner-ssh'}, mode='normal'))
+        policy_path = self.store.root / 'admin.json'
+        policy_path.write_text(json.dumps({'owner': {'login': 'j3w1', 'github_id': 1000001}}), encoding='utf-8')
+        owner = {'kind': 'owner', 'peer': 'owner', 'session': 'session-524.scope'}
+        req = {'v': 3, 'capability': 'dev.roles.resume', 'args': {'role': 'lead', 'project': 'os'},
+               'client_ref': 'resume-524-repeat'}
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            stack.enter_context(patch.object(adm, 'POLICY', policy_path))
+            admin = adm.Admin(store=self.store, registered=['os'], runner=lambda argv, **kw: (0, b'', b''))
+            stack.enter_context(patch.object(rt, 'Native', return_value=rep_native))
+            stack.enter_context(patch.object(adm, 'Admin', return_value=admin))
+            first = admin.request(req, owner)
+            ran = admin.run_front(first['op']['id'])
+            self.assertTrue(ran['ok'], ran)
+            self.assertEqual(
+                ran['role_result']['message'],
+                'Started fresh: the old work list was gone, so the old conversation does not continue.',
+            )
+            second = admin.request(req, owner)
+            self.assertTrue(second.get('duplicate'), second)
+            self.assertEqual(second['op']['id'], first['op']['id'])
+            self.assertEqual(second['op']['verdict'], ran['role_result']['message'])
+            self.assertEqual(self.store.read(second['op']['id'])['role_result'], ran['role_result'])
+
+            # Host command repeated on the now-running lead returns already_running with zero new creates.
+            stack.enter_context(patch.object(st, 'Store', return_value=self.store))
+            stack.enter_context(patch.object(rt, '_inspect_live_role_pane',
+                                             return_value=('live_provider', {'pid': 300, 'start_ticks': '700'})))
+            out = io.StringIO()
+            with patch('sys.stdout', out):
+                rc = rt.main(['lead', 'os', 'resume', '--json', 'apply'])
+        self.assertEqual(rc, 0)
+        cli_rep = json.loads(out.getvalue())
+        self.assertEqual((cli_rep['ok'], cli_rep['code']), (True, 'already_running'), cli_rep)
+        self.assertEqual(len([m for m in rep_native.mutations() if m == ('terminal', 'create')]), 1)
+        self.assertEqual(len([m for m in rep_native.mutations() if m == ('orchestration', 'run-create')]), 1)
+
+        # (c) Interruption between terminal create and run-create leaves pending; repeat holds role_launch_pending.
+        rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
+        int_native, _ = self._missing_run_native_524(rec, untagged, new_run_id='run_int524')
+        int_native.overrides[('orchestration', 'run-create')] = lambda _: {'ok': False, 'code': 'runtime_timeout'}
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_int = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=int_native)
+            self.assertEqual((res_int['ok'], res_int['outcome'], res_int['code']),
+                             (False, 'unknown', 'run_create_unverified'), res_int)
+            self.assertIsNotNone(self.records.get('lead', 'os')['pending'])
+            res_again = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=int_native)
+            self.assertEqual((res_again['ok'], res_again['outcome'], res_again['code']),
+                             (False, 'held', 'role_launch_pending'), res_again)
+        self.assertEqual(len([m for m in int_native.mutations() if m == ('terminal', 'create')]), 1)
+        self.assertEqual(len([m for m in int_native.mutations() if m == ('orchestration', 'run-create')]), 1)
 
     def test_939_missing_run_fail_closed_for_occupied_non_reestablish_and_bad_create(self):
         rec, _ = self._make_lead_record_923(state='parked', run_generation=6)

@@ -421,8 +421,20 @@ def start(kind, commit, run, *, retry=None):
             details.update(resumes=retry, transaction=previous['transaction'],
                            controller_units=previous.get('controller_units', []),
                            projects_checked=previous.get('projects_checked', False))
+            if previous.get('prior_version'):
+                details['prior_version'] = previous['prior_version']
+            if previous.get('prior_commit'):
+                details['prior_commit'] = previous['prior_commit']
             if details['projects_checked'] and previous.get('project_advisory'):
                 details['project_advisory'] = previous['project_advisory']
+        else:
+            from om_kit import installed_release
+            prior = installed_release()
+            if isinstance(prior, dict) and prior.get('state') == 'ok':
+                if prior.get('version'):
+                    details['prior_version'] = prior['version']
+                if prior.get('source_commit'):
+                    details['prior_commit'] = prior['source_commit']
         return _submit(_queue(kind, commit, run, **details))
 
 
@@ -499,6 +511,11 @@ def _install(job):
     if job.get('expected_base') and receipt is not None:
         raise TransactionChanged('The requested release was installed before the detached retry started.')
     if not job.get('resumes') and receipt is None:
+        if not job.get('prior_version'):
+            from om_kit import installed_release
+            prior = installed_release()
+            if isinstance(prior, dict) and prior.get('state') == 'ok':
+                _save(job, prior_version=prior.get('version') or '', prior_commit=prior.get('source_commit') or '')
         expected = job.get('expected_base')
         env = {**os.environ, 'OM_DETACHED_RELEASE': '1', 'OM_RELEASE_JOB_ID': job['id']}
         env.pop('OM_RELEASE_RETRY_BASE', None)
@@ -834,8 +851,37 @@ def _check_capabilities(job):
             if updated_raw:
                 core.atomic(RECORD, json.dumps(tx_raw, indent=2) + '\n', 0o644)
             write_sweep_ready(tx, save_tx=False)
+            if BLOCKED_VERSIONS_PATH.parent.exists() and os.access(BLOCKED_VERSIONS_PATH.parent, os.W_OK):
+                if job.get('mode') == 'unattended':
+                    try:
+                        if not settle_blocked_version(tx.to_version, succeeded=True, commit=tx.source_commit or '',
+                                                      path=BLOCKED_VERSIONS_PATH, expected_uid=os.geteuid()):
+                            print(f'Blocked-versions record {BLOCKED_VERSIONS_PATH} is unreadable; version {tx.to_version} remains unsettled.', flush=True)
+                    except (ValueError, OSError):
+                        print(f'Blocked-versions record {BLOCKED_VERSIONS_PATH} could not be updated; version {tx.to_version} remains unsettled.', flush=True)
+                else:
+                    note = reconcile_ordinary_blocked_versions(
+                        job.get('prior_version') or tx.from_version, tx.to_version,
+                        prior_commit=job.get('prior_commit') or '',
+                        path=BLOCKED_VERSIONS_PATH, expected_uid=os.geteuid())
+                    if note:
+                        print(note, flush=True)
+        failed_ver = (tx.to_version if tx is not None else None) or (
+            ((pending_recover.get('record') or {}).get('candidate') or {}).get('version')
+            if isinstance(pending_recover, dict) else None)
     if pending_recover is not None:
         res = lane.run_pending_recover(pending_recover)
+        if res.get('status') in ('FAILED_RESTORED', 'FAILED') and failed_ver:
+            if BLOCKED_VERSIONS_PATH.parent.exists() and os.access(BLOCKED_VERSIONS_PATH.parent, os.W_OK):
+                try:
+                    with management_lock():
+                        settled = settle_blocked_version(
+                            failed_ver, succeeded=False, commit=job.get('commit') or '',
+                            reason='automatic_return', path=BLOCKED_VERSIONS_PATH, expected_uid=os.geteuid())
+                    if not settled:
+                        print(f'Blocked-versions record {BLOCKED_VERSIONS_PATH} is unreadable; failed version {failed_ver} remains unsettled.', flush=True)
+                except (ValueError, OSError):
+                    print(f'Blocked-versions record {BLOCKED_VERSIONS_PATH} could not be updated; failed version {failed_ver} remains unsettled.', flush=True)
         cmd = res.get('recovery_command') or ''
         if res.get('status') == 'RESTORE':
             msg = f"Recovery left in RESTORE ({res.get('code') or 'incomplete'}). Run: {cmd}" if cmd else f"Recovery left in RESTORE ({res.get('code') or 'incomplete'})."
