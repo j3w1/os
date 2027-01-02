@@ -179,7 +179,7 @@ class RealOsConsumerTests(PodCase):
         import om_toolchain as tc
         from pod import installer as pod_installer
 
-        pin = tc.pins(OS_ROOT / "kit")["pod"]
+        expected_version = (POD_PACKAGE_ROOT / "VERSION").read_text(encoding="ascii").strip()
         expected_digest = pod_installer.bundle_digest(POD_PACKAGE_ROOT)
         home = (self.tmp / "tc-home").resolve()
         placed = home / ".agents/skills/pod"
@@ -189,12 +189,12 @@ class RealOsConsumerTests(PodCase):
         receipt.write_text(json.dumps({
             "schema": "pod-install/v1",
             "status": "installed",
-            "target": {"version": pin["version"], "digest": expected_digest},
+            "target": {"version": expected_version, "digest": expected_digest},
         }), encoding="utf-8")
 
         with patch.object(tc, "HOME", home):
             material = tc.pod_material()
-        self.assertEqual(material["version"], pin["version"])
+        self.assertEqual(material["version"], expected_version)
         self.assertEqual(material["bundle_digest"], expected_digest)
         self.assertEqual(len(material["blobs"]), 39)
         expected_version_blob = hashlib.sha1(

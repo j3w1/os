@@ -40,7 +40,8 @@ def render() -> str:
     lines += ['', '**Tools OS verifies** (`TOOLS`; `pinned` ones are installed at their pin and restored by '
               '`update apply --missing`):', '', '| Tool | toolchain.json path | Need | Arrives |', '|---|---|---|---|']
     for tool, d in om_inventory.TOOLS.items():
-        lines.append('| ' + tool + ' | `' + '.'.join(d['pin']) + '` | ' + d['need'] + ' | ' + d['via'] + ' |')
+        pin_cell = '`' + '.'.join(d['pin']) + '`' if d['pin'] else '—'
+        lines.append('| ' + tool + ' | ' + pin_cell + ' | ' + d['need'] + ' | ' + d['via'] + ' |')
     lines += ['', '**Setup after installation** (`SETUP`; owner authority, never missing software):', '',
               '| Id | Role | What | How |', '|---|---|---|---|']
     for s in om_inventory.SETUP:
