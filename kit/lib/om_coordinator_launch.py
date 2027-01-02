@@ -3567,8 +3567,102 @@ def _recover_analyst_locked(adapter, runtime, rec, *, session, status_root, proc
         fd = lock_stack.enter_context(lock())
         _locked_analyst(fd, expected=rec)
         pending = _read_analyst_attempt(fd)
+        created_tab = (pending.get('created_terminal')
+                       if isinstance(pending, dict) and pending.get('kind') == 'fence_in_place'
+                       and pending.get('stage') == 'launching'
+                       and isinstance(pending.get('created_terminal'), dict)
+                       and isinstance(pending['created_terminal'].get('handle'), str) else None)
         tabs = _analyst_tabs(rec, (pending or {}).get('terminal'), designers=[*_designer_panes(fd), *beside])
         rows, own = _analyst_inventory(adapter, runtime, rec, tabs, reading=True)
+
+        def close_os_created(row, created_ref, *, attempt_ticket, attempt_boot, attempt_runtime, all_rows):
+            if attempt_boot == boot and attempt_ticket and _launcher_alive(attempt_ticket, proc=proc):
+                raise Refused('analyst_attempt_pending')
+
+            def _same_created_row(candidate, inv_rows, *, check_incarnation=True):
+                return (isinstance(candidate, dict)
+                        and candidate.get('handle') == created_ref['handle']
+                        and candidate.get('connected') is False
+                        and candidate.get('orphaned') is not True
+                        and candidate.get('executionHostId') == 'local'
+                        and candidate.get('worktreeId') == rec['workspace_id']
+                        and candidate.get('worktreePath') == old['worktreePath']
+                        and not candidate.get('workerId') and not candidate.get('taskId')
+                        and candidate.get('agentIdentity') in (None, '', 'shell')
+                        and isinstance(candidate.get('tabId'), str) and bool(candidate['tabId'])
+                        and isinstance(candidate.get('leafId'), str) and bool(candidate['leafId'])
+                        and sum(r.get('tabId') == candidate['tabId'] for r in inv_rows) == 1
+                        and (not created_ref.get('tabId') or candidate['tabId'] == created_ref['tabId'])
+                        and (not created_ref.get('leafId') or candidate['leafId'] == created_ref['leafId'])
+                        and (not check_incarnation or not created_ref.get('incarnationId')
+                             or candidate.get('incarnationId') == created_ref['incarnationId']))
+
+            def _require_unowned_by_run_or_agent(candidate):
+                current_run, _ = roles._rebind_read(adapter, 'orchestration', 'run-current', '--from',
+                                                    candidate['handle'], runtime=runtime)
+                if 'run' not in current_run or current_run['run'] is not None:
+                    raise Refused('analyst_attempt_pending')
+                pane_key = f"{candidate['tabId']}:{candidate['leafId']}"
+                if any(not isinstance(agent_row, dict)
+                       or (agent_row.get('paneKey') == pane_key and agent_row.get('state') != 'done')
+                       for agent_row in _listed_agents(adapter, runtime)):
+                    raise Refused('analyst_attempt_pending')
+
+            if is_processless_disconnected_terminal(row):
+                if not _same_created_row(row, all_rows, check_incarnation=False):
+                    raise Refused('analyst_attempt_pending')
+                _require_unowned_by_run_or_agent(row)
+                roles.close_dead_tab(adapter, row, runtime, session=session, proc=proc,
+                                     effect_check=effect_check, closed=record_close)
+                return
+            if attempt_runtime != runtime or not _same_created_row(row, all_rows, check_incarnation=True):
+                raise Refused('analyst_attempt_pending')
+
+            fresh_row = roles.live_terminal(adapter, row['handle'], runtime)
+            if fresh_row is None:
+                return
+            if not _same_created_row(fresh_row, all_rows):
+                raise Refused('analyst_attempt_pending')
+            effect_check()
+            roles.prove_tab_unused(fresh_row, session, worktree=old['worktreePath'], proc=proc)
+            _require_unowned_by_run_or_agent(fresh_row)
+            inv_before, _ = roles.recovery_inventory(adapter, runtime)
+            fresh_row = roles.live_terminal(adapter, row['handle'], runtime)
+            if fresh_row is None:
+                return
+            if not _same_created_row(fresh_row, inv_before):
+                raise Refused('analyst_attempt_pending')
+            close_reply = roles._local_role_call(adapter, 'terminal', 'close', '--terminal', fresh_row['handle'], write=True)
+            if not isinstance(close_reply, dict) or close_reply.get('ok') is not True:
+                raise Refused('analyst_attempt_pending')
+            inv_after, _ = roles.recovery_inventory(adapter, runtime)
+            if any(r.get('handle') == fresh_row['handle'] for r in inv_after):
+                raise Refused('analyst_attempt_pending')
+            left = roles.live_terminal(adapter, fresh_row['handle'], runtime)
+            if left is not None:
+                closed_reason = roles.operator_closed_reason(
+                    left, fresh_row['handle'],
+                    incarnation=fresh_row.get('incarnationId'),
+                    pane_key=f"{fresh_row['tabId']}:{fresh_row['leafId']}",
+                    session=session, worktree=old['worktreePath'], proc=proc,
+                )
+                if closed_reason is not None:
+                    raise Refused('analyst_attempt_pending')
+            record_close(fresh_row['handle'])
+
+        # If an earlier OS-created launching attempt left a disconnected empty tab, prove it unused and close it.
+        if (created_tab is not None and not live_only
+                and (pending.get('boot_id') != boot
+                     or (pending.get('ticket') and not _launcher_alive(pending['ticket'], proc=proc)))):
+            dead_created = [tab for tab in rows if tab.get('handle') == created_tab['handle']]
+            if len(dead_created) > 1:
+                raise Refused('analyst_attempt_pending')
+            if len(dead_created) == 1:
+                before_effect()
+                close_os_created(dead_created[0], created_tab, attempt_ticket=pending.get('ticket'),
+                                 attempt_boot=pending.get('boot_id'), attempt_runtime=pending.get('runtime'),
+                                 all_rows=rows)
+                rows, own = _analyst_inventory(adapter, runtime, rec, tabs, reading=True)
         # The file stays until the seat is back or a new attempt replaces it, so a crash here loses nothing.
         # A start by hand leaves its file too. Once it published this very receipt it is over, and settled like an old one.
         expired = pending if pending is not None and (_analyst_attempt_published(pending, rec) or _analyst_attempt_expired(
@@ -3733,18 +3827,40 @@ def _recover_analyst_locked(adapter, runtime, rec, *, session, status_root, proc
                                '--text', 'exec ' + command, '--enter', write=True)
     else:
         created = roles._local_role_call(adapter, 'terminal', 'create', '--worktree', rec['workspace_selector'],
-                                         '--title', title, '--command', command, write=True)
+                                         '--title', title, '--command', 'exec ' + command, write=True)
         if _reply_runtime(created) != runtime:
             raise Refused('analyst_attempt_pending')
-        handle = (roles._native_field(created, 'terminal') or {}).get('handle')
+        created_term = roles._native_field(created, 'terminal') or {}
+        handle = created_term.get('handle')
         if not HANDLE.fullmatch(str(handle)):
             raise Refused('analyst_attempt_pending')
+        created_ref = {'handle': handle}
+        if all(isinstance(created_term.get(key), str) and created_term[key] for key in ('tabId', 'leafId')):
+            created_ref.update(tabId=created_term['tabId'], leafId=created_term['leafId'])
+        if isinstance(created_term.get('incarnationId'), str) and created_term['incarnationId']:
+            created_ref['incarnationId'] = created_term['incarnationId']
+        with lock() as record_fd:
+            current_attempt = _read_analyst_attempt(record_fd)
+            if (isinstance(current_attempt, dict) and current_attempt.get('ticket') == ticket
+                    and current_attempt.get('stage') == 'launching'):
+                save(record_fd, dict(current_attempt, created_terminal=created_ref))
     roles._wait_seat_ready(adapter, handle, deadline=deadline)
     with contextlib.ExitStack() as lock_stack:
         fd = lock_stack.enter_context(lock())
         saved, pending = _locked_analyst(fd), _read_analyst_attempt(fd)
         if (not pending or pending.get('ticket') != ticket or pending.get('stage') != 'published'
                 or pending.get('successor_digest') != digest(saved) or saved['terminal']['handle'] != handle):
+            if (not pane and isinstance(pending, dict) and pending.get('ticket') == ticket
+                    and pending.get('stage') == 'launching'):
+                with contextlib.suppress(OSError, ValueError, roles.RoleProblem, Refused):
+                    inv, _ = roles.recovery_inventory(adapter, runtime)
+                    dead = next((row for row in inv if row.get('handle') == handle and row.get('connected') is False), None)
+                    if dead is not None:
+                        close_os_created(dead, created_ref, attempt_ticket=ticket, attempt_boot=boot,
+                                         attempt_runtime=runtime, all_rows=inv)
+                        effect_check()
+                        os.unlink(_ANALYST_RECOVERY_ATTEMPT, dir_fd=fd)
+                        os.fsync(fd)
             if session:
                 _require_analyst_process_access(proc)
             raise Refused('analyst_attempt_pending')
@@ -14422,6 +14538,45 @@ def _sealed_coordinator_sessions(worktree, *, objective_id, run_id, handle):
     }
 
 
+def _saved_codex_coordinator_sessions(worktree, route, tabs, *, worktree_id=None):
+    """Codex session UUIDs Orca saved for these exact panes, only when Orca's saved layout still places each tab in this worktree."""
+    import om_orca_status_prune as saved
+    from om_roles_thin import _retained_session_file
+
+    if route.get('agent') != 'codex':
+        return set()
+    try:
+        snapshot = saved.owner_saved_panes()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return set()
+    saved_tabs = snapshot.get('tabs') if isinstance(snapshot, dict) else None
+    conversations = snapshot.get('conversations') if isinstance(snapshot, dict) else None
+    if not isinstance(saved_tabs, dict) or not isinstance(conversations, dict):
+        return set()
+    found = set()
+    for tab in tabs:
+        if not isinstance(tab, dict):
+            continue
+        tab_id, leaf_id = tab.get('tabId'), tab.get('leafId')
+        if not (isinstance(tab_id, str) and tab_id and isinstance(leaf_id, str) and leaf_id):
+            continue
+        expected_wt = worktree_id or tab.get('worktreeId')
+        if not (isinstance(expected_wt, str) and expected_wt):
+            continue
+        if tab.get('worktreeId') and tab['worktreeId'] != expected_wt:
+            continue
+        entry = saved_tabs.get(tab_id)
+        if (not isinstance(entry, (list, tuple)) or len(entry) < 2
+                or entry[0] != expected_wt
+                or not isinstance(entry[1], (list, tuple)) or leaf_id not in entry[1]):
+            continue
+        candidate = conversations.get(f'{tab_id}:{leaf_id}')
+        if (isinstance(candidate, str) and UUID.fullmatch(candidate)
+                and _retained_session_file(candidate, {'worktree': str(worktree)}, route)):
+            found.add(candidate)
+    return found
+
+
 def _live_coordinator_session(adapter, runtime, pane, route, *, proc):
     """The conversation the provider in this pane is on, from its own record, command line or footer, or a hold."""
     from om_orca_restart import _current_claude_session, _session
@@ -15263,8 +15418,9 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
         if len(live) > 1 and not any(old['worktree_id'] == space['id'] for old in workers['old']):
             raise _hold_seat('duplicate_tabs', 'Several coordinator tabs are live: ' + ', '.join(t['handle'] for t in live))
         holder, owned = run['coordinator_handle'], []
+        live_single = live[0]['handle'] if len(live) == 1 else None
         receipt = _find_coordinator_receipt(worktree, objective_id=row.objective, run_id=row.run, run_holder=holder,
-                                            live_handle=live[0]['handle'] if len(live) == 1 else None, former=owned,
+                                            live_handle=live_single, former=owned,
                                             sealed_source=(row.repository, row.branch))
         route, own = receipt['route'], receipt['terminal']
         item['old_handle'] = own['handle']
@@ -15287,14 +15443,20 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
             proved = _sealed_coordinator_sessions(worktree, objective_id=row.objective, run_id=row.run, handle=own['handle'])
             for tab in filter(None, (own, pane)):
                 proved.add(_recorded_coordinator_session(worktree, tab, row.objective, row.run))
+            decided = own['handle'] in (holder, live_single)
+            saved_tabs = [own] if decided else list(owned)
+            if pane is not None and (not live or pane['handle'] == own['handle']):
+                saved_tabs.append(pane)
+            proved.update(_saved_codex_coordinator_sessions(worktree, route, saved_tabs, worktree_id=space['id']))
             proved.discard(None)
             if len(proved) == 1:
                 session = proved.pop()
-            elif live and own['handle'] == pane['handle']:
+            elif not proved and live and own['handle'] == pane['handle']:
                 session = _live_coordinator_session(adapter, view['runtime'], pane, route, proc=proc)
             else:
                 raise _hold_seat('coordinator_session_unproved', (
-                    'Neither the receipt, its live pane, one sealed capture nor an earlier recovery names the conversation.'))
+                    'Multiple conversations found for this coordinator.' if len(proved) > 1
+                    else 'Neither the receipt, its live pane, one sealed capture nor an earlier recovery names the conversation.'))
         panes = {tab['handle']: tab for tab in (*owned, own, *filter(None, (pane,)))}
         former = [{'terminal': handle, 'incarnation': tab['incarnationId'], 'pane_key': f"{tab['tabId']}:{tab['leafId']}"}
                   for handle, tab in panes.items()]

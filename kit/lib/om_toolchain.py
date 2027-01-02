@@ -119,7 +119,12 @@ def _metadata(tool):
             return missing('Pod bundle/install record is absent')
         except (OSError, ValueError) as e:
             return unknown('Pod bundle identity is not verified: ' + str(e))
-        return dict(seen(material['version'], 'verified bundle bytes'), bundle_digest=material['bundle_digest'])
+        managed = material.get('managed_by') == 'os'
+        out = dict(seen(material['version'], 'verified OS-managed bundle bytes' if managed else 'verified bundle bytes'),
+                   bundle_digest=material['bundle_digest'])
+        if managed:
+            out.update(managed_by='os', os_release=material.get('os_release'))
+        return out
     if tool == 'oh-my-zsh':
         git = HOME / '.oh-my-zsh/.git'
         try:
@@ -348,11 +353,14 @@ def inspect_pins(doc):
         try:
             if name == 'agy' and value is None and details.get(name):
                 raise ValueError(details[name]['reason'])
-            order = version_order(value, reviewed, name)
             if name == 'pod':
                 material = pod_material()
+                if material.get('managed_by') == 'os':
+                    continue
                 if material['version'] != value:
                     raise ValueError('Pod changed during pin inspection')
+            order = version_order(value, reviewed, name)
+            if name == 'pod':
                 if not order and material['bundle_digest'] != doc['pod']['bundle_digest']:
                     raise ValueError('same-version Pod bytes differ from the reviewed bundle; review, do not repin')
             if order:
@@ -408,12 +416,19 @@ def pin_report(doc, observed, newer, older, errors):
             state, reason = 'blocked', 'installed version is older; maintenance is required'
         elif name == 'hermes' and value != reviewed:
             state, reason = 'skipped', 'optional service is absent or awaiting activation'
+        elif name == 'pod' and value is not None and _pod_is_managed():
+            state, reason = 'skipped', 'managed by OS release; pin publication disabled'
         elif value == reviewed:
             state, reason = 'unchanged', 'matches reviewed pins'
         else:
             state, reason = 'blocked', 'installed identity cannot be established'
         rows.append({'tool': name, 'state': state, 'installed': value, 'reviewed': reviewed, 'reason': reason})
     return rows
+
+
+def _pod_is_managed() -> bool:
+    import om_pod_install
+    return om_pod_install.is_os_managed(HOME, env={})
 
 
 def verify_pod_pin(pin):
@@ -519,12 +534,19 @@ def pod_material():
         digest.update(name.encode() + b'\0' + len(data).to_bytes(8, 'big') + data)
         blobs['skills/pod/' + name] = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
     identity = digest.hexdigest()
+    import om_pod_install
     record = json.loads(read(HOME / '.local/share/pod/install.json', 65536))
-    if (not isinstance(record, dict) or record.get('schema') != 'pod-install/v1'
+    schema = record.get('schema') if isinstance(record, dict) else None
+    managed = (schema == om_pod_install.RECEIPT_SCHEMA and record.get('managed_by') == 'os'
+               and om_pod_install._valid_os_release(record.get('os_release')))
+    if (not isinstance(record, dict) or (schema != 'pod-install/v1' and not managed)
             or record.get('status') != 'installed' or not isinstance(record.get('target'), dict)
             or record['target'] != {'version': version, 'digest': identity}):
         raise ValueError('Pod install marker does not match the actual installed bundle')
-    return {'version': version, 'bundle_digest': identity, 'blobs': blobs}
+    out = {'version': version, 'bundle_digest': identity, 'blobs': blobs}
+    if managed:
+        out.update(managed_by='os', os_release=record['os_release'])
+    return out
 
 
 #: The most published Pod commits one pin lookup inspects, published main included.
@@ -809,7 +831,9 @@ def compare(kit: pathlib.Path, installed_kit: str | None = None,
             if value is not None:
                 reviewed.append((tool, hermes_identity(p)))
         elif tool == 'pod':
-            if p.get('pod') is not None:
+            if seen_.get('pod', {}).get('managed_by') == 'os':
+                reviewed.append((tool, 'managed by OS'))
+            elif p.get('pod') is not None:
                 reviewed.append((tool, value))
         else:
             reviewed.append((tool, str(value) if tool == 'node' else value))
@@ -821,7 +845,10 @@ def compare(kit: pathlib.Path, installed_kit: str | None = None,
             out.append({'tool': name, 'reviewed': reviewed, 'installed': installed, 'verdict': verdict})
             continue
         o = seen_.get(name, {'state': 'present', 'source': 'marker', 'reason': ''})
-        if reviewed is None:
+        if name == 'pod' and o.get('managed_by') == 'os':
+            verdict = CURRENT
+            o = dict(o, reason='managed by OS')
+        elif reviewed is None:
             verdict = UNKNOWN
         elif installed is None:
             # Absent only when that was proven; a probe that could not answer is not a verdict.
