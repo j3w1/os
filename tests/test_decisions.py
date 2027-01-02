@@ -705,6 +705,7 @@ class AutoInstallOnCardTests(unittest.TestCase):
                 admin._admit(cap, {}, 'owner', {'kind': 'owner'}, 'ref-nocard', {})
             self.assertEqual(ctx.exception.code, 'confirm_card')
 
+            store.update_state(lambda s: s.update(setup={'release': '4.0.0', 'by': 'owner-ssh'}, mode='normal'))
             epoch = store.state()['epoch']
             with self.assertRaises(adm.Refusal) as ctx:
                 admin.effect_binding({'id': 'op-5', 'capability': cap.id, 'args': {}, 'state': 'planned',
