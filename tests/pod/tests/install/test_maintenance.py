@@ -63,7 +63,7 @@ class DoctorTests(PodCase):
         self.assertNotIn("install.sh", report["next"])
         self.assertEqual(receipt.read_text(), "{not json")
 
-    def test_update_refuses_standalone_and_names_os_command(self):
+    def test_update_takes_no_arguments(self):
         arg_errors = StringIO()
         with redirect_stderr(arg_errors), patch("pod.installer.main") as installer_main:
             self.assertEqual(maintenance.update(["--force"]), 2)
