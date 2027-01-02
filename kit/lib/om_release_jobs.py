@@ -1204,9 +1204,8 @@ def reconcile_ordinary_blocked_versions(prior_version: str | None, target_versio
     """Update blocked-versions ledger after a successful hand-started install. Never raises."""
     import om_auto_install as ai
 
-    path = BLOCKED_VERSIONS_PATH if path is None else pathlib.Path(path)
-
     try:
+        path = BLOCKED_VERSIONS_PATH if path is None else pathlib.Path(path)
         try:
             os.lstat(path)
             existed = True
