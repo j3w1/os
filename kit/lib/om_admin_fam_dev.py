@@ -1363,9 +1363,9 @@ def plan_reboot(args, ctx) -> dict:
             if is_running_blocker(reason):
                 raise PlanError('busy', reason)
             if recover_guard:
-                raise PlanError('busy', reason + ' Ask for a reboot card to continue without a neighbour answer.')
+                raise PlanError('busy', reason[:115].rstrip() + ' Ask for a reboot card to continue without a neighbour answer.')
             if not has_no_answer:
-                raise PlanError('consequence', reason + ' Ask on a fresh card with consequence: ' + NO_ANSWER_CONSEQUENCE)
+                raise PlanError('consequence', reason[:140].rstrip() + ' Ask on a fresh card with consequence: ' + NO_ANSWER_CONSEQUENCE)
     return {'boot_id': c.boot_id(), 'reboot_pending': c.reboot_pending(),
             **({'recover_idle_guard': True} if recover_guard else {}),
             **({'notice': 'It also ends ' + ', '.join(cut[:6]) + '.'} if cut else {})}
@@ -1558,13 +1558,15 @@ def _refuse_busy_reboot(step, *, store, read) -> None:
         raise StepError('busy', reason, definite=True)
     if has_neighbour:
         if store is not None:
+            import om_admin_store as st
             try:
-                stopped = store.state().get('mode') == 'stopped'
+                state, op = store.state(), store.read(step['op'])
             except Exception as error:
-                raise StepError('busy', 'Administration state could not be verified (' + type(error).__name__
+                raise StepError('busy', 'Could not verify operation authority (' + type(error).__name__
                                 + '); nothing was rebooted.', definite=True) from None
-            if stopped:
-                raise StepError('busy', 'Administration is stopped; nothing was rebooted.', definite=True)
+            if (state.get('mode') != 'normal' or state.get('epoch') != op.get('epoch')
+                    or op.get('cancel') or op.get('state') in st.TERMINAL):
+                raise StepError('busy', 'Administration stopped or operation ended; nothing was rebooted.', definite=True)
         _refuse_local_reboot_blockers(step, store=store, read=read, other_consequence=other_consequence)
 
 

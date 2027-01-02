@@ -501,6 +501,12 @@ class CardRebootNeighbourTests(_confirm_cards.CardCase):
         run_cmd.assert_called_once_with(['systemctl', 'reboot'], timeout=60)
         self.store.update(other['id'], lambda o: o.update(state='succeeded'))
 
+        # 4) Long unclear neighbour error (180 chars) never truncates NO_ANSWER_CONSEQUENCE in propose_card.
+        long_unclear = json.dumps({'error': 'x' * 180}).encode() + b'\n'
+        self.serve(long_unclear)
+        with self.assertRaisesRegex(self.adm.Refusal, re.escape(exact)):
+            self.propose('dev.reboot', {}, client_ref='reb-long-unclear')
+
     def test_second_card_cannot_be_chosen_in_away_mode_or_without_owner_tap(self):
         exact = self.nr.NO_ANSWER_CONSEQUENCE
         self.serve(b'')
@@ -547,13 +553,15 @@ class CardRebootNeighbourTests(_confirm_cards.CardCase):
                 self._propose_recover(opened)
             self.assertEqual(cm.exception.code, 'busy')
 
-            # 2) No answer and unclear before card -> plain refusal naming "ask for a reboot card".
-            self.serve(b'', b'{"restart_ok":true}\n')
-            for label in ('no-answer', 'unclear'):
+            # 2) No answer, unclear, and long unclear before card -> plain refusal keeping full guidance within 180 chars.
+            long_unclear = json.dumps({'error': 'x' * 180}).encode() + b'\n'
+            self.serve(b'', b'{"restart_ok":true}\n', long_unclear)
+            for label in ('no-answer', 'unclear', 'long-unclear'):
                 with self.subTest(label=label):
-                    with self.assertRaisesRegex(self.adm.Refusal, '(?i)ask for a reboot card') as cm:
+                    with self.assertRaises(self.adm.Refusal) as cm:
                         self._propose_recover(opened)
                     self.assertEqual(cm.exception.code, 'busy')
+                    self.assertIn('Ask for a reboot card to continue without a neighbour answer.', str(cm.exception)[:180])
 
             # 3) Idle before card, running or no-answer right before reboot -> refused, no reboot.
             for label, late_reply, pattern in (
@@ -622,19 +630,29 @@ class CardRebootNeighbourTests(_confirm_cards.CardCase):
     def test_card_reboot_rechecks_stop_and_local_blockers_after_neighbour_reply(self):
         lock = self.root / 'no.lck'
         created = []
+        current_op = []
         cases = (
             ('pacman', lambda: lock.write_text(''), lambda: lock.unlink(missing_ok=True), 'pacman'),
             ('live-op', lambda: created.append(self.store.create({
                 'capability': 'dev.tests.run', 'class': 'O', 'args': {}, 'state': 'running', 'steps': []})['id']),
              lambda: self.store.update(created[-1], lambda o: o.update(state='succeeded')), 'Live work is running'),
-            ('stop', lambda: self.store.update_state(lambda s: s.update(mode='stopped', epoch=2)),
-             lambda: None, 'Administration is stopped'),
+            ('cancel', lambda: self.store.update(current_op[-1], lambda o: o.update(
+                cancel={'reason': 'owner cancelled'}, state='cancel-requested')),
+             lambda: None, 'Administration stopped or operation ended'),
+            ('terminal', lambda: self.store.update(current_op[-1], lambda o: o.update(state='failed')),
+             lambda: None, 'Administration stopped or operation ended'),
+            ('stop-resume-epoch', lambda: self.store.update_state(lambda s: s.update(mode='normal', epoch=s['epoch'] + 1)),
+             lambda: self.store.update_state(lambda s: s.update(mode='normal', epoch=s['epoch'] - 1)),
+             'Administration stopped or operation ended'),
+            ('stop', lambda: self.store.update_state(lambda s: s.update(mode='stopped', epoch=s['epoch'] + 1)),
+             lambda: None, 'Administration stopped or operation ended'),
         )
         for name, mutate, cleanup, pattern in cases:
             with self.subTest(name=name):
                 self.serve(IDLE, lambda m=mutate: (m(), IDLE)[1])
                 prop = self.propose('dev.reboot', {}, client_ref='reb-after-' + name)
                 op = self.store.read(self.deliver(self.tap(self.shown(prop['card']))['id'])['confirm_operation'])
+                current_op.append(op['id'])
                 try:
                     with (patch('om_admin_exec.dispatch') as disp,
                           patch.object(dev, '_run', return_value=Mock(returncode=0)) as run_cmd):
