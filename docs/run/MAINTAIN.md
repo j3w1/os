@@ -486,6 +486,11 @@ Restore the copy only with Orca proved stopped and the current database, WAL and
 sidecars out of the restore path. Use the receipt's backup path and install as j3w1 with mode 0600.
 A partial-copy path is diagnostic evidence only.
 
+As of Orca 1.4.324 (status schema 202), `orca agent` still offers no CLI dead-row prune command and
+`last-status.db` can still retain unprotected dead entries alongside tombstone-referenced closed-tab
+entries. Accordingly, `om_orca_status_prune.py` keeps both its profile/settings readers and its
+bounded offline pruner intact.
+
 How `--only` treats your other tools:
 - **Lookups:** it looks up the newest version of the named tools only. A lookup failing for another
   tool cannot block or change the update. An agy repair at the reviewed version uses the reviewed

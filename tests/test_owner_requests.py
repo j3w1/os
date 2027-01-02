@@ -5177,6 +5177,94 @@ class OrphanedAnswerTests(RoleAnswerCase):
         self.assertTrue(again['ok'])
         self.assertEqual(again['request']['state'], 'superseded')
 
+    def test_439_single_run_current_read_and_proved_none_guard_in_all_three_callers(self):
+        """#405/#439: _pod_afk, _select_pod_afk, and _retire_orphaned_answer make one run-current read,
+        treat only ok=True + explicit run=None as proved none, and keep error/missing/foreign/malformed unproved."""
+        import om_roles_thin as rt
+
+        self.assertFalse(hasattr(q, '_proved_no_current_run'))
+        self.assertFalse(hasattr(q, '_DEFAULT_ANSWER_RUN'))
+        self.assertFalse(hasattr(q, '_current_run_status'))
+        director = rt.lifecycle('start', 'director', store=self.store, native=self.native)['record']
+        dir_handle = director['terminal']
+        dir_run = director['run']
+
+        # Ask and answer one card from an ad-hoc tab in the director worktree, then remove that tab so
+        # owner.close with --reason reaches the standing-seat Run check in _retire_orphaned_answer.
+        self.native.add_terminal(
+            'term_orphan439', incarnation='inc-orphan-439',
+            worktree=str(c.HOME / 'worktrees/os/director'), agent='antigravity',
+            tab='tab-orphan-439', leaf='leaf-orphan-439', run_id='run_orphan-439',
+        )
+        row = self._bind_and_answer(self._ask('term_orphan439', ref='single-read-439')['request'], option=0, mid=91)
+        self.native.terminals.pop('term_orphan439')
+
+        claim_req = {
+            'v': 1, 'op': 'owner.afk.delegate', 'id': row['id'], 'sender': self._sender_attr(dir_handle),
+            'repository': 'j3w1/os', 'objective': 'issue-439', 'kind': 'scope', 'scope': 'small',
+        }
+        select_req = {
+            'v': 1, 'op': 'owner.afk.select', 'id': row['id'], 'sender': self._sender_attr(dir_handle),
+            'revision': str(row['revision']), 'window': 'win-439',
+        }
+        retire_req = {
+            'v': 1, 'op': 'owner.close', 'id': row['id'], 'reason': 'Sender gone',
+            'sender': self._sender_attr(dir_handle),
+        }
+        callers = (
+            ('claim', claim_req, q.Unavailable),
+            ('select', select_req, q.Refused),
+            ('retire', retire_req, q.Refused),
+        )
+
+        orig_orca = self.native.orca
+        current_reply = [None]
+        run_current_calls = [0]
+
+        def counting_orca(*words, **kwargs):
+            if words[:2] == ('orchestration', 'run-current'):
+                run_current_calls[0] += 1
+                return current_reply[0]
+            return orig_orca(*words, **kwargs)
+
+        with (self._allow_standing_peer(),
+              patch.object(self.native, 'orca', side_effect=counting_orca),
+              patch('om_hermes_broker.canonical_origin_repository', return_value='j3w1/os')):
+            # 1. Explicit ok=True + result.run=None proves no Run in a single run-current call across all 3 callers.
+            current_reply[0] = {'ok': True, 'result': {'run': None}}
+            for name, req, _unproved_exc in callers:
+                with self.subTest(case='proved_none', caller=name):
+                    run_current_calls[0] = 0
+                    with self.assertRaises(q.Refused) as cm:
+                        self.service.internal(req, WHO, self._pinned_peer())
+                    self.assertEqual(run_current_calls[0], 1)
+                    self.assertIn('run_current_mismatch', str(cm.exception))
+                    self.assertIn('no Run', str(cm.exception))
+                    self.assertIn(f'orca orchestration run-use --id {dir_run}', str(cm.exception))
+
+            # 2. Error, missing key, foreign Run, and malformed Run all stay unproved in a single call across all 3 callers.
+            unproved_replies = (
+                ('error', {'ok': False, 'code': 'runtime_unavailable'}),
+                ('error_with_null_run', {'ok': False, 'result': {'run': None}}),
+                ('missing_key', {'ok': True, 'result': {}}),
+                ('foreign_run', {'ok': True, 'result': {'run': {
+                    'id': dir_run, 'coordinator_handle': 'term_other',
+                }}}),
+                ('malformed_id', {'ok': True, 'result': {'run': {
+                    'id': 'bad-id!', 'coordinator_handle': dir_handle,
+                }}}),
+                ('malformed_shape', {'ok': True, 'result': {'run': 'not-a-dict'}}),
+            )
+            for shape_name, reply in unproved_replies:
+                current_reply[0] = reply
+                for name, req, expected_exc in callers:
+                    with self.subTest(case=shape_name, caller=name):
+                        run_current_calls[0] = 0
+                        with self.assertRaises(expected_exc) as cm:
+                            self.service.internal(req, WHO, self._pinned_peer())
+                        self.assertEqual(run_current_calls[0], 1)
+                        self.assertNotIn('run_current_mismatch', str(cm.exception))
+
     def test_a_tap_while_a_new_revision_is_asked_keeps_the_answered_card(self):
         self.native.add_terminal('term_asker', incarnation='inc-asker', run_id='run_asker',
                                  worktree=str(c.HOME / 'worktrees/fixture/issue-42'))
