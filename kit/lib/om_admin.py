@@ -929,7 +929,7 @@ class Admin:
             raise Refusal('drain_card', cap.id + ' requires j3w1\'s verified drain confirmation card.')
         if cap.id == 'dev.config.replace' and (card is None or replace_binding is None):
             raise Refusal('replace_card', 'dev.config.replace requires j3w1\'s verified REPLACE confirmation card.')
-        if cap.id in ('edge.release.install', 'edge.release.undo') and card is None:
+        if cap.id in ('edge.release.install', 'edge.release.undo', 'dev.release.auto_install_on') and card is None:
             raise Refusal('confirm_card', cap.id + ' requires j3w1\'s verified confirmation card.')
         recover_reboot = (cap.id == 'dev.reboot' and card is not None and is_recover_confirm(card))
         if recover_reboot:
@@ -1481,7 +1481,7 @@ class Admin:
         if cap.id == 'dev.config.replace':
             if actor != 'owner-card' or op.get('replace_card') is None:
                 raise Refusal('replace_card', 'dev.config.replace requires j3w1\'s verified REPLACE confirmation card.')
-        if cap.id in ('edge.release.install', 'edge.release.undo'):
+        if cap.id in ('edge.release.install', 'edge.release.undo', 'dev.release.auto_install_on'):
             if actor != 'owner-card':
                 raise Refusal('confirm_card', cap.id + ' requires j3w1\'s verified confirmation card.')
             card_id = (op.get('source') or {}).get('id')

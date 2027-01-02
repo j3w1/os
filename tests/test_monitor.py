@@ -6837,6 +6837,13 @@ class WatchUnreadRequestsTests(WatchCase):
         self.assertTrue(call.kwargs['require_message_receipt'])
         self.assertEqual(self.watch(60)['mailed'], 0)
 
+    def test_unread_actions_excludes_both_om_and_legacy_ce_dev_service_senders(self):
+        self.put('msg_new_service', age=1200, sender=fam.SERVICE_SENDER)
+        self.put('msg_old_service', age=1200, sender=fam.LEGACY_SERVICE_SENDER)
+        self.assertEqual(self.watch(0)['mailed'], 0)
+        self.assertEqual(self.watch(1)['mailed'], 0)
+        self.assertEqual(self.outcome.call_count, 0)
+
     def test_split_run_groups_by_sender_survives_restart_and_quiet_status_counts(self):
         self.put('msg_one', 'run_vacant', kind='status')
         self.put('msg_two', 'run_vacant')
@@ -23479,6 +23486,110 @@ class RetiredBadAddressEntriesTests(WatchCase):
         self.assertEqual(after['rows']['wake:kept']['due'], waiting['due'])
         self.assertFalse([call for call in self.outcome.call_args_list if 'undelivered' in str(call)])
         self.assertEqual(sorted(p.name for p in self.store.root.iterdir()), aside)    # not treated as damage
+
+
+class ServiceSenderMigrationTests(unittest.TestCase):
+    """#362 part 2 PR 2: Watch/relay send as service:om while all readers accept both service:om and service:ce-dev."""
+
+    def test_service_sender_constants(self):
+        self.assertEqual(fam.SERVICE_SENDER, 'service:om')
+        self.assertEqual(fam.LEGACY_SERVICE_SENDER, 'service:ce-dev')
+        self.assertEqual(fam.SERVICE_SENDERS, ('service:om', 'service:ce-dev'))
+
+    def test_answer_alert_receipt_accepts_om_and_legacy_ce_dev_and_rejects_foreign(self):
+        body = 'Watch wake body'
+        row = {'to': 'run:run_coord', 'subject': 'OS Watch: wake', 'body': body, 'mark': 'wake:ci'}
+        send = {'retry_request': 'req-362', 'text_sha256': fam._sha(body)}
+        for sender, expected in (('service:om', True), ('service:ce-dev', True), ('term_other', None)):
+            with self.subTest(sender=sender):
+                native = Mock()
+                native.orca.return_value = {
+                    'ok': True,
+                    'result': {
+                        'requestId': 'req-362',
+                        'state': 'completed',
+                        'method': 'orchestration.send',
+                        'receipt': {'message': {
+                            'id': 'msg_111122223333',
+                            'from_handle': sender,
+                            'to_handle': 'run:run_coord',
+                            'run_id': 'run_coord',
+                            'subject': 'OS Watch: wake',
+                            'body': body,
+                        }},
+                    },
+                }
+                self.assertEqual(mon.Monitor.answer_alert_receipt(native, row, send), expected)
+
+    def test_prefix_receipt_run_accepts_om_and_legacy_ce_dev_and_rejects_foreign(self):
+        import om_telegram_results as tr
+        for sender, expected in (('service:om', 'run_aabbccddeeff'), ('service:ce-dev', 'run_aabbccddeeff'), ('term_other', None)):
+            with self.subTest(sender=sender):
+                msg = {
+                    'id': 'msg_111122223333',
+                    'from_handle': sender,
+                    'to_handle': 'run:run_aabbccddeeff',
+                    'run_id': 'run_aabbccddeeff',
+                    'subject': 'Owner request',
+                    'body': 'Do the work',
+                }
+                self.assertEqual(tr._prefix_receipt_run(msg, subject='Owner request', body='Do the work'), expected)
+
+    def test_watch_mail_retries_pre_update_ce_dev_intent_with_original_sender_and_reconciles_senderless_readonly(self):
+        monitor = mon.Monitor.__new__(mon.Monitor)
+        body = 'CI run completed'
+        ref = 'wake-ref-362'
+        rid = mon.watch_request(ref)
+        saved_calls = []
+
+        def save(section, key, value=None, **kwargs):
+            saved_calls.append((section, key, value, kwargs))
+
+        # 1) Stored pre-update intent with explicit sender='service:ce-dev' retries with --from service:ce-dev.
+        row_legacy = {
+            'to': 'run:run_coord', 'subject': 'OS Watch: wake', 'body': body, 'ref': ref,
+            'send': {'v': 2, 'to': 'run:run_coord', 'subject': 'OS Watch: wake',
+                     'text_sha256': fam._sha(body), 'retry_request': rid, 'sender': 'service:ce-dev'},
+        }
+        sent_argv = []
+
+        def fake_orca(*args, write=False, **kwargs):
+            sent_argv.append(list(args))
+            return {'ok': True, 'result': {'message': {'id': 'msg_retried_legacy'}}}
+
+        native = Mock()
+        native.orca.side_effect = fake_orca
+        self.assertTrue(monitor.watch_mail(native, 'wake:ci-1', row_legacy, save, False, lambda _r: False))
+        self.assertEqual(len(sent_argv), 1)
+        self.assertEqual(sent_argv[0][sent_argv[0].index('--from') + 1], 'service:ce-dev')
+        self.assertEqual(sent_argv[0][sent_argv[0].index('--retry-request') + 1], rid)
+
+        # 2) Stored pre-#590 intent with NO sender key stays in read-only request-show reconciliation (never sends).
+        row_senderless = {
+            'to': 'run:run_coord', 'subject': 'OS Watch: wake', 'body': body, 'ref': ref,
+            'send': {'v': 1, 'to': 'run:run_coord', 'subject': 'OS Watch: wake',
+                     'text_sha256': fam._sha(body), 'retry_request': rid},
+        }
+        readonly_calls = []
+
+        def fake_readonly(*args, write=False, **kwargs):
+            readonly_calls.append((list(args), write))
+            return {
+                'ok': True,
+                'result': {
+                    'requestId': rid, 'state': 'completed', 'method': 'orchestration.send',
+                    'receipt': {'message': {
+                        'id': 'msg_pre590', 'from_handle': 'service:ce-dev',
+                        'to_handle': 'run:run_coord', 'run_id': 'run_coord',
+                        'subject': 'OS Watch: wake', 'body': body,
+                    }},
+                },
+            }
+
+        native_ro = Mock()
+        native_ro.orca.side_effect = fake_readonly
+        self.assertTrue(monitor.watch_mail(native_ro, 'wake:ci-2', row_senderless, save, False, lambda _r: False))
+        self.assertEqual(readonly_calls, [(['orchestration', 'request-show', '--request', rid], False)])
 
 
 if __name__ == '__main__':

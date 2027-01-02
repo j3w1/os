@@ -571,6 +571,49 @@ class InstallsSwitchReaderTests(unittest.TestCase):
             self.assertEqual(st.installs_display(store.state()), 'off')
 
 
+class SingleSeatRestartSwitchReaderTests(unittest.TestCase):
+    def test_only_a_valid_on_switch_in_normal_mode_is_on(self):
+        on = {'mode': 'normal', 'single_seat_restart': {'state': 'on'}}
+        self.assertTrue(st.single_seat_restart_on(on))
+        self.assertEqual(st.single_seat_restart_display(on), 'on')
+        self.assertTrue(st.single_seat_restart_on(
+            {'mode': 'normal', 'single_seat_restart': {'state': 'on', 'since': 1_700_000_000.0, 'by': 'owner-card'}}))
+
+        for bad_state in (None, 'on', True, [], {}, {'mode': 'normal'}):
+            with self.subTest(state=bad_state):
+                self.assertFalse(st.single_seat_restart_on(bad_state))
+                self.assertEqual(st.single_seat_restart_display(bad_state), 'off')
+
+        for value in (None, 'on', True, [], {}, {'state': 'off'}, {'state': True}, {'state': 'On'},
+                      {'state': 'on', 'off': True}, {'state': 'on', 'since': []}, {'state': 'on', 'since': True},
+                      {'state': 'on', 'by': {}}, {'state': 'on', 'since': None}, {'state': 'on', 'since': -1},
+                      {'state': 'on', 'since': float('nan')}, {'state': 'on', 'since': float('inf')}):
+            with self.subTest(value=value):
+                state = dict(on, single_seat_restart=value)
+                self.assertFalse(st.single_seat_restart_on(state))
+                self.assertEqual(st.single_seat_restart_display(state), 'off')
+
+        for mode in ('stopped', None, True, 'Normal', [], {}):
+            with self.subTest(mode=mode):
+                state = dict(on, mode=mode)
+                self.assertFalse(st.single_seat_restart_on(state))
+                expected_display = 'on, paused by Stop' if mode == 'stopped' else 'off'
+                self.assertEqual(st.single_seat_restart_display(state), expected_display)
+
+        for off_val in (None, {'state': 'off'}, {'state': 'on', 'since': -1}):
+            with self.subTest(stopped_with=off_val):
+                state = {'mode': 'stopped'} if off_val is None else {'mode': 'stopped', 'single_seat_restart': off_val}
+                self.assertFalse(st.single_seat_restart_on(state))
+                self.assertEqual(st.single_seat_restart_display(state), 'off')
+
+    def test_fresh_store_defaults_to_single_seat_restart_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            store = st.Store(root / 'admin', root / 'anchor/instance')
+            store.init()
+            self.assertFalse(st.single_seat_restart_on(store.state()))
+            self.assertEqual(st.single_seat_restart_display(store.state()), 'off')
+
 
 class InstallsSwitchWriterTests(unittest.TestCase):
     def setUp(self):
@@ -707,6 +750,7 @@ class InstallsSwitchWriterTests(unittest.TestCase):
             self.assertEqual(self.store.state()['installs']['state'], 'on')
             self.assertEqual(acli.installs('off', True), 0)
         self.assertEqual(self.store.state()['installs']['state'], 'off')
+
 
 if __name__ == '__main__':
     unittest.main()

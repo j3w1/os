@@ -172,6 +172,10 @@ CONFIRM = {
     'dev.config.replace': (lambda args: True, HOUR, _config_replace_effect),
     'dev.system.maintain': (lambda args: True, HOUR, _system_effect),
     'dev.release.install': (lambda args: True, DAY, _release_install_effect),
+    'dev.release.auto_install_on': (lambda args: True, DAY, lambda args: None if args != {} else (
+        f'Turn automatic OS release installs on for {c.DEV_HOST}: finished Cut releases on main '
+        'will install without a tap (refused before Jan 11 China time; switch off anytime with '
+        '`sudo omctl host admin installs off apply`).')),
     'edge.release.install': (lambda args: True, HOUR, lambda args: (
         'Update the gateway (ce-edge) from its current release to ' + args['tag']
         + ' (commit ' + args['commit'][:12] + '). If an install step fails, the gateway rolls back automatically; '
@@ -267,6 +271,21 @@ def is_recover_confirm(row) -> bool:
 
 def switch_target_keys(args):
     return [target['role'] + ':' + target.get('project', 'os') for target in args['targets']]
+
+
+def is_single_seat_restart(capability, args) -> bool:
+    """True only for dev.roles.switch targeting one lead seat for same-conversation restart without route overrides.
+
+    Restarting the Director itself stays on the confirmation card so the caller is never the seat being closed."""
+    if capability != 'dev.roles.switch' or not isinstance(args, dict) or set(args) != {'targets'}:
+        return False
+    targets = args.get('targets')
+    if not isinstance(targets, list) or len(targets) != 1 or not isinstance(targets[0], dict):
+        return False
+    target = targets[0]
+    return (target.get('action') == 'restart' and target.get('role') == 'lead'
+            and set(target) == {'role', 'project', 'action'}
+            and isinstance(target.get('project'), str) and bool(target['project']))
 
 
 def is_ship_confirm(row) -> bool:

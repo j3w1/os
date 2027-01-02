@@ -822,6 +822,15 @@ CAPABILITIES = (
                {'sha': F('regex', required=False, pattern=SHA), 'only': F('list', required=False, min=1, max=8, pattern=ONLY_TOOL)}, 'this machine', 'root', 'read only: the data plan from verified objects (no candidate code runs), with the maintenance plan digest', 'plan JSON with its digest',
                peers=_OBSERVE, idempotency='read', positive=({}, {'sha': 'a' * 40}), negative=(({'sha': 'HEAD'}, 'format'),),
                implemented='M2'),
+    Capability('dev.release.auto_install_on', 'D',
+               'Turn automatic OS release installs on after j3w1 taps its confirmation card (refused before Jan 11 China time).',
+               'M', 'required', {}, 'this machine', 'root',
+               'sets installs=on in the administrator store (by=owner-card); refused before Jan 11 China time, while stopped, or on a foreign store',
+               'administrator store installs state',
+               locks=('release:dev',), idempotency='idempotent', cancel='none',
+               positive=({},), negative=(({'extra': 1}, 'unknown_key'),), implemented='M2',
+               note='Only j3w1\'s own confirmation card (kind=decision, decision_origin=owner-card) can admit this; '
+                    'away mode cannot pick it. Turning off always works at once via sudo omctl host admin installs off apply.'),
     Capability('dev.release.install', 'D', 'Install a reviewed OS release on dev once in an OS root unit: '
                'propose an explicit candidate SHA for j3w1\'s Ship it card, then after merge request the exact '
                'checked merged SHA on main (no check overrides or implicit latest for the Director); global '
@@ -1472,8 +1481,9 @@ def _role_capabilities():
     rows.append(Capability('dev.roles.switch', 'R', 'Switch or bring back the Director or repository leads.',
         'M', 'required', {'targets': F('objects', min=1, max=SWITCH_BATCH_MAX,
                                       help='Each target names role and exact project for a lead. Use action "bring-back" '
-                                           'to resume the retained session, or omit action to switch with optional '
-                                           'agent, model and effort. A lead can only choose Claude.')},
+                                           'to resume a stopped seat\'s retained session, action "restart" to restart one '
+                                           'idle live seat keeping its exact model, effort, settings and conversation, '
+                                           'or omit action to switch with optional agent, model and effort. A lead can only choose Claude.')},
         'one or more existing role bindings', 'owner-confined',
         'Prove old exit and replace roles on the chosen or retained routes',
         'Read back the exact terminal, holder generation, session and route. Retain ambiguous effects.',
