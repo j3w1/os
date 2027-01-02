@@ -139,8 +139,11 @@ COMPACT_CONFIRM_HEAD = re.compile(
 OWNER_PART_HEAD = re.compile(r'ℹ️ Card part [0-9]+/[0-9]+\Z')
 OWNER_PART_CAPTION = 'OS card attachment'
 NEEDS_YOU_HEADINGS = ('Needs you · Tasks', 'Needs you · More tasks')
-#: A settled question card is edited down to `✅ Resolved: <answer>`, with only the label in bold.
+#: A settled question card is edited down to `✅ Resolved: <answer>` (or `✅ Resolved in away mode: <choice>`),
+#: with only the label in bold.
 RESOLVED_LABEL = 'Resolved:'
+RESOLVED_AFK_LABEL = 'Resolved in away mode:'
+RESOLVED_LABELS = (RESOLVED_LABEL, RESOLVED_AFK_LABEL)
 #: The bottom line of a card since #635: `Asks <project> <task> · <Workboard link>`.
 OWNER_FOOTER = re.compile(r'\nAsks [^\n]+ · [^\n]*Workboard(?: unavailable)?$', re.MULTILINE)
 WORKBOARD = f'https://{VIEWER_NAME}/' if VIEWER_NAME else ''
@@ -5021,7 +5024,11 @@ class Relay:
             lines.append(html.escape(what_line))
             lines.append('Orca keeps running.')
         elif cap == 'dev.reboot':
-            if what_line == 'Restarts dev.':
+            from om_neighbour_restart import NO_ANSWER_CONSEQUENCE, split_no_answer_consequence
+            if split_no_answer_consequence(args.get('consequence'))[0]:
+                lines.append(html.escape(what_line))
+                lines.append(html.escape(NO_ANSWER_CONSEQUENCE))
+            elif what_line == 'Restarts dev.':
                 lines.append('Restarts dev. Everything comes back by itself.')
             else:
                 lines.append(html.escape(what_line))
@@ -5086,16 +5093,41 @@ class Relay:
                 + Relay._owner_row_link(row, legacy_link=legacy_link))
 
     @staticmethod
+    def _recorded_afk_option(row):
+        recorded = row.get('afk_recorded_at')
+        if type(recorded) not in (int, float) or not recorded > 0:
+            return None
+        identity = (row.get('id'), row.get('revision'), row.get('content'))
+        if not all(isinstance(part, str) and part for part in identity):
+            return None
+        for key in ('afk_claim', 'afk_selection'):
+            record = row.get(key)
+            card = record.get('card') if isinstance(record, dict) else None
+            if (isinstance(card, dict)
+                    and (card.get('id'), card.get('revision'), card.get('content')) == identity):
+                option = card.get('option')
+                if isinstance(option, str) and option.strip():
+                    return option
+        return None
+
+    @staticmethod
     def _owner_resolved(row, detail=()):
         """A settled question card shrinks to one line naming the recorded answer, escaped and complete.
 
         Delivery that is still pending or unknown stays on that line, and its reason folds below it."""
         answer = row.get('answer')
-        words = (html.escape(answer) if isinstance(answer, str) and answer.strip() else
-                 'photo' if row.get('answer_media_paths') else
-                 'answer recorded' if row.get('answer_source') or row.get('answer_sha256') else
-                 'directly in Orca')
-        line = '✅ <b>' + RESOLVED_LABEL + '</b> ' + words + {
+        label = RESOLVED_LABEL
+        if isinstance(answer, str) and answer.strip():
+            words = html.escape(answer)
+        elif row.get('answer_media_paths'):
+            words = 'photo'
+        elif row.get('answer_source') or row.get('answer_sha256'):
+            words = 'answer recorded'
+        elif (afk_option := Relay._recorded_afk_option(row)) is not None:
+            label, words = RESOLVED_AFK_LABEL, html.escape(afk_option)
+        else:
+            words = 'directly in Orca'
+        line = '✅ <b>' + label + '</b> ' + words + {
             'answered': ' · delivery pending', 'unknown': ' · delivery unknown'}.get(row['state'], '')
         if detail:
             line += '\n\n<blockquote expandable>' + html.escape('\n'.join(detail)) + '</blockquote>'
@@ -5103,17 +5135,21 @@ class Relay:
 
     @staticmethod
     def _resolved_shaped(message):
-        """Whether a message has the shape of a settled card, `✅ Resolved: <answer>` with only the label bold.
+        """Whether a message has the shape of a settled card, with only the resolved label bold.
 
         A result or notice can carry the same words and entity, so the shape only asks for the card lookup;
         the card's recorded message binding decides (see intercept_owner)."""
         text = str(message.get('text', ''))
         if re.match(r'ℹ️ Part [0-9]+/[0-9]+\n', text):
             return False
-        return text.startswith('✅ ' + RESOLVED_LABEL + ' ') and (
-            OWNER_PREFIX in json.dumps(message.get('reply_markup') or {})
-            or any(isinstance(e, dict) and e.get('type') == 'bold' and e.get('offset') == 2
-                   and e.get('length') == len(RESOLVED_LABEL) for e in message.get('entities') or ()))
+        has_buttons = OWNER_PREFIX in json.dumps(message.get('reply_markup') or {})
+        entities = message.get('entities') or ()
+        return any(
+            text.startswith('✅ ' + label + ' ') and (
+                has_buttons
+                or any(isinstance(e, dict) and e.get('type') == 'bold' and e.get('offset') == 2
+                       and e.get('length') == len(label) for e in entities))
+            for label in RESOLVED_LABELS)
 
     @staticmethod
     def _owner_shaped(message):

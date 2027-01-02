@@ -319,14 +319,17 @@ def _parse_claude(raw, *, now: float, fresh_window_s: float) -> dict:
     norm_status = _normalize_provider_status(status_raw)
     state, stale, code, age_s = _provider_freshness(status_raw, updated_at, now=now, fresh_window_s=fresh_window_s)
     weekly = _parse_window(raw.get('weekly'), now=now, updated_at=updated_at, expected_minutes=WEEKLY_WINDOW_MINUTES)
-    session = _parse_window(raw.get('session'), now=now, updated_at=updated_at, expected_minutes=SESSION_WINDOW_MINUTES) if 'session' in raw else None
+    has_session_key = 'session' in raw
+    raw_session = raw.get('session')
+    session = _parse_window(raw_session, now=now, updated_at=updated_at, expected_minutes=SESSION_WINDOW_MINUTES) if raw_session is not None else None
+    session_absent = has_session_key and raw_session is None
     fable_weekly = _parse_window(raw.get('fableWeekly'), now=now, updated_at=updated_at, expected_minutes=WEEKLY_WINDOW_MINUTES)
     available = state == 'ok' and weekly is not None and not weekly['expired']
     if state == 'ok' and weekly is None:
         state, code = 'missing', 'window_missing'
     elif state == 'ok' and weekly['expired']:
         state, code = 'expired', 'window_expired'
-    return {
+    doc = {
         'provider': 'claude',
         'state': state,
         'status': norm_status,
@@ -340,6 +343,9 @@ def _parse_claude(raw, *, now: float, fresh_window_s: float) -> dict:
         'session': session,
         'fable_weekly': fable_weekly,
     }
+    if session_absent:
+        doc['session_absent'] = True
+    return doc
 
 
 def _parse_codex(raw, *, now: float, fresh_window_s: float) -> dict:
@@ -350,7 +356,10 @@ def _parse_codex(raw, *, now: float, fresh_window_s: float) -> dict:
     norm_status = _normalize_provider_status(status_raw)
     state, stale, code, age_s = _provider_freshness(status_raw, updated_at, now=now, fresh_window_s=fresh_window_s)
     weekly = _parse_window(raw.get('weekly'), now=now, updated_at=updated_at, expected_minutes=WEEKLY_WINDOW_MINUTES)
-    session = _parse_window(raw.get('session'), now=now, updated_at=updated_at, expected_minutes=SESSION_WINDOW_MINUTES) if 'session' in raw else None
+    has_session_key = 'session' in raw
+    raw_session = raw.get('session')
+    session = _parse_window(raw_session, now=now, updated_at=updated_at, expected_minutes=SESSION_WINDOW_MINUTES) if raw_session is not None else None
+    session_absent = has_session_key and raw_session is None
     reset_credits = _parse_reset_credits(raw.get('rateLimitResetCredits'))
     extra_usage = _parse_extra_usage(raw.get('extraUsage'))
     available = state == 'ok' and weekly is not None and not weekly['expired']
@@ -358,7 +367,7 @@ def _parse_codex(raw, *, now: float, fresh_window_s: float) -> dict:
         state, code = 'missing', 'window_missing'
     elif state == 'ok' and weekly['expired']:
         state, code = 'expired', 'window_expired'
-    return {
+    doc = {
         'provider': 'codex',
         'state': state,
         'status': norm_status,
@@ -373,6 +382,9 @@ def _parse_codex(raw, *, now: float, fresh_window_s: float) -> dict:
         'reset_credits': reset_credits,
         'extra_usage': extra_usage,
     }
+    if session_absent:
+        doc['session_absent'] = True
+    return doc
 
 
 def _pick_bucket_window(existing: dict | None, candidate: dict) -> dict:
@@ -479,6 +491,8 @@ def _parse_antigravity(raw, *, now: float, fresh_window_s: float, source: str = 
     }
     if invalid_buckets:
         doc['invalid_buckets'] = True
+    elif isinstance(raw_buckets, list):
+        doc['readable_buckets'] = True
     if invalid_bucket_pools:
         doc['invalid_bucket_pools'] = sorted(invalid_bucket_pools)
     return doc
@@ -801,7 +815,10 @@ def _cache_provider(name: str, provider: dict) -> dict | None:
         'updatedAt': _cache_ms(provider.get('updated_at')),
         'weekly': _cache_window(provider.get('weekly'), antigravity=name == 'antigravity'),
     }
-    raw['session'] = _cache_window(provider.get('session'), antigravity=name == 'antigravity')
+    if provider.get('session') is not None:
+        raw['session'] = _cache_window(provider.get('session'), antigravity=name == 'antigravity')
+    elif provider.get('session_absent') is True:
+        raw['session'] = None
     if name == 'claude':
         raw['fableWeekly'] = _cache_window(provider.get('fable_weekly'))
     credits = provider.get('reset_credits')
@@ -2105,7 +2122,15 @@ def _format_percent(value: float) -> str:
     return f'{round(value, 1):.1f}%'
 
 
-def _window_summary(window: dict | None, *, fresh: bool, now: float) -> dict:
+def _window_summary(window: dict | None, *, fresh: bool, now: float,
+                    no_limit_running: bool = False) -> dict:
+    if no_limit_running and fresh and window is None:
+        return {
+            'status': 'no limit running',
+            'remaining_percent': None,
+            'reset_china': None,
+            'resets_at': None,
+        }
     if not fresh or not isinstance(window, dict) or window.get('expired') is True:
         return {
             'status': 'UNKNOWN',
@@ -2128,6 +2153,34 @@ def _window_summary(window: dict | None, *, fresh: bool, now: float) -> dict:
         'reset_china': _format_china_reset(resets_at, now),
         'resets_at': float(resets_at) if _epoch_seconds(resets_at) else None,
     }
+
+
+def _pool_session_explicitly_absent(snapshot: dict, pool: str) -> bool:
+    providers = snapshot.get('providers')
+    if not isinstance(providers, dict):
+        return False
+    if pool == 'claude-max':
+        prov = providers.get('claude')
+        return isinstance(prov, dict) and prov.get('session_absent') is True
+    if pool == 'codex':
+        prov = providers.get('codex')
+        return isinstance(prov, dict) and prov.get('session_absent') is True
+    if pool in AGY_POOLS:
+        agy = providers.get('antigravity')
+        if not isinstance(agy, dict):
+            return False
+        src_doc = _agy_pool_provider(agy, pool)
+        grp = (src_doc.get('groups') or {}).get(pool) or {}
+        grp_weekly = grp.get('weekly')
+        return (
+            src_doc.get('readable_buckets') is True
+            and src_doc.get('invalid_buckets') is not True
+            and pool not in (src_doc.get('invalid_bucket_pools') or ())
+            and isinstance(grp_weekly, dict)
+            and grp_weekly.get('expired') is not True
+            and grp.get('session') is None
+        )
+    return False
 
 
 def build_quota_report(snapshot: dict | None, holds: dict | None, *, now: float | None = None) -> dict:
@@ -2160,7 +2213,19 @@ def build_quota_report(snapshot: dict | None, holds: dict | None, *, now: float 
             or (entry_state == 'missing' and code == 'window_missing')
         )
         weekly = _window_summary(entry.get('weekly'), fresh=reading_fresh, now=ts)
-        five_hour = _window_summary(entry.get('session'), fresh=reading_fresh, now=ts)
+        five_hour_absent = (
+            not stale
+            and entry_state == 'ok'
+            and weekly['status'] == 'ok'
+            and entry.get('session') is None
+            and _pool_session_explicitly_absent(snap, pool)
+        )
+        five_hour = _window_summary(
+            entry.get('session'),
+            fresh=reading_fresh,
+            now=ts,
+            no_limit_running=five_hour_absent,
+        )
 
         is_stale = entry_state == 'stale'
         if entry_state == 'ok' and not stale and weekly['status'] == 'ok':
@@ -2170,12 +2235,26 @@ def build_quota_report(snapshot: dict | None, holds: dict | None, *, now: float 
         else:
             view_state = 'UNKNOWN'
 
+        pause_condition, pause_note = None, None
         if holds_ok:
-            is_paused: bool | None = any(t in paused_set for t in _POOL_PAUSE_TARGETS[pool])
+            from om_quota_handoff import parse_conditional_pause_reason
+            paused_meta = holds.get('paused_meta') if isinstance(holds.get('paused_meta'), dict) else {}
+            matched = [t for t in _POOL_PAUSE_TARGETS[pool] if t in paused_set]
+            is_paused: bool | None = bool(matched)
             pause_state = 'paused' if is_paused else 'not_paused'
+            if is_paused:
+                conds = [
+                    parse_conditional_pause_reason(paused_meta[t].get('reason'))
+                    if t in POOLS and isinstance(paused_meta.get(t), dict) else None
+                    for t in matched
+                ]
+                if all(c is not None for c in conds):
+                    pause_condition = conds[0]
+                    pause_note = f"ends when {pause_condition['pool']} weekly <= {pause_condition['threshold_percent']:g}%"
+                else:
+                    pause_note = 'plain pause, ends only by hand'
         else:
-            is_paused = None
-            pause_state = 'UNKNOWN'
+            is_paused, pause_state = None, 'UNKNOWN'
 
         pools_out[pool] = {
             'pool': pool,
@@ -2186,6 +2265,8 @@ def build_quota_report(snapshot: dict | None, holds: dict | None, *, now: float 
             'age': age_text,
             'paused': is_paused,
             'pause_state': pause_state,
+            'pause_note': pause_note,
+            'pause_condition': pause_condition,
             'weekly': weekly,
             'five_hour': five_hour,
         }
@@ -2263,12 +2344,15 @@ def format_quota_report(report: dict) -> str:
 
         if five_hour.get('status') == 'ok' and _finite_number(five_hour.get('remaining_percent')):
             s_txt = f"{_format_percent(float(five_hour['remaining_percent']))} left (resets {five_hour.get('reset_china') or 'UNKNOWN'})"
+        elif five_hour.get('status') == 'no limit running':
+            s_txt = 'no limit running'
         else:
             s_txt = 'UNKNOWN'
 
         age_txt = f'{age} (stale)' if stale_with_age else age
         paused = p.get('paused')
-        paused_txt = 'yes' if paused is True else 'no' if paused is False else 'UNKNOWN'
+        note = p.get('pause_note') if isinstance(p.get('pause_note'), str) and p.get('pause_note') else 'plain pause, ends only by hand'
+        paused_txt = f'yes ({note})' if paused is True else 'no' if paused is False else 'UNKNOWN'
         lines.append(f'{pool:<11} weekly: {w_txt}  5h: {s_txt}  age: {age_txt}  paused: {paused_txt}')
     return '\n'.join(lines)
 

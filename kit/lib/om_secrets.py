@@ -65,7 +65,7 @@ AGE_WORD = re.compile(r'(?:^|[._-])age(?:$|[._-])')
 # Schema 4: the Password Manager's project binding. These alias names are reserved in every schema: they
 # resolve accounts in that project (om_password_manager), and no static alias may take them.
 PM_ALIASES = {'password-manager': 'prod', 'password-manager-dev': 'dev'}
-PM_ENVIRONMENTS = (['prod'], ['prod', 'dev'])
+PM_ENVIRONMENTS = (['prod'], ['prod', 'dev'], ['staging'], ['staging', 'dev'])
 #: The one nonsecret code a refusal may carry (the broker's {"ok":false,"code":...} and the CLI's message).
 #: The Password Manager's codes (4.4's and 4.5's) live in its interface module, om_pm_api.
 CODES = frozenset(om_pm_api.CODES) | om_vault_api.CODES
@@ -313,6 +313,17 @@ def checked_domain_access(raw):
             raise Refusal('Invalid domain grant reference.')
 
 
+def pm_aliases(binding):
+    """Reserved Password Manager aliases derived from a stored binding, never from settings."""
+    envs = binding.get('environments') if isinstance(binding, dict) else None
+    if not isinstance(envs, list) or envs not in PM_ENVIRONMENTS:
+        return {}
+    aliases = {'password-manager': envs[0]}
+    if len(envs) > 1 and envs[1] == 'dev':
+        aliases['password-manager-dev'] = 'dev'
+    return aliases
+
+
 def checked_password_manager(raw):
     """Schema 4: {project_id, environments}. A separate project from every domain and from owner recovery, so no
     static binding can reach it; its accounts are addressed only through the reserved aliases."""
@@ -328,7 +339,7 @@ def checked_password_manager(raw):
 def pm_binding(catalog, alias):
     """(project_id, environment) a reserved alias resolves to, or Coded not_bound."""
     binding = catalog.get('password_manager') if catalog.get('schema_version') in (4, 5) else None
-    environment = PM_ALIASES.get(alias)
+    environment = pm_aliases(binding).get(alias)
     if binding is None or environment is None or environment not in binding['environments']:
         raise Coded('not_bound', 'The Password Manager is not bound for this alias.')
     return binding['project_id'], environment
@@ -733,7 +744,7 @@ def execute(verb, alias=None, name=None, command=None):
             binding = catalog.get('password_manager')
             result['password_manager'] = None if binding is None else {
                 'project_id': binding['project_id'], 'environments': list(binding['environments']),
-                'aliases': [a for a, e in PM_ALIASES.items() if e in binding['environments']]}
+                'aliases': list(pm_aliases(binding))}
         print(json.dumps(result))
         return 0
     if alias in PM_ALIASES:
