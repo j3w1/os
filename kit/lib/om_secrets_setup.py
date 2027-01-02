@@ -124,6 +124,7 @@ def bind_password_manager(project_id,with_dev=False,apply=False):
     """Set or change the schema 4 Password Manager binding through the configure transaction, bootstrap unchanged."""
     if not isinstance(project_id,str) or not s.UUID.fullmatch(project_id):
         raise s.Refusal('PROJECT_ID is the Infisical project id, a lowercase UUID.')
+    environments=s.pm_binding_environments(with_dev=with_dev)
     try:
         catalog=s.checked_catalog(s.protected_json(s.CONFIG))
         bootstrap=s.protected_json(s.BOOTSTRAP,private=True)
@@ -132,7 +133,7 @@ def bind_password_manager(project_id,with_dev=False,apply=False):
     before=catalog.get('password_manager')
     updated=copy.deepcopy(catalog)
     updated['schema_version']=max(4,catalog['schema_version'])
-    updated['password_manager']={'project_id':project_id,'environments':['prod','dev'] if with_dev else ['prod']}
+    updated['password_manager']={'project_id':project_id,'environments':environments}
     s.checked_catalog(updated)
     summary=transact({'catalog':updated,'bootstrap':bootstrap},apply)
     # A new binding is adopted into the local store at once; adoption is idempotent, so a binding that did not change

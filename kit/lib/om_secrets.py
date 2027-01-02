@@ -27,6 +27,7 @@ import urllib.request
 import om_pm_api
 import om_vault_api
 from om_context import inspect
+import om_settings
 from om_settings import SECRETS_CATALOG_PATH, fallback_values
 from om_core import DEV_HOST, WORKSTATIONS, require_host
 
@@ -66,6 +67,7 @@ AGE_WORD = re.compile(r'(?:^|[._-])age(?:$|[._-])')
 # resolve accounts in that project (om_password_manager), and no static alias may take them.
 PM_ALIASES = {'password-manager': 'prod', 'password-manager-dev': 'dev'}
 PM_ENVIRONMENTS = (['prod'], ['prod', 'dev'])
+PM_PRIMARY_CHOICES = ('prod', 'staging', 'dev')
 #: The one nonsecret code a refusal may carry (the broker's {"ok":false,"code":...} and the CLI's message).
 #: The Password Manager's codes (4.4's and 4.5's) live in its interface module, om_pm_api.
 CODES = frozenset(om_pm_api.CODES) | om_vault_api.CODES
@@ -313,13 +315,46 @@ def checked_domain_access(raw):
             raise Refusal('Invalid domain grant reference.')
 
 
+def pm_primary_environment():
+    """Configured primary Password Manager environment from settings.toml, or Refusal."""
+    try:
+        env = om_settings.core_snapshot()['passwords']['environment']
+    except (om_settings.SettingsError, KeyError, TypeError):
+        raise Refusal('Cannot read passwords.environment from settings.') from None
+    if not isinstance(env, str) or env not in PM_PRIMARY_CHOICES:
+        raise Refusal('Password Manager environment in settings must be one of prod, staging or dev.')
+    return env
+
+
+def pm_binding_environments(with_dev=False, *, primary=None):
+    """Password Manager environments to bind for the configured primary environment, or Refusal."""
+    env = pm_primary_environment() if primary is None else primary
+    if not isinstance(env, str) or env not in PM_PRIMARY_CHOICES:
+        raise Refusal('Password Manager environment in settings must be one of prod, staging or dev.')
+    if with_dev:
+        if env == 'dev':
+            raise Refusal('Cannot add --with-dev when passwords.environment is already dev.')
+        return [env, 'dev']
+    return [env]
+
+
+def pm_aliases(primary=None):
+    """Reserved Password Manager aliases mapped to their configured environment names."""
+    env = pm_primary_environment() if primary is None else primary
+    if not isinstance(env, str) or env not in PM_PRIMARY_CHOICES:
+        raise Refusal('Password Manager environment in settings must be one of prod, staging or dev.')
+    return {'password-manager': 'dev'} if env == 'dev' else {'password-manager': env, 'password-manager-dev': 'dev'}
+
+
 def checked_password_manager(raw):
     """Schema 4: {project_id, environments}. A separate project from every domain and from owner recovery, so no
     static binding can reach it; its accounts are addressed only through the reserved aliases."""
     binding = raw['password_manager']
+    primary = pm_primary_environment()
+    allowed = (*PM_ENVIRONMENTS, [primary]) if primary == 'dev' else (*PM_ENVIRONMENTS, [primary], [primary, 'dev'])
     if (not isinstance(binding, dict) or set(binding) != {'project_id', 'environments'}
             or not isinstance(binding['project_id'], str) or not UUID.fullmatch(binding['project_id'])
-            or not isinstance(binding['environments'], list) or binding['environments'] not in PM_ENVIRONMENTS):
+            or not isinstance(binding['environments'], list) or binding['environments'] not in allowed):
         raise Refusal('Invalid Password Manager binding.')
     if binding['project_id'] in raw['domains'].values() or binding['project_id'] == raw['owner_recovery_project_id']:
         raise Refusal('The Password Manager project must differ from every domain and from owner recovery.')
@@ -328,7 +363,7 @@ def checked_password_manager(raw):
 def pm_binding(catalog, alias):
     """(project_id, environment) a reserved alias resolves to, or Coded not_bound."""
     binding = catalog.get('password_manager') if catalog.get('schema_version') in (4, 5) else None
-    environment = PM_ALIASES.get(alias)
+    environment = pm_aliases().get(alias)
     if binding is None or environment is None or environment not in binding['environments']:
         raise Coded('not_bound', 'The Password Manager is not bound for this alias.')
     return binding['project_id'], environment
@@ -733,7 +768,7 @@ def execute(verb, alias=None, name=None, command=None):
             binding = catalog.get('password_manager')
             result['password_manager'] = None if binding is None else {
                 'project_id': binding['project_id'], 'environments': list(binding['environments']),
-                'aliases': [a for a, e in PM_ALIASES.items() if e in binding['environments']]}
+                'aliases': [a for a, e in pm_aliases().items() if e in binding['environments']]}
         print(json.dumps(result))
         return 0
     if alias in PM_ALIASES:
