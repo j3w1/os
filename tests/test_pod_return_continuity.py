@@ -694,7 +694,7 @@ class PodReturnContinuityTests(unittest.TestCase):
         self.review_once('pass', objective='issue-9', profile='review-deep')
         self.pod('record', '-o', 'issue-9', '--met', 'c1', '--why', 'ok')
         self.pull_request(10, head=cc, branch='work-c')
-        self.set_gh(comments=[], lost=['issue comment'], fail=[])
+        self.set_gh(land=str(self.repo), comments=[], lost=['issue comment'], fail=[])
         # Wrap `gh` to hide posted comments from `gh issue view` (removing comment read-back protection)
         # during `deliver`'s own retry after the lost `issue comment` reply -> Pod posts a 2nd duplicate comment!
         self._write_exec(
