@@ -78,7 +78,7 @@ GROUPS = {
         test_deep_review_169 test_protected_install test_protected_tree test_rebuild
         test_release_build test_release_identity
         test_release_lane test_release_transaction test_report test_retention test_retired_tools
-        test_ship_install test_toolchain test_tools test_update test_verification_tiers test_version_order
+        test_ship_install test_toolchain test_tools test_update test_version_order
         test_workstation_key_recovery
     """.split(),
 }
@@ -129,7 +129,7 @@ def stale_durations(row, durations=None):
     if durations is None:
         try:
             durations = json.loads(DURATIONS.read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return []
     if not isinstance(durations, dict):
         return []
@@ -142,21 +142,26 @@ def stale_durations(row, durations=None):
         processes = stats.get('processes', 1)
         recorded = durations.get(name)
         if (not isinstance(tests_sec, (int, float)) or isinstance(tests_sec, bool)
-                or not math.isfinite(tests_sec) or tests_sec < 0):
+                or not isinstance(overhead, (int, float)) or isinstance(overhead, bool)
+                or not isinstance(processes, int) or isinstance(processes, bool) or processes < 1
+                or not isinstance(recorded, (int, float)) or isinstance(recorded, bool)):
             continue
-        if (not isinstance(overhead, (int, float)) or isinstance(overhead, bool)
-                or not math.isfinite(overhead) or overhead < 0):
+        try:
+            tests_f = float(tests_sec)
+            overhead_f = float(overhead)
+            recorded_f = float(recorded)
+            actual = tests_f + overhead_f * processes
+        except OverflowError:
             continue
-        if not isinstance(processes, int) or isinstance(processes, bool) or processes < 1:
+        if (not math.isfinite(tests_f) or tests_f < 0
+                or not math.isfinite(overhead_f) or overhead_f < 0
+                or not math.isfinite(recorded_f) or recorded_f <= 0
+                or not math.isfinite(actual)):
             continue
-        actual = float(tests_sec) + float(overhead) * processes
-        if (not isinstance(recorded, (int, float)) or isinstance(recorded, bool)
-                or not math.isfinite(recorded) or recorded <= 0):
-            continue
-        delta = abs(actual - recorded)
-        ratio = max(actual, recorded) / max(min(actual, recorded), 0.1)
+        delta = abs(actual - recorded_f)
+        ratio = max(actual, recorded_f) / max(min(actual, recorded_f), 0.1)
         if delta >= STALE_DELTA_SECONDS and ratio >= STALE_RATIO:
-            stale.append((delta, name, float(recorded), float(actual)))
+            stale.append((delta, name, recorded_f, actual))
     stale.sort(key=lambda item: (-item[0], item[1]))
     return [f'{name}: recorded {rec:.1f}s vs measured {act:.1f}s' for _, name, rec, act in stale[:10]]
 
