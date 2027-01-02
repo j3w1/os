@@ -13526,7 +13526,8 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
                     return self._reply(
                         terminals=[dict(p) for p in self.panes.values()],
                         visualLayouts=layouts,
-                        total=len(self.panes),
+                        hostScope={'hostIds': ['local'], 'omittedHostIds': []},
+                        totalCount=len(self.panes),
                         truncated=False,
                     )
                 if words[:2] == ('terminal', 'wait'):
@@ -13722,6 +13723,7 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
         pending_op = self.store.create_unique({
             'capability': 'dev.roles.switch', 'args': os_args, 'state': 'running',
             'initiator': {'kind': 'typed-caller'}, 'client_ref': 'restart-os-1',
+            'request_digest': st.digest({'args': os_args, 'ref': 'restart-os-1'}),
         })[0]
         self.assertEqual(pending_op['state'], 'running')
         with self.assertRaises(callers.Refused) as err_pending:
@@ -13736,6 +13738,7 @@ class SingleSeatRestartWithoutCardTests(unittest.TestCase):
         recent_op = self.store.create_unique({
             'capability': 'dev.roles.switch', 'args': pod_args, 'state': 'running',
             'initiator': {'kind': 'typed-caller'}, 'client_ref': 'restart-pod-1',
+            'request_digest': st.digest({'args': pod_args, 'ref': 'restart-pod-1'}),
         })[0]
         self.store.update(recent_op['id'], lambda row: row.update(state='succeeded'))
         with self.assertRaises(callers.Refused) as err_cool:
