@@ -831,18 +831,31 @@ an audit or a separate approval. A measurement or probe that registers an Orca f
   refs/remotes/origin/TARGET`; `git branch --unset-upstream NAME` if its upstream is that same target; and, only for a
   verified stale lock owned by the acting party—never a foreign, unknown or `Pod job open` lock—`git worktree unlock
   FOLDER` (leave foreign or unknown locks for their owner).
-- `omctl tasks clean [PROJECT] [--json]` is a read-only report (Part 1 of #438) that lists each registered task folder
-  with its job, merge commit (or head commit), and either `finished: can go` or the plain reason it stays. It closes
-  nothing, removes nothing and deletes no branch. Standing role seats (`lead`, `director`, `analysts` and reserved role
-  paths) are skipped directly. A folder is marked `finished: can go` only when all hold: its latest Pod objective by
-  creation time (`opened`) has this folder as its exact primary worktree and ended by delivery with matching non-conflicting
-  PR/head/target merge intent and no open Pod objective or second worktree (including `objective.folders`) for that PR;
-  its branch is not the repository's default branch, declared target, reserved role branch, or head/base of any open PR;
-  the PR on `github.com` is merged (`merged_at` timestamp) with head matching exact folder `HEAD` (an open issue does
-  not block a merged PR); the `.git` pointer, backlink and common dir match with no Git locks or in-progress ops and
-  `git status` including ignored files is completely empty with no hidden index flags or submodules; no live Orca agent,
-  process/socket, saved extra pane, multi-pane tab, unverified tab or live terminal holds it. Anything unknown or
-  unreadable stays with its reason, preserving partial results on per-folder or per-repo read errors.
+- `omctl tasks clean [PROJECT] [apply] [--json]` previews or manually cleans finished task folders (Part 2 of #438).
+  Without `apply`, it prints the exact removal plan and closes, removes and deletes nothing (continuing with
+  `no keep list found` if the keep list is absent). With `apply`, it runs only in the owner session, requires an
+  explicit `PROJECT` and an existing owner-only keep list at `~/.local/state/om/task-cleanup-keep.txt` (if absent,
+  `apply` refuses and prints the path to create). Each non-comment keep-list line is an exact folder path or exact
+  branch name, re-read directly before every removal; any symlink, foreign-owned, group/world-writable, unreadable,
+  oversize or malformed keep list stops the project. Standing role seats (`lead`, `director`, `analysts` and reserved
+  role paths) are skipped directly. A folder is eligible when either: (1) its latest Pod objective by creation time
+  (`opened`) has this folder as its exact primary worktree and ended by delivery with matching non-conflicting
+  PR/head/target merge intent, merged `github.com` PR (`merged_at`) whose head matches folder `HEAD`, and no open Pod
+  objective or second worktree (including `objective.folders`) for that PR; or (2) it is a release folder without a
+  Pod job whose continuous local branch reflog proves own commits back to creation, whose `HEAD` is contained in the
+  live `github.com` default or canonical integration target branch, and whose folder and Git metadata have been
+  untouched for at least 24 hours. In both cases the branch must not be the default branch, declared target, reserved
+  role branch or head/base of any open PR; `.git` pointer, backlink and common dir must match with no Git locks,
+  in-progress ops, hidden index flags, submodules or status entries (including ignored files); and no live Orca agent,
+  process/socket, saved extra pane, multi-pane tab, unverified tab or live terminal may hold it. Every check is
+  repeated directly before removal under the cleanup lock and Pod checkout lock, ending coordinator tabs are closed
+  last before folder removal, at most 5 folders go per run, folder removal never uses `--force`, local branches are
+  deleted only while still pointing at the proved commit, and GitHub branches are never deleted (the output states
+  `GitHub branch kept` and names the proving target for folders without a Pod job). Any read error during preview stops
+  the whole project; a per-folder failure removes nothing of that folder and continues to the rest. Every removed
+  folder and local branch prints its full 40-character commit SHA so it can be brought back with
+  `git branch <BRANCH> <COMMIT>` (and `git worktree add <PATH> <BRANCH>`). The hourly `om-root-hygiene` round
+  (`om_task_cleanup.hourly_round`) remains strictly read-only until a later release.
 - Start a new task from the reviewed base on main.
 - A lead removes the worktrees, branches, scratch and evidence of its repository's completed work without backups or
   confirmation; this never covers live or open work. The keep list is in

@@ -66,8 +66,8 @@ def tasks(spec, rest, inv) -> int:
 
 
 def tasks_clean(spec, rest, inv) -> int:
-    import om_task_cleanup
-    return om_task_cleanup.main(rest)
+    import om_task_cleanup_apply
+    return om_task_cleanup_apply.main(rest)
 
 
 def roles(spec, rest, inv) -> int:
