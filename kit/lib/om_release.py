@@ -3393,7 +3393,7 @@ def _unattended_in_lock_facts(p, tx, protected_source, job, *, orca_recovery: bo
     except OSError:
         disk_ok = ai.UNKNOWN
 
-    # Release-property facts come from the verified job record written by start_unattended;
+    # Release-property facts come from the verified unattended job record;
     # missing or non-bool values become UNKNOWN and fail closed.
     rel_facts = rj._extract_release_facts(job.get('release_facts') if isinstance(job, dict) else None)
 
