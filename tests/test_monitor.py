@@ -6592,7 +6592,8 @@ class WatchWaitingIssuesTests(WatchCase):
         # Next day: unreadable #80 is reported once again.
         self.assertEqual(self.at(self.DAY + 86400)['mailed'], 1)
         self.assertIn('unreadable blocker: stablyai/orca#80', self.outcome.call_args.args[3])
-        # Fixed limit per round: only WAITING_CROSS_REPO_LIMIT cross-repo views are called.
+        # Fixed limit per round: only WAITING_CROSS_REPO_LIMIT cross-repo views are called,
+        # and the next round starts where this one stopped so none is starved.
         refs = ' and '.join(f'other/repo#{n}' for n in range(1, WAITING_CROSS_REPO_LIMIT + 4))
         self.issues = [{'number': 30, 'title': 'Many', 'labels': ['wait:upstream'],
                         'texts': [{'at': old, 'body': f'Waits on: {refs}\nRecheck: Mon, Jan 18'}]}]
@@ -6600,7 +6601,23 @@ class WatchWaitingIssuesTests(WatchCase):
             self.views[('other/repo', n)] = (0, json.dumps({'number': n, 'state': 'OPEN'}).encode(), b'')
         self.view_calls.clear()
         self.assertEqual(self.at(self.DAY + 86400 + 3600)['mailed'], 0)
-        self.assertEqual(len(self.view_calls), WAITING_CROSS_REPO_LIMIT)
+        self.assertEqual(self.view_calls, [('other/repo', n) for n in range(1, WAITING_CROSS_REPO_LIMIT + 1)])
+        self.view_calls.clear()
+        self.assertEqual(self.at(self.DAY + 86400 + 7200)['mailed'], 0)
+        self.assertEqual(self.view_calls[:3], [('other/repo', n) for n in range(WAITING_CROSS_REPO_LIMIT + 1, WAITING_CROSS_REPO_LIMIT + 4)])
+
+    def test_failed_mail_retries_next_hour(self):
+        old = '2026-12-24T04:00:00Z'
+        night = self.DAY - 4 * 3600
+        self.issue(11, (old, 'Waits on: #5.\nRecheck: Mon, Jan 18'), title='Retry')
+        self.issue(14, labels=('ready',), title='Open')
+        self.outcome.return_value = {'state': 'failed', 'code': 'refused'}
+        self.assertEqual(self.at(night)['mailed'], 0)
+        # Delivery failed -> reported mark was not written, so the next hourly round mails it again.
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg-ok'}
+        self.assertEqual(self.at(night + 3600)['mailed'], 1)
+        self.assertIn('- #11 (Retry): closed: #5', self.outcome.call_args.args[3])
+        self.assertEqual(self.at(night + 7200)['mailed'], 0)
 
     def test_presend_reread_suppresses_ended_wait(self):
         old = '2026-12-24T04:00:00Z'

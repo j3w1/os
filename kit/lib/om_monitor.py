@@ -5705,8 +5705,11 @@ class Monitor:
                 if previous and mark == key and key.startswith(('replaced-mail:', 'unread-action:')):
                     for item in previous.get('replaced_mail_marks', ()):
                         w['seen'][item] = now
+                if previous and mark == key and key.startswith('waiting-issues:'):
+                    for item, val in (previous.get('waiting_marks') or {}).items():
+                        w['seen'][item] = val
                 for name in mark_names:
-                    if name != key or not key.startswith('unread-action:'):
+                    if name != key or not key.startswith(('unread-action:', 'waiting-issues:blocker:')):
                         w['seen'][name] = now       # Batch keys group delivery. Only individual IDs suppress new mail.
                 # Keep a MiB free below the store's 4 MiB read limit for receipts and other Watch work.
                 if (w is not watch and stored is not None and previous is None and key.startswith('unread-action:')
@@ -8045,12 +8048,15 @@ class Monitor:
                     save('seen', hourly_key, now)
                 continue
             if hourly_due:
-                for repo, num in sorted({ref for item in initial for ref in item['cross_refs']}):
+                targets = sorted({ref for item in initial for ref in item['cross_refs']},
+                                 key=lambda ref: (watch['seen'].get(f'waiting-issues:xread:{ref[0]}#{ref[1]}', 0), ref[0], ref[1]))
+                for repo, num in targets:
                     if (repo, num) in cross_cache:
                         continue
                     if cross_reads >= WAITING_CROSS_REPO_LIMIT or (deadline is not None and deadline - time.monotonic() < 60):
                         break
                     cross_reads += 1
+                    save('seen', f'waiting-issues:xread:{repo}#{num}', now)
                     try:
                         rc, raw, _ = native.call(['gh', 'issue', 'view', str(num), '--repo', repo, '--json', 'number,state,closedAt'],
                                                  timeout=6, bounded_read=True)
@@ -8108,17 +8114,17 @@ class Monitor:
                 issues, now, repository=repository, external=cross_cache,
                 reported_closed={**reported_closed, **{k: now for k in skip_closed}},
                 reported_unreadable=reported_unreadable, include_dates=daily_due, include_blockers=hourly_due)
-            for mark, val in closed_marks.items():
-                save('seen', mark, val)
             if not findings:
                 for mark in simple_marks:
                     save('seen', mark, now)
                 continue
+            row_key = daily_key if daily_due else f'waiting-issues:blocker:{project}:{int(now)}'
+            waiting_marks = {**{m: now for m in simple_marks if m != hourly_key}, **closed_marks}
             lead_in = 'These waiting issues need a look. ' if daily_due else 'These waiting issues have a blocker update. '
-            save('rows', daily_key if daily_due else f'waiting-issues:blocker:{project}:{int(now)}',
-                 letter(run, 'waiting issues to look at' if daily_due else 'waiting issue blockers',
-                        lead_in + 'Do the check, then write a new Recheck date or remove the wait label.\n' + '\n'.join(findings)),
-                 mark=simple_marks)
+            row = {**letter(run, 'waiting issues to look at' if daily_due else 'waiting issue blockers',
+                            lead_in + 'Do the check, then write a new Recheck date or remove the wait label.\n' + '\n'.join(findings)),
+                   'mark': row_key, 'waiting_marks': waiting_marks}
+            save('rows', row_key, row, mark=hourly_key if hourly_due else None)
 
     def unknown_wakes(self, watch, save, letter, now):
         """Operations that end `unknown` wake the running Director (#649) in ONE grouped mail, never one per
