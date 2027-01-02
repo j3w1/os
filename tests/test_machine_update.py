@@ -1968,7 +1968,7 @@ class PinnedBootstrapTests(unittest.TestCase):
              patch.object(om_orca_update, 'lifecycle_guard'), \
              patch.object(update, 'capture', return_value=(active_rc, 'active' if active_rc == 0 else 'inactive')), \
              patch.object(update, '_install_user_tools') as tools, \
-             patch.object(update, 'install_pod') as pod, \
+             patch.object(update, 'place_pod_from_os') as pod, \
              patch.object(om_orca_update, 'install_pinned_release') as first, \
              patch.object(update, '_verified_versions', return_value={'orca': {'installed': 'v1'}}), \
              patch.object(update, 'package_versions', return_value={}), \
@@ -1989,7 +1989,7 @@ class PinnedBootstrapTests(unittest.TestCase):
         self.assertEqual(c['tools'].call_args.kwargs, {'pinned': True})
         pin = json.loads((self.KIT / 'templates/toolchain.json').read_text())
         c['first'].assert_called_once_with(pin['orca'], pin['orca_sha256'], pin['orca_size'])
-        c['pod'].assert_called_once_with(pin)
+        c['pod'].assert_called_once_with()
         self.assertFalse(c['lock']['rebuild_release_pending']); self.assertIn('bootstrap', c['lock']['arch_transaction'])
 
     def test_install_pinned_refuses_with_orca_running(self):
@@ -2459,41 +2459,42 @@ class PinnedBootstrapTests(unittest.TestCase):
         self.assertNotIn('installers', pin)
         self.assertFalse((self.KIT / 'vendor').exists())
 
-    def test_pod_is_installed_from_the_pinned_commit_and_accepted_only_as_pinned(self):
-        pin = json.loads((self.KIT / 'templates/toolchain.json').read_text())
-        argv = []
-
-        def run(a, **kw):
-            argv.append(list(a))
-            if 'archive' in a:
-                pathlib.Path(a[a.index('-o') + 1]).write_bytes(b'pod archive')
-            return type('P', (), {'stdout': '#!/bin/sh\n'})()
-        base = [patch.object(update, 'run', side_effect=run), patch.object(update, 'as_owner', side_effect=lambda a: a),
-                patch.object(update, 'uidgid', return_value=(os.getuid(), os.getgid())),
-                patch.object(update, '_command', return_value=pin['pod']['commit'])]
-        for digest, ok in ((pin['pod']['bundle_digest'], True), ('e' * 64, False)):
-            with self.subTest(ok), contextlib.ExitStack() as stack:
-                for p in base:
-                    stack.enter_context(p)
-                stack.enter_context(patch('om_toolchain.pod_material',
-                                          return_value={'version': pin['pod']['version'], 'bundle_digest': digest}))
-                stack.enter_context(patch.object(update, 'pod_installed',
-                                                 return_value={'version': pin['pod']['version'],
-                                                               'digest': pin['pod']['bundle_digest']}))
-                if ok:
-                    update.install_pod(pin)
-                else:
-                    with self.assertRaisesRegex(ValueError, 'Installed Pod bytes differ'):
-                        update.install_pod(pin)
-        flat = [' '.join(a) for a in argv]
-        self.assertTrue(any('fetch --quiet --depth 1 ' + pin['pod']['repo'] + ' ' + pin['pod']['commit'] in a for a in flat))
-        installer = [a for a in flat if a.startswith('/usr/bin/env ') and 'POD_INSTALL_SOURCE=file://' in a]
-        self.assertTrue(installer and all(a.endswith('install.sh') for a in installer))
-        # Pod refuses its fallback ~/.claude, a link on CE machines, so it needs the owner's
-        # CLAUDE_CONFIG_DIR and CODEX_HOME (found by the clean-install check).
-        env = update.env_values()
-        for key in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME'):
-            self.assertIn(' ' + key + '=' + env[key] + ' ', installer[0])
+    def test_pod_is_placed_offline_from_the_installed_os_release_without_git(self):
+        import hashlib, shutil, om_pod_install
+        self.assertFalse(hasattr(update, 'install_pod'), 'separate-repo Pod fetcher must be removed')
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            home = base / 'home'
+            home.mkdir()
+            rel = base / 'os-rel'
+            dst_pod = rel / 'lib/pod'
+            shutil.copytree(self.KIT / 'lib/pod', dst_pod, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
+            os.chmod(dst_pod / 'scripts/pod.py', 0o755)
+            for item in dst_pod.rglob('*'):
+                if item.is_file() and item != dst_pod / 'scripts/pod.py':
+                    os.chmod(item, 0o644)
+            (rel / 'VERSION').write_text('0.6.720\n', encoding='ascii')
+            os.chmod(rel / 'VERSION', 0o644)
+            (rel / 'release.json').write_text(json.dumps({
+                'schema_version': 1, 'version': '0.6.720',
+                'source_commit': 'a' * 40, 'source_tree': 'b' * 40, 'manifest_digest': 'c' * 64,
+            }) + '\n', encoding='utf-8')
+            os.chmod(rel / 'release.json', 0o644)
+            manifest = {
+                p.relative_to(rel).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in sorted(rel.rglob('*')) if p.is_file() and '__pycache__' not in p.parts
+            }
+            (rel / 'source-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+            os.chmod(rel / 'source-manifest.json', 0o644)
+            with patch.object(update, 'run', side_effect=AssertionError('must not shell out to git or curl')):
+                placed = update.place_pod_from_os(rel, home=home, env={})
+            self.assertEqual(placed['action'], 'installed')
+            self.assertEqual(placed['version'], '0.6.720')
+            receipt = om_pod_install.read_receipt(home / '.local/share/pod/install.json')
+            self.assertEqual(receipt['schema'], 'os-pod-install/v1')
+            self.assertEqual(receipt['managed_by'], 'os')
+            with self.assertRaises(om_pod_install.PodInstallError):
+                update.place_pod_from_os(base / 'missing-rel', home=home, env={})
 
 
 class FirstOrcaInstallTests(unittest.TestCase):
@@ -2641,7 +2642,7 @@ class MissingComponentTests(unittest.TestCase):
              patch.object(om_install, 'missing_packages', return_value=[]), \
              patch('om_network.query', return_value={'healthy': True}), \
              patch.object(update, 'install_claude', side_effect=record('claude')), \
-             patch.object(update, 'install_pod', side_effect=record('pod')), \
+             patch.object(update, 'place_pod_from_os', side_effect=record('pod')), \
              patch.object(update, 'install_npm_locked', side_effect=record('npm')), \
              patch.object(tc, 'observe', side_effect=lambda tool, execute=False: tc.seen('1', 'executable') if verified
                           else tc.unknown('did not run')), \
@@ -2725,6 +2726,30 @@ class MissingComponentTests(unittest.TestCase):
         self.assertEqual(code,0)
         self.assertEqual(calls,['claude','pod'])
         self.assertNotIn('tool view',out)
+
+    def test_missing_pod_alone_places_offline_without_dns(self):
+        import om_toolchain as tc
+        called = []
+        with tempfile.TemporaryDirectory() as d, patch.object(update, 'LOCK', pathlib.Path(d) / 'lock.json'), \
+             patch.object(update, 'missing_components', return_value={
+                 'packages': [], 'targets': [], 'package_blocked': None,
+                 'tools': ['pod'], 'conflicts': [], 'not_inspectable': [],
+             }), \
+             patch('om_network.query', side_effect=AssertionError('offline Pod placement must not require DNS')), \
+             patch.object(update, 'place_pod_from_os', side_effect=lambda: called.append('pod')), \
+             patch.object(tc, 'observe', return_value=tc.seen('0.6.720', 'verified OS-managed bundle bytes')), \
+             contextlib.redirect_stdout(io.StringIO()):
+            code = update.apply_missing(self.KIT, 'dev')
+        self.assertEqual(code, 0)
+        self.assertEqual(called, ['pod'])
+        with tempfile.TemporaryDirectory() as d, patch.object(update, 'LOCK', pathlib.Path(d) / 'lock.json'), \
+             patch.object(update, 'missing_components', return_value={
+                 'packages': [], 'targets': [], 'package_blocked': None,
+                 'tools': ['claude', 'pod'], 'conflicts': [], 'not_inspectable': [],
+             }), \
+             patch('om_network.query', return_value={'healthy': False}):
+            with self.assertRaisesRegex(ValueError, 'DNS preflight failed'):
+                update.apply_missing(self.KIT, 'dev')
 
 
 
