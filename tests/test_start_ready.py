@@ -2069,7 +2069,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                     patch.object(launch, 'analyst_workspace', return_value=({}, placement)), \
                     patch.object(launch, '_local_call', side_effect=[{'terminal': terminal}, {'worktrees': []}]), \
                     patch.object(launch, '_send_coordinator_prompt') as blocked_send:
-                _, held_dis = start_ready.prepare_watch_start(self.lead_run, env=env_dis)
+                _, held_dis = start_ready.prepare_watch_start(self.lead_run, env=env_dis, include_queue_state=True)
                 self.assertEqual(held_dis.get('reason'), 'prepared_route_held', held_dis)
                 stopped_dis = start_ready.submit_watch_start(896, self.lead_run, binding, digest, env=env_dis)
                 self.assertEqual(stopped_dis['code'], 'prepared_route_held', stopped_dis)
@@ -2086,7 +2086,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                     patch.object(launch, 'analyst_workspace', return_value=({}, placement)), \
                     patch.object(launch, '_local_call', side_effect=[{'terminal': terminal}, {'worktrees': []}]), \
                     patch.object(launch, '_send_coordinator_prompt') as blocked_send:
-                _, held_q = start_ready.prepare_watch_start(self.lead_run, env=env)
+                _, held_q = start_ready.prepare_watch_start(self.lead_run, env=env, include_queue_state=True)
                 self.assertEqual(held_q.get('reason'), 'prepared_route_held', held_q)
                 stopped_q = start_ready.submit_watch_start(896, self.lead_run, binding, digest, env=env)
                 self.assertEqual(stopped_q['code'], 'prepared_route_held', stopped_q)

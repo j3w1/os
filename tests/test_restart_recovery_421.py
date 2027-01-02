@@ -242,7 +242,7 @@ class AnalystEmptyTabCleanupTests(AnalystDesk):
         self.desk.pane('term_reused', ANALYST_ROOT, worktreeId=self.rec['workspace_id'],
                        tabId='tab-prev', leafId='leaf-prev', incarnationId='inc-other',
                        ptyId='pty-other', agentIdentity=None, connected=False,
-                       workerId='worker-other', title='Worker │ opus/high')
+                       title='Worker │ opus/high')
         attempt_doc = {
             'kind': 'fence_in_place', 'stage': 'launching', 'ticket': 'a' * 32,
             'prior': st.digest(self.rec), 'terminal': None,
@@ -378,7 +378,7 @@ class CodexCoordinatorRecoveryIntegrationTests(CoordinatorDesk):
         self.desk.conversations = {'tab-1:leaf-1': SESSION, 'tab-foreign:leaf-foreign': OTHER_SESSION}
 
         _, item = self.recover()
-        self.assertUntouched(item, 'rebind_session_mismatch')
+        self.assertUntouched(item, 'session_mismatch')
         self.assertIn('term_foreign-1', self.desk.panes)
 
     def test_coordinator_new_handle_same_tab_and_leaf_still_found_through_own(self):
