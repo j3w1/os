@@ -799,14 +799,14 @@ class TestAgentsQuotaCommand(unittest.TestCase):
                 'agy-claude': {
                     'agent': 'agy-claude',
                     'owner': None,
-                    'reason': 'until agy-gemini <= 10%',
+                    'reason': 'until agy-gemini at 10% left',
                     'until': None,
                     'ttl': None,
                 },
                 'claude': {
                     'agent': 'claude',
                     'owner': None,
-                    'reason': 'hold until antigravity <= 10%',
+                    'reason': 'hold until antigravity at 10% left',
                     'until': None,
                     'ttl': None,
                 },
@@ -834,7 +834,7 @@ class TestAgentsQuotaCommand(unittest.TestCase):
         self.assertEqual(ac['pause_condition'], {
             'pool': 'agy-gemini',
             'threshold_percent': 10.0,
-            'reason': 'until agy-gemini <= 10%',
+            'reason': 'until agy-gemini at 10% left',
             'window': 'weekly',
         })
         self.assertEqual(ac['pause_note'], 'ends when agy-gemini weekly <= 10%')
@@ -849,6 +849,28 @@ class TestAgentsQuotaCommand(unittest.TestCase):
         self.assertIn('paused: yes (plain pause, ends only by hand)', lines[1])
         self.assertIn('paused: no', lines[2])
         self.assertIn('paused: yes (ends when agy-gemini weekly <= 10%)', lines[3])
+
+        # a1.5: overlapping provider-wide plain pause (antigravity) + pool conditional pause (agy-gemini)
+        # must report 'plain pause, ends only by hand' because the plain pause keeps the pool paused.
+        overlap_payload = {
+            'path': str(c.HOME / '.config/pod/config.yaml'),
+            'status': 'ok',
+            'paused_agents': ['antigravity', 'agy-gemini'],
+            'paused_meta': {
+                'antigravity': {'agent': 'antigravity', 'owner': None, 'reason': 'manual hold', 'until': None, 'ttl': None},
+                'agy-gemini': {'agent': 'agy-gemini', 'owner': None, 'reason': 'until codex at 10% left', 'until': None, 'ttl': None},
+            },
+            'soft_drained_agents': [],
+            'soft_drained_meta': {},
+        }
+        overlap = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: _fresh_orca_payload(),
+            pod_config_reader=lambda: overlap_payload,
+        )
+        self.assertIsNone(overlap['pools']['agy-gemini']['pause_condition'])
+        self.assertEqual(overlap['pools']['agy-gemini']['pause_note'], 'plain pause, ends only by hand')
+        self.assertIn('paused: yes (plain pause, ends only by hand)', oq.format_quota_report(overlap).splitlines()[2])
 
     def test_agents_main_guide_directs_quota_reads_to_omctl_agents_quota(self):
         guide = (ROOT / 'kit/templates/AGENTS.md').read_text(encoding='utf-8')

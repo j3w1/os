@@ -3661,14 +3661,23 @@ class TimerHygieneTests(unittest.TestCase):
 
 
     def test_conditional_pause_end_rules_and_plain_pause_safety(self):
-        # (a) Exact whole-reason form only, exact 4 pool names only.
+        from pod import routefile
+        import om_admin_fam_pod as fam_pod
+
+        # (a) + a1.2: exact whole-reason form 'until <pool> at <1..99>% left' accepted by real Pod HOLD_REASON.
         for pool in ('claude-max', 'codex', 'agy-gemini', 'agy-claude'):
-            parsed = qh.parse_conditional_pause_reason(f'until {pool} <= 10%')
-            self.assertEqual(parsed, {'pool': pool, 'threshold_percent': 10.0, 'reason': f'until {pool} <= 10%', 'window': 'weekly'})
+            text = f'until {pool} at 10% left'
+            self.assertEqual(routefile.hold_reason(text), text)
+            self.assertEqual(
+                qh.parse_conditional_pause_reason(text),
+                {'pool': pool, 'threshold_percent': 10.0, 'reason': text, 'window': 'weekly'},
+            )
         for bad in (
-            None, '', 'quota pause', 'until antigravity <= 10%', 'until claude <= 10%',
-            'hold until agy-gemini <= 10%', 'until agy-gemini <= 10% please',
-            'until agy-gemini at 10% left', 'until agy-gemini <= 101%', 'until agy-gemini <= -1%',
+            None, '', 'quota pause', 'until antigravity at 10% left', 'until claude at 10% left',
+            'until agy-gemini <= 10%', 'hold until agy-gemini at 10% left',
+            'until agy-gemini at 10% left please', 'until agy-gemini at 0% left',
+            'until agy-gemini at 100% left', 'until agy-gemini at 05% left',
+            'until agy-gemini at 10.5% left', 'until agy-gemini at \u0661\u0660% left',
         ):
             self.assertIsNone(qh.parse_conditional_pause_reason(bad))
 
@@ -3676,9 +3685,8 @@ class TimerHygieneTests(unittest.TestCase):
         pod_state = {
             'paused_agents': ['codex', 'claude'],
             'paused_meta': {
-                'codex': {'agent': 'codex', 'owner': None, 'reason': 'until agy-gemini <= 10%', 'until': None, 'ttl': None},
-                # Plain pause without condition (and today's plain codex shape tested below).
-                'claude': {'agent': 'claude', 'owner': None, 'reason': 'hold until agy-gemini <= 10%', 'until': None, 'ttl': None},
+                'codex': {'agent': 'codex', 'owner': None, 'reason': 'until agy-gemini at 10% left', 'until': None, 'ttl': None},
+                'claude': {'agent': 'claude', 'owner': None, 'reason': 'hold until agy-gemini at 10% left', 'until': None, 'ttl': None},
             },
         }
         calls, notices, records = [], [], {}
@@ -3701,35 +3709,44 @@ class TimerHygieneTests(unittest.TestCase):
                 pod_state['paused_meta'].pop(target, None)
             return (0, b'ok', b'')
 
-        def snap(weekly_rem: float, *, session_rem: float = 2.0, updated_at: float, stale: bool = False, ok: bool = True):
+        def snap(weekly_rem: float, *, session_rem: float = 2.0, updated_at: float, stale: bool = False,
+                 ok: bool = True, available: bool = True, resets_at: float | None = None):
             return {
                 'schema': 'ce-orca-quota/v1', 'ok': ok, 'read_at': updated_at,
                 'pools': {
                     'agy-gemini': {
-                        'pool': 'agy-gemini', 'state': 'stale' if stale else 'ok', 'stale': stale,
-                        'updated_at': updated_at,
-                        'weekly': {'remaining_percent': weekly_rem, 'expired': False, 'resets_at': updated_at + 86400},
+                        'pool': 'agy-gemini', 'state': 'stale' if stale else 'ok',
+                        'available': available, 'stale': stale, 'updated_at': updated_at,
+                        'weekly': {'remaining_percent': weekly_rem, 'expired': False,
+                                   'resets_at': updated_at + 86400 if resets_at is None else resets_at},
                         'session': {'remaining_percent': session_rem, 'expired': False, 'resets_at': updated_at + 3600},
                     },
                 },
             }
 
         # (c) First sweep sees conditional pause at `now`; pre-existing reading (updated_at <= now) must NOT end it.
-        qh.upkeep(admin, records, None, agy_usage=snap(5.0, updated_at=now - 5), now=now,
+        # a1.3: fresh healthy claude reading must NOT unpause plain manual claude pause.
+        healthy_claude = {'reading': {'observed_at': now - 5, 'windows': {
+            'seven_day': {'used_percentage': 10.0, 'resets_at': now + 86400},
+        }}}
+        qh.upkeep(admin, records, healthy_claude, agy_usage=snap(5.0, updated_at=now - 5), now=now,
                   pod_config_reader=read_cfg, runner=run_pod)
         self.assertEqual(calls, [])
         self.assertIn('codex', pod_state['paused_agents'])
+        self.assertIn('claude', pod_state['paused_agents'])
 
         # (b) Weekly only: 5h at 2% with weekly at 40% (newer than pause) must NOT end it.
-        qh.upkeep(admin, records, None, agy_usage=snap(40.0, session_rem=2.0, updated_at=now + 30), now=now + 40,
+        qh.upkeep(admin, records, healthy_claude, agy_usage=snap(40.0, session_rem=2.0, updated_at=now + 30), now=now + 40,
                   pod_config_reader=read_cfg, runner=run_pod)
         self.assertEqual(calls, [])
 
-        # (c) Stale or non-ok reading must NOT end it.
-        qh.upkeep(admin, records, None, agy_usage=snap(5.0, updated_at=now + 50, stale=True), now=now + 60,
-                  pod_config_reader=read_cfg, runner=run_pod)
-        qh.upkeep(admin, records, None, agy_usage=snap(5.0, updated_at=now + 50, ok=False), now=now + 60,
-                  pod_config_reader=read_cfg, runner=run_pod)
+        # (c) + a1.4: stale, boundary-stale (updated_at == now - 600), expired resets_at, available=False, non-dict pools never end it.
+        qh.upkeep(admin, records, None, agy_usage=snap(5.0, updated_at=now + 50, stale=True), now=now + 60, pod_config_reader=read_cfg, runner=run_pod)
+        qh.upkeep(admin, records, None, agy_usage=snap(5.0, updated_at=now + 50, ok=False), now=now + 60, pod_config_reader=read_cfg, runner=run_pod)
+        qh.upkeep(admin, records, None, agy_usage=snap(5.0, updated_at=now + 50, available=False), now=now + 60, pod_config_reader=read_cfg, runner=run_pod)
+        qh.upkeep(admin, records, None, agy_usage=snap(5.0, updated_at=now + 50, resets_at=now + 55), now=now + 60, pod_config_reader=read_cfg, runner=run_pod)
+        qh.upkeep(admin, records, None, agy_usage=snap(5.0, updated_at=now + 10), now=now + 610, pod_config_reader=read_cfg, runner=run_pod)
+        qh.upkeep(admin, records, None, agy_usage={'schema': 'ce-orca-quota/v1', 'ok': True, 'pools': ['bad']}, now=now + 60, pod_config_reader=read_cfg, runner=run_pod)
         self.assertEqual(calls, [])
 
         # (d) Pre-unpause Pod re-read detects changed reason -> leaves it alone, 0 unpause calls.
@@ -3745,20 +3762,25 @@ class TimerHygieneTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(notices, [])
 
-        # (e) Unpause failure / unclear readback: single attempt (no retry), one plain notice.
+        # (e) + a1.7: unpause failure, OSError, and rc=0 with still-paused readback each try once and notify without crashing.
         fail_calls = []
-        def fail_pod(argv):
-            fail_calls.append(list(argv))
-            return (1, b'', b'boom')
         res_fail = qh.upkeep(admin, records, None, agy_usage=snap(8.0, updated_at=now + 70), now=now + 80,
-                             pod_config_reader=read_cfg, runner=fail_pod)
+                             pod_config_reader=read_cfg, runner=lambda argv: (fail_calls.append(argv), (1, b'', b'boom'))[1])
         self.assertEqual(len(fail_calls), 1)
         self.assertEqual(len(notices), 1)
-        self.assertEqual(res_fail['actions'][-1]['ok'], False)
+        self.assertFalse(res_fail['actions'][-1]['ok'])
+
+        res_exc = qh.upkeep(admin, records, None, agy_usage=snap(8.0, updated_at=now + 75), now=now + 85,
+                            pod_config_reader=read_cfg, runner=lambda argv: (_ for _ in ()).throw(OSError('missing')))
+        self.assertFalse(res_exc['actions'][-1]['ok'])
+
+        res_unclear = qh.upkeep(admin, records, None, agy_usage=snap(8.0, updated_at=now + 76), now=now + 86,
+                                pod_config_reader=read_cfg, runner=lambda argv: (0, b'ok', b''))
+        self.assertEqual(res_unclear['actions'][-1]['code'], 'readback_unclear')
         self.assertIn('codex', pod_state['paused_agents'])
 
         # (c)+(d) Fresh ok weekly <= 10% newer than pause -> ends codex pause, leaves plain claude pause intact.
-        res_ok = qh.upkeep(admin, records, None, agy_usage=snap(8.0, updated_at=now + 90), now=now + 100,
+        res_ok = qh.upkeep(admin, records, healthy_claude, agy_usage=snap(8.0, updated_at=now + 90), now=now + 100,
                            pod_config_reader=read_cfg, runner=run_pod)
         self.assertEqual(calls, [['pod', 'models', '--unpause', 'codex']])
         self.assertNotIn('codex', pod_state['paused_agents'])
@@ -3773,6 +3795,56 @@ class TimerHygieneTests(unittest.TestCase):
         qh.upkeep(admin, {}, None, agy_usage=snap(0.0, updated_at=now + 200), now=now + 210,
                   pod_config_reader=lambda: plain_state, runner=lambda argv: (plain_calls.append(argv), (0, b'', b''))[1])
         self.assertEqual(plain_calls, [])
+
+        # a1.1 + lead (a)-(e): root Monitor.sweep path (runner=None) uses Native.pod_conditional_unpause confined unit,
+        # re-reads Pod right before _run_unit, passes --owner when set, and never ends a plain replacement pause.
+        root_state = {
+            'paused_agents': ['codex'],
+            'paused_meta': {'codex': {'agent': 'codex', 'owner': 'ops-hold', 'reason': 'until agy-gemini at 10% left', 'until': None, 'ttl': None}},
+        }
+        unit_calls = []
+        fake_hb = types.SimpleNamespace(HOME=qh.POD_CONFIG_DEFAULT.parents[2], pod_command=lambda *w: ['pod', *w])
+        native = fam_pod.Native.__new__(fam_pod.Native)
+        native.hb = fake_hb
+        native._pod_config_props = lambda: ['ReadWritePaths=~/.config/pod']
+        native.eligible_routes = lambda timeout=15.0, bounded_read=True: {
+            'path': str(qh.POD_CONFIG_DEFAULT), 'status': 'ok',
+            'paused_agents': list(root_state['paused_agents']),
+            'paused_meta': {k: dict(v) for k, v in root_state['paused_meta'].items()},
+            'soft_drained_agents': [], 'soft_drained_meta': {},
+        }
+        def fake_run_unit(cmd, props, write=False, timeout=15.0):
+            unit_calls.append((list(cmd), list(props), write))
+            root_state['paused_agents'].clear()
+            root_state['paused_meta'].clear()
+            return (0, b'ok', b'')
+        native._run_unit = fake_run_unit
+
+        with self.assertRaises(ValueError):
+            native.pod_conditional_unpause('antigravity', reason='until agy-gemini at 10% left')
+        with self.assertRaises(ValueError):
+            native.pod_conditional_unpause('codex', reason='plain manual pause')
+
+        # If j3w1 replaced the conditional pause with a plain pause right before _run_unit, Native does nothing.
+        root_state['paused_meta']['codex']['reason'] = 'plain owner pause'
+        unchanged = native.pod_conditional_unpause('codex', reason='until agy-gemini at 10% left', owner='ops-hold')
+        self.assertEqual(unchanged['code'], 'hold_changed')
+        self.assertEqual(unit_calls, [])
+
+        # Restore conditional pause and drive through upkeep(..., runner=None) like Monitor.sweep.
+        root_state['paused_meta']['codex']['reason'] = 'until agy-gemini at 10% left'
+        root_records = {}
+        with patch.object(fam_pod, 'Native', return_value=native):
+            qh.upkeep(admin, root_records, None, agy_usage=snap(5.0, updated_at=now + 300), now=now + 310,
+                      pod_config_reader=native.eligible_routes, runner=None)
+            self.assertEqual(unit_calls, [])
+            res_root = qh.upkeep(admin, root_records, None, agy_usage=snap(5.0, updated_at=now + 320), now=now + 330,
+                                 pod_config_reader=native.eligible_routes, runner=None)
+        self.assertEqual(len(unit_calls), 1)
+        self.assertEqual(unit_calls[0][0], ['pod', 'models', '--unpause', 'codex', '--owner', 'ops-hold'])
+        self.assertTrue(unit_calls[0][2])
+        self.assertTrue(res_root['actions'][-1]['ok'])
+        self.assertEqual(root_state['paused_agents'], [])
 
 
 if __name__ == '__main__':

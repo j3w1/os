@@ -2243,13 +2243,16 @@ def build_quota_report(snapshot: dict | None, holds: dict | None, *, now: float 
             is_paused: bool | None = bool(matched)
             pause_state = 'paused' if is_paused else 'not_paused'
             if is_paused:
-                pause_condition = next(
-                    (c for t in matched if isinstance(paused_meta.get(t), dict)
-                     and (c := parse_conditional_pause_reason(paused_meta[t].get('reason'))) is not None),
-                    None,
-                )
-                pause_note = (f"ends when {pause_condition['pool']} weekly <= {pause_condition['threshold_percent']:g}%"
-                              if pause_condition else 'plain pause, ends only by hand')
+                conds = [
+                    parse_conditional_pause_reason(paused_meta[t].get('reason'))
+                    if t in POOLS and isinstance(paused_meta.get(t), dict) else None
+                    for t in matched
+                ]
+                if all(c is not None for c in conds):
+                    pause_condition = conds[0]
+                    pause_note = f"ends when {pause_condition['pool']} weekly <= {pause_condition['threshold_percent']:g}%"
+                else:
+                    pause_note = 'plain pause, ends only by hand'
         else:
             is_paused, pause_state = None, 'UNKNOWN'
 
