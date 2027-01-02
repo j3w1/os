@@ -1460,24 +1460,26 @@
       const viewerW = edge ? W - 48 : W - 16;
       const viewerY = 236, viewerH = 52;
       let edgeW = Math.min(W - 16, Math.max(220, lineWidth(edgeRelNarrow)));
-      let edgeY = 340;
-      const edgeBottom = 392;
+      const edgeY = 340;
+      const edgeH = edgeOffline ? 72 : 52;
+      const edgeBottom = edgeY + edgeH;
       let edgeLines = [[edgeRelNarrow, col(S('edge'))]];
       if (edgeOffline) {
         const edgeVersionLine = edgeVersionText || 'not collected';
         edgeW = Math.min(W - 16, Math.max(220, lineWidth(`✕ ${S('edge').word}`), lineWidth(edgeVersionLine, TFS.nm)));
-        edgeY = 320;
         edgeLines = [[`✕ ${S('edge').word}`, BAD], [edgeVersionLine, null]];
       }
-      const privH = (edge ? 398 : 298) + extra;
-      const H = edge ? 502 + extra : privH;
+      const privH = (edge ? edgeBottom + 6 : 298) + extra;
+      const pubY = edgeBottom + 14;
+      const pubH = 96;
+      const H = edge ? pubY + pubH + extra : privH;
       const at = (x, y) => `left:${((x / W) * 100).toFixed(2)}%;top:${((y / H) * 100).toFixed(2)}%`;
       const narrowChips = latency
         ? [
           ...slots.map(({ key, x, y }) => linkChipMarkup(key, latency, {
             num: W < 520, cls: W < 520 ? 'on-link' : 'on-link mid', style: at(x + nw / 2, y + 90),
           })),
-          edge && linkChipMarkup('edge', latency, { num: W < 520, cls: W < 520 ? 'on-link' : 'on-link mid', style: at(cx, 320 + extra) }),
+          edge && linkChipMarkup('edge', latency, { num: W < 520, cls: W < 520 ? 'on-link' : 'on-link mid', style: at(cx, 321 + extra) }),
         ].join('')
         : '';
       const narrowAria = edge
@@ -1495,13 +1497,13 @@
         ${slots.map(({ key, x, y }) => node(x, y, nw, 62, NODE_LABELS[key], devLines(key),
           { col: col(S(key)), dash: S(key).state !== 'online', ...devPick(key) })).join('')}
         <g transform="translate(0,${extra})">
-        ${edge ? `<rect class="z" data-topo-zone="public" aria-hidden="true" x="0" y="406" width="${W}" height="96"/>${T(10, 424, 'PUBLIC INTERNET', 'zl')}` : ''}
+        ${edge ? `<rect class="z" data-topo-zone="public" aria-hidden="true" x="0" y="${pubY}" width="${W}" height="${pubH}"/>${T(10, pubY + 18, 'PUBLIC INTERNET', 'zl')}` : ''}
         ${link(`M${cx} 222 V${viewerY}`, certCol, { topoLink: 'dev-viewer' })}
-        ${edge ? link(`M${cx - 130} 186 H10 V302 H${cx} V${edgeY}`, eCol, { w: 2, topoLink: 'dev-edge' }) + link(`M${cx} ${edgeBottom} V436`, OK, { topoLink: 'edge-previews' }) : ''}
+        ${edge ? link(`M${cx - 130} 186 H10 V302 H${cx} V${edgeY}`, eCol, { w: 2, topoLink: 'dev-edge' }) + link(`M${cx} ${edgeBottom} V${pubY + 30}`, OK, { topoLink: 'edge-previews' }) : ''}
         ${node(cx - 130, 150, 260, 72, dev + ' · hub', [[devLine1, col(S('dev'))], [devLine2, null]], { hub: true, col: col(S('dev')), ...devPick('dev') })}
         ${node(viewerX, viewerY, viewerW, viewerH, viewerTitle, [certLine], { col: certCol, topoNode: 'viewer' })}
-        ${edge ? node(cx - edgeW / 2, edgeY, edgeW, edgeBottom - edgeY, edge, edgeLines, { col: eCol, ...devPick('edge') }) : ''}
-        ${edge ? node(8, 436, W - 16, 52, prevTitle, [['public addresses under *.' + preview, null]], { col: INFO, href: '/previews', label: prevAria, topoNode: 'previews' }) : ''}
+        ${edge ? node(cx - edgeW / 2, edgeY, edgeW, edgeH, edge, edgeLines, { col: eCol, ...devPick('edge') }) : ''}
+        ${edge ? node(8, pubY + 30, W - 16, 52, prevTitle, [['public addresses under *.' + preview, null]], { col: INFO, href: '/previews', label: prevAria, topoNode: 'previews' }) : ''}
         </g>
       </svg>${narrowChips}`;
     }

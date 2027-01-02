@@ -1922,38 +1922,54 @@ async function runTopology() {
             }
           }
         }
-        // Verify latency chips stay on their links in narrow and wide layouts.
-        srv.setPayload(makePayload(true, '0.1.4', epoch1618 - 300));
-        srv.setLatencyEvents([
-          ['latency_snapshot', {
-            type: 'snapshot', status: 'ok', reason: '', ts: epoch1618,
-            interval_s: 2, warn_ms: 150, max_samples: 150,
-            links: {
-              'ws-alpha': { key: 'ws-alpha', label: 'ws-alpha', name: 'ws-alpha ↔ dev', state: 'live', current_ms: 12, last_ok_ms: 12, last_ok_at: epoch1618, reason: '', samples: [12, 12] },
-              'ws-beta': { key: 'ws-beta', label: 'ws-beta', name: 'ws-beta ↔ dev', state: 'offline', current_ms: null, last_ok_ms: null, last_ok_at: null, reason: 'timeout', samples: [null] },
-              fold: { key: 'fold', label: 'phone', name: 'phone ↔ dev', state: 'live', current_ms: 28, last_ok_ms: 28, last_ok_at: epoch1618, reason: '', samples: [28, 28] },
-              edge: { key: 'edge', label: 'gw-box', name: 'dev ↔ gw-box', state: 'live', current_ms: 4, last_ok_ms: 4, last_ok_at: epoch1618, reason: '', samples: [4, 4] },
-            },
-          }],
-        ]);
-        for (const [vpName, screen] of [['narrow', [390, 844]], ['wide', [1440, 900]]]) {
-          const { ctx, page, diag } = await openPage(browser, srv.baseUrl, screen, '/system' + q);
-          try {
-            await page.waitForSelector('.lat-chip[data-lat-link="edge"]', { timeout: 3000 });
-            const chipOk = await page.evaluate(() => {
-              const svg = document.querySelector('.topo-svg')?.getBoundingClientRect();
-              const chip = document.querySelector('.lat-chip[data-lat-link="edge"]')?.getBoundingClientRect();
-              const viewer = document.querySelector('[data-topo-node="viewer"] rect.n')?.getBoundingClientRect();
-              const inside = (a, b) => Boolean(a && b && a.left >= b.left - 1 && a.right <= b.right + 1 && a.top >= b.top - 1 && a.bottom <= b.bottom + 1);
-              const overlaps = (a, b) => Boolean(a && b && a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5);
-              return { inSvg: inside(chip, svg), hitsViewer: overlaps(chip, viewer), count: document.querySelectorAll('.lat-chip[data-lat-link]').length };
-            });
-            if (!chipOk.inSvg || chipOk.hitsViewer || chipOk.count !== 4) {
-              faults.push(`latency/${vpName}: chip placement failed: ${JSON.stringify(chipOk)}`);
+        // Verify latency chips stay on their links and touch neither viewer, gateway, nor hub in online and offline states across narrow and wide layouts.
+        for (const [edgeState, online] of [['online', true], ['offline', false]]) {
+          const latDoc = makePayload(true, '0.1.4', epoch1618 - 300);
+          if (!online) {
+            latDoc.tailnet.nodes.edge = { checked: true, online: false, last_seen: chinaHmToEpoch('14:04') };
+          }
+          srv.setPayload(latDoc);
+          srv.setLatencyEvents([
+            ['latency_snapshot', {
+              type: 'snapshot', status: 'ok', reason: '', ts: epoch1618,
+              interval_s: 2, warn_ms: 150, max_samples: 150,
+              links: {
+                'ws-alpha': { key: 'ws-alpha', label: 'ws-alpha', name: 'ws-alpha ↔ dev', state: 'live', current_ms: 12, last_ok_ms: 12, last_ok_at: epoch1618, reason: '', samples: [12, 12] },
+                'ws-beta': { key: 'ws-beta', label: 'ws-beta', name: 'ws-beta ↔ dev', state: 'offline', current_ms: null, last_ok_ms: null, last_ok_at: null, reason: 'timeout', samples: [null] },
+                fold: { key: 'fold', label: 'phone', name: 'phone ↔ dev', state: 'live', current_ms: 28, last_ok_ms: 28, last_ok_at: epoch1618, reason: '', samples: [28, 28] },
+                edge: online
+                  ? { key: 'edge', label: 'gw-box', name: 'dev ↔ gw-box', state: 'live', current_ms: 4, last_ok_ms: 4, last_ok_at: epoch1618, reason: '', samples: [4, 4] }
+                  : { key: 'edge', label: 'gw-box', name: 'dev ↔ gw-box', state: 'offline', current_ms: null, last_ok_ms: null, last_ok_at: null, reason: 'timeout', samples: [null] },
+              },
+            }],
+          ]);
+          for (const [vpName, screen] of [['narrow', [390, 844]], ['wide', [1440, 900]]]) {
+            const { ctx, page, diag } = await openPage(browser, srv.baseUrl, screen, '/system' + q);
+            try {
+              await page.waitForSelector('.lat-chip[data-lat-link="edge"]', { timeout: 3000 });
+              const chipOk = await page.evaluate(() => {
+                const svg = document.querySelector('.topo-svg')?.getBoundingClientRect();
+                const chip = document.querySelector('.lat-chip[data-lat-link="edge"]')?.getBoundingClientRect();
+                const viewer = document.querySelector('[data-topo-node="viewer"] rect.n')?.getBoundingClientRect();
+                const edgeBox = document.querySelector('[data-node-pick="edge"] rect.n')?.getBoundingClientRect();
+                const hubBox = document.querySelector('[data-node-pick="dev"] rect.n')?.getBoundingClientRect();
+                const inside = (a, b) => Boolean(a && b && a.left >= b.left - 1 && a.right <= b.right + 1 && a.top >= b.top - 1 && a.bottom <= b.bottom + 1);
+                const touches = (a, b) => Boolean(a && b && a.left < b.right + 0.5 && a.right > b.left - 0.5 && a.top < b.bottom + 0.5 && a.bottom > b.top - 0.5);
+                return {
+                  inSvg: inside(chip, svg),
+                  hitsViewer: touches(chip, viewer),
+                  hitsEdge: touches(chip, edgeBox),
+                  hitsHub: touches(chip, hubBox),
+                  count: document.querySelectorAll('.lat-chip[data-lat-link]').length,
+                };
+              });
+              if (!chipOk.inSvg || chipOk.hitsViewer || chipOk.hitsEdge || chipOk.hitsHub || chipOk.count !== 4) {
+                faults.push(`latency/${edgeState}/${vpName}: chip placement failed: ${JSON.stringify(chipOk)}`);
+              }
+              for (const d of diag.all().filter(x => !isExpectedSseAbort(x))) faults.push(`latency/${edgeState}/${vpName}: ${d}`);
+            } finally {
+              await ctx.close();
             }
-            for (const d of diag.all().filter(x => !isExpectedSseAbort(x))) faults.push(`latency/${vpName}: ${d}`);
-          } finally {
-            await ctx.close();
           }
         }
       } finally {
