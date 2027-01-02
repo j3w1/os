@@ -405,6 +405,7 @@ def format_text(report: dict[str, Any], *, include_logs: bool = True, include_pr
 
 def main(argv: list[str] | None = None, *, keep_path: pathlib.Path | None = None, lock_path: pathlib.Path | None = None) -> int:
     rest, applied = c.take_apply(argv)
+    if not applied and rest[-2:] == ['apply', '--json']: rest, applied = [*rest[:-2], '--json'], True
     ap = argparse.ArgumentParser(prog='omctl tasks clean', description='Preview or clean finished delivered task folders.')
     ap.add_argument('project', nargs='?', help='Registered repository (required for apply)')
     ap.add_argument('--json', action='store_true', dest='as_json')

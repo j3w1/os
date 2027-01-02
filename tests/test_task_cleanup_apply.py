@@ -1116,7 +1116,7 @@ class TestTaskCleanupApply(unittest.TestCase):
             self.assertIn('PROJECT', err_noproj.getvalue())
 
             # apply without keep list refused (exit 3) and prints exact path to create; nothing removed
-            for argv in (['demo', 'apply'], ['demo', 'apply', '--json']):
+            for argv in (['demo', 'apply'], ['demo', '--json', 'apply'], ['demo', 'apply', '--json']):
                 out_nk, err_nk = io.StringIO(), io.StringIO()
                 with contextlib.redirect_stdout(out_nk), contextlib.redirect_stderr(err_nk):
                     rc_nk = self.tca.main(argv)
