@@ -28,7 +28,7 @@ from test_analysts_return_1304 import AnalystDesk  # noqa: E402
 from test_coordinator_recovery_1166 import (  # noqa: E402
     CODEX, OLD, OTHER_SESSION, PANE, RUN, SESSION, CoordinatorDesk, _binding, write_receipt,
 )
-from test_seat_report import ANALYST_ROOT, RT1  # noqa: E402
+from test_seat_report import ANALYST_ROOT, RT1, RT2  # noqa: E402
 from test_seats_return_1304 import asleep  # noqa: E402
 
 
@@ -268,9 +268,9 @@ class AnalystEmptyTabCleanupTests(AnalystDesk):
     def test_prior_boot_mismatched_tab_or_handle_holds_without_closing(self):
         # a1.1 / a1.3: prior-boot attempt with (1) same handle on a different tabId/leafId,
         # and (2) different handle on created_terminal's tabId/leafId must both hold without closing.
-        for case, handle, tab_id, leaf_id in (
-            ('reused-handle-other-pane', 'term_prevempty', 'tab-other', 'leaf-other'),
-            ('other-handle-same-pane', 'term_stranger', 'tab-prev', 'leaf-prev'),
+        for case, handle, tab_id, leaf_id, expected_code in (
+            ('reused-handle-other-pane', 'term_prevempty', 'tab-other', 'leaf-other', 'analyst_attempt_pending'),
+            ('other-handle-same-pane', 'term_stranger', 'tab-prev', 'leaf-prev', 'role_tab_unproved'),
         ):
             with self.subTest(case=case):
                 self.setUp()
@@ -283,7 +283,7 @@ class AnalystEmptyTabCleanupTests(AnalystDesk):
                     'kind': 'fence_in_place', 'stage': 'launching', 'ticket': 'a' * 32,
                     'prior': st.digest(self.rec), 'terminal': None,
                     'created_terminal': {'handle': 'term_prevempty', 'tabId': 'tab-prev', 'leafId': 'leaf-prev'},
-                    'runtime': 'rt-prior', 'boot_id': 'boot-prior', 'former': [],
+                    'runtime': RT2, 'boot_id': RT2, 'former': [],
                 }
                 self.attempt.write_text(json.dumps(attempt_doc))
                 self.attempt.chmod(0o600)
@@ -293,7 +293,7 @@ class AnalystEmptyTabCleanupTests(AnalystDesk):
                         effect_check=lambda: None,
                     )
                 self.assertEqual(res['items'][0]['status'], 'held', res['items'][0])
-                self.assertIn(res['items'][0]['code'], ('analyst_attempt_pending', 'role_tab_unproved'), res['items'][0])
+                self.assertEqual(res['items'][0]['code'], expected_code, res['items'][0])
                 self.assertIn(handle, self.desk.panes)
                 self.assertFalse(self.words('terminal', 'close'))
 
@@ -315,7 +315,7 @@ class AnalystEmptyTabCleanupTests(AnalystDesk):
                     'kind': 'fence_in_place', 'stage': 'launching', 'ticket': 'a' * 32,
                     'prior': st.digest(self.rec), 'terminal': None,
                     'created_terminal': {'handle': 'term_prevempty'},
-                    'runtime': 'rt-prior', 'boot_id': 'boot-prior', 'former': [],
+                    'runtime': RT2, 'boot_id': RT2, 'former': [],
                 }
                 self.attempt.write_text(json.dumps(attempt_doc))
                 self.attempt.chmod(0o600)
