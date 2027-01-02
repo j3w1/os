@@ -341,24 +341,22 @@ class PodInstallPoD2Tests(unittest.TestCase):
             before = _snapshot_tree(home)
             pin = json.loads((ROOT / 'kit/templates/toolchain.json').read_text(encoding='utf-8'))
 
-            # 1. Bootstrap & missing-tool repair (`install_pod`, called by `install_pinned` and `apply_missing`) refuse before git/fetch.
+            # 1. Separate-repo fetcher (`install_pod`) is removed; OS bootstrap/missing placement uses verified OS tree offline.
+            self.assertFalse(hasattr(om_machine_update, 'install_pod'))
             with (patch.object(om_machine_update, 'HOME', home),
-                  patch.object(om_machine_update, 'run') as mock_run):
-                with self.assertRaisesRegex(ValueError, 'managed by OS.*sudo omctl host update apply'):
-                    om_machine_update.install_pod(pin)
-                mock_run.assert_not_called()
+                  patch.object(om_machine_update, 'run', side_effect=AssertionError('must not run external fetcher'))):
+                cur_res = om_machine_update.place_pod_from_os(rel, home=home, env=env)
+                self.assertEqual(cur_res['action'], 'current')
 
-            # Even if skill discovery is absent, missing-tool repair still refuses under managed receipt.
+            # Even if skill discovery is absent, missing-tool repair restores Pod offline from the OS release without network.
             shutil.rmtree(home / '.agents/skills/pod')
             (home / '.claude/skills/pod').unlink()
             with (patch.object(om_machine_update, 'HOME', home),
-                  patch.object(om_machine_update, 'run') as mock_run):
-                with self.assertRaisesRegex(ValueError, 'managed by OS.*sudo omctl host update apply'):
-                    om_machine_update.install_pod(pin)
-                mock_run.assert_not_called()
-
-            # Repair back via OS to test update entry points and pin inspection.
-            om_pod_install.place(rel, home=home, env=env)
+                  patch.object(om_machine_update, 'run', side_effect=AssertionError('must not run external fetcher'))):
+                rep_res = om_machine_update.place_pod_from_os(rel, home=home, env=env)
+                self.assertEqual(rep_res['action'], 'repaired')
+            self.assertTrue((home / '.agents/skills/pod/SKILL.md').is_file())
+            self.assertTrue((home / '.claude/skills/pod').is_symlink())
             before = _snapshot_tree(home)
 
             # 2. Pin inspection never fetches or repins Pod under managed ownership.
@@ -1016,7 +1014,11 @@ class PodSnapshotAndRestoreA1aTests(unittest.TestCase):
         import om_release_lane
         self.assertFalse(om_release_lane.POD_PLACE_ENABLED, 'POD_PLACE_ENABLED must stay False until explicit activation')
         pod_dir = (ROOT / 'kit/lib/pod').resolve()
-        allowed = {(ROOT / 'kit/lib/om_pod_install.py').resolve(), (ROOT / 'kit/lib/om_release_lane.py').resolve()}
+        allowed = {
+            (ROOT / 'kit/lib/om_pod_install.py').resolve(),
+            (ROOT / 'kit/lib/om_release_lane.py').resolve(),
+            (ROOT / 'kit/lib/om_machine_update.py').resolve(),
+        }
         watched = {'place', 'snapshot_prior', 'restore_prior', 'place_as_owner', 'restore_as_owner', 'main'}
         callers = []
         for path in sorted((ROOT / 'kit/lib').rglob('*.py')) + [p for p in sorted((ROOT / 'kit/bin').iterdir()) if p.is_file()]:
@@ -2012,6 +2014,75 @@ class PodAttemptAndAsOwnerA1bTests(unittest.TestCase):
             with self.assertRaises(om_pod_install.PodInstallError) as ctx_post:
                 om_pod_install.place(rel, home=home2, env=env2, interrupt_hook=_refuse_after_first_write)
             self.assertNotIsInstance(ctx_post.exception, om_pod_install.PodInstallPrewriteRefusal)
+
+    def test_c2_fresh_machine_install_pinned_and_missing_supply_working_pod_offline(self):
+        """#530 c2: fresh machine gets a working Pod from the OS release alone without separate Pod repo access."""
+        import om_kit, om_orca_update
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rel = _build_verified_installed_release(root / 'installed-os', version='0.6.721')
+
+            # 1. Fresh-machine bootstrap (`install_pinned`) places a working OS-supplied Pod offline.
+            home1 = root / 'fresh-home'
+            home1.mkdir()
+            opt_orca = root / 'opt-orca'
+            (opt_orca / 'current').mkdir(parents=True)
+            lock1 = root / 'lock1.json'
+            with (patch.object(om_kit, 'INSTALLED', rel),
+                  patch.object(om_machine_update, 'HOME', home1),
+                  patch.object(om_machine_update, 'LOCK', lock1),
+                  patch.object(om_machine_update, 'capture', return_value=(3, 'inactive')),
+                  patch.object(om_machine_update, '_install_user_tools'),
+                  patch.object(om_machine_update, 'package_versions', return_value={}),
+                  patch.object(om_machine_update, '_verified_versions', return_value={'pod': {'installed': '0.6.721'}}),
+                  patch.object(om_machine_update, 'run', side_effect=AssertionError('must not access network or git')),
+                  patch('om_hold.assert_no_hold'),
+                  patch.object(om_orca_update, 'ROOT', opt_orca),
+                  patch.object(om_orca_update, 'management', lambda: contextlib.nullcontext()),
+                  patch.object(om_orca_update, 'lifecycle_guard'),
+                  contextlib.redirect_stdout(io.StringIO())):
+                om_machine_update.install_pinned(ROOT / 'kit')
+
+            env1 = _scrubbed_env(home1)
+            ver = subprocess.run([str(home1 / '.local/bin/pod'), '--version'], cwd=home1, env=env1,
+                                 capture_output=True, text=True, timeout=15)
+            self.assertEqual(ver.returncode, 0, ver.stderr)
+            self.assertEqual(ver.stdout.strip(), '0.6.721')
+            doc = subprocess.run([str(home1 / '.local/bin/pod'), 'doctor', '--json'], cwd=home1, env=env1,
+                                 capture_output=True, text=True, timeout=15)
+            self.assertEqual(doc.returncode, 0, doc.stderr)
+            payload = json.loads(doc.stdout)
+            self.assertEqual(payload['version'], '0.6.721')
+            self.assertTrue(payload['installation']['healthy'], payload['installation'])
+            self.assertEqual(payload['installation']['managed_by'], 'os')
+            self.assertEqual(payload['installation']['receipt_version'], '0.6.721')
+            self.assertTrue(payload['installation']['runtime_lock'])
+
+            # 2. `apply_missing` when only Pod is missing places working Pod offline even with DNS unhealthy.
+            home2 = root / 'missing-home'
+            home2.mkdir()
+            lock2 = root / 'lock2.json'
+            lock2.write_text(json.dumps({'schema_version': 1, 'versions': {'pod': None}}), encoding='utf-8')
+            with (patch.object(om_kit, 'INSTALLED', rel),
+                  patch.object(om_machine_update, 'HOME', home2),
+                  patch.object(om_machine_update, 'LOCK', lock2),
+                  patch.object(om_machine_update, 'missing_components', return_value={
+                      'packages': [], 'targets': [], 'package_blocked': None,
+                      'tools': ['pod'], 'conflicts': [], 'not_inspectable': [],
+                  }),
+                  patch.object(om_machine_update, 'run', side_effect=AssertionError('must not access network or git')),
+                  patch('om_network.query', return_value={'healthy': False}),
+                  patch('om_hold.assert_no_hold'),
+                  patch.object(om_toolchain, 'HOME', home2),
+                  contextlib.redirect_stdout(io.StringIO())):
+                rc = om_machine_update.apply_missing(ROOT / 'kit', 'dev')
+            self.assertEqual(rc, 0)
+            env2 = _scrubbed_env(home2)
+            ver2 = subprocess.run([str(home2 / '.local/bin/pod'), '--version'], cwd=home2, env=env2,
+                                  capture_output=True, text=True, timeout=15)
+            self.assertEqual(ver2.returncode, 0, ver2.stderr)
+            self.assertEqual(ver2.stdout.strip(), '0.6.721')
+            self.assertEqual(json.loads(lock2.read_text(encoding='utf-8'))['versions']['pod'], '0.6.721')
 
 
 if __name__ == '__main__':

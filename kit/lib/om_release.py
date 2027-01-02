@@ -42,7 +42,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 
 from om_core import (CONFIG, ETC, HOME, HOSTS, ORCA_UNIT, VAR, as_owner, atomic, capture,
-                     iso_now, update_progress, visible_memory_gib)
+                     env_values, iso_now, uidgid, update_progress, visible_memory_gib)
 from om_manage import managed_diff, managed_retire_diff
 from omctl.style import echo
 from om_machine_update import ORCA, SYSTEM, for_role, scope_name
@@ -2482,23 +2482,68 @@ def reconcile_orca_lock():
 
 
 def reconcile_pod_lock():
-    """Accept an older Pod snapshot only when installed bytes match the reviewed release pin."""
-    import om_kit, om_machine_update, om_toolchain
+    """Record OS-supplied Pod in the machine lock only when installed bytes match the installed OS release."""
+    import om_kit, om_machine_update, om_pod_install, om_toolchain
     try:
         lock = om_machine_update._read_lock()
         if not lock or 'pod' not in lock['versions']:
             return None
-        pin = om_toolchain.pins(om_kit.INSTALLED).get('pod')
-        if pin is None:
+        expected = om_pod_install.verify_release_source(om_kit.INSTALLED)
+        material = om_toolchain.pod_material()
+        if (material.get('managed_by') != 'os'
+                or material.get('version') != expected['version']
+                or material.get('bundle_digest') != expected['bundle_digest']
+                or material.get('os_release') != expected['os_release']):
+            echo('⚠ Pod machine lock not reconciled: installed Pod does not match the installed OS release.')
             return None
-        material = om_toolchain.verify_pod_pin(pin)
         if om_machine_update.record_tool_version('pod', material['version']):
-            echo('✓ Machine lock now records reviewed Pod ' + material['version']
+            echo('✓ Machine lock now records OS-supplied Pod ' + material['version']
                  + ' (it said ' + str(lock['versions']['pod']) + '); bundle bytes verified.')
             return material['version']
     except (OSError, ValueError, KeyError, TypeError) as error:
         echo('⚠ Pod machine lock not reconciled: ' + str(error)[:200])
     return None
+
+
+def _pod_lane_context():
+    import om_core, om_machine_update
+    owner_env = env_values() if HOME == om_core.HOME else {}
+    owner_uid, owner_gid = uidgid() if os.geteuid() == 0 else (None, None)
+    try:
+        lock = om_machine_update._read_lock()
+        lock_ver = (lock.get('versions') or {}).get('pod') if isinstance(lock, dict) else None
+    except (OSError, ValueError, TypeError):
+        lock_ver = None
+    return owner_env, owner_uid, owner_gid, lock_ver
+
+
+def _place_pod_in_apply(lane_prepared) -> dict:
+    """Place candidate Pod from inst.DEST after OS verification; deferrals never fail OS install."""
+    res = lane.place_pod(lane_prepared[0], inst.DEST)
+    code = res.get('code') or ''
+    pstate = (res.get('pod') or {}).get('state')
+    if code == 'pod_superseded':
+        raise ValueError('OS-supplied Pod placement was superseded before commit.')
+    if pstate == 'placed':
+        pres = res.get('pod_result') or {}
+        ver = pres.get('version') or ''
+        act = pres.get('action') or 'placed'
+        echo(f'✓ Pod {act} from OS release {ver}.' if ver else f'✓ Pod {act} from OS release.')
+        return res
+    if pstate == 'waiting_place':
+        pod_info = res.get('pod') or {}
+        blk = pod_info.get('blocker') or {}
+        parts = [str(blk[k]) for k in ('kind', 'name', 'pid') if blk.get(k) is not None]
+        detail = ' (' + ' '.join(parts) + ')' if parts else ''
+        next_try = pod_info.get('next_try') or lane.POD_RETRY_NEXT_TRY
+        echo(f'⚠ {lane.POD_STATUS_WAITING_PLACE}{detail}; OS release installed cleanly. Next try: {next_try}')
+        return res
+    if pstate == 'unfinished':
+        next_try = (res.get('pod') or {}).get('next_try') or lane.POD_RETRY_NEXT_TRY
+        echo(f'⚠ Pod placement unfinished; OS release installed and Pod will retry automatically ({next_try}).')
+        return res
+    raise ValueError(f'OS-supplied Pod placement failed ({code or pstate or "unknown"}); '
+                     'inspect Pod files and rerun sudo omctl host update apply.')
 
 
 def run_maintenance(role, resolved, scope):
@@ -3656,6 +3701,20 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                                 lane.abort_before_exchange(lane_prepared, prev_highest)
                             raise
                     before_exchange()
+                    if lane.POD_PLACE_ENABLED:
+                        owner_env, owner_uid, owner_gid, lock_ver = _pod_lane_context()
+                        try:
+                            lane.snapshot_pod_prior(
+                                lane_prepared[0], home=HOME, current_release_root=inst.DEST, env=owner_env,
+                                owner_uid=owner_uid, owner_gid=owner_gid, machine_lock_version=lock_ver,
+                            )
+                        except BaseException:
+                            try:
+                                lane_prepared[0]['restorable'] = False
+                                lane.settle_hold(lane_prepared[0], 'pod_snapshot_failed')
+                            except Exception:
+                                pass
+                            raise
                 tx.begin('promote-source')
                 if any(c.action != 'reconcile' for c in p.by_class(SOURCE) + p.by_class(RUNTIME_POLICY)):
                     sync_kw = {'before_exchange': before_exchange} if before_exchange is not None else {}
@@ -3774,6 +3833,8 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                 om_machine_update.release_pending(clear=True)
                 om_machine_update.note_release()
                 if role == 'dev':
+                    if lane_prepared is not None and lane.POD_PLACE_ENABLED:
+                        _place_pod_in_apply(lane_prepared)
                     reconcile_orca_lock()
                     reconcile_pod_lock()
                     _check_release_seats(tx)
@@ -3866,7 +3927,16 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
         except BaseException:
             if lane_prepared is not None and os.environ.get('OM_DETACHED_RELEASE') != '1':
                 try:
-                    lane.settle_hold(lane_prepared[0], 'apply_exception')
+                    lstate, live = lane.read_record()
+                    if lstate == 'good':
+                        if live.get('transaction_id') == lane_prepared[0].get('transaction_id'):
+                            if live.get('snapshot') is None and live.get('restorable') is None:
+                                live['restorable'] = False
+                            lane.settle_hold(live, 'apply_exception')
+                    elif lstate == 'missing':
+                        if lane_prepared[0].get('snapshot') is None and lane_prepared[0].get('restorable') is None:
+                            lane_prepared[0]['restorable'] = False
+                        lane.settle_hold(lane_prepared[0], 'apply_exception')
                 except Exception:
                     pass
             raise
