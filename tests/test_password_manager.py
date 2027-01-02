@@ -1523,7 +1523,7 @@ class Binding(unittest.TestCase):
                               ['systemctl', 'start', 'om-pm-adopt.service']])
 
     def _run_real_bind(self, initial, primary, with_dev):
-        settings = copy.deepcopy(s.om_settings.fallback_values())
+        settings = copy.deepcopy(setup.om_settings.fallback_values())
         settings['passwords']['environment'] = primary
         with tempfile.TemporaryDirectory() as tmp:
             p = pathlib.Path(tmp)
@@ -1538,7 +1538,7 @@ class Binding(unittest.TestCase):
                 st = real(fd)
                 return Mock(st_uid=0, st_mode=st.st_mode, st_nlink=st.st_nlink)
 
-            with patch.object(s.om_settings, 'core_snapshot', return_value=settings), \
+            with patch.object(setup.om_settings, 'core_snapshot', return_value=settings), \
                     patch.object(s, 'CONFIG', p / 'catalog.json'), patch.object(s, 'BOOTSTRAP', p / 'bootstrap.json'), \
                     patch.object(s, 'protected_json', side_effect=protected), \
                     patch.object(setup, 'directory', side_effect=lambda create: os.open(p, os.O_RDONLY | os.O_DIRECTORY)), \
@@ -1554,7 +1554,8 @@ class Binding(unittest.TestCase):
                 return rc, raw, written
 
     def test_prod_and_dev_binding_writes_byte_identical_catalog(self):
-        for with_dev, envs in ((False, ['prod']), (True, ['prod', 'dev'])):
+        for with_dev, envs, aliases in ((False, ['prod'], ['password-manager']),
+                                        (True, ['prod', 'dev'], ['password-manager', 'password-manager-dev'])):
             with self.subTest(with_dev=with_dev):
                 initial = v3()
                 expected = copy.deepcopy(initial)
@@ -1564,41 +1565,69 @@ class Binding(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertEqual(raw, json.dumps(expected).encode('utf-8'))
                 self.assertEqual(written, expected)
+                self.assertEqual(list(s.pm_aliases(written['password_manager'])), aliases)
 
     def test_settings_environment_is_used_and_read_back(self):
         cases = (
             ('staging', False, ['staging'], ['password-manager']),
             ('staging', True, ['staging', 'dev'], ['password-manager', 'password-manager-dev']),
-            ('dev', False, ['dev'], ['password-manager']),
         )
         for primary, with_dev, expected_envs, expected_aliases in cases:
             with self.subTest(primary=primary, with_dev=with_dev):
-                settings = copy.deepcopy(s.om_settings.fallback_values())
-                settings['passwords']['environment'] = primary
                 rc, _, written = self._run_real_bind(v3(), primary, with_dev)
                 self.assertEqual(rc, 0)
                 self.assertEqual(written['password_manager'], {'project_id': PROJECT, 'environments': expected_envs})
-                with patch.object(s.om_settings, 'core_snapshot', return_value=settings):
-                    self.assertEqual(s.pm_binding(written, 'password-manager'), (PROJECT, primary))
-                    if with_dev:
-                        self.assertEqual(s.pm_binding(written, 'password-manager-dev'), (PROJECT, 'dev'))
-                    else:
-                        with self.assertRaises(s.Coded) as caught:
-                            s.pm_binding(written, 'password-manager-dev')
-                        self.assertEqual(caught.exception.code, 'not_bound')
-                    with patch.object(s, 'protected_json', return_value=written), \
-                            patch('sys.stdout', new_callable=io.StringIO) as out:
-                        self.assertEqual(s.execute('status'), 0)
-                    status = json.loads(out.getvalue())
-                    self.assertEqual(status['password_manager'],
-                                     {'project_id': PROJECT, 'environments': expected_envs, 'aliases': expected_aliases})
+                self.assertEqual(s.pm_binding(written, 'password-manager'), (PROJECT, primary))
+                if with_dev:
+                    self.assertEqual(s.pm_binding(written, 'password-manager-dev'), (PROJECT, 'dev'))
+                else:
+                    with self.assertRaises(s.Coded) as caught:
+                        s.pm_binding(written, 'password-manager-dev')
+                    self.assertEqual(caught.exception.code, 'not_bound')
+                with patch.object(s, 'protected_json', return_value=written), \
+                        patch('sys.stdout', new_callable=io.StringIO) as out:
+                    self.assertEqual(s.execute('status'), 0)
+                status = json.loads(out.getvalue())
+                self.assertEqual(status['password_manager'],
+                                 {'project_id': PROJECT, 'environments': expected_envs, 'aliases': expected_aliases})
         # Rebinding an existing prod catalog after switching settings.toml to staging succeeds cleanly.
         rc, _, rebound = self._run_real_bind(pm_catalog(('prod',)), 'staging', False)
         self.assertEqual(rc, 0)
         self.assertEqual(rebound['password_manager'], {'project_id': PROJECT, 'environments': ['staging']})
 
+    def test_changing_or_unreadable_settings_does_not_affect_existing_binding_reads(self):
+        stored = pm_catalog(('prod', 'dev'))
+        changed = copy.deepcopy(setup.om_settings.fallback_values())
+        changed['passwords']['environment'] = 'staging'
+        with patch.object(setup.om_settings, 'core_snapshot', return_value=changed):
+            self.assertIs(s.checked_catalog(stored), stored)
+            self.assertEqual(s.pm_binding(stored, 'password-manager'), (PROJECT, 'prod'))
+            self.assertEqual(s.pm_binding(stored, 'password-manager-dev'), (PROJECT, 'dev'))
+            with patch.object(s, 'protected_json', return_value=stored), \
+                    patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.assertEqual(s.execute('status'), 0)
+            self.assertEqual(json.loads(out.getvalue())['password_manager'],
+                             {'project_id': PROJECT, 'environments': ['prod', 'dev'],
+                              'aliases': ['password-manager', 'password-manager-dev']})
+        with patch.object(setup.om_settings, 'core_snapshot',
+                          side_effect=setup.om_settings.SettingsError('unreadable settings')), \
+                patch.object(s, 'protected_json', side_effect=self.reader(stored)), \
+                patch.object(setup, 'transact') as transact:
+            with self.assertRaises(s.Refusal):
+                setup.bind_password_manager(PROJECT, False, True)
+            transact.assert_not_called()
+            self.assertIs(s.checked_catalog(stored), stored)
+            self.assertEqual(s.pm_binding(stored, 'password-manager'), (PROJECT, 'prod'))
+            self.assertEqual(s.pm_binding(stored, 'password-manager-dev'), (PROJECT, 'dev'))
+            with patch.object(s, 'protected_json', return_value=stored), \
+                    patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.assertEqual(s.execute('status'), 0)
+            self.assertEqual(json.loads(out.getvalue())['password_manager']['aliases'],
+                             ['password-manager', 'password-manager-dev'])
+
     def test_unfit_settings_environments_refuse_before_any_write(self):
         cases = (
+            ('dev_primary', 'dev', False),
             ('dev_with_dev', 'dev', True),
             ('unknown', 'qa', False),
             ('uppercase', 'DEV', False),
@@ -1607,20 +1636,14 @@ class Binding(unittest.TestCase):
             ('non_string', None, False),
         )
         for label, primary, with_dev in cases:
-            settings = copy.deepcopy(s.om_settings.fallback_values())
+            settings = copy.deepcopy(setup.om_settings.fallback_values())
             settings['passwords']['environment'] = primary
             with self.subTest(label=label), \
-                    patch.object(s.om_settings, 'core_snapshot', return_value=settings), \
+                    patch.object(setup.om_settings, 'core_snapshot', return_value=settings), \
                     patch.object(s, 'protected_json', side_effect=self.reader(v3())), \
                     patch.object(setup, 'transact') as transact, self.assertRaises(s.Refusal):
                 setup.bind_password_manager(PROJECT, with_dev, True)
             transact.assert_not_called()
-        with patch.object(s.om_settings, 'core_snapshot',
-                          side_effect=s.om_settings.SettingsError('unreadable settings')), \
-                patch.object(s, 'protected_json', side_effect=self.reader(v3())), \
-                patch.object(setup, 'transact') as transact, self.assertRaises(s.Refusal):
-            setup.bind_password_manager(PROJECT, False, True)
-        transact.assert_not_called()
 
     def test_local_web_address_rule_stays_dev_only(self):
         for origin in ('http://localhost:8000', 'http://127.0.0.1:8000'):

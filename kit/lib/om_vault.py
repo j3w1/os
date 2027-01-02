@@ -451,8 +451,7 @@ def tree(request, catalog, context, open_vault, check):
                              for e in journal.entries if e['status'] in api.OPEN],
               'recovery': {'items': len(recovery.live()),
                            'oldest_purge_after': min((i['purge_after'] for i in recovery.live()), default=None)},
-              'password_manager': {'aliases': [a for a, e in s.pm_aliases().items()
-                                               if e in catalog.get('password_manager', {}).get('environments', [])],
+              'password_manager': {'aliases': list(s.pm_aliases(catalog.get('password_manager'))),
                                    'see': 'omctl secrets tree password-manager'}}
 
     def partial(d, env, reason):
