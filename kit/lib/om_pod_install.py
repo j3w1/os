@@ -31,8 +31,24 @@ _DFLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FFLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
 
+PREWRITE_REFUSAL_CODES = frozenset({
+    'invalid_input', 'redirected_path', 'invalid_bundle', 'invalid_receipt',
+    'foreign_path', 'unowned_files', 'unverified_repair', 'invalid_snapshot',
+    'later_edit', 'unsafe_file',
+})
+
+
 class PodInstallError(ValueError):
     """Refused placement or repair input/state; nothing was promoted."""
+
+
+class PodInstallPrewriteRefusal(PodInstallError):
+    """Refusal proved before any live Pod path was written."""
+    def __init__(self, message: str, *, code: str) -> None:
+        if code not in PREWRITE_REFUSAL_CODES:
+            raise ValueError(f'Unknown pre-write refusal code: {code!r}')
+        super().__init__(message)
+        self.code = code
 
 
 class PodInstallDeferred(PodInstallError):
@@ -52,7 +68,7 @@ def resolve_paths(home: Path | None = None, *, env: Mapping[str, str] | None = N
     mapping = os.environ if env is None else env
     base = c.HOME if home is None else Path(home)
     if not base.is_absolute():
-        raise PodInstallError('Owner home must be an absolute path')
+        raise PodInstallPrewriteRefusal('Owner home must be an absolute path', code='invalid_input')
     os_env = c.env_values() if base == c.HOME else {}
 
     def env_dir(name: str, fallback: Path) -> Path:
@@ -61,9 +77,9 @@ def resolve_paths(home: Path | None = None, *, env: Mapping[str, str] | None = N
             return Path(os_env[name]) if name in ('CLAUDE_CONFIG_DIR', 'XDG_DATA_HOME') and name in os_env else fallback
         p = Path(raw)
         if not raw or len(raw) > 4096 or '\x00' in raw or not p.is_absolute() or (p.exists() and not p.is_dir()):
-            raise PodInstallError(f'{name} must be an absolute directory path')
+            raise PodInstallPrewriteRefusal(f'{name} must be an absolute directory path', code='invalid_input')
         if name in ('CLAUDE_CONFIG_DIR', 'XDG_DATA_HOME') and name in os_env and p != Path(os_env[name]):
-            raise PodInstallError(f'{name} disagrees with OS value {os_env[name]}')
+            raise PodInstallPrewriteRefusal(f'{name} disagrees with OS value {os_env[name]}', code='invalid_input')
         return p
 
     data = env_dir('XDG_DATA_HOME', base / '.local/share') / 'pod'
@@ -81,7 +97,7 @@ def resolve_paths(home: Path | None = None, *, env: Mapping[str, str] | None = N
 def _refuse_redirected(paths: dict[str, Path]) -> None:
     home = paths['home']
     if home.is_symlink() or not home.is_dir():
-        raise PodInstallError(f'Refuse redirected or missing home: {home}')
+        raise PodInstallPrewriteRefusal(f'Refuse redirected or missing home: {home}', code='redirected_path')
     for target in (
         paths['data'], paths['data'] / 'preserved', paths['config'], paths['config'] / 'config.yaml',
         paths['state'], paths['state'] / 'objectives', paths['state'] / 'run-locks', paths['claude'],
@@ -92,7 +108,7 @@ def _refuse_redirected(paths: dict[str, Path]) -> None:
         cur = target
         while True:
             if cur.is_symlink():
-                raise PodInstallError(f'Refuse redirected path: {cur}')
+                raise PodInstallPrewriteRefusal(f'Refuse redirected path: {cur}', code='redirected_path')
             if cur == stop or cur.parent == cur:
                 break
             cur = cur.parent
@@ -117,7 +133,7 @@ def _read_regular_nofollow(path: Path, *, limit: int = 64 * 1024) -> bytes:
     finally:
         os.close(parent)
     if err is not None or data is None:
-        raise PodInstallError(f'Unsafe or oversized file ({err}): {path}')
+        raise PodInstallPrewriteRefusal(f'Unsafe or oversized file ({err}): {path}', code='unsafe_file')
     return data
 
 
@@ -127,9 +143,9 @@ def _walk_pod_tree(
     try:
         st = os.lstat(root)
     except OSError as exc:
-        raise PodInstallError(f'Pod directory unavailable: {root}') from exc
+        raise PodInstallPrewriteRefusal(f'Pod directory unavailable: {root}', code='invalid_bundle') from exc
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-        raise PodInstallError(f'Refuse redirected or non-directory Pod root: {root}')
+        raise PodInstallPrewriteRefusal(f'Refuse redirected or non-directory Pod root: {root}', code='redirected_path')
     allowed_dirs = ({p.as_posix() for n in allowed_names for p in Path(n).parents if p.as_posix() != '.'}
                     if allowed_names is not None else None)
     out, pending, entries, total = {}, [('', os.open(root, _DFLAGS))], 0, 0
@@ -142,23 +158,23 @@ def _walk_pod_tree(
                         entries += 1
                         rel, est = prefix + entry.name, os.lstat(entry.name, dir_fd=fd)
                         if entries > 4096 or stat.S_ISLNK(est.st_mode):
-                            raise PodInstallError(f'Refuse symlink or oversized Pod directory at {rel}')
+                            raise PodInstallPrewriteRefusal(f'Refuse symlink or oversized Pod directory at {rel}', code='invalid_bundle')
                         if stat.S_ISDIR(est.st_mode):
                             if entry.name == '__pycache__':
                                 continue
                             if rel.count('/') >= 8 or (allowed_dirs is not None and rel not in allowed_dirs):
-                                raise PodInstallError(f'Refuse foreign or deep directory in Pod tree: {rel}')
+                                raise PodInstallPrewriteRefusal(f'Refuse foreign or deep directory in Pod tree: {rel}', code='invalid_bundle')
                             pending.append((rel + '/', os.open(entry.name, _DFLAGS, dir_fd=fd)))
                             continue
                         if not stat.S_ISREG(est.st_mode) or not tc.pod_bundle_name(rel) or (allowed_names is not None and rel not in allowed_names):
-                            raise PodInstallError(f'Refuse foreign or non-regular entry in Pod tree: {rel}')
+                            raise PodInstallPrewriteRefusal(f'Refuse foreign or non-regular entry in Pod tree: {rel}', code='invalid_bundle')
                         mode = stat.S_IMODE(est.st_mode)
                         if strict_modes and (est.st_mode & 0o7000 or mode & 0o022
                                              or (rel != 'scripts/pod.py' and (mode & 0o111))):
-                            raise PodInstallError(f'Unsafe or unexpected mode on {rel}: {oct(mode)}')
+                            raise PodInstallPrewriteRefusal(f'Unsafe or unexpected mode on {rel}: {oct(mode)}', code='unsafe_file')
                         data, err = c.read_regular_file(fd, entry.name, 2 * 1024 * 1024)
                         if err is not None or data is None or (total := total + len(data)) > 32 * 1024 * 1024:
-                            raise PodInstallError(f'Unsafe or oversized Pod file ({err or "total"}): {rel}')
+                            raise PodInstallPrewriteRefusal(f'Unsafe or oversized Pod file ({err or "total"}): {rel}', code='unsafe_file')
                         out[rel] = (data, 0o755 if rel == 'scripts/pod.py' else 0o644)
             finally:
                 os.close(fd)
@@ -166,7 +182,7 @@ def _walk_pod_tree(
         for _, fd in pending:
             os.close(fd)
     if require_entries and not REQUIRED_ENTRIES <= set(out):
-        raise PodInstallError('Incomplete Pod bundle (missing ' + ', '.join(sorted(REQUIRED_ENTRIES - set(out))) + ')')
+        raise PodInstallPrewriteRefusal('Incomplete Pod bundle (missing ' + ', '.join(sorted(REQUIRED_ENTRIES - set(out))) + ')', code='invalid_bundle')
     return out
 
 
@@ -180,28 +196,28 @@ def _parse_receipt_bytes(raw: bytes) -> dict:
     try:
         value = json.loads(raw.decode('utf-8'))
     except (UnicodeError, ValueError) as exc:
-        raise PodInstallError(f'Installation receipt is unreadable: {exc}') from exc
+        raise PodInstallPrewriteRefusal(f'Installation receipt is unreadable: {exc}', code='invalid_receipt') from exc
     if not isinstance(value, dict):
-        raise PodInstallError('Installation receipt has an unsupported schema')
+        raise PodInstallPrewriteRefusal('Installation receipt has an unsupported schema', code='invalid_receipt')
     target, prev, schema = value.get('target'), value.get('previous'), value.get('schema')
     ok = (schema == LEGACY_RECEIPT_SCHEMA
           or (schema == RECEIPT_SCHEMA and value.get('managed_by') == 'os' and _valid_os_release(value.get('os_release'))))
     if (not ok or value.get('status') not in ('installing', 'installed') or not isinstance(target, dict)
             or not _VER_RE.fullmatch(str(target.get('version', ''))) or not _SHA256_RE.fullmatch(str(target.get('digest', '')))
             or (prev is not None and (not isinstance(prev, dict) or not _SHA256_RE.fullmatch(str(prev.get('digest', '')))))):
-        raise PodInstallError('Installation receipt has an unsupported schema')
+        raise PodInstallPrewriteRefusal('Installation receipt has an unsupported schema', code='invalid_receipt')
     return value
 
 
 def read_receipt(path: Path) -> dict | None:
     if path.is_symlink():
-        raise PodInstallError(f'Installation receipt is redirected: {path}')
+        raise PodInstallPrewriteRefusal(f'Installation receipt is redirected: {path}', code='invalid_receipt')
     if not path.exists():
         return None
     try:
         return _parse_receipt_bytes(_read_regular_nofollow(path))
     except OSError as exc:
-        raise PodInstallError(f'Installation receipt is unreadable: {exc}') from exc
+        raise PodInstallPrewriteRefusal(f'Installation receipt is unreadable: {exc}', code='invalid_receipt') from exc
 
 
 def is_os_managed(home: Path | None = None, *, env: Mapping[str, str] | None = None) -> bool:
@@ -218,7 +234,7 @@ def verify_release_source(release_root: Path, *, expected_owner_uid: int | None 
     """Verify an installed OS release tree (`release.json` + `source-manifest.json`) and bind its Pod package."""
     root = Path(release_root)
     if root.is_symlink() or not root.is_dir():
-        raise PodInstallError(f'Release root must be a real directory: {root}')
+        raise PodInstallPrewriteRefusal(f'Release root must be a real directory: {root}', code='invalid_input')
     try:
         for name in (c.RELEASE_FILE, c.MANIFEST_FILE, 'VERSION'):
             st = os.lstat(root / name)
@@ -229,13 +245,13 @@ def verify_release_source(release_root: Path, *, expected_owner_uid: int | None 
         meta = json.loads((root / c.RELEASE_FILE).read_text(encoding='utf-8'))
         ver = (root / 'VERSION').read_text(encoding='ascii').strip()
     except (OSError, UnicodeError, ValueError) as exc:
-        raise PodInstallError(f'Unverified installed release input: {exc}') from exc
+        raise PodInstallPrewriteRefusal(f'Unverified installed release input: {exc}', code='invalid_input') from exc
     if not isinstance(meta, dict) or meta.get('schema_version') != 1 or meta.get('version') != ver:
-        raise PodInstallError('Unverified installed release identity')
+        raise PodInstallPrewriteRefusal('Unverified installed release identity', code='invalid_input')
     os_rel = {'version': ver, 'commit': str(meta.get('source_commit') or ''),
               'tree': str(meta.get('source_tree') or ''), 'manifest_digest': str(meta.get('manifest_digest') or '')}
     if not _valid_os_release(os_rel):
-        raise PodInstallError('Release identity is incomplete (requires version, commit, tree and manifest digest)')
+        raise PodInstallPrewriteRefusal('Release identity is incomplete (requires version, commit, tree and manifest digest)', code='invalid_input')
     files = _walk_pod_tree(root / 'lib/pod', strict_modes=True)
     raw = {rel: data for rel, (data, _) in files.items()}
     version = UPSTREAM_ATTRIBUTION['version'] if bundle_digest_from_map(raw) == UPSTREAM_ATTRIBUTION['bundle_digest'] else os_rel['version']
@@ -306,23 +322,23 @@ def _optional_digest(canonical: Path) -> str | None:
 def _classify_existing(paths: dict[str, Path], verified: dict, launcher_digest: str) -> tuple[str, dict | None]:
     receipt, canonical, claude_link, launcher = read_receipt(paths['receipt']), paths['canonical'], paths['claude_link'], paths['launcher']
     if canonical.is_symlink() or (canonical.exists() and not canonical.is_dir()):
-        raise PodInstallError(f'Refuse foreign canonical skill path: {canonical}')
+        raise PodInstallPrewriteRefusal(f'Refuse foreign canonical skill path: {canonical}', code='foreign_path')
     if (claude_link.exists() or claude_link.is_symlink()) and (
         not claude_link.is_symlink() or claude_link.resolve(strict=False) != canonical.resolve(strict=False)
     ):
-        raise PodInstallError(f'Refuse foreign Claude skill path: {claude_link}')
+        raise PodInstallPrewriteRefusal(f'Refuse foreign Claude skill path: {claude_link}', code='foreign_path')
     known = {launcher_digest} | ({receipt['launcher_digest']} if receipt and isinstance(receipt.get('launcher_digest'), str) else set())
     lstate = _launcher_state(launcher, known)
     if lstate not in ('missing', 'owned'):
-        raise PodInstallError(f'Refuse foreign or redirected Pod launcher: {launcher}')
+        raise PodInstallPrewriteRefusal(f'Refuse foreign or redirected Pod launcher: {launcher}', code='foreign_path')
     if receipt is None:
         if canonical.exists() or claude_link.is_symlink() or lstate != 'missing':
-            raise PodInstallError('Refuse unowned or foreign Pod files without a verified receipt')
+            raise PodInstallPrewriteRefusal('Refuse unowned or foreign Pod files without a verified receipt', code='unowned_files')
         return 'installed', None
     if receipt['schema'] == LEGACY_RECEIPT_SCHEMA:
         actual = _optional_digest(canonical) if canonical.is_dir() else None
         if receipt['status'] != 'installed' or actual != receipt['target']['digest'] or lstate != 'owned' or not claude_link.is_symlink():
-            raise PodInstallError('Refuse repair of unverified standalone Pod placement; only verified owned placements may be repaired')
+            raise PodInstallPrewriteRefusal('Refuse repair of unverified standalone Pod placement; only verified owned placements may be repaired', code='unverified_repair')
         return 'upgraded', receipt
     actual, rt_ok = (_optional_digest(canonical) if canonical.is_dir() else None), (not paths['runtime_lock'].is_symlink() and paths['runtime_lock'].is_file())
     if (receipt['status'] == 'installed' and actual == verified['bundle_digest'] and receipt.get('os_release') == verified['os_release']
@@ -337,7 +353,7 @@ def _classify_existing(paths: dict[str, Path], verified: dict, launcher_digest: 
 
 def _lock_exclusive(path: Path, label: str, *, create: bool = False) -> int | None:
     if path.is_symlink():
-        raise PodInstallError(f'Refuse redirected lock file: {path}')
+        raise PodInstallPrewriteRefusal(f'Refuse redirected lock file: {path}', code='redirected_path')
     flags = (os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC) if create else _FFLAGS
     try:
         fd = os.open(path, flags, 0o600)
@@ -394,9 +410,9 @@ def _descendant_pids(root_pid: int, proc_root: Path = Path('/proc')) -> set[int]
 def _check_state_locks(paths: dict[str, Path]) -> None:
     for sub, pat in (('objectives', '*/*.jsonl'), ('run-locks', '*.lock')):
         folder = paths['state'] / sub
-        if folder.is_symlink(): raise PodInstallError(f'Refuse redirected Pod state directory: {folder}')
+        if folder.is_symlink(): raise PodInstallPrewriteRefusal(f'Refuse redirected Pod state directory: {folder}', code='redirected_path')
         for path in sorted(folder.glob(pat)) if folder.is_dir() else ():
-            if path.parent != folder and path.parent.is_symlink(): raise PodInstallError(f'Refuse redirected Pod state directory: {path.parent}')
+            if path.parent != folder and path.parent.is_symlink(): raise PodInstallPrewriteRefusal(f'Refuse redirected Pod state directory: {path.parent}', code='redirected_path')
             _lock_exclusive(path, path.name)
 
 
@@ -496,9 +512,9 @@ def _verify_solo_owner_group(owner_uid: int, gid: int) -> None:
         pw, gr = pwd.getpwuid(owner_uid), grp.getgrgid(gid)
         others = [u.pw_name for u in pwd.getpwall() if u.pw_gid == gid and u.pw_uid != owner_uid]
     except (KeyError, OSError) as exc:
-        raise PodInstallError(f'Cannot verify owner group {gid} membership: {exc}') from exc
+        raise PodInstallPrewriteRefusal(f'Cannot verify owner group {gid} membership: {exc}', code='invalid_snapshot') from exc
     if (pw.pw_gid != gid and pw.pw_name not in gr.gr_mem) or any(m != pw.pw_name for m in gr.gr_mem) or others:
-        raise PodInstallError(f'Refuse group-readable snapshot: group {gr.gr_name} ({gid}) is not solo owner group')
+        raise PodInstallPrewriteRefusal(f'Refuse group-readable snapshot: group {gr.gr_name} ({gid}) is not solo owner group', code='invalid_snapshot')
 
 
 def _artifacts_match(paths: dict[str, Path], bundle_digest: str, link_target: str, launcher_digest: str) -> bool:
@@ -524,25 +540,25 @@ def _superseded(attempt: Mapping[str, object] | None, reason: str, *, phase: str
 
 
 def _validate_attempt(attempt: Mapping[str, object], expected_phase: str) -> dict:
-    if not isinstance(attempt, Mapping): raise PodInstallError('Pod attempt identity must be a mapping')
+    if not isinstance(attempt, Mapping): raise PodInstallPrewriteRefusal('Pod attempt identity must be a mapping', code='invalid_input')
     tx, aid, phase = attempt.get('transaction_id'), attempt.get('attempt_id'), attempt.get('phase')
-    if not isinstance(tx, str) or not _TX_ID_RE.fullmatch(tx): raise PodInstallError(f'Invalid Pod attempt transaction_id: {tx!r}')
-    if not isinstance(aid, str) or not _ATTEMPT_ID_RE.fullmatch(aid): raise PodInstallError(f'Invalid Pod attempt attempt_id: {aid!r}')
-    if phase != expected_phase: raise PodInstallError(f'Pod attempt phase {phase!r} does not match operation {expected_phase!r}')
+    if not isinstance(tx, str) or not _TX_ID_RE.fullmatch(tx): raise PodInstallPrewriteRefusal(f'Invalid Pod attempt transaction_id: {tx!r}', code='invalid_input')
+    if not isinstance(aid, str) or not _ATTEMPT_ID_RE.fullmatch(aid): raise PodInstallPrewriteRefusal(f'Invalid Pod attempt attempt_id: {aid!r}', code='invalid_input')
+    if phase != expected_phase: raise PodInstallPrewriteRefusal(f'Pod attempt phase {phase!r} does not match operation {expected_phase!r}', code='invalid_input')
     out: dict[str, object] = {'transaction_id': tx, 'attempt_id': aid, 'phase': phase}
     if attempt.get('expected_os_release') is not None:
-        if not _valid_os_release(attempt['expected_os_release']): raise PodInstallError('Invalid expected_os_release in Pod attempt identity')
+        if not _valid_os_release(attempt['expected_os_release']): raise PodInstallPrewriteRefusal('Invalid expected_os_release in Pod attempt identity', code='invalid_input')
         out['expected_os_release'] = dict(attempt['expected_os_release'])
     if attempt.get('current_release_root') is not None:
-        if not Path(str(attempt['current_release_root'])).is_absolute(): raise PodInstallError('current_release_root must be absolute')
+        if not Path(str(attempt['current_release_root'])).is_absolute(): raise PodInstallPrewriteRefusal('current_release_root must be absolute', code='invalid_input')
         out['current_release_root'] = str(attempt['current_release_root'])
     if 'expected_receipt_sha256' in attempt:
         sha = attempt['expected_receipt_sha256']
-        if sha is not None and (not isinstance(sha, str) or not _SHA256_RE.fullmatch(sha)): raise PodInstallError(f'Invalid expected_receipt_sha256: {sha!r}')
+        if sha is not None and (not isinstance(sha, str) or not _SHA256_RE.fullmatch(sha)): raise PodInstallPrewriteRefusal(f'Invalid expected_receipt_sha256: {sha!r}', code='invalid_input')
         out['expected_receipt_sha256'] = sha
     if 'expected_receipt_schema' in attempt:
         sch = attempt['expected_receipt_schema']
-        if sch is not None and sch not in (LEGACY_RECEIPT_SCHEMA, RECEIPT_SCHEMA): raise PodInstallError(f'Invalid expected_receipt_schema: {sch!r}')
+        if sch is not None and sch not in (LEGACY_RECEIPT_SCHEMA, RECEIPT_SCHEMA): raise PodInstallPrewriteRefusal(f'Invalid expected_receipt_schema: {sch!r}', code='invalid_input')
         out['expected_receipt_schema'] = sch
     return out
 
@@ -564,9 +580,9 @@ def _check_attempt_under_lock(
         if _read_installed_os_release(Path(str(attempt['current_release_root']))) != attempt['expected_os_release']:
             return _superseded(attempt, f'installed OS release changed (expected {attempt["expected_os_release"]["version"]})', phase=phase)
     if 'expected_receipt_sha256' in attempt or 'expected_receipt_schema' in attempt:
-        if paths['receipt'].is_symlink(): raise PodInstallError(f'Installation receipt is redirected: {paths["receipt"]}')
+        if paths['receipt'].is_symlink(): raise PodInstallPrewriteRefusal(f'Installation receipt is redirected: {paths["receipt"]}', code='invalid_receipt')
         try: rbytes = _read_regular_nofollow(paths['receipt']) if paths['receipt'].exists() else None
-        except OSError as exc: raise PodInstallError(f'Installation receipt is unreadable: {exc}') from exc
+        except OSError as exc: raise PodInstallPrewriteRefusal(f'Installation receipt is unreadable: {exc}', code='invalid_receipt') from exc
         rec = _parse_receipt_bytes(rbytes) if rbytes is not None else None
         if 'expected_receipt_sha256' in attempt and (None if rbytes is None else _sha256(rbytes)) != attempt['expected_receipt_sha256']:
             return _superseded(attempt, 'Pod receipt digest changed before placement', phase=phase)
@@ -588,6 +604,7 @@ def _commit_placement(
     """One locked exchange path for both `place()` and `restore_prior()`: stage, lock, guard, swap, verify, receipt last."""
     hook = interrupt_hook or (lambda _step: None)
     stage_root = stage_pod = install_fd = runtime_fd = None
+    write_started = False
     try:
         for key in ('install_lock', 'runtime_lock'):
             if paths[key].exists(): _lock_exclusive(paths[key], paths[key].name)
@@ -606,7 +623,7 @@ def _commit_placement(
                 os.chmod(dest, mode)
             om_install.fsync_tree(stage_pod)
             if _optional_digest(stage_pod) != bundle_digest:
-                raise PodInstallError('Staged Pod bundle digest mismatch')
+                raise PodInstallPrewriteRefusal('Staged Pod bundle digest mismatch', code='invalid_bundle')
             if validate_stage is not None: validate_stage(stage_root, stage_pod)
         paths['data'].mkdir(parents=True, exist_ok=True, mode=0o700)
         install_fd = _lock_exclusive(paths['install_lock'], '.install.lock', create=True)
@@ -620,6 +637,7 @@ def _commit_placement(
         if sup is not None: return sup
         short_result, interim_bytes, final_bytes, finish_result = prepare_under_lock()
         if short_result is not None: return short_result
+        write_started = True
         if interim_bytes:
             hook('before_installing_receipt'); _atomic_bytes(paths['receipt'], interim_bytes, mode=0o600); hook('after_installing_receipt')
         if files is None:
@@ -653,6 +671,10 @@ def _commit_placement(
         hook('after_final_receipt')
     except PodInstallDeferred as exc:
         raise _defer_with_phase(exc, phase, next_try) from None
+    except PodInstallPrewriteRefusal as exc:
+        if write_started:
+            raise PodInstallError(str(exc)) from None
+        raise
     finally:
         for fd in (runtime_fd, install_fd):
             if fd is not None: os.close(fd)
@@ -669,14 +691,14 @@ def place(
 ) -> dict:
     """Place, upgrade, repeat or repair Pod offline from a verified installed OS release."""
     if os.geteuid() == 0:
-        raise PodInstallError('Pod placement must run as the owner, never as root')
+        raise PodInstallPrewriteRefusal('Pod placement must run as the owner, never as root', code='invalid_input')
     norm_attempt = _validate_attempt(attempt, 'place') if attempt is not None else None
     verified = verify_release_source(release_root, expected_owner_uid=expected_release_owner_uid)
     paths = resolve_paths(home, env=os.environ if env is None else env)
     _refuse_redirected(paths)
     py = Path(getattr(sys, '_base_executable', None) or sys.executable) if python is None else Path(python)
     if not py.is_absolute() or not os.access(py, os.X_OK):
-        raise PodInstallError(f'Python executable unavailable: {py}')
+        raise PodInstallPrewriteRefusal(f'Python executable unavailable: {py}', code='invalid_input')
     launcher_bytes = launcher_template(py, paths['canonical'])
     launcher_digest = _sha256(launcher_bytes)
     action = 'pending'
@@ -698,7 +720,7 @@ def place(
                                      'XDG_DATA_HOME': val_data, 'PYTHONDONTWRITEBYTECODE': '1'},
             )
         if val.returncode != 0:
-            raise PodInstallError('Staged Pod validation failed: ' + (val.stderr or val.stdout).strip()[:300])
+            raise PodInstallPrewriteRefusal('Staged Pod validation failed: ' + (val.stderr or val.stdout).strip()[:300], code='invalid_bundle')
         st['default_prefs'] = val.stdout.encode('utf-8')
 
     def _prepare():
@@ -836,37 +858,37 @@ def verify_snapshot(
     """Verify a retained prior Pod snapshot offline (permissions, solo-owner group, digests, receipt and bundle)."""
     root, checked_gids = Path(snapshot_dir), set()
     if not root.is_absolute() or any(p.is_symlink() for p in (root, *root.parents)):
-        raise PodInstallError(f'Unsafe prior Pod snapshot path: {root}')
+        raise PodInstallPrewriteRefusal(f'Unsafe prior Pod snapshot path: {root}', code='invalid_snapshot')
 
     def _safe(path: Path, *, is_dir: bool = False) -> None:
         try:
             st = os.lstat(path)
         except OSError as exc:
-            raise PodInstallError(f'Prior Pod snapshot unavailable: {path}') from exc
+            raise PodInstallPrewriteRefusal(f'Prior Pod snapshot unavailable: {path}', code='invalid_snapshot') from exc
         if (stat.S_ISLNK(st.st_mode) or not (stat.S_ISDIR(st.st_mode) if is_dir else stat.S_ISREG(st.st_mode))
                 or st.st_mode & 0o7027 or (expected_root_uid is not None and st.st_uid != expected_root_uid)):
-            raise PodInstallError(f'Unsafe prior Pod snapshot entry: {path}')
+            raise PodInstallPrewriteRefusal(f'Unsafe prior Pod snapshot entry: {path}', code='invalid_snapshot')
         if st.st_mode & 0o050 and st.st_gid not in checked_gids:
             if expected_owner_uid is None:
-                raise PodInstallError(f'Group-readable snapshot requires expected_owner_uid: {path}')
+                raise PodInstallPrewriteRefusal(f'Group-readable snapshot requires expected_owner_uid: {path}', code='invalid_snapshot')
             _verify_solo_owner_group(expected_owner_uid, st.st_gid); checked_gids.add(st.st_gid)
 
     _safe(root, is_dir=True); _safe(root / 'snapshot.json')
     mbytes = _read_regular_nofollow(root / 'snapshot.json', limit=512 * 1024); msha = _sha256(mbytes)
     if expected_manifest_sha256 is not None and msha != expected_manifest_sha256:
-        raise PodInstallError('Prior Pod snapshot manifest digest mismatch')
+        raise PodInstallPrewriteRefusal('Prior Pod snapshot manifest digest mismatch', code='invalid_snapshot')
     try:
         meta = json.loads(mbytes.decode('utf-8'))
     except (UnicodeError, ValueError) as exc:
-        raise PodInstallError(f'Prior Pod snapshot manifest unreadable: {exc}') from exc
+        raise PodInstallPrewriteRefusal(f'Prior Pod snapshot manifest unreadable: {exc}', code='invalid_snapshot') from exc
     if not isinstance(meta, dict) or meta.get('schema') != SNAPSHOT_SCHEMA or type(meta.get('present')) is not bool:
-        raise PodInstallError('Prior Pod snapshot manifest has unsupported schema')
+        raise PodInstallPrewriteRefusal('Prior Pod snapshot manifest has unsupported schema', code='invalid_snapshot')
     try:
         top_entries = {p.name for p in root.iterdir()}
     except OSError as exc:
-        raise PodInstallError(f'Prior Pod snapshot directory unreadable: {exc}') from exc
+        raise PodInstallPrewriteRefusal(f'Prior Pod snapshot directory unreadable: {exc}', code='invalid_snapshot') from exc
     if top_entries != ({'bundle', 'launcher', 'receipt.json', 'snapshot.json'} if meta['present'] else {'snapshot.json'}):
-        raise PodInstallError('Prior Pod snapshot contains unexpected or missing top-level entries')
+        raise PodInstallPrewriteRefusal('Prior Pod snapshot contains unexpected or missing top-level entries', code='invalid_snapshot')
     if not meta['present']:
         return {'meta': meta, 'manifest_sha256': msha, 'files': {}, 'launcher_bytes': b'', 'receipt_bytes': b'', 'receipt': None}
     for name in ('launcher', 'receipt.json'): _safe(root / name)
@@ -876,20 +898,20 @@ def verify_snapshot(
             _safe(Path(cur), is_dir=True)
             for p, d in [*((Path(cur) / n, True) for n in dirs), *((Path(cur) / n, False) for n in fnames)]: _safe(p, is_dir=d)
     except OSError as exc:
-        raise PodInstallError(f'Prior Pod snapshot bundle unreadable: {exc}') from exc
+        raise PodInstallPrewriteRefusal(f'Prior Pod snapshot bundle unreadable: {exc}', code='invalid_snapshot') from exc
     files = _walk_pod_tree(root / 'bundle', strict_modes=False)
     raw = {rel: data for rel, (data, _) in files.items()}
     lbytes, rbytes, link_target = _read_regular_nofollow(root / 'launcher', limit=64 * 1024), _read_regular_nofollow(root / 'receipt.json'), meta.get('claude_link_target')
     if ({rel: _sha256(d) for rel, d in raw.items()} != meta.get('file_digests') or bundle_digest_from_map(raw) != meta.get('bundle_digest')
             or _sha256(lbytes) != meta.get('launcher_sha256') or _sha256(rbytes) != meta.get('receipt_sha256')
             or not isinstance(link_target, str) or not link_target or '\x00' in link_target):
-        raise PodInstallError('Prior Pod snapshot digest or link metadata mismatch')
+        raise PodInstallPrewriteRefusal('Prior Pod snapshot digest or link metadata mismatch', code='invalid_snapshot')
     receipt = _parse_receipt_bytes(rbytes)
     if (receipt.get('status') != 'installed' or receipt.get('schema') != meta.get('receipt_schema')
             or receipt['target']['version'] != meta.get('version') or receipt['target']['digest'] != meta['bundle_digest']
             or receipt.get('os_release') != meta.get('os_release')
             or (receipt.get('launcher_digest') is not None and receipt['launcher_digest'] != meta.get('launcher_sha256'))):
-        raise PodInstallError('Prior Pod snapshot receipt inconsistent')
+        raise PodInstallPrewriteRefusal('Prior Pod snapshot receipt inconsistent', code='invalid_snapshot')
     return {'meta': meta, 'manifest_sha256': msha, 'files': files, 'launcher_bytes': lbytes, 'receipt_bytes': rbytes, 'receipt': receipt}
 
 
@@ -905,23 +927,54 @@ def _matches_snapshot(paths: dict[str, Path], snap: dict) -> bool:
         return False
 
 
+def live_matches_known_copy(
+    snapshot_dir: Path, *, home: Path, env: Mapping[str, str] | None = None,
+    expected_manifest_sha256: str | None = None, expected_snapshot_uid: int | None = None,
+    owner_uid: int | None = None, candidate_bundle_digest: str | None = None,
+    candidate_launcher_digest: str | None = None,
+) -> str | None:
+    """Read-only digest check: 'prior' if live Pod matches snapshot, 'candidate' if full candidate, else None."""
+    try:
+        paths = resolve_paths(home, env=env)
+        _refuse_redirected(paths)
+        target_uid = paths['home'].stat().st_uid if owner_uid is None else owner_uid
+        snap = verify_snapshot(snapshot_dir, expected_manifest_sha256=expected_manifest_sha256,
+                               expected_root_uid=expected_snapshot_uid, expected_owner_uid=target_uid)
+        if _matches_snapshot(paths, snap):
+            return 'prior'
+        if (isinstance(candidate_bundle_digest, str) and _SHA256_RE.fullmatch(candidate_bundle_digest)
+                and isinstance(candidate_launcher_digest, str) and _SHA256_RE.fullmatch(candidate_launcher_digest)
+                and paths['claude_link'].is_symlink()):
+            link_target = os.readlink(paths['claude_link'])
+            receipt = read_receipt(paths['receipt'])
+            if (_artifacts_match(paths, candidate_bundle_digest, link_target, candidate_launcher_digest)
+                    and isinstance(receipt, dict) and receipt.get('schema') == RECEIPT_SCHEMA
+                    and receipt.get('managed_by') == 'os' and receipt.get('status') == 'installed'
+                    and (receipt.get('target') or {}).get('digest') == candidate_bundle_digest
+                    and receipt.get('launcher_digest') == candidate_launcher_digest):
+                return 'candidate'
+    except (OSError, ValueError, PodInstallError):
+        return None
+    return None
+
+
 def _check_no_later_edit(paths: dict[str, Path], snap: dict, allowed_d: set[str], allowed_l: set[str]) -> None:
     meta = snap['meta']
     known_d = ({meta['bundle_digest']} if meta['bundle_digest'] else set()) | allowed_d
     known_l = ({meta['launcher_sha256']} if meta['launcher_sha256'] else set()) | allowed_l
     if paths['canonical'].is_symlink() or (paths['canonical'].exists() and not paths['canonical'].is_dir()) or (
             paths['canonical'].is_dir() and _optional_digest(paths['canonical']) not in known_d):
-        raise PodInstallError('Later edit detected in Pod bundle; holding for reconciliation')
+        raise PodInstallPrewriteRefusal('Later edit detected in Pod bundle; holding for reconciliation', code='later_edit')
     if paths['launcher'].is_symlink() or (paths['launcher'].exists() and not paths['launcher'].is_file()) or (
             paths['launcher'].is_file() and _sha256(_read_regular_nofollow(paths['launcher'], limit=64 * 1024)) not in known_l):
-        raise PodInstallError('Later edit detected in Pod launcher; holding for reconciliation')
+        raise PodInstallPrewriteRefusal('Later edit detected in Pod launcher; holding for reconciliation', code='later_edit')
     clink = paths['claude_link']
     if (clink.exists() or clink.is_symlink()) and (not clink.is_symlink() or clink.resolve(strict=False) != paths['canonical'].resolve(strict=False)):
-        raise PodInstallError('Later edit detected in Pod Claude skill link; holding for reconciliation')
+        raise PodInstallPrewriteRefusal('Later edit detected in Pod Claude skill link; holding for reconciliation', code='later_edit')
     receipt = read_receipt(paths['receipt'])
     if receipt is not None and (receipt['target']['digest'] not in known_d
                                 or (receipt.get('launcher_digest') is not None and receipt['launcher_digest'] not in known_l)):
-        raise PodInstallError('Later edit detected in Pod receipt; holding for reconciliation')
+        raise PodInstallPrewriteRefusal('Later edit detected in Pod receipt; holding for reconciliation', code='later_edit')
 
 
 def restore_prior(
@@ -934,7 +987,7 @@ def restore_prior(
 ) -> dict:
     """Restore a verified prior Pod snapshot offline via `_commit_placement`, preserving preferences/state."""
     if os.geteuid() == 0:
-        raise PodInstallError('Pod restore must run as the owner, never as root')
+        raise PodInstallPrewriteRefusal('Pod restore must run as the owner, never as root', code='invalid_input')
     norm_attempt = _validate_attempt(attempt, 'restore') if attempt is not None else None
     paths = resolve_paths(home, env=os.environ if env is None else env)
     _refuse_redirected(paths)
@@ -943,7 +996,7 @@ def restore_prior(
                            expected_root_uid=expected_snapshot_uid, expected_owner_uid=target_uid)
     meta, allowed_d, allowed_l = snap['meta'], set(allowed_current_digests or ()), set(allowed_current_launchers or ())
     if meta['present'] and (paths['claude_link'].parent / meta['claude_link_target']).resolve(strict=False) != paths['canonical'].resolve(strict=False):
-        raise PodInstallError('Prior Pod snapshot link target does not resolve to canonical Pod directory')
+        raise PodInstallPrewriteRefusal('Prior Pod snapshot link target does not resolve to canonical Pod directory', code='invalid_snapshot')
     base_res = {'version': meta['version'], 'receipt_schema': meta['receipt_schema'], 'bundle_digest': meta['bundle_digest'],
                 'launcher_digest': meta['launcher_sha256'], 'receipt_sha256': meta['receipt_sha256'],
                 'paths': {k: str(v) for k, v in paths.items()}, 'preferences': 'preserved'}
@@ -1077,6 +1130,9 @@ def _run_as_owner(
                                  blocker=(parsed.get('blocker') if isinstance(parsed.get('blocker'), dict) else None),
                                  next_try=str(parsed.get('next_try') or next_try))
     detail = (parsed.get('error') if isinstance(parsed, dict) else None) or err.strip() or out.strip() or f'exit {proc.returncode}'
+    if (proc.returncode == 2 and isinstance(parsed, dict) and parsed.get('action') == 'error'
+            and parsed.get('prewrite') is True and parsed.get('code') in PREWRITE_REFUSAL_CODES):
+        raise PodInstallPrewriteRefusal(f'Owner Pod helper failed: {detail}', code=parsed['code'])
     raise PodInstallError(f'Owner Pod helper failed: {detail}')
 
 def place_as_owner(release_root: Path, *, python: Path | None = None, expected_release_owner_uid: int | None = None, **kw) -> dict:
@@ -1129,6 +1185,9 @@ def main(argv: list[str] | None = None) -> int:
                                 expected_snapshot_uid=spec.get('expected_snapshot_uid'), allowed_current_digests=set(digs), allowed_current_launchers=set(lnch), **common)
         print(json.dumps(res, sort_keys=True)); return 0
     except PodInstallDeferred as exc: print(json.dumps(exc.to_dict(), sort_keys=True)); return 3
-    except PodInstallError as exc: print(json.dumps({'action': 'error', 'error': str(exc), 'written': False}, sort_keys=True)); return 2
+    except PodInstallPrewriteRefusal as exc:
+        print(json.dumps({'action': 'error', 'error': str(exc), 'code': exc.code, 'prewrite': True, 'written': False}, sort_keys=True)); return 2
+    except PodInstallError as exc:
+        print(json.dumps({'action': 'error', 'error': str(exc), 'code': None, 'prewrite': False, 'written': None}, sort_keys=True)); return 2
 
 if __name__ == '__main__': raise SystemExit(main())

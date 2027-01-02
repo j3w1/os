@@ -488,5 +488,367 @@ class AutoInstallProofTests(unittest.TestCase):
         self.assertFalse(auto_proof._pod_tree_trusted(pathlib.Path('relative/lib'), os.getuid()))
 
 
+class UnattendedInstallerC1b1Tests(unittest.TestCase):
+    def test_blocked_versions_file_missing_damaged_invalid_keys_foreign_writable_and_lifecycle(self):
+        import om_release_jobs as rj
+        import om_auto_install as ai
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            p = root / 'release-blocked-versions.json'
+            uid = os.getuid()
+
+            # 1. Missing file -> None (refuses unattended install, NOT "none blocked").
+            self.assertIsNone(rj.read_blocked_versions(p, expected_uid=uid))
+
+            # 2. Ordinary install creates empty file; valid empty file reads cleanly.
+            rj.ensure_blocked_versions_file(p)
+            self.assertEqual(rj.read_blocked_versions(p, expected_uid=uid)['failed'], ())
+            self.assertEqual(rj.read_blocked_versions(p, expected_uid=uid)['reversed'], ())
+
+            # 3. Damaged JSON or invalid/non-canonical version keys -> None; record & settle refuse invalid/v-prefixed versions.
+            p.write_text('{bad json', encoding='utf-8')
+            self.assertIsNone(rj.read_blocked_versions(p, expected_uid=uid))
+            for bad_ver in ('not-a-version', 'v0.6.10', '0.06.10'):
+                p.write_text(json.dumps({bad_ver: {'status': 'failed'}}), encoding='utf-8')
+                self.assertIsNone(rj.read_blocked_versions(p, expected_uid=uid))
+            p.write_text('{}', encoding='utf-8')
+            for bad_ver in ('not-a-version', 'v0.6.10', '0.06.10', '', None):
+                with self.assertRaises(ValueError):
+                    rj.record_blocked_version(bad_ver, status='failed', path=p, expected_uid=uid)
+                with self.assertRaises(ValueError):
+                    rj.settle_blocked_version(bad_ver, succeeded=False, path=p, expected_uid=uid)
+
+            # 4. Foreign owner -> None.
+            self.assertIsNone(rj.read_blocked_versions(p, expected_uid=uid + 1))
+
+            # 5. Group/world writable mode -> None; symlink -> None.
+            os.chmod(p, 0o664)
+            self.assertIsNone(rj.read_blocked_versions(p, expected_uid=uid))
+            os.chmod(p, 0o644)
+            link = root / 'link.json'
+            link.symlink_to(p)
+            self.assertIsNone(rj.read_blocked_versions(link, expected_uid=uid))
+
+            # 6. Pre-exchange 'started' blocks retries (simulates crash/power cut), settles to removed on success or 'failed' on error.
+            rj.record_blocked_version('0.6.10', status='started', commit='a' * 40, path=p, expected_uid=uid)
+            self.assertIn('0.6.10', rj.read_blocked_versions(p, expected_uid=uid)['failed'])
+            rj.settle_blocked_version('0.6.10', succeeded=True, path=p, expected_uid=uid)
+            self.assertEqual(rj.read_blocked_versions(p, expected_uid=uid)['failed'], ())
+
+            rj.record_blocked_version('0.6.11', status='started', commit='b' * 40, path=p, expected_uid=uid)
+            rj.settle_blocked_version('0.6.11', succeeded=False, commit='b' * 40, reason='boom', path=p, expected_uid=uid)
+            self.assertIn('0.6.11', rj.read_blocked_versions(p, expected_uid=uid)['failed'])
+            rj.settle_blocked_version('0.6.11', succeeded=True, path=p, expected_uid=uid)
+            self.assertIn('0.6.11', rj.read_blocked_versions(p, expected_uid=uid)['failed'])
+
+            # 7. Reversed version recorded on return to older version; failure settle never downgrades reversed to failed.
+            rj.record_blocked_version('0.6.12', status='reversed', commit='c' * 40, path=p, expected_uid=uid)
+            self.assertIn('0.6.12', rj.read_blocked_versions(p, expected_uid=uid)['reversed'])
+            rj.settle_blocked_version('0.6.12', succeeded=False, commit='c' * 40, reason='err', path=p, expected_uid=uid)
+            self.assertEqual(rj.read_blocked_versions(p, expected_uid=uid)['entries']['0.6.12']['status'], 'reversed')
+
+            # 8. Mode+oid strings from om_auto_install_proof are accepted by om_auto_install._is_digest_map.
+            self.assertTrue(ai._is_digest_map({'kit/lib/a.py': '100644 ' + 'a' * 40}))
+            self.assertFalse(ai._is_digest_map({'kit/lib/a.py': 'bad value with spaces'}))
+
+    def test_notice_dedup_and_bounded_owner_proof_collector(self):
+        import om_auto_install as ai
+        import om_auto_install_proof as auto_proof
+        import om_release_jobs as rj
+
+        with tempfile.TemporaryDirectory() as tmp:
+            notices = pathlib.Path(tmp) / 'notices.json'
+            self.assertTrue(rj.record_auto_notice('0.6.20', 'blocked', 'refused', path=notices))
+            self.assertFalse(rj.record_auto_notice('0.6.20', 'blocked', 'refused', path=notices))
+            self.assertTrue(rj.record_auto_notice('0.6.20', 'other', 'refused', path=notices))
+
+            # Non-40-hex or non-string commits rejected immediately without TypeError.
+            self.assertFalse(rj.collect_unattended_proof('HEAD', 'a' * 40)['ok'])
+            self.assertFalse(rj.collect_unattended_proof(ai.UNKNOWN, 'a' * 40)['ok'])
+
+            # Symlink/executable/deletion on a LIGHT path (README.md) is promoted to protected; non-NUL stdout fails closed.
+            sym_out = b':100644 120000 ' + (b'1' * 40) + b' ' + (b'2' * 40) + b' T\0README.md\0'
+            with patch.object(rj.core, 'as_owner', side_effect=lambda argv: argv):
+                seen_prot = []
+                def cap_reader(repo, inst, tgt, prot, *, timeout=None):
+                    seen_prot.append(prot)
+                    return {'installed_commit': inst, 'target_commit': tgt,
+                            'covered': {p: '120000 ' + '2' * 40 for p in prot}, 'uncovered': {},
+                            'waived_or_words': {}, 'problems': []}
+                sym_res = rj.collect_unattended_proof(
+                    'b' * 40, 'a' * 40, repo_dir=pathlib.Path(tmp),
+                    git_runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=sym_out, stderr=b''),
+                    proof_reader=cap_reader)
+                self.assertTrue(sym_res['ok'])
+                self.assertEqual(seen_prot, [('README.md',)])
+                bad_nul = rj.collect_unattended_proof(
+                    'b' * 40, 'a' * 40, repo_dir=pathlib.Path(tmp),
+                    git_runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=sym_out[:-1], stderr=b''),
+                    proof_reader=cap_reader)
+                self.assertFalse(bad_nul['ok'])
+
+            # Light-only change (static CSS) does NOT falsely trigger risk_empty=True.
+            light_res = rj.collect_unattended_proof(
+                'b' * 40, 'a' * 40, changed_paths=('kit/browser/ui/static/app.css',),
+                proof_reader=lambda r, i, t, p, *, timeout=None: {
+                    'installed_commit': i, 'target_commit': t, 'covered': {}, 'uncovered': {},
+                    'waived_or_words': {}, 'problems': []})
+            self.assertTrue(light_res['ok'])
+            self.assertFalse(light_res['risk_empty'])
+
+            # Owner-run git diff with --raw -z --no-renames and timeout propagation to proof reader.
+            seen_git, seen_timeouts = [], []
+            raw_out = b':100644 100644 ' + (b'1' * 40) + b' ' + (b'2' * 40) + b' M\0kit/lib/a.py\0'
+            def fake_git(cmd, **kw):
+                seen_git.append((cmd, kw))
+                return subprocess.CompletedProcess(cmd, 0, stdout=raw_out, stderr=b'')
+            blob = '100644 ' + '2' * 40
+            def fake_reader(repo, inst, tgt, prot, *, timeout=None):
+                seen_timeouts.append(timeout)
+                return {'installed_commit': inst, 'target_commit': tgt,
+                        'covered': {'kit/lib/a.py': blob}, 'uncovered': {},
+                        'waived_or_words': {}, 'problems': ['unrelated damaged log']}
+            with patch.object(rj.core, 'as_owner', side_effect=lambda argv: ['AS_OWNER', *argv]):
+                out = rj.collect_unattended_proof('b' * 40, 'a' * 40, repo_dir=pathlib.Path(tmp),
+                                                  timeout=12.0, git_runner=fake_git, proof_reader=fake_reader)
+            self.assertTrue(out['ok'])
+            self.assertEqual(seen_git[0][0][0], 'AS_OWNER')
+            self.assertIn('--no-renames', seen_git[0][0])
+            self.assertEqual(out['changed_blobs'], {'kit/lib/a.py': blob})
+            self.assertEqual(out['reviewed_blobs'], {'kit/lib/a.py': blob})
+            self.assertEqual(out['problems'], ('unrelated damaged log',))
+            self.assertTrue(0 < seen_timeouts[0] <= 12.0)
+
+            # Program files changed but risk tool names none -> risk_empty=True.
+            empty_risk = rj.collect_unattended_proof('b' * 40, 'a' * 40, changed_paths=('kit/lib/a.py',),
+                                                     risk_runner=lambda paths: ())
+            self.assertTrue(empty_risk['risk_empty'])
+
+            # Missing proof -> plain '(no proof)' refusal in om_auto_install.decide.
+            no_proof = rj.collect_unattended_proof('b' * 40, 'a' * 40, changed_paths=('kit/lib/a.py',),
+                                                   risk_runner=lambda paths: ('kit/lib/a.py',),
+                                                   proof_reader=lambda *a, **k: None)
+            self.assertFalse(no_proof['ok'])
+            dec = ai.decide(ai.InstallInputs(stage='in_lock', deep_reviewed_files=ai.UNKNOWN))
+            self.assertTrue(any('no proof' in r.message for r in dec.reasons))
+
+            # om_auto_install_proof.read_deep_review_proof keeps old default timeout, clamps >TIMEOUT, and rejects <=0/NaN.
+            seen_runner_timeouts = []
+            def timeout_runner(cmd, **kw):
+                seen_runner_timeouts.append(kw['timeout'])
+                return subprocess.CompletedProcess(cmd, 1, stdout=b'', stderr=b'')
+            with patch.object(auto_proof, '_pod_tree_trusted', return_value=True), \
+                    patch.object(auto_proof.c, 'as_owner', side_effect=lambda argv: argv):
+                env = {'PATH': '/usr/bin'}
+                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner, env=env))
+                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner, env=env, timeout=auto_proof.TIMEOUT + 100))
+                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner, env=env, timeout=0))
+                self.assertIsNone(auto_proof.read_deep_review_proof(tmp, 'b' * 40, 'a' * 40, ['kit/lib/a.py'], runner=timeout_runner, env=env, timeout=float('nan')))
+            self.assertEqual(seen_runner_timeouts, [auto_proof.TIMEOUT, auto_proof.TIMEOUT])
+
+
+class OrdinaryBlockedVersionsC1b2aTests(unittest.TestCase):
+    def test_reconcile_ordinary_and_started_reversed_and_settle_return_value(self):
+        import om_release_jobs as rj
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            p = root / 'release-blocked-versions.json'
+            uid = os.getuid()
+
+            # Missing record -> creates empty file and reports plain sentence naming the path.
+            msg = rj.reconcile_ordinary_blocked_versions('0.6.10', '0.6.11', path=p, expected_uid=uid)
+            self.assertIn(str(p), msg)
+            self.assertEqual(rj.read_blocked_versions(p, expected_uid=uid)['entries'], {})
+
+            # Downgrade records prior version as 'reversed'; record_blocked_version('started') refuses to overwrite it.
+            self.assertIsNone(rj.reconcile_ordinary_blocked_versions('0.6.11', '0.6.10', prior_commit='a' * 40, path=p, expected_uid=uid))
+            self.assertEqual(rj.read_blocked_versions(p, expected_uid=uid)['entries']['0.6.11']['status'], 'reversed')
+            with self.assertRaises(ValueError):
+                rj.record_blocked_version('0.6.11', status='started', commit='a' * 40, path=p, expected_uid=uid)
+
+            # Successful hand-started install frees any entry ('started', 'failed', 'reversed') for exact target only.
+            rj.record_blocked_version('0.6.12', status='failed', path=p, expected_uid=uid)
+            rj.record_blocked_version('0.6.13', status='started', path=p, expected_uid=uid)
+            rj.reconcile_ordinary_blocked_versions('0.6.10', '0.6.11', path=p, expected_uid=uid)
+            entries = rj.read_blocked_versions(p, expected_uid=uid)['entries']
+            self.assertNotIn('0.6.11', entries)
+            self.assertEqual(entries['0.6.12']['status'], 'failed')
+            self.assertEqual(entries['0.6.13']['status'], 'started')
+            rj.reconcile_ordinary_blocked_versions('0.6.11', '0.6.12', path=p, expected_uid=uid)
+            rj.reconcile_ordinary_blocked_versions('0.6.12', '0.6.13', path=p, expected_uid=uid)
+            self.assertEqual(rj.read_blocked_versions(p, expected_uid=uid)['entries'], {})
+
+            # Damaged or untrusted record: reconcile never raises, leaves file untouched, names file; settle returns False.
+            p.write_text('{corrupt', encoding='utf-8')
+            warn = rj.reconcile_ordinary_blocked_versions('0.6.13', '0.6.14', path=p, expected_uid=uid)
+            self.assertIn(str(p), warn)
+            self.assertEqual(p.read_text(encoding='utf-8'), '{corrupt')
+            self.assertFalse(rj.settle_blocked_version('0.6.14', succeeded=False, path=p, expected_uid=uid))
+
+            # Call-time path=None resolution and True return on readable ledger.
+            p2 = root / 'call-time-blocked.json'
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', p2):
+                rj.ensure_blocked_versions_file()
+                rj.record_blocked_version('0.6.15', status='started', commit='f' * 40, expected_uid=uid)
+                self.assertTrue(rj.settle_blocked_version('0.6.15', succeeded=True, expected_uid=uid))
+                self.assertEqual(rj.read_blocked_versions(expected_uid=uid)['entries'], {})
+
+    def test_real_ordinary_apply_creates_reconciles_and_never_fails_on_damaged_record(self):
+        import contextlib, io
+        import om_kit
+        import om_release
+        import om_release_jobs as rj
+        import om_release_lane as lane
+        from test_release_transaction import Harness, SOURCE_CHANGE, a_plan
+
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = pathlib.Path(tmp) / 'release-blocked-versions.json'
+            uid = os.getuid()
+            # 1. Ordinary apply with missing record creates it and succeeds; records source_commit on downgrade.
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.17.0', 'source_commit': 'a' * 40}), \
+                    Harness(a_plan([SOURCE_CHANGE])) as harness:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = om_release.apply('dev')
+                self.assertEqual(rc, 0)
+                self.assertEqual(json.loads(harness.record.read_text())['status'], 'complete')
+                self.assertIn(str(blocked), buf.getvalue())
+            # Prior 2.17.0 > target 2.16.0 -> 2.17.0 recorded as 'reversed' with its source_commit.
+            rev = rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.17.0']
+            self.assertEqual(rev['status'], 'reversed')
+            self.assertEqual(rev['commit'], 'a' * 40)
+
+            # 2. Successful hand-started apply frees the exact target version while leaving other entries intact.
+            rj.record_blocked_version('2.16.0', status='failed', path=blocked, expected_uid=uid)
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.0', 'source_commit': 'c' * 40}), \
+                    Harness(a_plan([SOURCE_CHANGE])):
+                self.assertEqual(om_release.apply('dev'), 0)
+            entries = rj.read_blocked_versions(blocked, expected_uid=uid)['entries']
+            self.assertNotIn('2.16.0', entries)
+            self.assertEqual(entries['2.17.0']['status'], 'reversed')
+
+            # 3. Deferred-verdict detached apply does NOT prematurely reconcile blocked versions.
+            rj.record_blocked_version('2.16.0', status='started', commit='b' * 40, path=blocked, expected_uid=uid)
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.17.0', 'source_commit': 'd' * 40}), \
+                    patch.dict(os.environ, {'OM_DETACHED_RELEASE': '1'}), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', True), \
+                    patch.object(om_release, '_read_control_stop', return_value=('normal', None)), \
+                    patch.object(lane, 'check_previous'), \
+                    patch.object(lane, 'highest_attempted', return_value=None), \
+                    patch.object(lane, 'prepare', return_value=None), \
+                    Harness(a_plan([SOURCE_CHANGE])):
+                self.assertEqual(om_release.apply('dev'), 0)
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.16.0']['status'], 'started')
+
+            # 4. Damaged blocked-versions record never fails an ordinary hand-started apply.
+            blocked.write_text('{damaged', encoding='utf-8')
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': 'b' * 40}), \
+                    Harness(a_plan([SOURCE_CHANGE])):
+                buf2 = io.StringIO()
+                with contextlib.redirect_stdout(buf2):
+                    rc2 = om_release.apply('dev')
+                self.assertEqual(rc2, 0)
+                self.assertIn(str(blocked), buf2.getvalue())
+            self.assertEqual(blocked.read_text(encoding='utf-8'), '{damaged')
+
+    def test_recovery_and_failed_restored_blocked_versions_paths(self):
+        import contextlib, io
+        import om_hold
+        import om_install as inst
+        import om_kit
+        import om_release
+        import om_release_jobs as rj
+        import om_release_lane as lane
+        from test_release_transaction import Harness, SOURCE_CHANGE, a_plan
+
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = pathlib.Path(tmp) / 'release-blocked-versions.json'
+            uid = os.getuid()
+            rj.ensure_blocked_versions_file(blocked)
+            rj.record_blocked_version('2.16.0', status='failed', path=blocked, expected_uid=uid)
+
+            # 1. recovery('dev') frees target version and records prior source_commit as 'reversed' on downgrade.
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(inst, 'require_docker_free_kit'), \
+                    patch.object(om_hold, 'assert_no_hold'), \
+                    patch.object(inst, 'verified_source', return_value=True), \
+                    patch.object(om_release, 'require_host'), \
+                    patch.object(om_release, 'transaction_lock', lambda role: contextlib.nullcontext()), \
+                    patch.object(inst, 'sync_source'), \
+                    patch.object(inst, 'write_completions'), \
+                    patch.object(om_kit, 'integrity', return_value=([], False)), \
+                    patch.object(om_release, 'browser_controller_restarts', return_value={}), \
+                    patch.object(om_kit, 'installed_release', side_effect=[
+                        {'state': 'ok', 'version': '2.17.0', 'source_commit': 'e' * 40},
+                        {'state': 'ok', 'version': '2.16.0', 'source_commit': 'f' * 40},
+                    ]):
+                self.assertEqual(om_release.recovery('dev'), 0)
+            entries = rj.read_blocked_versions(blocked, expected_uid=uid)['entries']
+            self.assertNotIn('2.16.0', entries)
+            self.assertEqual(entries['2.17.0']['status'], 'reversed')
+            self.assertEqual(entries['2.17.0']['commit'], 'e' * 40)
+
+            # 2. FAILED_RESTORED in apply('dev') settles failed version, and handles unreadable ledger + OSError.
+            def trigger_recover(tx, *, code, role, lane_prepared=None, pending_recover=None):
+                if pending_recover is not None:
+                    pending_recover.append({'recovery': 'restore_intent_recorded'})
+                return False
+
+            restored = {'status': 'FAILED_RESTORED', 'record': {'prior': {'version': '2.15.1'}}}
+            protected = {'origin': 'checkout', 'commit': '9' * 40}
+            lock_calls = []
+
+            @contextlib.contextmanager
+            def counting_lock(role):
+                lock_calls.append(role)
+                yield
+
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '1' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
+                    patch.object(om_release, '_should_write_sweep_ready_in_apply', side_effect=trigger_recover), \
+                    patch.object(lane, 'run_pending_recover', return_value=restored), \
+                    Harness(a_plan([SOURCE_CHANGE])):
+                with patch.object(om_release, 'transaction_lock', counting_lock):
+                    self.assertEqual(om_release.apply('dev'), 1)
+            failed_entry = rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.16.0']
+            self.assertEqual(failed_entry['status'], 'failed')
+            self.assertEqual(failed_entry['commit'], '9' * 40)
+            self.assertEqual(failed_entry['reason'], 'automatic_return')
+            self.assertEqual(lock_calls, ['dev', 'dev'])
+
+            # Unreadable ledger on FAILED_RESTORED prints notice and still returns 1 without crashing.
+            blocked.write_text('{bad', encoding='utf-8')
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '1' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
+                    patch.object(om_release, '_should_write_sweep_ready_in_apply', side_effect=trigger_recover), \
+                    patch.object(lane, 'run_pending_recover', return_value=restored), \
+                    Harness(a_plan([SOURCE_CHANGE])):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    self.assertEqual(om_release.apply('dev'), 1)
+                self.assertIn('remains unsettled', buf.getvalue())
+
+            # OSError during settle_blocked_version on FAILED_RESTORED prints notice and returns 1 cleanly.
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '1' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
+                    patch.object(om_release, '_should_write_sweep_ready_in_apply', side_effect=trigger_recover), \
+                    patch.object(lane, 'run_pending_recover', return_value=restored), \
+                    patch.object(rj, 'settle_blocked_version', side_effect=OSError('ENOSPC')), \
+                    Harness(a_plan([SOURCE_CHANGE])):
+                buf2 = io.StringIO()
+                with contextlib.redirect_stdout(buf2):
+                    self.assertEqual(om_release.apply('dev'), 1)
+                self.assertIn('could not be updated', buf2.getvalue())
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -898,6 +898,34 @@ def release_plan(step, *, open_=None) -> dict:
             'data': {'release': shown, 'maintenance': maintenance}}
 
 
+def plan_auto_install_on(args, ctx) -> dict:
+    import math
+    import om_admin_store as st
+    if args != {}:
+        raise PlanError('args', 'dev.release.auto_install_on accepts no caller-supplied arguments.')
+    now = time.time() if (ctx or {}).get('now') is None else ctx['now']
+    if type(now) not in (int, float) or not math.isfinite(float(now)) or now < st.INSTALLS_ON_EARLIEST:
+        raise PlanError('too_early', 'Automatic installs cannot be turned on before Jan 11 (China time).')
+    store = (ctx or {}).get('store') or st.Store()
+    if store.foreign():
+        raise PlanError('foreign', 'Store is foreign (restored or copied); installs cannot be turned on.')
+    if store.state().get('mode') != 'normal':
+        raise PlanError('stopped', 'Administration is stopped; resume before turning installs on.')
+    return {'installs': 'on'}
+
+
+def auto_install_on(step, *, open_=None, store=None, now=None) -> dict:
+    import om_admin_store as st
+    if step.get('args') not in (None, {}):
+        raise StepError('args', 'dev.release.auto_install_on accepts no caller-supplied arguments.', definite=True)
+    target_store = store or st.Store()
+    try:
+        target_store.set_installs('on', by='owner-card', reason='dev.release.auto_install_on ' + str(step.get('op') or ''), now=now)
+    except st.StoreError as exc:
+        raise StepError('refused', str(exc), definite=True) from None
+    return {'verdict': 'automatic OS installs turned on', 'native': {'installs': 'on'}, 'data': {}}
+
+
 def release_install(step, *, open_=None) -> dict:
     with contextlib.ExitStack() as copies:
         return _release_install(step, copies)
@@ -1882,6 +1910,7 @@ STEPS = {
     'dev.orca.status': (orca_status, None),
     'dev.reboot': (reboot, None),
     'dev.release.install': (release_install, None),
+    'dev.release.auto_install_on': (auto_install_on, None),
     'dev.system.maintain': (system_maintain, None),
     'dev.config.replace': (config_replace, None),
     'dev.pins.publish': (pins_publish, None),
@@ -1894,6 +1923,7 @@ STEPS = {
 }
 PLANNERS = {
     'dev.release.install': plan_release_install,
+    'dev.release.auto_install_on': plan_auto_install_on,
     'dev.system.maintain': plan_system_maintain,
     'dev.config.replace': plan_config_replace,
     'dev.pins.publish': plan_pins,
