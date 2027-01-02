@@ -529,25 +529,25 @@ class NativeHelperTests(unittest.TestCase):
                 'ok': True, 'id': 'req-compat-1', '_meta': {'runtimeId': runtime}, 'result': result,
             }).encode(), b'')
 
-        # 1. Unbudgeted read and mutation calls preserve byte-for-byte compatibility fallback without touching monotonic.
+        # 1. Unbudgeted read makes only one --full call (legacy non---full retry retired #439) without touching monotonic,
+        #    and classifies an exact --full parse refusal as orca_contract with outage=True.
         unbudgeted_calls = []
 
         def unbudgeted_runner(argv, _props, _env, **kwargs):
             unbudgeted_calls.append((list(argv), kwargs))
             if '--full' in argv:
                 return full_refusal('run-current')
-            return ok_envelope({'run': {'id': 'run_unbudgeted'}})
+            raise AssertionError('unbudgeted Native.orca must not retry without --full')
 
         native_unbudgeted = fam.Native('os', run=unbudgeted_runner)
         with patch.object(fam.time, 'monotonic', side_effect=AssertionError('unbudgeted must not read monotonic')):
             reply = native_unbudgeted.orca('orchestration', 'run-current', '--from', 'term_1', timeout=7)
-        self.assertTrue(reply['ok'])
-        self.assertEqual(reply['result']['run']['id'], 'run_unbudgeted')
-        self.assertEqual(len(unbudgeted_calls), 2)
+        self.assertFalse(reply['ok'])
+        self.assertEqual(reply['code'], 'orca_contract')
+        self.assertTrue(reply['outage'])
+        self.assertEqual(len(unbudgeted_calls), 1)
         self.assertIn('--full', unbudgeted_calls[0][0])
-        self.assertNotIn('--full', unbudgeted_calls[1][0])
         self.assertEqual(unbudgeted_calls[0][1]['timeout'], 7)
-        self.assertEqual(unbudgeted_calls[1][1]['timeout'], 7)
         self.assertNotIn('deadline', unbudgeted_calls[0][1])
         self.assertNotIn('min_timeout', unbudgeted_calls[0][1])
 
@@ -597,7 +597,7 @@ class NativeHelperTests(unittest.TestCase):
                     timeout=2, bounded_read=True, deadline=130.0, min_timeout=1,
                 )
             self.assertFalse(reply_refused['ok'])
-            self.assertEqual(reply_refused['code'], 'orca_unavailable')
+            self.assertEqual(reply_refused['code'], 'orca_contract')
             self.assertTrue(reply_refused['outage'])
             self.assertEqual(len(calls_refused), 1)
             self.assertIn('--full', calls_refused[0][0])
@@ -675,6 +675,74 @@ class NativeHelperTests(unittest.TestCase):
                 timeout=2, bounded_read=True, deadline=130.0, min_timeout=1,
             )
         self.assertEqual(raised.exception.unit, 'om-observe-late-compat.service')
+
+    def test_439_exact_full_parse_refusal_maps_to_orca_contract_outage_and_send_propagates(self):
+        import om_coordinator_launch as cl
+        import om_core as c
+
+        def err_reply(code, message):
+            return (1, json.dumps({'ok': False, 'error': {'code': code, 'message': message}}).encode(), b'')
+
+        # 1. Exact --full refusal on orchestration send: single --full attempt (no non---full retry),
+        #    classified as orca_contract with outage=True, and propagated by send_to_run so no caller
+        #    marks delivery final/wake_unproved; because refusal is parse-time, nothing was sent.
+        send_calls = []
+
+        def send_full_refusal(argv, _props, _env, **kwargs):
+            send_calls.append(list(argv))
+            if '--full' in argv:
+                return err_reply('invalid_argument', 'Unknown flag --full for command: orchestration send')
+            raise AssertionError('send_to_run must not retry without --full')
+
+        native_send = fam.Native('os', run=send_full_refusal)
+        with patch.object(hb, 'project_props', return_value=['NoNewPrivileges=yes']):
+            outcome = fam.send_to_run(native_send, 'run_439', 'Subj', 'Body', retry_request='req-439-1')
+        self.assertEqual(len(send_calls), 1)
+        self.assertIn('--full', send_calls[0])
+        self.assertEqual(outcome['state'], 'failed')
+        self.assertEqual(outcome['code'], 'orca_contract')
+        self.assertTrue(outcome.get('outage'))
+
+        # 2. Other invalid_argument replies stay invalid_argument with outage=False (and no outage key on send_to_run).
+        for label, words, message in (
+            ('other-flag', ('orchestration', 'send', '--to', 'run:run_439'),
+             'Unknown flag --bogus for command: orchestration send'),
+            ('wrong-subcmd', ('orchestration', 'send', '--to', 'run:run_439'),
+             'Unknown flag --full for command: orchestration run-list'),
+            ('non-orchestration', ('terminal', 'show', '--terminal', 'term_1'),
+             'Unknown flag --full for command: terminal show'),
+        ):
+            with self.subTest(case=label):
+                nat = fam.Native('os', run=lambda argv, _p, _e, **_kw: err_reply('invalid_argument', message))
+                res = nat.orca(*words, timeout=5)
+                self.assertFalse(res['ok'])
+                self.assertEqual(res['code'], 'invalid_argument')
+                self.assertFalse(res['outage'])
+                if words[:2] == ('orchestration', 'send'):
+                    with patch.object(hb, 'project_props', return_value=['NoNewPrivileges=yes']):
+                        out = fam.send_to_run(nat, 'run_439', 'Subj', 'Body', retry_request='req-439-2')
+                    self.assertEqual(out['code'], 'invalid_argument')
+                    self.assertNotIn('outage', out)
+
+        # 3. _orca_caller treats exact --full refusal as OrcaUnanswered (unknown), never MetadataError.
+        nat_read = fam.Native(
+            'os',
+            run=lambda argv, _p, _e, **_kw: err_reply(
+                'invalid_argument', 'Unknown flag --full for command: orchestration run-current',
+            ),
+        )
+        caller = cl._orca_caller(nat_read, 'rt-439')
+        with self.assertRaises(cl.OrcaUnanswered):
+            caller('orchestration', 'run-current', '--from', 'term_1')
+
+        # 4. om_core.orca_run makes only one --full call and never retries without --full.
+        seen = []
+        refusal = err_reply('invalid_argument', 'Unknown flag --full for command: orchestration run-show')
+        out_rc, _, _ = c.orca_run(lambda argv: (seen.append(list(argv)), refusal)[1], 'orca-ide',
+                                  ('orchestration', 'run-show', '--id', 'run_439'))
+        self.assertEqual(out_rc, 1)
+        self.assertEqual(len(seen), 1)
+        self.assertIn('--full', seen[0])
 
 
 # ---------- conditional maintenance reads the start records an earlier release left ----------

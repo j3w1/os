@@ -2329,8 +2329,9 @@ class StatusTests(unittest.TestCase):
             self.assertLessEqual(sum(budgets), 1.50)
             self.assertFalse(src._native_halted)
 
-        # 2. Unchanged unbudgeted compatibility behavior through real Native + real owner_unit:
-        #    both run-current and run-list retry once without --full on legacy refusal and keep ordinary timers.
+        # 2. Unbudgeted reads through real Native + real owner_unit make only one --full call
+        #    (legacy non---full retry retired #439), classify exact --full refusal as orca_contract with outage=True,
+        #    and keep ordinary timers.
         for op in ('run-current', 'run-list'):
             seen_unbudgeted = []
 
@@ -2338,8 +2339,7 @@ class StatusTests(unittest.TestCase):
                 seen_unbudgeted.append((list(args), dict(kwargs)))
                 if '--full' in args:
                     return subprocess.CompletedProcess(args, 1, full_refusal_body(op), b'')
-                payload = run_payload if op == 'run-current' else run_list_payload
-                return subprocess.CompletedProcess(args, 0, ok_body(payload), b'')
+                raise AssertionError(f'unbudgeted {op} must not retry without --full')
 
             native_unbudgeted = fam_pod.Native('os')
             with self.subTest(unbudgeted_op=op), patch('subprocess.run', side_effect=unbudgeted_compat_sp):
@@ -2347,14 +2347,11 @@ class StatusTests(unittest.TestCase):
                     reply = native_unbudgeted.orca('orchestration', 'run-current', '--from', handle, timeout=7)
                 else:
                     reply = native_unbudgeted.orca('orchestration', 'run-list', '--limit', '100', timeout=7)
-                self.assertTrue(reply['ok'])
-                if op == 'run-current':
-                    self.assertEqual(reply['result']['run']['id'], 'run_e2e1')
-                else:
-                    self.assertEqual(reply['result']['runs'][0]['id'], 'run_e2e1')
-                self.assertEqual(len(seen_unbudgeted), 2)
+                self.assertFalse(reply['ok'])
+                self.assertEqual(reply['code'], 'orca_contract')
+                self.assertTrue(reply['outage'])
+                self.assertEqual(len(seen_unbudgeted), 1)
                 self.assertIn('--full', seen_unbudgeted[0][0])
-                self.assertNotIn('--full', seen_unbudgeted[1][0])
                 for args, kw in seen_unbudgeted:
                     self.assertIn('--property=RuntimeMaxSec=37', args)
                     self.assertEqual(kw['timeout'], 7 + hb.OWNER_UNIT_COLLECTION_SECONDS)
