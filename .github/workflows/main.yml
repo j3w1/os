@@ -82,9 +82,11 @@ jobs:
       - *python
       - *node
       - name: Prepare shell and browser fixtures
+        timeout-minutes: 5
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends zsh age zstd git-lfs
+          apt_opts=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=3)
+          sudo apt-get "${apt_opts[@]}" update
+          sudo apt-get "${apt_opts[@]}" install --yes --no-install-recommends zsh age zstd git-lfs
           if [[ ! -x /usr/lib/chromium/chromium ]]; then
             sudo mkdir -p /usr/lib/chromium
             sudo ln -s "$(command -v google-chrome)" /usr/lib/chromium/chromium
@@ -115,7 +117,8 @@ jobs:
           part = os.environ['PART']
           modules = os.environ['MODULES'] or ','.join(groups.GROUPS[os.environ['SUBJECT']])
           report = os.path.join(os.environ['RUNNER_TEMP'], f'tests-{part}.json')
-          sys.exit(runner.main(['--only', modules, '--jobs', '4', '--timings-out', report]))
+          # Cap concurrent Chromium units at 2 on 4-vCPU runners so 4 browsers cannot starve taps (#471).
+          sys.exit(runner.main(['--only', modules, '--jobs', '4', '--chromium-jobs', '2', '--timings-out', report]))
           PY
       - name: Show failures, skips and the ten slowest tests
         if: ${{ !cancelled() }}
@@ -173,6 +176,10 @@ jobs:
       - *python
       - *node
       - name: Install zsh for Pod installer shell tests
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends zsh
+        timeout-minutes: 4
+        run: |
+          apt_opts=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=3)
+          sudo apt-get "${apt_opts[@]}" update
+          sudo apt-get "${apt_opts[@]}" install --yes --no-install-recommends zsh
       - name: Run Pod static checks, suites and clean installed smoke
         run: python3 -B tests/pod/run_pod_checks.py --jobs 4

@@ -1598,11 +1598,7 @@ class Native:
                 return []
         return om_orca_names.apply(row['worktree'], meta, terminal=terminal, orca=write)
 
-    def apply_lead_parent(self, row: dict, *, allow_director_move: bool = False, trees=None) -> str:
-        """Parent a lead's Orca worktree under `lead_parent(project)`, proved by exact native readback.
-
-        Orca parents across repositories on one host. Both worktrees must be exact local non-main rows with an
-        instance. Reconcile moves only between ★ Director and a verified project Director; any other parent stays."""
+    def _lead_parent_plan(self, row: dict, *, allow_director_move: bool = False, trees=None) -> tuple[str, tuple[str, ...], str]:
         project = row.get('project')
         if row.get('role') != 'lead' or row.get('worktree') != placement('lead', project)['worktree']:
             raise ValueError('Only a lead in its reserved worktree is parented.')
@@ -1617,18 +1613,43 @@ class Native:
             else:
                 raise ValueError(f'Orca did not prove whether {project} Director exists.')
         target_path = lead_parent(project, trees=trees).removeprefix('path:')
+        global_dir = placement('director')['worktree']
         replaceable = ()
         if allow_director_move and proj_dir:
-            global_dir = placement('director')['worktree']
             replaceable = (global_dir if target_path == proj_dir else proj_dir,)
+        label = '★ Director' if target_path == global_dir else f'{project} Director'
+        return target_path, replaceable, label
+
+    def apply_lead_parent(self, row: dict, *, allow_director_move: bool = False, trees=None) -> str:
+        """Parent a lead's Orca worktree under `lead_parent(project)`, proved by exact native readback.
+
+        Orca parents across repositories on one host. Both worktrees must be exact local non-main rows with an
+        instance. Reconcile moves only between ★ Director and a verified project Director; any other parent stays."""
+        target_path, replaceable, _label = self._lead_parent_plan(
+            row, allow_director_move=allow_director_move, trees=trees)
         return self.apply_missing_parent(row['worktree'], target_path, replaceable_parent_paths=replaceable)
+
+    def preview_lead_parent(self, row: dict, *, allow_director_move: bool = False, trees=None) -> dict | None:
+        """Read-only preview of `apply_lead_parent`: planned move details, or None when already parented."""
+        target_path, replaceable, label = self._lead_parent_plan(
+            row, allow_director_move=allow_director_move, trees=trees)
+        state = self.apply_missing_parent(row['worktree'], target_path, replaceable_parent_paths=replaceable,
+                                          preview=True)
+        if state != 'set':
+            return None
+        return {
+            'lead': f"{row.get('project')} lead",
+            'worktree': row['worktree'],
+            'parent': label,
+            'parent_worktree': target_path,
+        }
 
     def set_dev_lead_place(self, runtime, worktree, order):
         from om_orca_names import set_dev_lead_place
         return set_dev_lead_place(runtime, worktree, order)
 
     def apply_missing_parent(self, child_path: str, parent_path: str, *, child_id=None, child_instance=None,
-                             replaceable_parent_paths=()) -> str:
+                             replaceable_parent_paths=(), preview: bool = False) -> str:
         """Set an absent parent (or move between verified Director parents), checking native identities and lineage."""
         from om_admin_fam_pod import _reply_runtime
 
@@ -1759,6 +1780,8 @@ class Native:
                 if not disk_absent:
                     raise ValueError('The saved Orca parent could not be proved absent (its folder still exists).')
                 dead_parent_path = candidate_path
+        if preview:
+            return 'set'
         # Orca has no conditional set, so another writer can still act between this last read and the set.
         fresh_child, fresh_runtime = shown('id:' + child['id'], child_path)
         if fresh_child['id'] != child['id'] or fresh_child['instanceId'] != child['instanceId']:
@@ -5929,12 +5952,31 @@ def run_source_state(adapter, run_id, *, runtime, worktree, former, generation, 
     return run, binding
 
 
-def run_seat_state(adapter, seat, run_id, *, former, generation):
-    """Read both sides of a Run and its seat now: (holder, generation), or a hold when binding it would be unsafe.
+def _closed_objective_run(run_id: str, *, objectives_dir=None, owner_uid=None) -> bool:
+    """True only when Pod logs prove `run_id` belongs to objective(s) that are all closed, with zero read problems."""
+    from om_pod_reads import Problem, pod_objectives_home, read_all_objective_logs
+
+    if not isinstance(run_id, str) or not RUN.fullmatch(run_id):
+        return False
+    try:
+        root = objectives_dir if objectives_dir is not None else pod_objectives_home(home=c.HOME)
+        uid = c.uidgid()[0] if owner_uid is None else owner_uid
+        folded, problems = read_all_objective_logs(root, owner_uid=uid)
+    except (Problem, OSError, ValueError):
+        return False
+    if problems:
+        return False
+    matched = [row for row in folded if row.get('run') == run_id]
+    return bool(matched) and all(row.get('closed') is True and row.get('state') != 'open' for row in matched)
+
+
+def _run_seat_state_with_current(adapter, seat, run_id, *, former, generation, allow_closed_objective_run=False):
+    """Read both sides of a Run and its seat now: `((holder, generation), current_run_id)`, or a hold when unsafe.
 
     Orca's run-use has no condition of its own: it detaches any other Run from the pane and takes the Run from its
-    holder. So the pane must be on this Run or on none, and it is read both before and after the Run and its holder:
-    a Run that claimed the pane during those reads is found by the last one."""
+    holder. So the pane must be on this Run, on none, or (when `allow_closed_objective_run` is True) on a Run whose
+    Pod objective(s) are all proved closed. It is read both before and after the Run and its holder: a Run that
+    claimed the pane during those reads is found by the last one."""
     pane = live_terminal(adapter, seat.handle, seat.runtime) or {}
     layout = f"{pane['tabId']}:{pane['leafId']}" if pane.get('tabId') and pane.get('leafId') else None
     if (pane.get('connected') is not True or pane.get('orphaned') is not False
@@ -5950,14 +5992,21 @@ def run_seat_state(adapter, seat, run_id, *, former, generation):
             raise _rebind_hold('run_unverified', 'Orca did not say which Run the pane is on.')
         current = result['run']
         if current is not None and (not isinstance(current, dict) or current.get('id') != run_id):
-            raise _rebind_hold('run_conflict', 'The pane is on another Run, which stays bound to it.')
+            other = current.get('id') if isinstance(current, dict) else None
+            if not (allow_closed_objective_run and isinstance(other, str) and RUN.fullmatch(other)
+                    and _closed_objective_run(other)):
+                raise _rebind_hold('run_conflict', 'The pane is on another Run, which stays bound to it.')
         return current
 
     on_run()
     run, binding = run_source_state(adapter, run_id, runtime=seat.runtime, worktree=seat.worktree, former=former,
                                     generation=generation, seat=seat.handle)
     current = on_run()
-    if binding[0] != seat.handle:
+    current_id = current.get('id') if isinstance(current, dict) else None
+    other_closed = allow_closed_objective_run and isinstance(current_id, str) and current_id != run_id
+    if other_closed:
+        agree = binding[0] != seat.handle or _run_matches(run, run_id, binding, seat.pane_key)
+    elif binding[0] != seat.handle:
         # A pane Orca kept answers with the seat's own Run while that Run still names the pane's former handle.
         agree = current is None or binding[0] is not None and _run_matches(
             current, run_id, binding, run.get('coordinator_pane_key'))
@@ -5965,10 +6014,16 @@ def run_seat_state(adapter, seat, run_id, *, former, generation):
         agree = all(_run_matches(row, run_id, binding, seat.pane_key) for row in (run, current))
     if not agree:
         raise _rebind_hold('run_conflict', 'The pane and the retained Run do not name each other.')
-    return binding
+    return binding, current_id
 
 
-def reassociate_run(adapter, seat, run_id, *, former, generation, guard, post_check=None):
+def run_seat_state(adapter, seat, run_id, *, former, generation):
+    """Read both sides of a Run and its seat now: (holder, generation), or a hold when binding it would be unsafe."""
+    return _run_seat_state_with_current(adapter, seat, run_id, former=former, generation=generation)[0]
+
+
+def reassociate_run(adapter, seat, run_id, *, former, generation, guard, post_check=None,
+                    allow_closed_objective_run=False):
     """Give a seat that is back in its pane its retained Run, and return the generation both sides then agree on.
 
     Every recovery that only binds uses this: standing roles and coordinators. `guard` holds the caller's authority,
@@ -5977,17 +6032,24 @@ def reassociate_run(adapter, seat, run_id, *, former, generation, guard, post_ch
     Orca never registered it, because asks and replies settle on that registration. A RoleProblem says why not; its
     outcome is `unknown` when Orca took the write and the readback does not prove it. A seat that has all of that
     already is only read."""
-    state = lambda: run_seat_state(adapter, seat, run_id, former=former, generation=generation)
-    before, registered = state(), run_coordinator_handles(run_id)
+    if allow_closed_objective_run:
+        read_before = lambda: _run_seat_state_with_current(
+            adapter, seat, run_id, former=former, generation=generation, allow_closed_objective_run=True)
+        read_after = read_before
+    else:
+        read_before = lambda: (run_seat_state(adapter, seat, run_id, former=former, generation=generation), run_id)
+        read_after = read_before
+    before_state, registered = read_before(), run_coordinator_handles(run_id)
+    before, before_current = before_state
     if registered is None:
         raise _rebind_hold('run_handles_unverified', ROLE_GAPS['run_handles_unverified'])
-    if before[0] == seat.handle and seat.handle in registered:
+    if before[0] == seat.handle and before_current == run_id and seat.handle in registered:
         return before[1]
 
     @contextlib.contextmanager
     def boundary():
         with guard():
-            if state() != before:
+            if read_before() != before_state:
                 raise _rebind_hold('run_conflict', 'The pane or the retained Run changed before Run use.')
             if callable(post_check):
                 post_check()
@@ -5996,12 +6058,12 @@ def reassociate_run(adapter, seat, run_id, *, former, generation, guard, post_ch
     reply = _local_role_call(adapter, 'orchestration', 'run-use', '--id', run_id, '--from', seat.handle,
                              write=True, guard=boundary)
     try:
-        after = state()
+        after, after_current = read_after()
     except RoleProblem as problem:
         raise RoleProblem('unknown', 'run_use_unverified', 'Run use was sent, but not read back. ' + problem.message) from None
-    if after[0] == seat.handle and seat.handle in (run_coordinator_handles(run_id) or ()):
+    if after[0] == seat.handle and after_current == run_id and seat.handle in (run_coordinator_handles(run_id) or ()):
         return after[1]
-    if after == before and reply.get('ok') is not True:
+    if (after, after_current) == before_state and reply.get('ok') is not True:
         raise _rebind_hold('run_use_refused', 'Orca did not bind the retained Run (' + str(reply.get('code') or 'no answer') + ').')
     raise RoleProblem('unknown', 'run_use_unverified', 'Orca accepted Run use, but its readback does not prove it.')
 
@@ -6094,14 +6156,35 @@ def _check_role_process(record, observed, *, proc):
         raise _rebind_hold('process_unverified', 'The standing-role process changed during reconciliation.')
 
 
+def _standing_seat_on_closed_objective(adapter, record) -> bool:
+    """True only when `record`'s terminal is currently on a different Run whose Pod objective(s) are all closed."""
+    from om_admin_fam_pod import _reply_runtime
+
+    handle, runtime = record.get('terminal'), record.get('orca_runtime')
+    if not handle or not runtime:
+        return False
+    reply = _local_role_call(adapter, 'orchestration', 'run-current', '--from', handle)
+    if reply.get('ok') is not True or _reply_runtime(reply) != runtime:
+        return False
+    result = reply.get('result')
+    current = result.get('run') if isinstance(result, dict) else None
+    other = current.get('id') if isinstance(current, dict) else None
+    return isinstance(other, str) and other != record.get('run') and _closed_objective_run(other)
+
+
 def reassociate_role(records, adapter, record, proof, *, effect_check=None, proc=pathlib.Path('/proc')):
     """Bind the retained Run of a live, fenced role whose readback lacks only that: (its record, its new proof).
 
     The caller decides that this pass may write. A role that stays unproved keeps the first gap of a fresh readback,
     with what stopped the binding. `bind_unproved` marks a write Orca took without effect, which only an explicit
     retry repeats."""
-    if (proof['fenced'] is not True or proof.get('bind_unproved')
-            or (proof.get('unproved') or {}).get('code') not in BINDABLE_GAPS):
+    gap_code = (proof.get('unproved') or {}).get('code')
+    if proof['fenced'] is not True or proof.get('bind_unproved'):
+        return record, proof
+    if gap_code == 'run_current_mismatch':
+        if not _standing_seat_on_closed_objective(adapter, record):
+            return record, proof
+    elif gap_code not in BINDABLE_GAPS:
         return record, proof
     stopped, unproved = '', False
     try:
@@ -6119,7 +6202,8 @@ def reassociate_role(records, adapter, record, proof, *, effect_check=None, proc
         generation = reassociate_run(
             adapter, RunSeat(observed['handle'], record.get('incarnation'), observed['pane_key'], record['worktree'],
                              record.get('orca_runtime')),
-            record['run'], former=_former_terminals(record), generation=record.get('run_generation'), guard=guard)
+            record['run'], former=_former_terminals(record), generation=record.get('run_generation'), guard=guard,
+            allow_closed_objective_run=True)
         attempt.change(lambda row: row.update(run_generation=generation))
         record = attempt.saved
     except RoleProblem as problem:
@@ -6253,18 +6337,30 @@ def reconcile_preview(role, project, *, store=None, native=None, proc=pathlib.Pa
 
     `apply` computes them with the same code. A role that is not settled needs its write steps first, so nothing is
     guessed for it: `changes` is None and `changes_unread` says why. `run_returned` says that another terminal or none
-    holds the role's Run, so apply also tries to give it back."""
+    holds the role's Run, so apply also tries to give it back. For a lead, `sidebar_parent` names a planned sidebar
+    parent move when `reconcile apply` would reparent the lead row."""
     try:
         record = RoleRecords(store or st.Store()).get(role, project)
         if record is None or not settled_standing_role(record):
             return {'changes': None, 'changes_unread': 'The role has no settled record, so only apply can tell.'}
-        seen = _reconcile_fenced_role(None, native or Native(project), record, effect_check=None, proc=proc, preview=True)
+        adapter = native or Native(project)
+        seen = _reconcile_fenced_role(None, adapter, record, effect_check=None, proc=proc, preview=True)
     except PermissionError:
         return {'changes': None, 'changes_unread': 'Reading the role record needs sudo.'}
     except (RoleProblem, RecordError, OSError, ValueError, st.StoreError) as error:
         return {'changes': None, 'changes_unread': str(error)[:300]}
-    return ({key: seen[key] for key in ('changes', 'run_returned')} if 'changes' in seen
-            else {'changes': None, 'changes_unread': f"{seen['code']}: {seen['message']}"})
+    if 'changes' not in seen:
+        return {'changes': None, 'changes_unread': f"{seen['code']}: {seen['message']}"}
+    out = {key: seen[key] for key in ('changes', 'run_returned')}
+    if role == 'lead' and callable(getattr(adapter, 'preview_lead_parent', None)):
+        try:
+            move = adapter.preview_lead_parent(record, allow_director_move=True)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            out['sidebar_parent_unread'] = str(error)[:300]
+            move = None
+        if move is not None:
+            out['sidebar_parent'] = move
+    return out
 
 
 def _reconcile_fenced_role(records, adapter, record, *, effect_check, proc=pathlib.Path('/proc'),
@@ -10100,8 +10196,13 @@ def main(argv=None) -> int:
         if action == 'reconcile' and not args.json:
             for row in plan['changes'] or ():
                 print(f"  {row['field']}: {row['old']} -> {row['new']}")
-            if not plan['changes']:
+            if not plan['changes'] and not plan.get('sidebar_parent') and not plan.get('sidebar_parent_unread'):
                 print('  ' + (plan.get('changes_unread') or 'No field would change.'))
+            if plan.get('sidebar_parent'):
+                move = plan['sidebar_parent']
+                print(f"  Sidebar parent: move {move['lead']} under {move['parent']}.")
+            elif plan.get('sidebar_parent_unread'):
+                print(f"  Sidebar parent: could not be read: {plan['sidebar_parent_unread']}")
             if plan.get('run_returned'):
                 print('  The Run is not held by this tab. Apply also tries to give it back.')
         return 0

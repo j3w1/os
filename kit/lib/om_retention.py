@@ -2518,7 +2518,13 @@ if __name__ == '__main__':
     elif '--cache-hygiene' in args:
         print(json.dumps(maybe_weekly_cache_hygiene(apply='--dry-run' not in args, force=True)))
     elif '--root-hygiene' in args:
-        hourly_root_round(apply='--dry-run' not in args)
+        apply = '--dry-run' not in args
+        hourly_root_round(apply=apply)
+        try:
+            import om_task_cleanup
+            om_task_cleanup.hourly_round(write_round=apply)
+        except Exception as error:          # noqa: BLE001 - task cleanup errors stay isolated from disk hygiene
+            print(f'Task cleanup preview failed ({type(error).__name__}: {error}).', flush=True)
     elif len(args) == 4 and args[0] == '--remove-isolated':
         try:
             _remove_isolated(args[1], int(args[2]), int(args[3]))
