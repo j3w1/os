@@ -713,6 +713,7 @@ class AutoInstallOnCardTests(unittest.TestCase):
             self.assertEqual(ctx.exception.code, 'confirm_card')
 
             reqs = q.Requests(store, clock=lambda: clock_now[0])
+            (root / 'admin' / 'owner-requests').mkdir(parents=True, exist_ok=True)
             card_row = dict(approved, epoch=epoch, created_at=clock_now[0] - 60.0, answered_at=clock_now[0])
             reqs._save(card_row)
             queued_op = {'id': 'op-6', 'capability': cap.id, 'args': {}, 'state': 'planned',
