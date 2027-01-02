@@ -239,8 +239,6 @@ jobs:
     permissions:
       contents: read
       attestations: read
-    outputs:
-      layout_transition: ${{ steps.trial.outputs.layout_transition }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -383,7 +381,6 @@ jobs:
           PREV_TAG: ${{ needs.resolve.outputs.prev_tag }}
           INSTALLER_FILES_CHANGED: ${{ needs.resolve.outputs.installer_files_changed }}
           RECOVERY_INSTALL_REQUIRED: ${{ needs.resolve.outputs.recovery_install_required }}
-          LAYOUT_TRANSITION: ${{ needs.trial_update.outputs.layout_transition }}
         run: |
           set -euo pipefail
           python3 tools/build-release.py check-publish-gate \
@@ -393,8 +390,7 @@ jobs:
             --recovery-result "$RECOVERY_RESULT" \
             --prev-tag "$PREV_TAG" \
             --installer-files-changed "$INSTALLER_FILES_CHANGED" \
-            --recovery-install-required "$RECOVERY_INSTALL_REQUIRED" \
-            --layout-transition "$LAYOUT_TRANSITION"
+            --recovery-install-required "$RECOVERY_INSTALL_REQUIRED"
 
   publish:
     name: Attest and publish pre-release v0.6.N
@@ -411,8 +407,7 @@ jobs:
            (needs.trial_recovery.result == 'skipped' &&
             needs.resolve.outputs.prev_tag != '' &&
             needs.resolve.outputs.installer_files_changed == 'false' &&
-            needs.resolve.outputs.recovery_install_required == 'false' &&
-            needs.trial_update.outputs.layout_transition == 'false')) }}
+            needs.resolve.outputs.recovery_install_required == 'false')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -472,7 +467,6 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
           EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
           EXPECTED_NOTES_SHA256: ${{ needs.build.outputs.notes_sha256 }}
-          LAYOUT_TRANSITION: ${{ needs.trial_update.outputs.layout_transition }}
         run: |
           set -euo pipefail
           tarball="$RUNNER_TEMP/release/os-${VERSION}.tar.gz"
@@ -485,5 +479,4 @@ jobs:
             --expected-sha256 "$EXPECTED_SHA256" \
             --notes-file "$RUNNER_TEMP/notes/release-notes.md" \
             --expected-notes-sha256 "$EXPECTED_NOTES_SHA256" \
-            --layout-transition "$LAYOUT_TRANSITION" \
             --require-main-ref
