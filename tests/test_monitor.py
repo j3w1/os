@@ -11858,6 +11858,19 @@ class WatchDispatchWakeTests(_WatchWakeBase):
         self.assertIn('--dispatch', spec.warning)
         self.assertIn('8 waiting helper wakes', spec.warning)
 
+    def test_watch_dispatch_rejects_mismatched_dispatch_id(self):
+        """#11: _watch_dispatch refuses a worker-show reply whose dispatch.id does not match dispatch_id."""
+        disp_id = 'ctx_target000001'
+        self.orca.dispatches[disp_id] = self._helper_show(disp_id)
+        self.assertEqual(self.wake('term_lead', dispatch=disp_id)['state'], 'recorded')
+        wrong = self._helper_show(disp_id, disp_status='completed', worker_state='succeeded',
+                                  worker_stage='settled', proj_outcome='succeeded', obs_status='missing')
+        wrong['dispatch']['id'] = 'ctx_other0000001'
+        self.orca.dispatches[disp_id] = wrong
+        self.assertIsNone(mon._watch_dispatch(self.orca, disp_id))
+        self.assertEqual(self.watch()['mailed'], 0)
+        self.outcome.assert_not_called()
+
 
 class WatchRecordTests(WatchCase):
     """A malformed row neither lives for ever nor stops the rows beside it (review finding 11)."""
@@ -15360,6 +15373,26 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         self.waiting_card('refusal-case', 253, clear=True)
         with patch.object(self.orca, 'pod_objectives', side_effect=Refusal('admission_deadline', 'budget exhausted')):
             self.assertEqual(self.watch(600)['mailed'], 0)
+
+    def test_verified_owner_wait_answer_rejects_non_final_receipt(self):
+        """#11: verified_owner_wait_answer refuses a card carrying a non-final delivery receipt."""
+        from om_owner_requests import Requests
+
+        row = self.waiting_card('non-final-receipt', 254, clear=True)
+        now = self.clock() + mon.OWNER_WAIT_ANSWER_WAKE_SECONDS
+        self.assertTrue(self.monitor.verified_owner_wait_answer(row, self.epoch, now))
+
+        requests = Requests(self.store, clock=self.clock)
+        with self.store.lock():
+            saved = requests._read(row['id'], strict=True)
+            saved['delivery']['receipt'] = {'message': 'msg_existing'}
+            saved['delivery']['final'] = False
+            saved['delivery']['invalidated'] = False
+            requests._save(saved)
+        reloaded = requests.get(row['id'])
+        self.assertFalse(self.monitor.verified_owner_wait_answer(reloaded, self.epoch, now))
+        self.assertEqual(self.watch(mon.OWNER_WAIT_ANSWER_WAKE_SECONDS)['mailed'], 0)
+        self.outcome.assert_not_called()
 
 
 class WatchSweepTests(WatchCase):
