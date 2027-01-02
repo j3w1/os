@@ -4303,6 +4303,113 @@ class WatchStandstillTests(WatchCase):
         self.watch(1)
         self.assertIn('main is red', self.notices()[0])
 
+    def _cut_suite(self, conclusion, *, age=60, run_id='53242143296', status='COMPLETED',
+                   path='.github/workflows/cut-release.yml', name='Cut release', url=None, suite_id=None):
+        return {
+            'status': status, 'branch': {'name': 'main'},
+            'id': suite_id or f'cut-{run_id}-{status}', 'app': {'id': 'actions', 'name': 'GitHub Actions'},
+            'workflowRun': {
+                'url': f'https://github.com/j3w1/fixture/actions/runs/{run_id}' if url is None else url,
+                'workflow': {'id': 'wf-cut', 'name': name, 'path': path},
+            },
+            'checkRuns': {'totalCount': 1}, 'conclusion': conclusion,
+            'updatedAt': self.stamp(self.clock() - age),
+        }
+
+    def test_red_alert_includes_sanitized_workflow_name_and_validated_run_url(self):
+        self.branch_check('FAILURE')
+        node = self.default_ref['target']['checkSuites']['nodes'][0]
+        node['workflowRun'] = {
+            'url': 'https://github.com/j3w1/fixture/actions/runs/53242143296',
+            'workflow': {'id': 'wf-ci', 'name': 'CI\x00\n  Main\t' + 'x' * 100, 'path': '.github/workflows/ci.yml'},
+        }
+        self.watch(0)
+        body, = self.notices()
+        self.assertIn('https://github.com/j3w1/fixture/actions/runs/53242143296', body)
+        self.assertIn('CI Main', body)
+        self.assertNotIn('\x00', body)
+        # Untrusted URL from another repository or path is dropped.
+        self.branch_check('FAILURE', head='b', pr=29)
+        bad = self.default_ref['target']['checkSuites']['nodes'][0]
+        bad['workflowRun'] = {
+            'url': 'https://github.com/evil/other/actions/runs/999',
+            'workflow': {'id': 'wf-ci', 'name': 'CI', 'path': '.github/workflows/ci.yml'},
+        }
+        self.watch(1)
+        self.assertNotIn('evil/other', self.notices()[1])
+        self.assertIn('CI', self.notices()[1])
+
+    def test_rerun_in_progress_shows_being_repeated_and_clears_when_green(self):
+        # Modeled on main run 53242143296: failed at 11:32, rerun in progress, then rerun passed.
+        failed = self._cut_suite('FAILURE', age=60, run_id='53242143296', suite_id='s-fail')
+        rerunning = self._cut_suite(None, age=10, run_id='53242143296', status='IN_PROGRESS', suite_id='s-run')
+        self.branch_check('FAILURE')
+        self.default_ref['target']['checkSuites'] = {'totalCount': 2, 'nodes': [failed, rerunning]}
+        self.watch(0)
+        body, = self.notices()
+        self.assertIn('Cut release (https://github.com/j3w1/fixture/actions/runs/53242143296) (being repeated)', body)
+        # Same commit stays one alert (no second alert while rerun continues).
+        self.watch(120)
+        self.assertEqual(len(self.notices()), 1)
+        # Rerun passes: no new alert and open cut-release state clears.
+        passed = self._cut_suite('SUCCESS', age=5, run_id='53242143296', suite_id='s-pass')
+        self.default_ref['target']['checkSuites'] = {'totalCount': 2, 'nodes': [failed, passed]}
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': 'a' * 40, 'checkSuites': {'totalCount': 2, 'nodes': [failed, passed]}}]}
+        self.watch(240)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertNotIn('cut_release_red', st.read_json(self.store.root / 'watch.json'))
+
+    def test_failed_cut_release_on_older_commit_freezes_past_window_and_clears_only_on_proof(self):
+        old_oid, head_oid = 'a' * 40, 'b' * 40
+        failed_cut = self._cut_suite('FAILURE', age=60, run_id='53242143296')
+        self.branch_check('SUCCESS', head='b', pr=29)
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': head_oid, 'checkSuites': self.default_ref['target']['checkSuites']},
+            {'oid': old_oid, 'checkSuites': {'totalCount': 1, 'nodes': [failed_cut]}},
+        ]}
+        self.watch(0)
+        body, = self.notices()
+        self.assertIn('cut-release.yml failed on ' + old_oid[:12], body)
+        self.assertIn('https://github.com/j3w1/fixture/actions/runs/53242143296', body)
+        self.assertEqual(st.read_json(self.store.root / 'watch.json')['cut_release_red']['fixture']['oid'], old_oid)
+
+        # Missing history (old fixture) or truncated checkSuites keeps the open alert frozen without clearing.
+        self.default_ref['target'].pop('history', None)
+        self.watch(300)
+        self.assertEqual(st.read_json(self.store.root / 'watch.json')['cut_release_red']['fixture']['oid'], old_oid)
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': head_oid, 'checkSuites': {'totalCount': 5, 'nodes': []}}]}
+        self.watch(600)
+        self.assertEqual(st.read_json(self.store.root / 'watch.json')['cut_release_red']['fixture']['oid'], old_oid)
+
+        # 20 newer commits push old_oid out of the window with no cut-release.yml success: alert stays open and escalates after 1h.
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': f'{i:040x}', 'checkSuites': {'totalCount': 0, 'nodes': []}} for i in range(1, 21)]}
+        self.watch(3700)
+        self.assertEqual(st.read_json(self.store.root / 'watch.json')['cut_release_red']['fixture']['oid'], old_oid)
+        self.assertEqual(len(self.notices()), 2)
+        self.assertIn('cut-release.yml failed on ' + old_oid[:12], self.notices()[1])
+
+        # Proof of clear: a newer commit passes cut-release.yml -> clears the open alert.
+        passed_cut = self._cut_suite('SUCCESS', age=10, run_id='53249999999')
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': 'c' * 40, 'checkSuites': {'totalCount': 1, 'nodes': [passed_cut]}}]}
+        self.watch(3800)
+        self.assertNotIn('cut_release_red', st.read_json(self.store.root / 'watch.json'))
+
+    def test_missing_or_truncated_history_and_non_cut_workflows_never_open_cut_release_alert(self):
+        self.branch_check('SUCCESS', head='b', pr=29)
+        other_fail = self._cut_suite('FAILURE', age=60, run_id='53242143296',
+                                     path='.github/workflows/ci.yml', name='CI')
+        self.default_ref['target']['history'] = {'nodes': [
+            {'oid': 'b' * 40, 'checkSuites': {'totalCount': 5, 'nodes': []}},
+            {'oid': 'a' * 40, 'checkSuites': {'totalCount': 1, 'nodes': [other_fail]}},
+        ]}
+        self.watch(0)
+        self.assertFalse(self.notices())
+        self.assertNotIn('cut_release_red', st.read_json(self.store.root / 'watch.json'))
+
     def test_empty_queued_suite_does_not_block_the_hourly_red_reminder(self):
         self.orca.objectives.clear()
         self.logs.clear()
