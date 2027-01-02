@@ -3736,20 +3736,24 @@ class ReleaseLanePodReturnA2Tests(unittest.TestCase):
         )
         shutil.copytree(rel, self.installed)
         _chmod_dirs(self.installed)
-        rec_no_snap = self._base_record('tx-nosnap', status='COMPLETE')
+        tx_nosnap, tx_wrong, tx_restoring, tx_bad = '1' * 32, '2' * 32, '3' * 32, '4' * 32
+        rec_no_snap = self._base_record(tx_nosnap, status='COMPLETE')
         rec_no_snap['snapshot'] = None
         rec_no_snap['restorable'] = False
         lane.save(rec_no_snap)
         with _root_ctx():
-            self.assertEqual(lane.restore_pod_manual('tx-wrong')['code'], 'recovery_transaction_mismatch')
-            self.assertEqual(lane.restore_pod_manual('tx-nosnap')['code'], 'no_pod_snapshot')
+            self.assertEqual(lane.restore_pod_manual(tx_wrong)['code'], 'recovery_transaction_mismatch')
+            self.assertEqual(lane.restore_pod_manual(tx_nosnap)['code'], 'no_pod_snapshot')
 
-        rec_restore_ex = self._base_record('tx-restoring', status='RESTORE')
+        rec_restore_ex = self._base_record(tx_restoring, status='RESTORE')
         rec_restore_ex['restore'] = {'step': 'exchange', 'state': 'restore_intent_recorded'}
-        rec_restore_ex['pod'] = {'snapshot_path': str(self.rollback / 'pod-tx-restoring'), 'state': 'waiting_restore'}
+        rec_restore_ex['pod'] = {
+            'snapshot_path': str(self.rollback / ('pod-' + tx_restoring)),
+            'state': 'waiting_restore', 'phase': 'restore',
+        }
         lane.save(rec_restore_ex)
         with _root_ctx():
-            self.assertEqual(lane.restore_pod_manual('tx-restoring')['code'], 'restore_in_progress')
+            self.assertEqual(lane.restore_pod_manual(tx_restoring)['code'], 'restore_in_progress')
 
         # 3. Crash after pod.state='restored' before _finish(): retry restore-pod settles RESTORE -> FAILED_RESTORED.
         home = self.root / 'home-guard'
@@ -3786,7 +3790,7 @@ class ReleaseLanePodReturnA2Tests(unittest.TestCase):
             ('restore_missing_snapshot', {'status': 'RESTORE', 'phase': 'RESTORE', 'interrupted': True, 'restorable': False, 'reason': ''}),
         ):
             with self.subTest(case=case):
-                bad = self._base_record('tx-bad-dep', status=overrides['status'])
+                bad = self._base_record(tx_bad, status=overrides['status'])
                 bad.update(overrides, snapshot=None, restore=None)
                 lane.save(bad)
                 with self.assertRaisesRegex(lane.Unreadable, 'unresolved_lane_snapshot'):
