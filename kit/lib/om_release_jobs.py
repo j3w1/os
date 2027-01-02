@@ -1068,9 +1068,11 @@ def _atomic_json_write(path: pathlib.Path, data: dict) -> None:
         raise
 
 
-def read_blocked_versions(path: pathlib.Path = BLOCKED_VERSIONS_PATH, *, expected_uid: int = 0) -> dict | None:
+def read_blocked_versions(path: pathlib.Path | None = None, *, expected_uid: int = 0) -> dict | None:
     """Read /var/lib/om/release-blocked-versions.json fail-closed. Missing, damaged, foreign-owned or writable => None."""
     import om_auto_install as ai
+
+    path = BLOCKED_VERSIONS_PATH if path is None else pathlib.Path(path)
 
     try:
         st_info = os.lstat(path)
@@ -1095,8 +1097,9 @@ def read_blocked_versions(path: pathlib.Path = BLOCKED_VERSIONS_PATH, *, expecte
     return {'failed': tuple(sorted(failed)), 'reversed': tuple(sorted(reversed_)), 'entries': raw}
 
 
-def ensure_blocked_versions_file(path: pathlib.Path = BLOCKED_VERSIONS_PATH) -> None:
+def ensure_blocked_versions_file(path: pathlib.Path | None = None) -> None:
     """Create an empty blocked-versions file if absent; never overwrite an existing file."""
+    path = BLOCKED_VERSIONS_PATH if path is None else pathlib.Path(path)
     try:
         os.lstat(path)
     except FileNotFoundError:
@@ -1104,8 +1107,10 @@ def ensure_blocked_versions_file(path: pathlib.Path = BLOCKED_VERSIONS_PATH) -> 
 
 
 def record_blocked_version(version: str, *, status: str, commit: str = '', reason: str = '',
-                           path: pathlib.Path = BLOCKED_VERSIONS_PATH, expected_uid: int = 0) -> None:
+                           path: pathlib.Path | None = None, expected_uid: int = 0) -> None:
     import om_auto_install as ai
+
+    path = BLOCKED_VERSIONS_PATH if path is None else pathlib.Path(path)
 
     if status not in _BLOCKED_STATUSES:
         raise ValueError(f'Unknown blocked version status: {status}')
@@ -1177,7 +1182,7 @@ def reconcile_ordinary_blocked_versions(prior_version: str | None, target_versio
             entries.pop(target_version, None)
             changed = True
         if t_key is not None and p_key is not None and t_key < p_key:
-            entries[prior_version] = {'status': 'reversed', 'commit': str(prior_commit)[:40],
+            entries[prior_version] = {'status': 'reversed', 'commit': str(prior_commit or '')[:40],
                                       'reason': 'returned_to_older_version', 'at': int(time.time())}
             changed = True
         if created or changed:

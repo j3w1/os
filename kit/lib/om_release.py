@@ -2864,7 +2864,7 @@ def recovery(role) -> int:
                 after_installed = om_kit.installed_release()
                 note = rj.reconcile_ordinary_blocked_versions(
                     (prior_installed or {}).get('version'), (after_installed or {}).get('version'),
-                    prior_commit=(prior_installed or {}).get('commit') or '',
+                    prior_commit=(prior_installed or {}).get('source_commit') or '',
                     path=rj.BLOCKED_VERSIONS_PATH, expected_uid=os.geteuid())
                 if note:
                     echo(note)
@@ -3689,12 +3689,15 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                          '(re-runs the verdict on the installed candidate with no second exchange).')
                     code = max(code, 1)
             result_code = max(code, 1) if tx.pending_activation_unknown else code
-            if role == 'dev' and result_code == 0 and tx.status == 'complete' and not tx.pending_activation_unknown and not pending_recover:
+            deferred_verdict = (os.environ.get('OM_DETACHED_RELEASE') == '1'
+                                and (lane_prepared is not None or lane.INSTALL_LANE_ENABLED))
+            if (role == 'dev' and result_code == 0 and tx.status == 'complete'
+                    and not tx.pending_activation_unknown and not pending_recover and not deferred_verdict):
                 import om_release_jobs as rj
                 if rj.BLOCKED_VERSIONS_PATH.parent.exists() and os.access(rj.BLOCKED_VERSIONS_PATH.parent, os.W_OK):
                     note = rj.reconcile_ordinary_blocked_versions(
                         (prior_installed or {}).get('version'), tx.to_version,
-                        prior_commit=(prior_installed or {}).get('commit') or '',
+                        prior_commit=(prior_installed or {}).get('source_commit') or '',
                         path=rj.BLOCKED_VERSIONS_PATH, expected_uid=os.geteuid())
                     if note:
                         echo(note)
@@ -3713,12 +3716,15 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                 import om_release_jobs as rj
                 if rj.BLOCKED_VERSIONS_PATH.parent.exists() and os.access(rj.BLOCKED_VERSIONS_PATH.parent, os.W_OK):
                     try:
-                        if not rj.settle_blocked_version(tx.to_version, succeeded=False,
-                                                         commit=tx.source_commit or '', reason='automatic_return',
-                                                         path=rj.BLOCKED_VERSIONS_PATH, expected_uid=os.geteuid()):
+                        with transaction_lock(role):
+                            settled = rj.settle_blocked_version(
+                                tx.to_version, succeeded=False,
+                                commit=tx.source_commit or '', reason='automatic_return',
+                                path=rj.BLOCKED_VERSIONS_PATH, expected_uid=os.geteuid())
+                        if not settled:
                             echo(f'Blocked-versions record {rj.BLOCKED_VERSIONS_PATH} is unreadable; failed version {tx.to_version} remains unsettled.')
-                    except ValueError:
-                        pass
+                    except (ValueError, OSError):
+                        echo(f'Blocked-versions record {rj.BLOCKED_VERSIONS_PATH} could not be updated; failed version {tx.to_version} remains unsettled.')
         elif res.get('status') == 'RESTORE':
             echo(f"Automatic return left in RESTORE ({res.get('code') or 'recovery_incomplete'}). Recovery command: {res.get('recovery_command') or ''}")
         else:

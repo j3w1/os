@@ -687,19 +687,28 @@ class OrdinaryBlockedVersionsC1b2aTests(unittest.TestCase):
             self.assertEqual(p.read_text(encoding='utf-8'), '{corrupt')
             self.assertFalse(rj.settle_blocked_version('0.6.14', succeeded=False, path=p, expected_uid=uid))
 
+            # Call-time path=None resolution and True return on readable ledger.
+            p2 = root / 'call-time-blocked.json'
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', p2):
+                rj.ensure_blocked_versions_file()
+                rj.record_blocked_version('0.6.15', status='started', commit='f' * 40, expected_uid=uid)
+                self.assertTrue(rj.settle_blocked_version('0.6.15', succeeded=True, expected_uid=uid))
+                self.assertEqual(rj.read_blocked_versions(expected_uid=uid)['entries'], {})
+
     def test_real_ordinary_apply_creates_reconciles_and_never_fails_on_damaged_record(self):
         import contextlib, io
         import om_kit
         import om_release
         import om_release_jobs as rj
+        import om_release_lane as lane
         from test_release_transaction import Harness, SOURCE_CHANGE, a_plan
 
         with tempfile.TemporaryDirectory() as tmp:
             blocked = pathlib.Path(tmp) / 'release-blocked-versions.json'
             uid = os.getuid()
-            # 1. Ordinary apply with missing record creates it and succeeds (also when prior Transaction exists).
+            # 1. Ordinary apply with missing record creates it and succeeds; records source_commit on downgrade.
             with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
-                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.17.0', 'commit': 'a' * 40}), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.17.0', 'source_commit': 'a' * 40}), \
                     Harness(a_plan([SOURCE_CHANGE])) as harness:
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
@@ -707,23 +716,39 @@ class OrdinaryBlockedVersionsC1b2aTests(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertEqual(json.loads(harness.record.read_text())['status'], 'complete')
                 self.assertIn(str(blocked), buf.getvalue())
-            # Prior 2.17.0 > target 2.16.0 -> 2.17.0 recorded as 'reversed'.
-            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.17.0']['status'], 'reversed')
+            # Prior 2.17.0 > target 2.16.0 -> 2.17.0 recorded as 'reversed' with its source_commit.
+            rev = rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.17.0']
+            self.assertEqual(rev['status'], 'reversed')
+            self.assertEqual(rev['commit'], 'a' * 40)
 
             # 2. Successful hand-started apply frees the exact target version while leaving other entries intact.
             rj.record_blocked_version('2.16.0', status='failed', path=blocked, expected_uid=uid)
             with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
-                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.0', 'commit': 'c' * 40}), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.0', 'source_commit': 'c' * 40}), \
                     Harness(a_plan([SOURCE_CHANGE])):
                 self.assertEqual(om_release.apply('dev'), 0)
             entries = rj.read_blocked_versions(blocked, expected_uid=uid)['entries']
             self.assertNotIn('2.16.0', entries)
             self.assertEqual(entries['2.17.0']['status'], 'reversed')
 
-            # 3. Damaged blocked-versions record never fails an ordinary hand-started apply.
+            # 3. Deferred-verdict detached apply does NOT prematurely reconcile blocked versions.
+            rj.record_blocked_version('2.16.0', status='started', commit='b' * 40, path=blocked, expected_uid=uid)
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.17.0', 'source_commit': 'd' * 40}), \
+                    patch.dict(os.environ, {'OM_DETACHED_RELEASE': '1'}), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', True), \
+                    patch.object(om_release, '_read_control_stop', return_value=('normal', None)), \
+                    patch.object(lane, 'check_previous'), \
+                    patch.object(lane, 'highest_attempted', return_value=None), \
+                    patch.object(lane, 'prepare', return_value=None), \
+                    Harness(a_plan([SOURCE_CHANGE])):
+                self.assertEqual(om_release.apply('dev'), 0)
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.16.0']['status'], 'started')
+
+            # 4. Damaged blocked-versions record never fails an ordinary hand-started apply.
             blocked.write_text('{damaged', encoding='utf-8')
             with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
-                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'commit': 'b' * 40}), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': 'b' * 40}), \
                     Harness(a_plan([SOURCE_CHANGE])):
                 buf2 = io.StringIO()
                 with contextlib.redirect_stdout(buf2):
@@ -731,6 +756,82 @@ class OrdinaryBlockedVersionsC1b2aTests(unittest.TestCase):
                 self.assertEqual(rc2, 0)
                 self.assertIn(str(blocked), buf2.getvalue())
             self.assertEqual(blocked.read_text(encoding='utf-8'), '{damaged')
+
+    def test_recovery_and_failed_restored_blocked_versions_paths(self):
+        import contextlib, io
+        import om_hold
+        import om_install as inst
+        import om_kit
+        import om_release
+        import om_release_jobs as rj
+        import om_release_lane as lane
+        from test_release_transaction import Harness, SOURCE_CHANGE, a_plan
+
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = pathlib.Path(tmp) / 'release-blocked-versions.json'
+            uid = os.getuid()
+            rj.ensure_blocked_versions_file(blocked)
+            rj.record_blocked_version('2.16.0', status='failed', path=blocked, expected_uid=uid)
+
+            # 1. recovery('dev') frees target version and records prior source_commit as 'reversed' on downgrade.
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(inst, 'require_docker_free_kit'), \
+                    patch.object(om_hold, 'assert_no_hold'), \
+                    patch.object(inst, 'verified_source', return_value=True), \
+                    patch.object(om_release, 'require_host'), \
+                    patch.object(om_release, 'transaction_lock', lambda role: contextlib.nullcontext()), \
+                    patch.object(inst, 'sync_source'), \
+                    patch.object(inst, 'write_completions'), \
+                    patch.object(om_kit, 'integrity', return_value=([], False)), \
+                    patch.object(om_release, 'browser_controller_restarts', return_value=[]), \
+                    patch.object(om_kit, 'installed_release', side_effect=[
+                        {'state': 'ok', 'version': '2.17.0', 'source_commit': 'e' * 40},
+                        {'state': 'ok', 'version': '2.16.0', 'source_commit': 'f' * 40},
+                    ]):
+                self.assertEqual(om_release.recovery('dev'), 0)
+            entries = rj.read_blocked_versions(blocked, expected_uid=uid)['entries']
+            self.assertNotIn('2.16.0', entries)
+            self.assertEqual(entries['2.17.0']['status'], 'reversed')
+            self.assertEqual(entries['2.17.0']['commit'], 'e' * 40)
+
+            # 2. FAILED_RESTORED in apply('dev') settles failed version, and handles unreadable ledger + OSError.
+            def trigger_recover(tx, *, code, role, lane_prepared=None, pending_recover=None):
+                if pending_recover is not None:
+                    pending_recover.append({'recovery': 'restore_intent_recorded'})
+                return False
+
+            restored = {'status': 'FAILED_RESTORED', 'record': {'prior': {'version': '2.15.1'}}}
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '1' * 40}), \
+                    patch.object(om_release, '_should_write_sweep_ready_in_apply', side_effect=trigger_recover), \
+                    patch.object(lane, 'run_pending_recover', return_value=restored), \
+                    Harness(a_plan([SOURCE_CHANGE])):
+                self.assertEqual(om_release.apply('dev'), 1)
+            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.16.0']['status'], 'failed')
+
+            # Unreadable ledger on FAILED_RESTORED prints notice and still returns 1 without crashing.
+            blocked.write_text('{bad', encoding='utf-8')
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '1' * 40}), \
+                    patch.object(om_release, '_should_write_sweep_ready_in_apply', side_effect=trigger_recover), \
+                    patch.object(lane, 'run_pending_recover', return_value=restored), \
+                    Harness(a_plan([SOURCE_CHANGE])):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    self.assertEqual(om_release.apply('dev'), 1)
+                self.assertIn('remains unsettled', buf.getvalue())
+
+            # OSError during settle_blocked_version on FAILED_RESTORED prints notice and returns 1 cleanly.
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '1' * 40}), \
+                    patch.object(om_release, '_should_write_sweep_ready_in_apply', side_effect=trigger_recover), \
+                    patch.object(lane, 'run_pending_recover', return_value=restored), \
+                    patch.object(rj, 'settle_blocked_version', side_effect=OSError('ENOSPC')), \
+                    Harness(a_plan([SOURCE_CHANGE])):
+                buf2 = io.StringIO()
+                with contextlib.redirect_stdout(buf2):
+                    self.assertEqual(om_release.apply('dev'), 1)
+                self.assertIn('could not be updated', buf2.getvalue())
 
 
 if __name__ == '__main__':
