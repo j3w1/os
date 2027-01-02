@@ -3376,6 +3376,18 @@ def _read_unattended_browser_busy():
     return ai.UNKNOWN
 
 
+def _read_unattended_cut_in_progress():
+    """Release cuts run in GitHub Actions (outside om_admin_store); returns UNKNOWN (fail-closed) until Piece C2."""
+    import om_auto_install as ai
+    return ai.UNKNOWN
+
+
+def _read_unattended_hermes_backup_busy():
+    """Hermes backups run outside om_admin_store (under /run/om-hermes-management.lock); returns UNKNOWN until Piece C2."""
+    import om_auto_install as ai
+    return ai.UNKNOWN
+
+
 def _unattended_in_lock_facts(p, tx, protected_source, job, *, orca_recovery: bool = False, store=None) -> dict:
     import shutil
     import om_admin_store as st
@@ -3397,21 +3409,29 @@ def _unattended_in_lock_facts(p, tx, protected_source, job, *, orca_recovery: bo
     # missing or non-bool values become UNKNOWN and fail closed.
     rel_facts = rj._extract_release_facts(job.get('release_facts') if isinstance(job, dict) else None)
 
-    # Dynamic runtime facts read live under lock; any unreadable reader returns UNKNOWN (fail-closed).
+    # Dynamic runtime facts read live under lock; strict=True fails closed on any corrupt op record.
     try:
         s = st.Store() if store is None else store
-        ops = s.list(states={'starting', 'running', 'cancel-requested'})
+        ops = s.list(states={'starting', 'running', 'cancel-requested', 'unknown'}, strict=True)
         if not isinstance(ops, list):
             raise ValueError('unreadable ops')
-        cut_busy: object = any(str(o.get('capability') or '').startswith('dev.release.cut') for o in ops)
-        backup_busy: object = any('hermes' in str(o.get('capability') or '')
-                                  and 'backup' in str(o.get('capability') or '') for o in ops)
         maint_busy: object = bool(p.maintenance or tx.maintenance
-                                  or any(str(o.get('capability') or '').startswith('dev.machine.') for o in ops))
+                                  or any(o.get('capability') in ('dev.system.maintain', 'dev.orca.maintain')
+                                         for o in ops))
         reboot_op = any(o.get('capability') == 'dev.reboot' for o in ops)
     except Exception:
-        cut_busy = backup_busy = maint_busy = ai.UNKNOWN
+        maint_busy = ai.UNKNOWN
         reboot_op = None
+
+    try:
+        cut_busy: object = _read_unattended_cut_in_progress()
+    except Exception:
+        cut_busy = ai.UNKNOWN
+
+    try:
+        backup_busy: object = _read_unattended_hermes_backup_busy()
+    except Exception:
+        backup_busy = ai.UNKNOWN
 
     try:
         pend = om_core.reboot_pending()
