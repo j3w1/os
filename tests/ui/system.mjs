@@ -11,7 +11,7 @@ import { compactFrameProbe, compactTouchLayout } from './compact-layout.mjs';
 import { execFileSync } from 'node:child_process';
 import { createServer, request as httpRequest } from 'node:http';
 import { createInterface } from 'node:readline';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -1657,7 +1657,9 @@ async function runReadings() {
         || !await certStatus.locator('.p-unknown').getByText('partial', { exact: true }).count()) {
       faults.push('missing or unusable words did not give partial coverage and an unknown certificate without a synthesized label');
     }
-    const isExpectedSseAbort = d =>
+    const picDir = process.env.RUNNER_TEMP ? join(process.env.RUNNER_TEMP, 'issue-555-pictures') : '';
+  if (picDir) mkdirSync(picDir, { recursive: true });
+  const isExpectedSseAbort = d =>
       d.includes('/api/om/comms/stream?scope=links') && d.includes('net::ERR_ABORTED');
     faults.push(...diag.all().filter(d => !isExpectedSseAbort(d)));
     await ctx.close();
@@ -1783,6 +1785,8 @@ async function runTopology() {
   const trusted = { ...process.env, [FIXTURE_ENV_VAR]: 'test' };
   const q = '?fixture=' + FIXTURE_VERSION;
   const epoch1618 = FIXTURE_CLOCK.epochMs / 1000;
+  const picDir = process.env.RUNNER_TEMP ? join(process.env.RUNNER_TEMP, 'issue-555-pictures') : '';
+  if (picDir) mkdirSync(picDir, { recursive: true });
   const isExpectedSseAbort = d =>
     d.includes('/api/om/comms/stream?scope=links') && d.includes('net::ERR_ABORTED');
   const viewports = [
@@ -1905,6 +1909,9 @@ async function runTopology() {
                   || !info.aria.includes('gateway') || !info.aria.includes('Public internet: previews behind the gateway')) {
                 faults.push(`${tag}: aria-label mismatch: ${info.aria}`);
               }
+              if (picDir && caseName === 'fresh' && (vpName === 'narrow' || vpName === 'wide')) {
+                await page.screenshot({ path: join(picDir, `system-${vpName}.png`) });
+              }
               // Open gateway detail drawer on wide and narrow to verify c2 & c3 there too.
               if (vpName !== 'middle') {
                 await page.locator('[data-node-pick="edge"]').click();
@@ -1986,6 +1993,9 @@ async function runTopology() {
             if (!info.aria.includes(orient) || !info.aria.includes('Private tailnet') || !info.aria.includes('private viewer')
                 || /gateway|Public internet|previews/i.test(info.aria)) {
               faults.push(`${tag}: aria-label mismatch without gateway: ${info.aria}`);
+            }
+            if (picDir && vpName === 'wide') {
+              await page.screenshot({ path: join(picDir, 'system-wide-no-gateway.png') });
             }
             for (const d of diag.all().filter(x => !isExpectedSseAbort(x))) faults.push(`${tag}: ${d}`);
           } finally {
