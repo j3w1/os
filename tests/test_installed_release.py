@@ -8,11 +8,16 @@ from __future__ import annotations
 import json
 import pathlib
 import tempfile
+import inspect
+import subprocess
 import unittest
+from unittest.mock import patch
 
 import support  # noqa: F401 - puts kit/lib on the path
 
 import om_auto_install as auto_install
+import om_auto_install_proof as auto_proof
+from pod import proof as pod_proof
 import om_installed_release as release
 
 class InstalledReleaseTests(unittest.TestCase):
@@ -213,6 +218,146 @@ class AutoInstallDecisionTests(unittest.TestCase):
         self.assertEqual(combined_card.action, 'card')
         self.assertEqual(set(combined_card.codes()), {'uncovered_protected_files', 'cut_in_progress'})
 
+
+
+class AutoInstallProofTests(unittest.TestCase):
+    def _git(self, repo, *args):
+        cfg = ['-c', 'commit.gpgsign=false', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid']
+        return subprocess.run(['git', *cfg, *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    def _commit(self, repo, files, msg='commit'):
+        for rel, body in files.items():
+            p = repo / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body, encoding='utf-8')
+        self._git(repo, 'add', '-A')
+        self._git(repo, 'commit', '-qm', msg)
+        return self._git(repo, 'rev-parse', 'HEAD')
+
+    def _write_log(self, obj_dir, obj_id, entries):
+        obj_dir.mkdir(parents=True, exist_ok=True)
+        lines = [json.dumps({'n': idx + 1, **row}) for idx, row in enumerate(entries)]
+        (obj_dir / f'{obj_id}.jsonl').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+    def test_pod_proof_covered_signature_is_pinned(self):
+        params = list(inspect.signature(pod_proof._covered).parameters)
+        self.assertEqual(params, ['cwd', 'state', 'candidate', 'current', 'final_tree', 'trees', 'deep_sources'])
+
+    def test_collect_proof_delivered_deep_review_earlier_head_words_and_uncovered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo = root / 'repo'
+            obj_dir = root / 'objectives'
+            repo.mkdir()
+            self._git(repo, 'init', '-q')
+            installed = self._commit(repo, {'kit/lib/a.py': 'v0\n', 'kit/lib/b.py': 'v0\n', 'kit/lib/c.py': 'v0\n'}, 'base')
+
+            # PR 1: reviewed on earlier head, then delivered at merge_1 (deep review covers a.py).
+            pr1_head = self._commit(repo, {'kit/lib/a.py': 'v1\n'}, 'pr1')
+            self._write_log(obj_dir, 'obj-pr1', [
+                {'kind': 'objective', 'id': 'obj-pr1', 'target': 'main'},
+                {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-deep',
+                 'route': 'antigravity/gemini-4-neon/high', 'effective': 'antigravity/gemini-4-neon/high',
+                 'profile_routes': ['antigravity/gemini-4-neon/high']},
+                {'kind': 'review', 'reviewer': 'a1', 'commit': pr1_head, 'paths': ['kit/lib/a.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm1', 'merged': True, 'merge_commit': pr1_head},
+            ])
+
+            # PR 2: reviewed with owner --words exception on b.py, delivered at pr2_head.
+            pr2_head = self._commit(repo, {'kit/lib/b.py': 'v1\n'}, 'pr2')
+            self._write_log(obj_dir, 'obj-pr2', [
+                {'kind': 'objective', 'id': 'obj-pr2', 'target': 'main'},
+                {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-fast',
+                 'explicit_route': True, 'route': 'claude/claude-opus-5-6/high',
+                 'effective': 'claude/claude-opus-5-6/high',
+                 'review_exception': {'kind': 'words', 'words': 'owner approved route'}},
+                {'kind': 'review', 'reviewer': 'a1', 'commit': pr2_head, 'paths': ['kit/lib/b.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm2', 'merged': True, 'merge_commit': pr2_head},
+            ])
+
+            # PR 3: touches c.py with NO delivered objective; plus an undelivered deep-review log and a damaged log.
+            target = self._commit(repo, {'kit/lib/c.py': 'v1\n'}, 'pr3-no-obj')
+            self._write_log(obj_dir, 'obj-undelivered', [
+                {'kind': 'objective', 'id': 'obj-undelivered', 'target': 'main'},
+                {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-deep',
+                 'route': 'antigravity/gemini-4-neon/high', 'effective': 'antigravity/gemini-4-neon/high',
+                 'profile_routes': ['antigravity/gemini-4-neon/high']},
+                {'kind': 'review', 'reviewer': 'a1', 'commit': target, 'paths': ['kit/lib/c.py'], 'verdict': 'pass', 'findings': []},
+            ])
+            (obj_dir / 'obj-damaged.jsonl').write_text('{not-json\n', encoding='utf-8')
+
+            result = auto_proof._collect_proof(repo, installed, target, ['kit/lib/a.py', 'kit/lib/b.py', 'kit/lib/c.py'],
+                                               objectives_dir=obj_dir)
+            self.assertIsNotNone(result)
+            self.assertEqual(set(result['covered']), {'kit/lib/a.py', 'kit/lib/b.py'})
+            self.assertEqual(set(result['uncovered']), {'kit/lib/c.py'})
+            self.assertEqual(result['waived_or_words'], {'kit/lib/b.py': 'words'})
+            self.assertTrue(any('obj-damaged.jsonl' in p for p in result['problems']))
+            self.assertTrue(any('kit/lib/c.py' in p for p in result['problems']))
+            self.assertIsNotNone(auto_proof.validate_proof(result, installed, target, ['kit/lib/a.py', 'kit/lib/b.py', 'kit/lib/c.py']))
+
+            # Missing local target commit -> None (never fetches).
+            self.assertIsNone(auto_proof._collect_proof(repo, installed, 'f' * 40, ['kit/lib/a.py'], objectives_dir=obj_dir))
+
+    def test_last_pr_touching_file_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo, obj_dir = root / 'repo', root / 'objectives'
+            repo.mkdir()
+            self._git(repo, 'init', '-q')
+            installed = self._commit(repo, {'kit/lib/a.py': 'v0\n'}, 'base')
+            c1 = self._commit(repo, {'kit/lib/a.py': 'v1\n'}, 'pr1')
+            self._write_log(obj_dir, 'obj-1', [
+                {'kind': 'objective', 'id': 'obj-1', 'target': 'main'},
+                {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-deep',
+                 'route': 'antigravity/gemini-4-neon/high', 'effective': 'antigravity/gemini-4-neon/high',
+                 'profile_routes': ['antigravity/gemini-4-neon/high']},
+                {'kind': 'review', 'reviewer': 'a1', 'commit': c1, 'paths': ['kit/lib/a.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm1', 'merged': True, 'merge_commit': c1},
+            ])
+            c2 = self._commit(repo, {'kit/lib/a.py': 'v2\n'}, 'pr2-fast-only')
+            self._write_log(obj_dir, 'obj-2', [
+                {'kind': 'objective', 'id': 'obj-2', 'target': 'main'},
+                {'kind': 'assignment', 'id': 'a1', 'role': 'review', 'profile': 'review-fast'},
+                {'kind': 'review', 'reviewer': 'a1', 'commit': c2, 'paths': ['kit/lib/a.py'], 'verdict': 'pass', 'findings': []},
+                {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm2', 'merged': True, 'merge_commit': c2},
+            ])
+            result = auto_proof._collect_proof(repo, installed, c2, ['kit/lib/a.py'], objectives_dir=obj_dir)
+            self.assertEqual(result['covered'], {})
+            self.assertEqual(set(result['uncovered']), {'kit/lib/a.py'})
+
+    def test_root_side_uses_as_owner_installed_lib_and_rejects_invalid_replies(self):
+        inst_sha, tgt_sha, blob = 'a' * 40, 'b' * 40, 'c' * 40
+        good = {'installed_commit': inst_sha, 'target_commit': tgt_sha,
+                'covered': {'kit/lib/a.py': blob}, 'uncovered': {}, 'waived_or_words': {}, 'problems': []}
+        seen_cmd = []
+
+        def fake_run(cmd, **kw):
+            seen_cmd.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(good).encode('utf-8'), stderr=b'')
+
+        with patch.object(auto_proof.c, 'as_owner', side_effect=lambda argv: ['AS_OWNER', *argv]):
+            out = auto_proof.read_deep_review_proof('/tmp/repo', inst_sha, tgt_sha, ['kit/lib/a.py'], runner=fake_run)
+        self.assertEqual(out, good)
+        self.assertEqual(seen_cmd[0][0], 'AS_OWNER')
+        self.assertIn(auto_proof.INSTALLED_LIB, seen_cmd[0][4])
+
+        # Reject wrong commit, missing file, overlap, oversize, non-zero exit, and duplicate JSON keys.
+        for bad_payload in (
+            {**good, 'target_commit': 'd' * 40},
+            {**good, 'covered': {}, 'uncovered': {}},
+            {**good, 'uncovered': {'kit/lib/a.py': blob}},
+            {**good, 'waived_or_words': {'kit/lib/a.py': 'other'}},
+        ):
+            self.assertIsNone(auto_proof.validate_proof(bad_payload, inst_sha, tgt_sha, ['kit/lib/a.py']))
+
+        def oversize(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 0, stdout=b' ' * (auto_proof.MAX_OUTPUT + 1), stderr=b'')
+        self.assertIsNone(auto_proof.read_deep_review_proof('/tmp/repo', inst_sha, tgt_sha, ['kit/lib/a.py'], runner=oversize))
+
+        def dup_json(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 0, stdout=b'{"a":1,"a":2}', stderr=b'')
+        self.assertIsNone(auto_proof.read_deep_review_proof('/tmp/repo', inst_sha, tgt_sha, ['kit/lib/a.py'], runner=dup_json))
 
 if __name__ == '__main__':
     unittest.main()

@@ -639,6 +639,8 @@ Steps that j3w1 runs without `sudo`, with redirected output or outside `omctl` a
 | `sudo omctl host admin resolve op-… succeeded\|failed apply` | Settles an `unknown` operation from what you checked, frees its locks and runs nothing. When the preview selects `resolve_without_role`, your tap on a [confirmation card](#confirmation-cards) can also settle it. |
 | `sudo omctl host admin reconcile apply` | Retries deferred settlement, reads native outcomes and starts admitted waiters whose blockers have cleared |
 | `sudo omctl host admin monitor` | The monitor's last sweep, one line per area; `--json` adds incidents, what it held back and the outbox |
+
+The unattended deep-review proof reads Pod logs as the `j3w1` account; this proof trusts the same account as the merge itself does and is no protection against that account.
 | `sudo omctl host admin probe` | The [boundary probe](#the-boundary-probe); `--evidence DIR` records the result |
 
 Each `--json` result (`status`, `capabilities`, `ops`, `show`, `probe`, `monitor`) carries the same
