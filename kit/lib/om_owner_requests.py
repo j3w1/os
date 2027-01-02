@@ -4341,6 +4341,38 @@ def _verified_role_record_locked(store, role, project, sender, caller_run):
     return record, worktree, inv['rows']
 
 
+def _standing_run_mismatch_refusal(store, role, project, sender, caller_run, *, settled_only=False):
+    """If `sender` is the live standing seat on another Run (or none), return a Refused naming reason and command."""
+    from om_roles_thin import RecordError, RoleRecords, placement, settled_standing_role
+    try:
+        worktree, records = placement(role, project)['worktree'], RoleRecords(store)
+        record = records.get_locked(role, project, strict=True)
+    except (RecordError, OSError, ValueError, st.StoreError):
+        return None
+    if (not record or record.get('state') != 'running' or record.get('pending') or record.get('exit_proof')
+            or (settled_only and not settled_standing_role(record))
+            or sender.get('worktreePath') != worktree or sender.get('executionHostId') != 'local'
+            or (record.get('host'), record.get('role'), record.get('project'), record.get('worktree'),
+                record.get('terminal'), record.get('incarnation'))
+            != ('local', role, project, worktree, sender.get('handle'), sender.get('incarnationId'))):
+        return None
+    standing_run = record.get('run')
+    if not isinstance(standing_run, str) or not RUN_ID.fullmatch(standing_run) or caller_run == standing_run:
+        return None
+    inv = records.inspect_rows(include_unstarted=True)
+    if not inv['ok'] or any(
+            (o.get('role'), o.get('project')) != (role, project) and o.get('state') == 'running'
+            and (o.get('terminal') == sender.get('handle') or o.get('worktree') == worktree
+                 or o.get('run') == standing_run)
+            for o in inv['rows']):
+        return None
+    held = f'Run {caller_run}' if isinstance(caller_run, str) and RUN_ID.fullmatch(caller_run) else 'no Run'
+    return Refused(
+        f'run_current_mismatch: this seat is on {held}, not its standing Run {standing_run}. '
+        f'Run `orca orchestration run-use --id {standing_run}` to return to the standing Run.'
+    )
+
+
 def _eligible_answered_ordinary(row, epoch):
     blocked = ('decision', 'decision_origin', 'decision_seal', 'followup_of', 'followup_action',
                'other_options_card', 'direct_discussion', 'answer_in_tab', 'silent', 'compacted_at')
@@ -4841,18 +4873,24 @@ class Service:
         if not repository or req['repository'] != repository:
             raise Refused('AFK delegation requires a matching registered repository.')
         run = answer_run(native, sender['handle'])
-        if run is None:
-            raise Unavailable('AFK delegation requires a verified current Run.')
         seat = _role_seat_for_path(sender, project)
         record = None
         if seat:
             with self.admin.store.lock():
-                verified = _verified_role_record_locked(self.admin.store, *seat, sender, run)
+                verified = _verified_role_record_locked(self.admin.store, *seat, sender, run) if run else None
+                mismatch = None if verified else _standing_run_mismatch_refusal(
+                    self.admin.store, *seat, sender, run, settled_only=True)
+            if mismatch is not None:
+                raise mismatch
+            if run is None:
+                raise Unavailable('AFK delegation requires a verified current Run.')
             if not verified or not settled_standing_role(verified[0]):
                 raise Refused('AFK delegation requires a verified live seat process.')
             record = verified[0]
             _verified_standing_caller(record, peer_pid=peer.pid, pane=req['sender']['pane'], checkpoint='afk_claim')
         else:
+            if run is None:
+                raise Unavailable('AFK delegation requires a verified current Run.')
             _coordinator_process(sender, peer)
         epoch = self.admin.state().get('epoch')
 
@@ -4882,10 +4920,16 @@ class Service:
         checked_keys(req, {'v', 'op', 'id', 'sender', 'revision', 'window'})
         seat = _role_seat_for_path(sender, project)
         run = answer_run(native, sender['handle']) if seat else None
-        if not seat or not run:
+        if not seat:
             raise Refused('An AFK selection requires a verified lead or Director seat.')
         with self.admin.store.lock():
-            verified = _verified_role_record_locked(self.admin.store, *seat, sender, run)
+            verified = _verified_role_record_locked(self.admin.store, *seat, sender, run) if run else None
+            mismatch = None if verified else _standing_run_mismatch_refusal(
+                self.admin.store, *seat, sender, run, settled_only=True)
+        if mismatch is not None:
+            raise mismatch
+        if not run:
+            raise Refused('An AFK selection requires a verified lead or Director seat.')
         if not verified or not settled_standing_role(verified[0]):
             raise Refused('An AFK selection requires a verified live standing lead or Director seat.')
         record = verified[0]
@@ -5752,11 +5796,15 @@ class Service:
         epoch = state.get('epoch')
         verify_sender(attribution, native, check_pane=True, recorded=sender)
         caller_run = answer_run(native, sender['handle'])
-        if (_role_seat_for_path(sender, project) != ('director', 'os')
-                or caller_run is None):
+        if _role_seat_for_path(sender, project) != ('director', 'os'):
             raise Refused('Only the current verified Director can retire an orphaned answer with a reason.')
         with self.admin.store.lock():
-            verified = _verified_role_record_locked(self.admin.store, 'director', 'os', sender, caller_run)
+            verified = (_verified_role_record_locked(self.admin.store, 'director', 'os', sender, caller_run)
+                        if caller_run else None)
+            mismatch = None if verified else _standing_run_mismatch_refusal(
+                self.admin.store, 'director', 'os', sender, caller_run)
+        if mismatch is not None:
+            raise mismatch
         if verified is None:
             raise Refused('Only the current verified Director can retire an orphaned answer with a reason.')
         director_record = verified[0]
