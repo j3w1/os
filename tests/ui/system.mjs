@@ -11,7 +11,7 @@ import { compactFrameProbe, compactTouchLayout } from './compact-layout.mjs';
 import { execFileSync } from 'node:child_process';
 import { createServer, request as httpRequest } from 'node:http';
 import { createInterface } from 'node:readline';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -1657,7 +1657,9 @@ async function runReadings() {
         || !await certStatus.locator('.p-unknown').getByText('partial', { exact: true }).count()) {
       faults.push('missing or unusable words did not give partial coverage and an unknown certificate without a synthesized label');
     }
-    const isExpectedSseAbort = d =>
+    const picDir = process.env.RUNNER_TEMP ? join(process.env.RUNNER_TEMP, 'issue-555-pictures') : '';
+  if (picDir) mkdirSync(picDir, { recursive: true });
+  const isExpectedSseAbort = d =>
       d.includes('/api/om/comms/stream?scope=links') && d.includes('net::ERR_ABORTED');
     faults.push(...diag.all().filter(d => !isExpectedSseAbort(d)));
     await ctx.close();
@@ -1783,6 +1785,8 @@ async function runTopology() {
   const trusted = { ...process.env, [FIXTURE_ENV_VAR]: 'test' };
   const q = '?fixture=' + FIXTURE_VERSION;
   const epoch1618 = FIXTURE_CLOCK.epochMs / 1000;
+  const picDir = process.env.RUNNER_TEMP ? join(process.env.RUNNER_TEMP, 'issue-555-pictures') : '';
+  if (picDir) mkdirSync(picDir, { recursive: true });
   const isExpectedSseAbort = d =>
     d.includes('/api/om/comms/stream?scope=links') && d.includes('net::ERR_ABORTED');
   const viewports = [
@@ -1999,6 +2003,12 @@ async function runTopology() {
               if (!chipOk.inSvg || chipOk.hitsViewer || chipOk.hitsEdge || chipOk.hitsHub || chipOk.count !== 4) {
                 faults.push(`latency/${edgeState}/${vpName}: chip placement failed: ${JSON.stringify(chipOk)}`);
               }
+              if (picDir && edgeState === 'online' && (vpName === 'wide' || vpName === 'narrow')) {
+                await page.screenshot({ path: join(picDir, `system-${vpName}.png`) });
+              }
+              if (picDir && edgeState === 'offline' && vpName === 'narrow') {
+                await page.screenshot({ path: join(picDir, 'system-narrow-offline.png') });
+              }
               for (const d of diag.all().filter(x => !isExpectedSseAbort(x))) faults.push(`latency/${edgeState}/${vpName}: ${d}`);
             } finally {
               await ctx.close();
@@ -2052,6 +2062,9 @@ async function runTopology() {
             if (needsCheck.edgeCards !== 0 || needsCheck.totalCards !== 2 || needsCheck.needsAttr !== '2'
                 || !needsCheck.barStatus.includes('2 need a look')) {
               faults.push(`${tag}: edge/* findings leaked into Needs a look: ${JSON.stringify(needsCheck)}`);
+            }
+            if (picDir && vpName === 'wide') {
+              await page.screenshot({ path: join(picDir, 'system-wide-no-gateway.png') });
             }
             for (const d of diag.all().filter(x => !isExpectedSseAbort(x))) faults.push(`${tag}: ${d}`);
           } finally {
