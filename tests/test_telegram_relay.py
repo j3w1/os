@@ -14817,6 +14817,145 @@ class OwnerRequestTests(RelayCase):
         self.assertFalse(any('I couldn’t record that answer' in c.fields.get('text', '')
                              for c in self.fake.called('sendMessage')[before:]))
 
+    def _pod_afk_card(self, reference='pod-afk-settled'):
+        row = self.records.create(
+            thread=self.fixtures.THREAD,
+            source={'kind': 'orca', 'supplied': self.fixtures.ATTRIBUTION,
+                    'observed': self.fixtures.SENDER, 'answer_run': 'run_coord'},
+            reference=reference, question='How should review continue?',
+            options=['One more round', 'Park'], recommend=0, epoch=1,
+            _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [],
+                       'failed_reviews': ['j3w1--fixture/task#1']})
+        self.relay.tick_owner_requests()
+        row = self.records.get(row['id'])
+        card = json.loads(json.dumps(self.fake.messages[(OWNER, row['card']['message_id'])]))
+        return row, card
+
+    def test_a_pod_card_settled_through_away_mode_shows_the_chosen_option_and_keeps_its_reply_binding(self):
+        import types
+        import om_admin_store as st
+        import om_afk
+        from fake_telegram import render
+        from om_monitor import Monitor
+
+        row, card = self._pod_afk_card('pod-afk-recorded')
+        self.clock.advance(self.q.POD_AFK_DELAY)
+        with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
+              patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9))):
+            om_afk.transition(self.root_store, now=self.clock, source='switch', words='AFK')
+            with self.root_store.lock():
+                window = om_afk.delegated_window_locked(self.root_store, clock=self.clock)
+            selected = self.records.select_pod_afk(
+                row['id'], revision=row['revision'], window_id=window['id'],
+                selector='term_lead', epoch=1, check=lambda item: None)
+            self.assertIsNotNone(selected)
+            claimed = self.records.claim_pod_afk(
+                row['id'], project=selected['project'], run=selected['run'], claimant=self.fixtures.HANDLE,
+                objective=selected['objective'], action=selected['kind'], scope=None,
+                failed_reviews=selected['failed_reviews'], epoch=1, check=lambda: None)
+            self.assertEqual(claimed, window)
+            shown = {'objective': selected['objective'], 'run': selected['run'], 'decisions': [
+                {'by': 'delegated', 'kind': selected['kind'], 'superseded': False, 'window': window}]}
+            observer = types.SimpleNamespace(pod_objective=lambda *a, **kw: shown)
+            monitor = Monitor(store=self.root_store, clock=self.clock)
+            with patch('om_admin_fam_pod.Native', return_value=observer):
+                monitor._confirm_pod_afk_records(observer, self.records, self.clock(), lambda: 15)
+
+        saved = self.records.get(row['id'])
+        self.assertEqual(saved['state'], 'closed')
+        self.assertIsNone(saved.get('answer'))
+        self.assertIsNotNone(saved.get('afk_recorded_at'))
+
+        self.relay.tick_owner_requests()
+        edit = self.fake.called('editMessageText')[-1].fields
+        self.assertEqual((edit['message_id'], edit['text'], edit['reply_markup']),
+                         (card['message_id'], '✅ <b>Resolved in away mode:</b> One more round', {'inline_keyboard': []}))
+        resolved = json.loads(json.dumps(self.fake.messages[(OWNER, card['message_id'])]))
+        self.assertEqual(resolved['text'], '✅ Resolved in away mode: One more round')
+        self.assertEqual(resolved['entities'][0],
+                         {'offset': 2, 'length': len(r.RESOLVED_AFK_LABEL), 'type': 'bold'})
+        self.assertTrue(self.relay._resolved_shaped(resolved))
+        self.assertTrue(self.relay._owner_shaped(resolved))
+        notice, notice_entities = render(r.telegram_card('done', heading='Resolved in away mode: One more round'), 'HTML')
+        self.assertFalse(self.relay._owner_shaped({'text': notice, 'entities': notice_entities}))
+
+        before_lookups = len([q for q in self.admission.requests if q.get('op') == 'owner.card.lookup'])
+        before_sends = len(self.fake.called('sendMessage'))
+        self.fake.message(OWNER, 'Park it instead', reply_to_message=resolved)
+        self.relay.poll_once()
+        self.assertEqual(self.updates(), [])
+        lookups = [q for q in self.admission.requests if q.get('op') == 'owner.card.lookup'][before_lookups:]
+        self.assertTrue(any(q.get('message_id') == card['message_id'] for q in lookups))
+        req = [q for q in self.admission.requests if q.get('op') == 'relay.work' and q.get('action') == 'prefix'][-1]
+        self.assertEqual((req.get('default_director'), req.get('reply_bot'), req.get('reply_quote')),
+                         (True, True, '✅ Resolved in away mode: One more round'))
+        self.assertEqual(req['ingress']['message']['owner_words'], 'Park it instead')
+        self.assertFalse(any('I couldn’t record that answer' in c.fields.get('text', '')
+                             for c in self.fake.called('sendMessage')[before_sends:]))
+
+    def test_unrecorded_away_mode_choice_and_owner_or_orca_settlement_keep_their_resolved_lines(self):
+        import om_admin_store as st
+        import om_afk
+
+        # 1. Owner's answer still reads `Resolved: <answer>`.
+        owner_row, owner_card = self.question('owner-answer', recommend=1)
+        self.tap(owner_card, self.data(owner_row, '1'))
+        self.relay.tick_owner_requests()
+        self.assertEqual(self.fake.messages[(OWNER, owner_card['message_id'])]['text'], '✅ Resolved: Staging')
+
+        # 2. A card settled directly in Orca still reads `Resolved: directly in Orca`.
+        orca_row, orca_card = self.question('orca-close', recommend=0)
+        self.service.internal({'v': 1, 'op': 'owner.close', 'id': orca_row['id'], 'sender': self.fixtures.ATTRIBUTION},
+                              self.fixtures.WHO, self.fixtures.Peer())
+        self.relay.tick_owner_requests()
+        self.assertEqual(self.fake.messages[(OWNER, orca_card['message_id'])]['text'], '✅ Resolved: directly in Orca')
+
+        # 3. Away-mode choices that were started (selected only, or selected + claimed) but never recorded by Pod
+        #    do not read as an away-mode answer when settled in Orca.
+        for stage in ('selected', 'claimed'):
+            with self.subTest(stage=stage):
+                row, card = self._pod_afk_card('pod-afk-' + stage)
+                self.clock.advance(self.q.POD_AFK_DELAY)
+                with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
+                      patch.object(st, 'boottime_ns', side_effect=lambda: int(self.clock() * 1e9))):
+                    with self.root_store.lock():
+                        window = om_afk.delegated_window_locked(self.root_store, clock=self.clock)
+                    if window is None:
+                        om_afk.transition(self.root_store, now=self.clock, source='switch', words='AFK')
+                        with self.root_store.lock():
+                            window = om_afk.delegated_window_locked(self.root_store, clock=self.clock)
+                    selected = self.records.select_pod_afk(
+                        row['id'], revision=row['revision'], window_id=window['id'],
+                        selector='term_lead', epoch=1, check=lambda item: None)
+                    self.assertIsNotNone(selected)
+                    if stage == 'claimed':
+                        claimed = self.records.claim_pod_afk(
+                            row['id'], project=selected['project'], run=selected['run'], claimant=self.fixtures.HANDLE,
+                            objective=selected['objective'], action=selected['kind'], scope=None,
+                            failed_reviews=selected['failed_reviews'], epoch=1, check=lambda: None)
+                        self.assertEqual(claimed, window)
+                self.assertIsNone(self.records.get(row['id']).get('afk_recorded_at'))
+                self.service.internal({'v': 1, 'op': 'owner.close', 'id': row['id'], 'sender': self.fixtures.ATTRIBUTION},
+                                      self.fixtures.WHO, self.fixtures.Peer())
+                self.relay.tick_owner_requests()
+                self.assertEqual(self.fake.messages[(OWNER, card['message_id'])]['text'], '✅ Resolved: directly in Orca')
+
+        # 4. Even with afk_recorded_at set, a selection whose card identity (id, revision, content) does not match
+        #    this card is ignored and falls back to `directly in Orca`.
+        for field in ('id', 'revision', 'content'):
+            with self.subTest(mismatch=field):
+                row, card = self._pod_afk_card('pod-afk-mismatch-' + field)
+                bad = {'id': row['id'], 'revision': row['revision'], 'content': row['content'],
+                       'option': 'One more round'}
+                bad[field] = 'other-' + field
+                self.records.update(row['id'], lambda item, bad=bad: item.update(
+                    afk_selection={'card': bad, 'window': 'w', 'selector': 'term_lead', 'at': self.clock()},
+                    afk_claim={'card': bad, 'window': 'w'}, afk_recorded_at=self.clock()))
+                self.service.internal({'v': 1, 'op': 'owner.close', 'id': row['id'], 'sender': self.fixtures.ATTRIBUTION},
+                                      self.fixtures.WHO, self.fixtures.Peer())
+                self.relay.tick_owner_requests()
+                self.assertEqual(self.fake.messages[(OWNER, card['message_id'])]['text'], '✅ Resolved: directly in Orca')
+
     def test_a_result_or_controller_notice_in_the_resolved_shape_still_reaches_hermes(self):
         from om_owner_requests import markdown_to_owner_html
 
