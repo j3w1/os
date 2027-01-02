@@ -23,13 +23,13 @@ class _BranchDeleteError(ValueError):
 
 def _valid_keep_path(entry: str) -> bool:
     return (entry.startswith('/') and len(entry) > 1 and not entry.endswith('/') and '//' not in entry
-            and not any(ch <= ' ' or ch == '\x7f' for ch in entry)
+            and not any(ch <= ' ' or ch == '\x7f' or ch.isspace() for ch in entry)
             and not any(part in ('', '.', '..') for part in entry.split('/')[1:]))
 
 def _valid_keep_branch(name: str) -> bool:
     if (not name or name == '@' or name[0] in ('-', '.', '/') or name[-1] in ('/', '.') or name.endswith('.lock')
             or '..' in name or '@{' in name or '//' in name
-            or any(ch <= ' ' or ch == '\x7f' or ch in _BAD_REF_CHARS for ch in name)):
+            or any(ch <= ' ' or ch == '\x7f' or ch.isspace() or ch in _BAD_REF_CHARS for ch in name)):
         return False
     return not any(not seg or seg.startswith('.') or seg.endswith('.lock') for seg in name.split('/'))
 
@@ -64,9 +64,9 @@ def read_keep_list(keep_path: pathlib.Path | None = None) -> tuple[frozenset[str
     except UnicodeDecodeError: raise tc.ReadError('Keep list is not valid UTF-8.') from None
     paths: set[str] = set()
     branches: set[str] = set()
-    for lineno, raw_line in enumerate(text.splitlines(), 1):
-        s = raw_line.rstrip('\r')
-        if not s.strip() or s.lstrip().startswith('#'): continue
+    for lineno, raw_line in enumerate(text.split('\n'), 1):
+        s = raw_line.removesuffix('\r')
+        if not s.strip(' \t') or s.lstrip(' \t').startswith('#'): continue
         if s.startswith('/'):
             if _valid_keep_path(s): paths.add(s)
             else: raise tc.ReadError(f'Keep list line {lineno} invalid folder path: {s[:80]}')
@@ -197,7 +197,7 @@ def _delete_local_branch(rn: str, root: pathlib.Path, br: str, sha: str, target_
     if br in keep_branches or br in keep: return keep_br('on keep list')
     if snap['alt_pod']: return keep_br('unclear: alternate Pod state home is configured')
     if snap['default_br'] is None: return keep_br('unclear: repository default branch could not be verified')
-    if tc._protected_branch(br, snap['roles'], snap['default_br'], target_br): return keep_br(f'protected, default or target branch ({br})')
+    if tc._protected_branch(br, snap['roles'], snap['default_br'], target_br) or (snap.get('integ_br') and br == snap['integ_br']): return keep_br(f'protected, default or target branch ({br})')
     if br in snap['open_h'] or br in snap['open_b']: return keep_br(f"open PR #{snap['open_h'].get(br) or snap['open_b'].get(br)} uses branch")
     blk = (next((r.objective for r in snap['open_pod'] if same_repo(r.repository) and (br in (r.branch, r.target) or (pr_num is not None and r.pr == pr_num))), None)
            or next((l.get('objective') for l in snap['pod_logs'] if l.get('state') == 'open' and same_repo(l.get('repository'))
@@ -317,7 +317,7 @@ def run_cleanup(*, projects: list[str] | None = None, apply: bool = False, max_f
     remaining, res = max_folders, {'mode': 'apply' if apply else 'preview', 'projects': {}}
     with cleanup_lock(lock_path):
         for repo in repos:
-            rep: dict[str, Any] = {'project': repo, 'keep_list': 'no keep list found', 'would_remove': [], 'removed': [], 'kept': [], 'left_over': [], 'logs': [], 'errors': []}
+            rep: dict[str, Any] = {'project': repo, 'keep_list': None, 'would_remove': [], 'removed': [], 'kept': [], 'left_over': [], 'logs': [], 'errors': []}
             res['projects'][repo] = rep
             try:
                 rn, root = wt.registered(repo), wt.roots(wt.registered(repo))[0]
@@ -332,7 +332,12 @@ def run_cleanup(*, projects: list[str] | None = None, apply: bool = False, max_f
             try:
                 keep_paths, keep_branches, keep_found = read_keep_list(keep_path)
                 rep['keep_list'] = str((c.HOME / KEEP_LIST_REL) if keep_path is None else pathlib.Path(keep_path)) if keep_found else 'no keep list found'
-                snap = tc._snapshot(rn, root, wt_rows)
+            except (tc.ReadError, OSError, ValueError) as exc:
+                rep['keep_list'] = 'unreadable'
+                rep['errors'].append(str(exc))
+                rep['kept'].extend({'item': f'worktree:{d.name}', 'reason': str(exc)} for d, _, _ in task_rows)
+                continue
+            try: snap = tc._snapshot(rn, root, wt_rows)
             except (tc.ReadError, ValueError, OSError, subprocess.SubprocessError) as exc:
                 rep['errors'].append(str(exc))
                 rep['kept'].extend({'item': f'worktree:{d.name}', 'reason': str(exc)} for d, _, _ in task_rows)

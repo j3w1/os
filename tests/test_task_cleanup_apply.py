@@ -776,6 +776,11 @@ class TestTaskCleanupApply(unittest.TestCase):
                             for w in dp['would_remove']), msg=str(dp['would_remove']))
         self.assertTrue(d_main.exists() and d_dev.exists() and self._branch_exists(br_main) and self._branch_exists(br_dev))
 
+        # Unrelated open Pod objective with pr=None must not block no-Pod local branch deletion (a1.2)
+        self.pod_open.append({'objective': 'unrelated-open', 'repository': 'example-owner/demo',
+                              'worktree': str(self.wt_parent / 'other-job'), 'branch': 'om/other-job',
+                              'run': None, 'pr': None, 'target': 'main',
+                              'opened': '2026-01-04T00:00:00Z', 'unaccepted': []})
         # Apply removes tab -> folder -> local branch, never --force, never pushes, names target & GitHub branch kept
         self.git_cmds.clear()
         logs: list[str] = []
@@ -916,10 +921,11 @@ class TestTaskCleanupApply(unittest.TestCase):
         self.assertIn(('worktree:np-late-keep', 'on keep list'), [(k['item'], k['reason']) for k in res_late['projects']['demo']['kept']])
         self._cleanup_job('np-late-keep', d_late, br_late)
 
-        # Fail-closed keep-list defects stop the project and remove nothing
+        # Fail-closed keep-list defects stop the project, never report 'no keep list found', and remove nothing
         d_safe, br_safe, _ = self._make_job('keep-defect-victim', 215, with_tab=False)
         try:
-            defects = ('symlink', 'group-writable', 'foreign-owned', 'unreadable', 'bad-line', 'bad-path', 'invalid-utf8', 'oversize')
+            defects = ('symlink', 'symlink-parent', 'group-writable', 'foreign-owned', 'unreadable',
+                       'bad-line', 'control-sep', 'bad-path', 'invalid-utf8', 'oversize')
             for defect in defects:
                 with self.subTest(defect=defect):
                     if kp.is_symlink() or kp.exists():
@@ -928,10 +934,21 @@ class TestTaskCleanupApply(unittest.TestCase):
                         kp.unlink()
                     real_fstat = os.fstat
                     ctx = contextlib.nullcontext()
+                    call_kw: dict = {'projects': ['demo'], 'apply': True}
                     if defect == 'symlink':
                         target_f = self.tmp / 'real-keep.txt'
                         target_f.write_text('', encoding='utf-8')
                         kp.symlink_to(target_f)
+                    elif defect == 'symlink-parent':
+                        real_dir = self.tmp / 'real-keep-dir'
+                        real_dir.mkdir(exist_ok=True)
+                        (real_dir / 'keep.txt').write_text('om/foo\n', encoding='utf-8')
+                        sym_dir = self.tmp / 'sym-keep-dir'
+                        if sym_dir.is_symlink():
+                            sym_dir.unlink()
+                        sym_dir.symlink_to(real_dir)
+                        call_kw['keep_path'] = sym_dir / 'keep.txt'
+                        call_kw['lock_path'] = self.tmp / 'sep-clean.lock'
                     elif defect == 'group-writable':
                         kp.write_text('om/foo\n', encoding='utf-8')
                         os.chmod(kp, 0o660)
@@ -964,6 +981,9 @@ class TestTaskCleanupApply(unittest.TestCase):
                     elif defect == 'bad-line':
                         kp.write_text('bad branch name\n', encoding='utf-8')
                         os.chmod(kp, 0o600)
+                    elif defect == 'control-sep':
+                        kp.write_text('om/foo\x0bom/bar\n', encoding='utf-8')
+                        os.chmod(kp, 0o600)
                     elif defect == 'bad-path':
                         kp.write_text('/tmp/../escape\n', encoding='utf-8')
                         os.chmod(kp, 0o600)
@@ -975,11 +995,17 @@ class TestTaskCleanupApply(unittest.TestCase):
                         os.chmod(kp, 0o600)
 
                     with ctx:
-                        res_def = self.tca.run_cleanup(projects=['demo'], apply=True)
+                        res_def = self.tca.run_cleanup(**call_kw)
                     dd = res_def['projects']['demo']
+                    self.assertEqual(dd['keep_list'], 'unreadable', msg=f'{defect}: {dd}')
                     self.assertTrue(any('keep list' in e.lower() for e in dd['errors']), msg=f'{defect}: {dd}')
                     self.assertEqual(dd['removed'], [], msg=f'{defect}: nothing may be removed')
                     self.assertTrue(d_safe.exists() and self._branch_exists(br_safe), msg=defect)
+            # Earlier worktree-list failure leaves keep_list unchecked (None), never 'no keep list found'
+            with patch.object(self.tc, '_worktrees', side_effect=self.tc.ReadError('wt list failed')):
+                res_early = self.tca.run_cleanup(projects=['demo'], apply=False)
+            self.assertIsNone(res_early['projects']['demo']['keep_list'])
+            self.assertTrue(res_early['projects']['demo']['errors'])
         finally:
             if kp.is_symlink() or kp.exists():
                 if not kp.is_symlink():
