@@ -70,8 +70,12 @@ for path in sorted(set(protected)):
     if not last or state is None:
         uncovered[path] = blob
         problems.append(f'{path}: merge commit {(last or "unknown")[:12]} has no delivered Pod objective'); continue
-    cov = proof._covered(repo, state, target, {path: blob}, None, trees, frozenset({state.id}))
-    ok, waiver, words = inspect_chain(repo, repo_slug, state, cov[path], path, blob, target, trees, frozenset({state.id})) if path in cov else (False, False, False)
+    merge_blob = gitio.blobs(repo, last, [path]).get(path)
+    if merge_blob != blob:
+        uncovered[path] = blob
+        problems.append(f'{path}: target content differs from merge commit {last[:12]}'); continue
+    cov = proof._covered(repo, state, last, {path: blob}, None, trees, frozenset({state.id}))
+    ok, waiver, words = inspect_chain(repo, repo_slug, state, cov[path], path, blob, last, trees, frozenset({state.id})) if path in cov else (False, False, False)
     if ok:
         covered[path] = blob
         if waiver or words: waived_or_words[path] = 'waiver+words' if waiver and words else 'waiver' if waiver else 'words'
