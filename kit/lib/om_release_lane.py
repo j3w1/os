@@ -481,10 +481,16 @@ def _finish(record, status, reason):
             try:
                 import om_release_jobs as rj
                 if rj.BLOCKED_VERSIONS_PATH.parent.exists() and os.access(rj.BLOCKED_VERSIONS_PATH.parent, os.W_OK):
-                    rj.settle_blocked_version(
+                    ok = rj.settle_blocked_version(
                         ver, succeeded=False, commit=commit,
                         reason='lane_return' if status == 'FAILED_RESTORED' else 'lane_failed',
                         path=rj.BLOCKED_VERSIONS_PATH, expected_uid=ROOT_UID)
+                    if not ok:
+                        print(
+                            f'WARNING: blocked-versions ledger {rj.BLOCKED_VERSIONS_PATH} is unreadable or untrusted; '
+                            f'{ver} could not be recorded.',
+                            file=sys.stderr,
+                        )
             except (ImportError, AttributeError, ValueError, OSError, TypeError) as exc:
                 print(f'WARNING: blocked-versions ledger could not be updated for {ver}: {exc}', file=sys.stderr)
     return _result(record, reason)

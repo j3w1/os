@@ -1140,7 +1140,23 @@ class DetachedAndLaneBlockedVersionsC1b2b1Tests(unittest.TestCase):
             self.assertEqual(out.getvalue(), '')
             lines = err.getvalue().splitlines()
             self.assertEqual(len(lines), 1)
-            self.assertIn('WARNING: blocked-versions ledger could not be updated for 2.19.0:', lines[0])
+            self.assertIn('WARNING: blocked-versions ledger', lines[0])
+            self.assertIn('2.19.0', lines[0])
+
+            # Exception path (e.g. OSError) also warns on stderr without raising or touching stdout.
+            out2, err2 = io.StringIO(), io.StringIO()
+            with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
+                    patch.object(rj, 'settle_blocked_version', side_effect=OSError('disk full')), \
+                    patch.object(lane, 'ROOT_UID', os.getuid()), \
+                    patch.object(lane, 'save'), \
+                    contextlib.redirect_stdout(out2), \
+                    contextlib.redirect_stderr(err2):
+                res2 = lane._finish(rec, 'FAILED', 'restore_failed')
+            self.assertEqual(res2['status'], 'FAILED')
+            self.assertEqual(out2.getvalue(), '')
+            lines2 = err2.getvalue().splitlines()
+            self.assertEqual(len(lines2), 1)
+            self.assertIn('WARNING: blocked-versions ledger could not be updated for 2.19.0: disk full', lines2[0])
 
 
 class UnattendedLockAndGateC1b2b2Tests(unittest.TestCase):
