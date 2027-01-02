@@ -3768,10 +3768,15 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
             if lane_prepared is not None and os.environ.get('OM_DETACHED_RELEASE') != '1':
                 try:
                     lstate, live = lane.read_record()
-                    if lstate == 'good' and live.get('transaction_id') == lane_prepared[0].get('transaction_id'):
-                        if live.get('snapshot') is None and live.get('restorable') is None:
-                            live['restorable'] = False
-                        lane.settle_hold(live, 'apply_exception')
+                    if lstate == 'good':
+                        if live.get('transaction_id') == lane_prepared[0].get('transaction_id'):
+                            if live.get('snapshot') is None and live.get('restorable') is None:
+                                live['restorable'] = False
+                            lane.settle_hold(live, 'apply_exception')
+                    elif lstate == 'missing':
+                        if lane_prepared[0].get('snapshot') is None and lane_prepared[0].get('restorable') is None:
+                            lane_prepared[0]['restorable'] = False
+                        lane.settle_hold(lane_prepared[0], 'apply_exception')
                 except Exception:
                     pass
             raise
