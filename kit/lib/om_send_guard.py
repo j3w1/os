@@ -12,7 +12,6 @@ import sys
 
 SOURCE_MARKER = b'#!/usr/bin/env python3\n# CE send guard v1\n'
 OPT_OUT = 'OM_OWNER_SESSION'
-REAL_ORCA_ENV = 'OM_SEND_GUARD_REAL_ORCA'
 ORIG_BASH_ENV = 'OM_SEND_GUARD_ORIG_BASH_ENV'
 WRAPPER_DIR = pathlib.Path('/usr/local/lib/om/orca-terminal')
 BASH_ENV_SCRIPT = pathlib.Path('/usr/local/lib/om/templates/orca-bash-env.sh')
@@ -44,15 +43,8 @@ def seat_env(
     """Return a copy of env with orca-terminal first on PATH and BASH_ENV set."""
     updated = dict(env)
     wdir = str(WRAPPER_DIR if wrapper_dir is None else wrapper_dir)
-    orca_wrapper = str(pathlib.Path(wdir) / 'orca')
     parts = [part for part in updated.get('PATH', '').split(os.pathsep) if part and part != wdir]
     updated['PATH'] = os.pathsep.join([wdir, *parts])
-    real_orca = updated.pop(REAL_ORCA_ENV, None)
-    if updated.get('ORCA_CLI_COMMAND') == orca_wrapper:
-        if real_orca and real_orca != orca_wrapper:
-            updated['ORCA_CLI_COMMAND'] = real_orca
-        else:
-            updated.pop('ORCA_CLI_COMMAND', None)
     bash_env_path = str(BASH_ENV_SCRIPT if bash_env is None else bash_env)
     existing_bash_env = updated.get('BASH_ENV')
     if existing_bash_env and existing_bash_env != bash_env_path:
@@ -190,16 +182,6 @@ def check_git_args(args: list[str], env=None) -> str | None:
     return None
 
 
-def _is_wrapper_file(path: pathlib.Path) -> bool:
-    try:
-        if not path.is_file():
-            return False
-        with path.open('rb') as stream:
-            return stream.read(len(SOURCE_MARKER)) == SOURCE_MARKER
-    except OSError:
-        return False
-
-
 def usable_delegate(candidate: pathlib.Path, launcher: pathlib.Path) -> bool:
     if not candidate.is_file() or not os.access(candidate, os.X_OK):
         return False
@@ -213,22 +195,10 @@ def usable_delegate(candidate: pathlib.Path, launcher: pathlib.Path) -> bool:
 
 
 def delegate(launcher: pathlib.Path, name: str, environment: dict[str, str] | os._Environ[str]) -> pathlib.Path:
-    if name in ('orca', 'orca-ide'):
-        real_orca = environment.get(REAL_ORCA_ENV)
-        if real_orca:
-            candidate = pathlib.Path(real_orca)
-            if usable_delegate(candidate, launcher):
-                return candidate
     for directory in environment.get('PATH', '').split(os.pathsep):
         candidate = pathlib.Path(directory or '.') / name
         if usable_delegate(candidate, launcher):
             return candidate
-    if name in ('orca', 'orca-ide'):
-        cli_cmd = environment.get('ORCA_CLI_COMMAND')
-        if cli_cmd:
-            candidate = pathlib.Path(cli_cmd)
-            if usable_delegate(candidate, launcher):
-                return candidate
     raise FileNotFoundError(f'{name} is unavailable beyond the CE send guard wrapper')
 
 
@@ -254,11 +224,6 @@ def main(tool_name: str | None = None) -> int:
         except Refused as error:
             print(error, file=sys.stderr)
             return 2
-    if name in ('orca', 'orca-ide'):
-        current_cli = exec_env.get('ORCA_CLI_COMMAND')
-        if current_cli and _is_wrapper_file(pathlib.Path(current_cli)):
-            # Avoid native launcher handoff re-entering this wrapper a second time.
-            exec_env['ORCA_CLI_COMMAND'] = str(original)
     try:
         os.execve(str(original), [str(original), *args], exec_env)
     except OSError as error:

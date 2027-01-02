@@ -1,4 +1,4 @@
-"""Regression tests for #1179 / #1334: git push orca/ guard, seat PATH/BASH_ENV, orca pass-through, and ORCA.md guidance."""
+"""Regression tests for #1179 / #1334 / #439: git push orca/ guard, seat PATH/BASH_ENV, retired orca shim, and ORCA.md guidance."""
 from __future__ import annotations
 
 import json
@@ -220,49 +220,61 @@ class SendGuardWrapperTests(unittest.TestCase):
                 self.assertFalse(out_lines[0].startswith('/usr/local/lib/om/orca-terminal:'), out_lines)
                 self.assertEqual(out_lines[1], '')
 
-    def test_1334_orca_passthrough_preserves_args_empty_arg_output_and_exit_code(self):
-        """Compatibility pass-through in kit/orca-terminal/orca forwards argv (including ''), output, and exit code unchanged."""
+    def test_439_orca_shim_removed_and_real_orca_resolves_directly(self):
+        """Retired kit/orca-terminal/orca shim and Orca-only send-guard branches are removed; real orca resolves via PATH."""
         import om_send_guard as guard
 
+        self.assertFalse((self.wrappers / 'orca').exists())
         self.assertFalse((self.wrappers / 'orca-ide').exists())
-        legacy_env = {
-            'HOME': str(self.home),
-            'PATH': f'{self.wrappers}:{self.real_bin}:/usr/bin:/bin',
-            'ORCA_TERMINAL_HANDLE': 'term_legacy_seat',
-            'OM_SEND_GUARD_REAL_ORCA': str(self.real_bin / 'orca'),
-            'ORCA_CLI_COMMAND': str(self.wrappers / 'orca'),
-            'FAKE_ORCA_STDOUT': 'out line 1\nout line 2\n',
-            'FAKE_ORCA_STDERR': 'err detail\n',
-            'FAKE_ORCA_EXIT': '42',
-        }
-        argv = ['orchestration', 'send', '--to', '', '--subject', 'hi there', '--body', '']
-        res = subprocess.run(
-            [str(self.wrappers / 'orca'), *argv],
-            env=legacy_env, capture_output=True, text=True, check=False,
-        )
-        self.assertEqual(res.returncode, 42)
-        self.assertEqual(res.stdout, 'out line 1\nout line 2\n')
-        self.assertEqual(res.stderr, 'err detail\n')
-        raw = self._logged_raw(self.orca_log)
-        self.assertEqual(len(raw), 1)
-        self.assertEqual(raw[0]['argv'], argv)
-        self.assertEqual(raw[0]['orca_cli_command'], str(self.real_bin / 'orca'))
+        for adapter in ('git', 'gh', 'codex', 'adb'):
+            self.assertTrue((self.wrappers / adapter).is_file(), adapter)
+        self.assertFalse(hasattr(guard, 'REAL_ORCA_ENV'))
+        self.assertFalse(hasattr(guard, '_is_wrapper_file'))
 
-        # Zero-exit call via PATH also forwards an empty argument unchanged.
-        ok_env = {**legacy_env, 'FAKE_ORCA_EXIT': '0', 'FAKE_ORCA_STDOUT': 'ok\n', 'FAKE_ORCA_STDERR': ''}
+        bash_env = self.tmp / 'orca-bash-env.sh'
+        bash_env.write_text(
+            (ROOT / 'kit/templates/orca-bash-env.sh').read_text()
+            .replace('/usr/local/lib/om/orca-terminal', str(self.wrappers))
+        )
+        # seat_env keeps orca-terminal first on PATH and leaves a normal ORCA_CLI_COMMAND untouched.
+        seat = guard.seat_env(
+            {
+                'HOME': str(self.home),
+                'PATH': f'{self.real_bin}:/usr/bin:/bin',
+                'ORCA_TERMINAL_HANDLE': 'term_seat_439',
+                'ORCA_CLI_COMMAND': str(self.real_bin / 'orca'),
+            },
+            wrapper_dir=self.wrappers,
+            bash_env=bash_env,
+        )
+        self.assertTrue(seat['PATH'].startswith(f'{self.wrappers}:'), seat['PATH'])
+        self.assertEqual(seat['ORCA_CLI_COMMAND'], str(self.real_bin / 'orca'))
+
+        # In a managed seat with orca-terminal first on PATH, command -v orca and type -a orca find real orca directly
+        # while git/gh still resolve to kit/orca-terminal.
+        res = subprocess.run(
+            ['bash', '-c', 'printf "%s\\n%s\\n%s\\n" "$(command -v orca)" "$(command -v git)" "$(command -v gh)"; type -ap orca'],
+            env=seat, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        lines = res.stdout.splitlines()
+        orca_path, git_path, gh_path = lines[:3]
+        type_ap = lines[3:]
+        self.assertEqual(orca_path, str(self.real_bin / 'orca'))
+        self.assertEqual(git_path, str(self.wrappers / 'git'))
+        self.assertEqual(gh_path, str(self.wrappers / 'gh'))
+        self.assertIn(str(self.real_bin / 'orca'), type_ap)
+        self.assertNotIn(str(self.wrappers / 'orca'), type_ap)
+
+        # Invoking `orca` via PATH executes the real binary directly with arguments preserved.
         res_ok = subprocess.run(
             ['orca', 'status', '', '--json'],
-            env=ok_env, capture_output=True, text=True, check=False,
+            env={**seat, 'FAKE_ORCA_EXIT': '0', 'FAKE_ORCA_STDOUT': 'ok\n', 'FAKE_ORCA_STDERR': ''},
+            capture_output=True, text=True, check=False,
         )
-        self.assertEqual(res_ok.returncode, 0)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
         self.assertEqual(res_ok.stdout, 'ok\n')
-        self.assertEqual(res_ok.stderr, '')
         self.assertEqual(self._logged(self.orca_log)[-1], ['status', '', '--json'])
-
-        # seat_env unwraps an inherited wrapper ORCA_CLI_COMMAND for newly started child seats.
-        unwrapped = guard.seat_env(legacy_env, wrapper_dir=self.wrappers)
-        self.assertEqual(unwrapped['ORCA_CLI_COMMAND'], str(self.real_bin / 'orca'))
-        self.assertNotIn(guard.REAL_ORCA_ENV, unwrapped)
 
     def test_1189_non_login_bash_c_resolves_orca_wrapper_first(self):
         bash_env_src = ROOT / 'kit/templates/orca-bash-env.sh'
