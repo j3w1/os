@@ -801,18 +801,33 @@ class OrdinaryBlockedVersionsC1b2aTests(unittest.TestCase):
                 return False
 
             restored = {'status': 'FAILED_RESTORED', 'record': {'prior': {'version': '2.15.1'}}}
+            protected = {'origin': 'checkout', 'commit': '9' * 40}
+            lock_calls = []
+
+            @contextlib.contextmanager
+            def counting_lock(role):
+                lock_calls.append(role)
+                yield
+
             with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
                     patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '1' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
                     patch.object(om_release, '_should_write_sweep_ready_in_apply', side_effect=trigger_recover), \
                     patch.object(lane, 'run_pending_recover', return_value=restored), \
                     Harness(a_plan([SOURCE_CHANGE])):
-                self.assertEqual(om_release.apply('dev'), 1)
-            self.assertEqual(rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.16.0']['status'], 'failed')
+                with patch.object(om_release, 'transaction_lock', counting_lock):
+                    self.assertEqual(om_release.apply('dev'), 1)
+            failed_entry = rj.read_blocked_versions(blocked, expected_uid=uid)['entries']['2.16.0']
+            self.assertEqual(failed_entry['status'], 'failed')
+            self.assertEqual(failed_entry['commit'], '9' * 40)
+            self.assertEqual(failed_entry['reason'], 'automatic_return')
+            self.assertEqual(lock_calls, ['dev', 'dev'])
 
             # Unreadable ledger on FAILED_RESTORED prints notice and still returns 1 without crashing.
             blocked.write_text('{bad', encoding='utf-8')
             with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
                     patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '1' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
                     patch.object(om_release, '_should_write_sweep_ready_in_apply', side_effect=trigger_recover), \
                     patch.object(lane, 'run_pending_recover', return_value=restored), \
                     Harness(a_plan([SOURCE_CHANGE])):
@@ -824,6 +839,7 @@ class OrdinaryBlockedVersionsC1b2aTests(unittest.TestCase):
             # OSError during settle_blocked_version on FAILED_RESTORED prints notice and returns 1 cleanly.
             with patch.object(rj, 'BLOCKED_VERSIONS_PATH', blocked), \
                     patch.object(om_kit, 'installed_release', return_value={'state': 'ok', 'version': '2.15.1', 'source_commit': '1' * 40}), \
+                    patch.object(om_kit, 'protected_identity', return_value=protected), \
                     patch.object(om_release, '_should_write_sweep_ready_in_apply', side_effect=trigger_recover), \
                     patch.object(lane, 'run_pending_recover', return_value=restored), \
                     patch.object(rj, 'settle_blocked_version', side_effect=OSError('ENOSPC')), \
