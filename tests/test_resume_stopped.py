@@ -29,6 +29,7 @@ def _make_row(
     branch: str | None = None,
     run: str | None = 'run_coord_1',
     target: str = 'train',
+    opened: str = '2026-12-06T10:00:00Z',
 ) -> dict:
     return {
         'objective': objective,
@@ -38,7 +39,7 @@ def _make_row(
         'run': run,
         'pr': None,
         'target': target,
-        'opened': '2026-12-06T10:00:00Z',
+        'opened': opened,
         'unaccepted': [],
     }
 
@@ -1962,6 +1963,87 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 path.write_text(json.dumps(dict(json.loads(path.read_text()), state='launched')))
             self.assertEqual(sweep(now=1_800_900_000.0)[1]['never_started'], ['joined-next'])
         self.assertEqual(opened, ['joined-next'])
+
+    def test_441_new_job_without_a_run_waits_30_minutes_before_mailing_lead(self):
+        """#441 c1: a job opened 5 minutes ago without a Run causes no mail; after 30 minutes it causes one."""
+        import copy
+        import datetime as dt
+        import om_monitor as mon
+
+        worktree = self._make_worktree('fresh-no-run')
+        self._write_objective_log('fresh-no-run', 941)
+        opened_str = '2027-01-15T07:55:00Z'
+        opened_ts = dt.datetime(2027, 1, 15, 7, 55, 0, tzinfo=dt.timezone.utc).timestamp()
+        opened_panes = []
+
+        def prepare(wt, route, *, objective, run_id=None):
+            opened_panes.append(objective)
+            return {'ok': True, 'terminal': {'handle': 'term_941new'}}
+
+        def run_sweep(now: float):
+            env, sr_env = self._build_envs(
+                objectives=[_make_row('fresh-no-run', run=None, worktree=str(worktree), opened=opened_str)],
+                seat_map={'fresh-no-run': {'state': 'dead'}},
+                prepare_pane=prepare,
+                now=now,
+            )
+            return rs.prepare_watch_restart(self.lead_run, env=env, sr_env=sr_env)
+
+        store = mon.st.Store(self.root / 'admin-441-c1')
+        store.root.mkdir(mode=0o700)
+        monitor = mon.Monitor(root=self.root, store=store)
+
+        for elapsed in (5 * 60, 30 * 60 - 1):
+            code, result = run_sweep(opened_ts + elapsed)
+            self.assertEqual((code, result), (0, {'ok': True, 'state': 'none'}))
+            with patch.object(monitor, '_watch_control_active', return_value=(True, None)), \
+                    patch.object(monitor, '_dev_os_lead_run', return_value=self.lead_run), \
+                    patch.object(monitor, '_watch_ready_unit', return_value=dict(result)):
+                self.assertEqual(monitor._watch_restart_stopped(8), {'ok': True, 'state': 'none'})
+            rows = mon.watch_change(store, lambda watch: copy.deepcopy(list(watch['rows'].values())))
+            self.assertEqual(rows, [])
+
+        code, result = run_sweep(opened_ts + 30 * 60)
+        self.assertEqual((code, result), (0, {'ok': True, 'state': 'none', 'never_started': ['fresh-no-run']}))
+        with patch.object(monitor, '_watch_control_active', return_value=(True, None)), \
+                patch.object(monitor, '_dev_os_lead_run', return_value=self.lead_run), \
+                patch.object(monitor, '_watch_ready_unit', return_value=dict(result)):
+            self.assertEqual(monitor._watch_restart_stopped(8), {'ok': True, 'state': 'none'})
+        mail, = mon.watch_change(store, lambda watch: copy.deepcopy(list(watch['rows'].values())))
+        self.assertEqual((mail['to'], mail['state']), ('run:' + self.lead_run, 'sending'))
+        for words in ('fresh-no-run', 'has no Run', 'restart_never_started'):
+            self.assertIn(words, mail['subject'] + mail['body'])
+        self.assertEqual(opened_panes, [])
+
+    def test_441_job_without_a_run_and_unreadable_opening_time_is_still_reported(self):
+        """#441 c2: a job without a readable opening time is still reported immediately."""
+        import copy
+        import datetime as dt
+        import om_monitor as mon
+
+        now = dt.datetime(2027, 1, 15, 8, 0, 0, tzinfo=dt.timezone.utc).timestamp()
+        for idx, raw_opened in enumerate(('not-a-timestamp', '2027-01-15T07:55:00')):
+            obj = f'bad-opened-{idx}'
+            with self.subTest(opened=raw_opened):
+                worktree = self._make_worktree(obj)
+                self._write_objective_log(obj, 942 + idx)
+                env, sr_env = self._build_envs(
+                    objectives=[_make_row(obj, run=None, worktree=str(worktree), opened=raw_opened)],
+                    seat_map={obj: {'state': 'dead'}},
+                    now=now,
+                )
+                code, result = rs.prepare_watch_restart(self.lead_run, env=env, sr_env=sr_env)
+                self.assertEqual((code, result), (0, {'ok': True, 'state': 'none', 'never_started': [obj]}))
+                store = mon.st.Store(self.root / f'admin-441-c2-{idx}')
+                store.root.mkdir(mode=0o700)
+                monitor = mon.Monitor(root=self.root, store=store)
+                with patch.object(monitor, '_watch_control_active', return_value=(True, None)), \
+                        patch.object(monitor, '_dev_os_lead_run', return_value=self.lead_run), \
+                        patch.object(monitor, '_watch_ready_unit', return_value=dict(result)):
+                    self.assertEqual(monitor._watch_restart_stopped(8), {'ok': True, 'state': 'none'})
+                mail, = mon.watch_change(store, lambda watch: copy.deepcopy(list(watch['rows'].values())))
+                self.assertIn(obj, mail['subject'])
+                self.assertIn('has no Run', mail['subject'] + mail['body'])
 
     def test_1304_many_sweeps_in_a_row_open_one_coordinator_for_a_job(self):
         """R1.11 a1.2: letting go of an unfinished restart forgot Watch's own start: five sweeps opened five."""
