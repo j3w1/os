@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -998,6 +999,365 @@ class PodInstallPoD4Tests(unittest.TestCase):
             )
             self.assertNotEqual(fifo_d.returncode, 0)
             self.assertIn('not a regular file', fifo_d.stderr)
+
+
+class _InterruptStop(BaseException):
+    pass
+
+
+class PodSnapshotAndRestoreA1aTests(unittest.TestCase):
+    """#494 PR A1a: prior Pod snapshot, solo-group guard, receipt-schema order, later-edit guard and offline restore."""
+
+    def test_a1a_snapshot_and_restore_have_no_os_callers_or_cli_yet(self):
+        pod_dir = (ROOT / 'kit/lib/pod').resolve()
+        self_file = (ROOT / 'kit/lib/om_pod_install.py').resolve()
+        callers = []
+        for path in sorted((ROOT / 'kit/lib').rglob('*.py')) + [p for p in sorted((ROOT / 'kit/bin').iterdir()) if p.is_file()]:
+            if '__pycache__' in path.parts or path.resolve().is_relative_to(pod_dir) or path.resolve() == self_file:
+                continue
+            text = path.read_text(encoding='utf-8')
+            if path.suffix != '.py' and not (text.splitlines()[:1] and 'python' in text.splitlines()[0]):
+                continue
+            tree = ast.parse(text, filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    fn = node.func
+                    if isinstance(fn, ast.Attribute) and fn.attr in ('snapshot_prior', 'restore_prior'):
+                        callers.append(f'{path.relative_to(ROOT)}:{node.lineno}')
+                    elif isinstance(fn, ast.Name) and fn.id in ('snapshot_prior', 'restore_prior') and 'om_pod_install' in text:
+                        callers.append(f'{path.relative_to(ROOT)}:{node.lineno}')
+        self.assertEqual(callers, [], 'snapshot_prior/restore_prior must stay dormant until A1b/A2: ' + ', '.join(callers))
+        self.assertFalse(hasattr(om_pod_install, 'main'), 'CLI entry point waits for A1b attempt identity')
+
+    def test_receipt_order_key_compares_by_schema_never_version_number(self):
+        legacy = {'schema': 'pod-install/v1', 'target': {'version': '0.23.115', 'digest': 'a' * 64}}
+        os_managed = {'schema': 'os-pod-install/v1', 'managed_by': 'os', 'target': {'version': '0.6.700', 'digest': 'b' * 64}}
+        self.assertLess(om_pod_install.receipt_order_key(None), om_pod_install.receipt_order_key(legacy))
+        self.assertLess(om_pod_install.receipt_order_key(legacy), om_pod_install.receipt_order_key(os_managed))
+        with self.assertRaises(om_pod_install.PodInstallError):
+            om_pod_install.receipt_order_key({'schema': 'pod-install/v99'})
+        with self.assertRaises(om_pod_install.PodInstallError):
+            om_pod_install.receipt_order_key({'schema': 'os-pod-install/v1', 'managed_by': 'other'})
+
+    def test_snapshot_upgrade_and_offline_restore_standalone_023_to_06x_and_back_preserves_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            env = _scrubbed_env(home)
+            old = _place_standalone_v1(home, version='0.23.115')
+            prior_receipt_bytes = old['receipt'].read_bytes()
+            prior_launcher_bytes = old['launcher'].read_bytes()
+            prior_link_target = os.readlink(old['claude_link'])
+
+            cfg_file = home / '.config/pod/config.yaml'
+            cfg_file.parent.mkdir(parents=True, exist_ok=True)
+            cfg_v1 = 'schema: pod/v2\npreferred: antigravity/gemini-4-neon/high\n'
+            cfg_file.write_text(cfg_v1, encoding='utf-8')
+            job_log = home / '.local/state/pod/objectives/example/issue-494.jsonl'
+            job_log.parent.mkdir(parents=True, exist_ok=True)
+            job_log.write_text('{"n":0,"kind":"objective","id":"issue-494"}\n', encoding='utf-8')
+
+            snap_dir = root / 'rollback/pod-tx1'
+            snap = om_pod_install.snapshot_prior(snap_dir, home=home, env=env, machine_lock_version='0.23.115')
+            self.assertTrue(snap['present'])
+            self.assertEqual(snap['receipt_schema'], 'pod-install/v1')
+            self.assertEqual(snap['version'], '0.23.115')
+            self.assertEqual(snap['machine_lock_version'], '0.23.115')
+            self.assertEqual(snap['bundle_digest'], old['digest'])
+            self.assertEqual(snap['launcher_sha256'], old['launcher_digest'])
+            self.assertEqual(snap['claude_link_target'], prior_link_target)
+            self.assertEqual(stat.S_IMODE(snap_dir.lstat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE((snap_dir / 'snapshot.json').lstat().st_mode), 0o600)
+
+            # Upgrade old (0.23.115) -> new (0.6.700), then simulate later user edits to settings and job logs.
+            rel_new = _build_verified_installed_release(root / 'os-rel-new', version='0.6.700')
+            upg = om_pod_install.place(rel_new, home=home, env=env)
+            self.assertEqual(upg['action'], 'upgraded')
+            self.assertEqual(upg['version'], '0.6.700')
+            cfg_v2 = cfg_v1 + 'merge_authorization: coordinator\n'
+            cfg_file.write_text(cfg_v2, encoding='utf-8')
+            job_v2 = job_log.read_text(encoding='utf-8') + '{"n":1,"kind":"fact","fact":"note","text":"later work"}\n'
+            job_log.write_text(job_v2, encoding='utf-8')
+
+            # Delete candidate release tree completely so offline restore cannot rely on it.
+            shutil.rmtree(rel_new)
+            restored = om_pod_install.restore_prior(
+                snap_dir, home=home, env=env,
+                expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                allowed_current_digests={upg['bundle_digest']},
+                allowed_current_launchers={upg['launcher_digest']},
+            )
+            self.assertEqual(restored['action'], 'restored')
+            self.assertEqual(restored['version'], '0.23.115')
+            self.assertEqual(restored['receipt_schema'], 'pod-install/v1')
+            self.assertEqual(old['receipt'].read_bytes(), prior_receipt_bytes)
+            self.assertEqual(old['launcher'].read_bytes(), prior_launcher_bytes)
+            self.assertEqual(os.readlink(old['claude_link']), prior_link_target)
+            self.assertEqual(cfg_file.read_text(encoding='utf-8'), cfg_v2)
+            self.assertEqual(job_log.read_text(encoding='utf-8'), job_v2)
+
+            ver = subprocess.run([str(old['launcher']), '--version'], cwd=home, env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual((ver.returncode, ver.stdout.strip()), (0, '0.23.115'), ver.stderr)
+
+            # Repeated recovery is idempotent and leaves every byte untouched.
+            before_repeat = _snapshot_tree(home)
+            repeat = om_pod_install.restore_prior(
+                snap_dir, home=home, env=env, expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+            )
+            self.assertEqual(repeat['action'], 'already_restored')
+            self.assertEqual(_snapshot_tree(home), before_repeat)
+
+            # Forward again: old -> new -> old -> new.
+            rel_again = _build_verified_installed_release(root / 'os-rel-again', version='0.6.700')
+            upg2 = om_pod_install.place(rel_again, home=home, env=env)
+            self.assertEqual(upg2['action'], 'upgraded')
+            self.assertEqual(upg2['version'], '0.6.700')
+            self.assertEqual(cfg_file.read_text(encoding='utf-8'), cfg_v2)
+            self.assertEqual(job_log.read_text(encoding='utf-8'), job_v2)
+
+    def test_snapshot_and_restore_absent_prior_removes_only_owned_files_and_keeps_user_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            env = _scrubbed_env(home)
+            snap_dir = root / 'rollback/pod-empty'
+            snap = om_pod_install.snapshot_prior(snap_dir, home=home, env=env)
+            self.assertFalse(snap['present'])
+
+            rel = _build_verified_installed_release(root / 'os-rel', version='0.6.701')
+            res = om_pod_install.place(rel, home=home, env=env)
+            self.assertEqual(res['action'], 'installed')
+            cfg_file = home / '.config/pod/config.yaml'
+            cfg_before = cfg_file.read_text(encoding='utf-8')
+            job_log = home / '.local/state/pod/objectives/example/job-1.jsonl'
+            job_log.parent.mkdir(parents=True, exist_ok=True)
+            job_log.write_text('{"n":0}\n', encoding='utf-8')
+
+            restored = om_pod_install.restore_prior(
+                snap_dir, home=home, env=env,
+                expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                allowed_current_digests={res['bundle_digest']},
+                allowed_current_launchers={res['launcher_digest']},
+            )
+            self.assertEqual(restored['action'], 'restored')
+            for rel_path in ('.agents/skills/pod', '.claude/skills/pod', '.local/bin/pod', '.local/share/pod/install.json'):
+                self.assertFalse((home / rel_path).exists() or (home / rel_path).is_symlink(), rel_path)
+            self.assertEqual(cfg_file.read_text(encoding='utf-8'), cfg_before)
+            self.assertEqual(job_log.read_text(encoding='utf-8'), '{"n":0}\n')
+            again = om_pod_install.restore_prior(snap_dir, home=home, env=env, expected_manifest_sha256=snap['snapshot_manifest_sha256'])
+            self.assertEqual(again['action'], 'already_restored')
+
+    def test_restore_interrupt_every_write_point_and_prior_receipt_only_written_last(self):
+        points = (
+            'before_installing_receipt', 'after_installing_receipt', 'after_bundle_swap',
+            'after_link_write', 'after_launcher_write', 'before_final_receipt',
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rel = _build_verified_installed_release(root / 'os-rel', version='0.6.702')
+            for point in points:
+                home = root / f'h-{point}'
+                home.mkdir()
+                env = _scrubbed_env(home)
+                old = _place_standalone_v1(home, version='0.23.115')
+                prior_receipt = old['receipt'].read_bytes()
+                snap_dir = root / f'snap-{point}'
+                snap = om_pod_install.snapshot_prior(snap_dir, home=home, env=env)
+                upg = om_pod_install.place(rel, home=home, env=env)
+
+                def _trip(step, stop_at=point):
+                    if step == stop_at:
+                        raise _InterruptStop(step)
+
+                with self.assertRaises(_InterruptStop):
+                    om_pod_install.restore_prior(
+                        snap_dir, home=home, env=env,
+                        expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                        allowed_current_digests={upg['bundle_digest']},
+                        allowed_current_launchers={upg['launcher_digest']},
+                        interrupt_hook=_trip,
+                    )
+                # Prior receipt must NEVER be restored before the complete matching installation is written.
+                self.assertNotEqual(old['receipt'].read_bytes(), prior_receipt, point)
+                if point == 'before_final_receipt':
+                    self.assertEqual(om_pod_install.read_receipt(old['receipt'])['status'], 'installing')
+                    self.assertEqual(om_pod_install._optional_digest(old['canonical']), old['digest'])
+                    self.assertEqual(old['launcher'].read_bytes(), (snap_dir / 'launcher').read_bytes())
+
+                # Resuming restore_prior completes cleanly and restores exact prior receipt.
+                resumed = om_pod_install.restore_prior(
+                    snap_dir, home=home, env=env,
+                    expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                    allowed_current_digests={upg['bundle_digest']},
+                    allowed_current_launchers={upg['launcher_digest']},
+                )
+                self.assertEqual(resumed['action'], 'restored', point)
+                self.assertEqual(old['receipt'].read_bytes(), prior_receipt, point)
+
+            # Verification failure before final receipt aborts without restoring prior receipt.
+            h_fail = root / 'h-fail'
+            h_fail.mkdir()
+            env_f = _scrubbed_env(h_fail)
+            old_f = _place_standalone_v1(h_fail, version='0.23.115')
+            prior_f = old_f['receipt'].read_bytes()
+            snap_f = om_pod_install.snapshot_prior(root / 'snap-fail', home=h_fail, env=env_f)
+            upg_f = om_pod_install.place(rel, home=h_fail, env=env_f)
+            with patch.object(om_pod_install, '_artifacts_match', return_value=False):
+                with self.assertRaisesRegex(om_pod_install.PodInstallError, 'verification failed'):
+                    om_pod_install.restore_prior(
+                        root / 'snap-fail', home=h_fail, env=env_f,
+                        allowed_current_digests={upg_f['bundle_digest']},
+                        allowed_current_launchers={upg_f['launcher_digest']},
+                    )
+            self.assertNotEqual(old_f['receipt'].read_bytes(), prior_f)
+            self.assertEqual(om_pod_install.read_receipt(old_f['receipt'])['status'], 'installing')
+
+    def test_later_edits_tampered_snapshot_and_root_solo_group_enforcement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rel = _build_verified_installed_release(root / 'os-rel', version='0.6.703')
+
+            # 1. Later edits to bundle, launcher, link, or receipt refuse without mutating home.
+            for kind in ('bundle', 'launcher', 'link', 'receipt'):
+                home = root / f'edit-{kind}'
+                home.mkdir()
+                env = _scrubbed_env(home)
+                _place_standalone_v1(home, version='0.23.115')
+                snap_dir = root / f'snap-{kind}'
+                snap = om_pod_install.snapshot_prior(snap_dir, home=home, env=env)
+                upg = om_pod_install.place(rel, home=home, env=env)
+                if kind == 'bundle':
+                    (home / '.agents/skills/pod/SKILL.md').write_bytes(b'# owner later edit\n')
+                elif kind == 'launcher':
+                    (home / '.local/bin/pod').write_bytes(b'#!/bin/sh\necho custom\n')
+                elif kind == 'link':
+                    (home / '.claude/skills/pod').unlink()
+                    (home / '.claude/skills/pod').symlink_to(root, target_is_directory=True)
+                elif kind == 'receipt':
+                    rec = json.loads((home / '.local/share/pod/install.json').read_text(encoding='utf-8'))
+                    rec['target']['digest'] = '9' * 64
+                    (home / '.local/share/pod/install.json').write_text(json.dumps(rec), encoding='utf-8')
+                before = _snapshot_tree(home)
+                with self.assertRaisesRegex(om_pod_install.PodInstallError, 'Later edit'):
+                    om_pod_install.restore_prior(
+                        snap_dir, home=home, env=env,
+                        expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                        allowed_current_digests={upg['bundle_digest']},
+                        allowed_current_launchers={upg['launcher_digest']},
+                    )
+                self.assertEqual(_snapshot_tree(home), before, kind)
+
+            # 2. Tampered snapshot, extra entry, world-readable mode, or root restore are refused.
+            h_bad = root / 'h-bad'
+            h_bad.mkdir()
+            env_b = _scrubbed_env(h_bad)
+            _place_standalone_v1(h_bad, version='0.23.115')
+            snap_bad = root / 'snap-bad'
+            snap = om_pod_install.snapshot_prior(snap_bad, home=h_bad, env=env_b)
+            with self.assertRaisesRegex(om_pod_install.PodInstallError, 'manifest digest'):
+                om_pod_install.verify_snapshot(snap_bad, expected_manifest_sha256='0' * 64)
+            (snap_bad / 'extra.txt').write_text('smuggled\n', encoding='utf-8')
+            os.chmod(snap_bad / 'extra.txt', 0o600)
+            with self.assertRaisesRegex(om_pod_install.PodInstallError, 'unexpected'):
+                om_pod_install.verify_snapshot(snap_bad)
+            (snap_bad / 'extra.txt').unlink()
+            os.chmod(snap_bad, 0o755)
+            with self.assertRaisesRegex(om_pod_install.PodInstallError, 'Unsafe'):
+                om_pod_install.verify_snapshot(snap_bad)
+            os.chmod(snap_bad, 0o700)
+            with patch.object(os, 'geteuid', return_value=0):
+                with self.assertRaisesRegex(om_pod_install.PodInstallError, 'owner, never as root'):
+                    om_pod_install.restore_prior(snap_bad, home=h_bad, env=env_b)
+
+            # 3. Root snapshot enforces solo owner group for 0750/0640 and refuses shared groups.
+            solo_uid, solo_gid = 1000, os.getgid()
+            solo_pw = SimpleNamespace(pw_name='owner1', pw_uid=solo_uid, pw_gid=solo_gid)
+            other_pw = SimpleNamespace(pw_name='other', pw_uid=solo_uid + 1, pw_gid=solo_gid + 777)
+            shared_pw = SimpleNamespace(pw_name='other', pw_uid=solo_uid + 1, pw_gid=solo_gid)
+            solo_gr = SimpleNamespace(gr_name='owner1', gr_gid=solo_gid, gr_mem=[])
+            shared_gr = SimpleNamespace(gr_name='owner1', gr_gid=solo_gid, gr_mem=['other'])
+
+            chown_calls = []
+            snap_root = root / 'snap-root'
+            with (patch.object(os, 'geteuid', return_value=0),
+                  patch.object(os, 'chown', side_effect=lambda p, u, g: chown_calls.append((pathlib.Path(p), u, g))),
+                  patch.object(om_pod_install.pwd, 'getpwuid', return_value=solo_pw),
+                  patch.object(om_pod_install.pwd, 'getpwall', return_value=[solo_pw, other_pw]),
+                  patch.object(om_pod_install.grp, 'getgrgid', return_value=solo_gr)):
+                om_pod_install.snapshot_prior(snap_root, home=h_bad, env=env_b, owner_uid=solo_uid, owner_gid=solo_gid)
+            self.assertTrue(chown_calls and all(u == 0 and g == solo_gid for _, u, g in chown_calls))
+            self.assertEqual(stat.S_IMODE(snap_root.lstat().st_mode), 0o750)
+            self.assertEqual(stat.S_IMODE((snap_root / 'snapshot.json').lstat().st_mode), 0o640)
+
+            with (patch.object(om_pod_install.pwd, 'getpwuid', return_value=solo_pw),
+                  patch.object(om_pod_install.pwd, 'getpwall', return_value=[solo_pw, other_pw]),
+                  patch.object(om_pod_install.grp, 'getgrgid', return_value=solo_gr)):
+                verified = om_pod_install.verify_snapshot(snap_root, expected_owner_uid=solo_uid)
+                self.assertTrue(verified['meta']['present'])
+
+            # Shared via gr_mem -> refused on both snapshot_prior and verify_snapshot.
+            with (patch.object(os, 'geteuid', return_value=0),
+                  patch.object(om_pod_install.pwd, 'getpwuid', return_value=solo_pw),
+                  patch.object(om_pod_install.pwd, 'getpwall', return_value=[solo_pw, other_pw]),
+                  patch.object(om_pod_install.grp, 'getgrgid', return_value=shared_gr)):
+                with self.assertRaisesRegex(om_pod_install.PodInstallError, 'other members'):
+                    om_pod_install.snapshot_prior(root / 'snap-shared-1', home=h_bad, env=env_b, owner_uid=solo_uid, owner_gid=solo_gid)
+                with self.assertRaisesRegex(om_pod_install.PodInstallError, 'other members'):
+                    om_pod_install.verify_snapshot(snap_root, expected_owner_uid=solo_uid)
+
+            # Shared via another user's primary pw_gid -> refused too.
+            with (patch.object(os, 'geteuid', return_value=0),
+                  patch.object(om_pod_install.pwd, 'getpwuid', return_value=solo_pw),
+                  patch.object(om_pod_install.pwd, 'getpwall', return_value=[solo_pw, shared_pw]),
+                  patch.object(om_pod_install.grp, 'getgrgid', return_value=solo_gr)):
+                with self.assertRaisesRegex(om_pod_install.PodInstallError, 'other members'):
+                    om_pod_install.snapshot_prior(root / 'snap-shared-2', home=h_bad, env=env_b, owner_uid=solo_uid, owner_gid=solo_gid)
+
+    def test_restore_defers_on_busy_pod_caller_without_mutating_or_killing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            env = _scrubbed_env(home)
+            _place_standalone_v1(home, version='0.23.115')
+            snap_dir = root / 'snap-busy'
+            snap = om_pod_install.snapshot_prior(snap_dir, home=home, env=env)
+            rel = _build_verified_installed_release(root / 'os-rel', version='0.6.704')
+            upg = om_pod_install.place(rel, home=home, env=env)
+            before = _snapshot_tree(home)
+
+            holder = subprocess.Popen(
+                [sys.executable, '-IB', '-c',
+                 'import os, sys; sys.path.insert(0, os.environ["IMPORT_PARENT"]); import pod; print("LIVE", flush=True); sys.stdin.readline()'],
+                cwd=root, env=_scrubbed_env(home, {'IMPORT_PARENT': str(home / '.agents/skills')}),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                self.assertEqual(holder.stdout.readline().strip(), 'LIVE')
+                with self.assertRaises(om_pod_install.PodInstallDeferred):
+                    om_pod_install.restore_prior(
+                        snap_dir, home=home, env=env,
+                        expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                        allowed_current_digests={upg['bundle_digest']},
+                        allowed_current_launchers={upg['launcher_digest']},
+                    )
+                self.assertIsNone(holder.poll(), 'restore_prior must never terminate or signal an active Pod caller')
+                self.assertEqual(_snapshot_tree(home), before)
+            finally:
+                holder.stdin.write('EXIT\n')
+                holder.stdin.flush()
+                holder.communicate(timeout=10)
+
+            restored = om_pod_install.restore_prior(
+                snap_dir, home=home, env=env,
+                expected_manifest_sha256=snap['snapshot_manifest_sha256'],
+                allowed_current_digests={upg['bundle_digest']},
+                allowed_current_launchers={upg['launcher_digest']},
+            )
+            self.assertEqual(restored['action'], 'restored')
+            self.assertEqual(restored['version'], '0.23.115')
 
 
 if __name__ == '__main__':
