@@ -1486,6 +1486,14 @@ In `omctl agents quota` (text and `--json`), a fresh `ok` pool reading with a va
 absence of an active 5-hour window (`session: null` present for `claude-max`/`codex`, or a readable bucket list
 holding that pool with no active 5-hour bucket for `agy-gemini`/`agy-claude`) reports `no limit running`;
 `UNKNOWN` is reserved strictly for missing keys, unreadable lists, missing pools, malformed, expired or stale values.
+
+A Pod pause can carry an automatic end condition as its entire `--reason` text in the exact form
+`until <pool> <= <N>%` (for example `pod models --pause codex --reason "until agy-gemini <= 10%"`), where `<pool>` is
+one of `claude-max`, `codex`, `agy-gemini` or `agy-claude` and `<N>` is the **weekly** remaining percent (never the
+5-hour window). Any other reason text—or a reason that merely contains those words—is a plain pause and ends only by
+hand. The monitor ends a conditional pause only on a fresh, `ok` weekly reading strictly newer than the pause itself,
+after re-reading Pod immediately before and after the unpause; `omctl agents quota` displays either the weekly end
+condition or `plain pause, ends only by hand`.
 A reading counts for 10 minutes after receipt; a status-line
 time is never a fetch time. A rejected or expired login, a
 rate-limited request, a timeout and a

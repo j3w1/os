@@ -788,6 +788,68 @@ class TestAgentsQuotaCommand(unittest.TestCase):
         self.assertEqual(rep_refreshed['pools']['claude-max']['five_hour']['status'], 'no limit running')
         self.assertEqual(rep_refreshed['pools']['codex']['five_hour']['status'], 'UNKNOWN')
 
+    def test_conditional_and_plain_pauses_show_explicit_status_in_text_and_json(self):
+        # Today's plain Codex pause (no paused_meta entry), a conditional pause on agy-claude,
+        # and a typo/non-exact reason on claude-max that must display as a plain pause.
+        pod_payload = {
+            'path': str(c.HOME / '.config/pod/config.yaml'),
+            'status': 'ok',
+            'paused_agents': ['codex', 'agy-claude', 'claude'],
+            'paused_meta': {
+                'agy-claude': {
+                    'agent': 'agy-claude',
+                    'owner': None,
+                    'reason': 'until agy-gemini <= 10%',
+                    'until': None,
+                    'ttl': None,
+                },
+                'claude': {
+                    'agent': 'claude',
+                    'owner': None,
+                    'reason': 'hold until antigravity <= 10%',
+                    'until': None,
+                    'ttl': None,
+                },
+            },
+            'soft_drained_agents': [],
+            'soft_drained_meta': {},
+        }
+        report = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: _fresh_orca_payload(),
+            pod_config_reader=lambda: pod_payload,
+        )
+        cx = report['pools']['codex']
+        self.assertTrue(cx['paused'])
+        self.assertIsNone(cx['pause_condition'])
+        self.assertEqual(cx['pause_note'], 'plain pause, ends only by hand')
+
+        cl = report['pools']['claude-max']
+        self.assertTrue(cl['paused'])
+        self.assertIsNone(cl['pause_condition'])
+        self.assertEqual(cl['pause_note'], 'plain pause, ends only by hand')
+
+        ac = report['pools']['agy-claude']
+        self.assertTrue(ac['paused'])
+        self.assertEqual(ac['pause_condition'], {
+            'pool': 'agy-gemini',
+            'threshold_percent': 10.0,
+            'reason': 'until agy-gemini <= 10%',
+            'window': 'weekly',
+        })
+        self.assertEqual(ac['pause_note'], 'ends when agy-gemini weekly <= 10%')
+
+        ag = report['pools']['agy-gemini']
+        self.assertFalse(ag['paused'])
+        self.assertIsNone(ag['pause_condition'])
+        self.assertIsNone(ag['pause_note'])
+
+        lines = oq.format_quota_report(report).splitlines()
+        self.assertIn('paused: yes (plain pause, ends only by hand)', lines[0])
+        self.assertIn('paused: yes (plain pause, ends only by hand)', lines[1])
+        self.assertIn('paused: no', lines[2])
+        self.assertIn('paused: yes (ends when agy-gemini weekly <= 10%)', lines[3])
+
     def test_agents_main_guide_directs_quota_reads_to_omctl_agents_quota(self):
         guide = (ROOT / 'kit/templates/AGENTS.md').read_text(encoding='utf-8')
         self.assertIn('Read AI quotas only with `omctl agents quota`', guide)
