@@ -11644,11 +11644,11 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(cap_out['op']['verdict'], cli_res['message'])
 
         # 2) Chosen model, effort or agent on dev.roles.resume still requires its confirmation card.
-        self.assertEqual(dec.policy('dev.roles.resume', {'role': 'lead', 'project': 'os'}).level, 0)
+        self.assertIsNone(dec.confirm_row('dev.roles.resume', {'role': 'lead', 'project': 'os'}))
         for extra in ({'model': 'claude-opus-5-6'}, {'effort': 'high'},
                       {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'high'}):
             with self.subTest(extra=extra):
-                self.assertEqual(dec.policy('dev.roles.resume', {'role': 'lead', 'project': 'os', **extra}).level, 2)
+                self.assertIsNotNone(dec.confirm_row('dev.roles.resume', {'role': 'lead', 'project': 'os', **extra}))
 
     def test_524_never_two_sessions_or_runs_on_lost_reply_repeat_or_interruption(self):
         untagged = self._fixture_missing_run_524('run-show-missing')
@@ -11682,6 +11682,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         # and host command returns already_running; neither starts a second session or Run.
         rec, _ = self._parked_lead_524(same_boot=True, with_exit_proof=True)
         rep_native, _ = self._missing_run_native_524(rec, untagged, new_run_id='run_rep524')
+        self.store.update_state(lambda s: s.update(setup={'release': '4.0.0', 'by': 'owner-ssh'}, mode='normal'))
         admin = adm.Admin(store=self.store, registered=['os'], runner=lambda argv, **kw: (0, b'', b''))
         owner = {'kind': 'owner', 'peer': 'owner', 'session': 'session-524.scope'}
         req = {'v': 3, 'capability': 'dev.roles.resume', 'args': {'role': 'lead', 'project': 'os'},
