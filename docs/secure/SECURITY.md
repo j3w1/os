@@ -166,13 +166,17 @@ OM Hermes record reads and handovers; native operation callers have the separate
 
 **Cleanup authority.** OS has no automatic task-removal engine. Each repository's lead removes finished worktrees,
 branches, tabs and scratch by hand ([the role contract](../agents/ROLES.md#completion-and-evidence-led-cleanup)),
-with the access its own session has and nothing more. `omctl tasks clean [PROJECT] [--json]` and the hourly
-`om-root-hygiene` round (`om_task_cleanup.hourly_round`) are strictly read-only lists (dropping to the owner via
-`as_owner` for Git, GitHub, Pod and Orca queries); the hourly round writes `/var/lib/om/task-cleanup-round.json` with
-private mode `0600` (skipped on `--dry-run`). The read-only root helper `om_cleanup_state.py` only reads:
-`role-reservations` answers which role worktrees ordinary worktree commands must never remove, `presentation` answers
-display bindings, `terminal-cwds` answers local Orca pane process cwds, and `folder-procs` checks registered task
-worktrees against `/proc` for live processes or bound Unix sockets. It changes nothing.
+with the access its own session has and nothing more. The hourly `om-root-hygiene` round
+(`om_task_cleanup.hourly_round`) stays strictly read-only (dropping to the owner via `as_owner` for Git, GitHub, Pod
+and Orca queries) and writes `/var/lib/om/task-cleanup-round.json` with private mode `0600` (skipped on `--dry-run`).
+`omctl tasks clean [PROJECT] [apply] [--json]` runs only in the owner account (never as root), previews the exact plan
+without `apply`, and on `PROJECT apply` requires an existing owner-only `~/.local/state/om/task-cleanup-keep.txt`
+(fail-closed on symlink, foreign ownership, group/world-writable mode or invalid entries), re-proves all conditions
+under `cleanup_lock` and the Pod checkout lock, caps removals at 5 folders per run, never uses `--force`, deletes local
+branches only at the proved commit, and never deletes GitHub branches. The read-only root helper `om_cleanup_state.py`
+only reads: `role-reservations` answers which role worktrees ordinary worktree commands must never remove, `presentation`
+answers display bindings, `terminal-cwds` answers local Orca pane process cwds, and `folder-procs` checks registered
+task worktrees against `/proc` for live processes or bound Unix sockets. It changes nothing.
 
 **Fresh package metadata.** A fixed installed root reader refreshes only a disposable package
 database in `/var/cache/om/package-metadata`, retaining content-bound protected snapshots.
