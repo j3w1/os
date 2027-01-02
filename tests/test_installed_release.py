@@ -239,7 +239,7 @@ class AutoInstallProofTests(unittest.TestCase):
 
     def _write_log(self, obj_dir, obj_id, entries):
         obj_dir.mkdir(parents=True, exist_ok=True)
-        lines = [json.dumps({'n': idx + 1, **row}) for idx, row in enumerate(entries)]
+        lines = [json.dumps({'n': idx + 1, 'at': '2027-01-02T00:00:00Z', **row}) for idx, row in enumerate(entries)]
         (obj_dir / f'{obj_id}.jsonl').write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
     def _setup_repo_and_pod(self, root):
