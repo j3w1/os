@@ -567,15 +567,18 @@ def retire_legacy_digest_shim() -> tuple[list, list]:
         except OSError:
             return [], [LEGACY_DIGEST_SHIM]
         try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode):
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    return [], [LEGACY_DIGEST_SHIM]
+                data = b''
+                while len(data) <= len(expected):
+                    chunk = os.read(fd, len(expected) + 1 - len(data))
+                    if not chunk:
+                        break
+                    data += chunk
+            except OSError:
                 return [], [LEGACY_DIGEST_SHIM]
-            data = b''
-            while len(data) <= len(expected):
-                chunk = os.read(fd, len(expected) + 1 - len(data))
-                if not chunk:
-                    break
-                data += chunk
         finally:
             os.close(fd)
         if data != expected:

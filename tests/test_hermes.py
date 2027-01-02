@@ -2457,6 +2457,19 @@ class SeedTests(unittest.TestCase):
         self.assertNotIn('scripts/ce-om-digest.py', res['removed'])
         self.assertTrue(target_file.is_file())
 
+    def test_retired_legacy_digest_shim_read_oserror_never_aborts_seed(self):
+        import errno
+        scripts = self.home / 'scripts'
+        scripts.mkdir(parents=True)
+        legacy = scripts / 'ce-om-digest.py'
+        legacy.write_text(st.DIGEST_SHIM_TEXT)
+
+        with patch.object(st.os, 'read', side_effect=OSError(errno.EIO, 'read failed')):
+            res = st.seed(self.templates, self.release)
+        self.assertIn('scripts/ce-om-digest.py', res['kept'])
+        self.assertNotIn('scripts/ce-om-digest.py', res['removed'])
+        self.assertTrue(legacy.is_file())
+
 
 class SkillHeaderTests(unittest.TestCase):
     """Hermes reads a skill's header as YAML and drops the skill when its platforms list does not parse (4.1.0
