@@ -9055,6 +9055,81 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
             reconcile_mail('install')
 
+    def _watch_pending_pod(self, state, now, *, native=None):
+        """Retry a pending Pod placement/restore via om_release_lane.resume_pod() and alert the OS lead once per wait."""
+        import om_release_lane as lane
+        if not lane.POD_PLACE_ENABLED:
+            return None
+        res = lane.resume_pod()
+        if not isinstance(res, dict) or res.get('code') in (
+                'pod_place_disabled', 'no_pending_pod', 'lock_busy', 'pod_superseded'):
+            return None
+        pod = res.get('pod')
+        if not isinstance(pod, dict) or not pod.get('pending'):
+            return None
+        pstate = str(pod.get('state') or '')
+        is_unfinished = (pstate == 'unfinished')
+        if not is_unfinished and not pod.get('escalate_to_lead'):
+            return {'status': 'waiting', 'state': pstate}
+        tx_id = str(res.get('transaction_id') or '')
+        phase = str(pod.get('phase') or '')
+        kind = 'unfinished' if is_unfinished else 'waiting'
+        first_at = str(pod.get('first_deferred_at') or '')
+        wait_key = st.digest(['pending-pod', tx_id, phase, kind, first_at])[7:39]
+        reported = state.get('pod_wait_reported')
+        if isinstance(reported, dict) and wait_key in reported:
+            return {'status': 'already_reported', 'key': wait_key}
+        control = self.store.state()
+        if control.get('mode') != 'normal' or not control.get('setup') or self.store.foreign():
+            return {'status': 'control_inactive', 'key': wait_key}
+        quiet, _ = watch_quiet(self.store)
+        lead_run = self._dev_os_lead_run()
+        if not lead_run or lead_run in quiet:
+            return {'status': 'no_lead', 'key': wait_key}
+        blocker = pod.get('blocker') if isinstance(pod.get('blocker'), dict) else {}
+        detail = ' '.join(p for p in (
+            str(blocker.get('kind') or ''),
+            str(blocker.get('name') or ''),
+            f'pid {blocker["pid"]}' if blocker.get('pid') is not None else '',
+        ) if p)
+        status_note = str(pod.get('status_text') or pstate or 'pending')
+        reason = f'{status_note} ({detail})' if detail else status_note
+        wait_s = int(pod.get('wait_seconds') or 0)
+        next_try = str(pod.get('next_try') or 'automatic retry on the next monitor sweep')
+        bypass_cmd = pod.get('urgent_bypass_command')
+        subject = (f'OS Watch: Pod placement unfinished (tx {tx_id[:12] or "unknown"})'
+                   if is_unfinished
+                   else f'OS Watch: Pod waiting {wait_s}s ({pstate}, tx {tx_id[:12] or "unknown"})')
+        lines = [
+            f'Release lane Pod state: {pstate} (phase: {phase or "unknown"}, transaction: {tx_id or "unknown"}).',
+            f'Reason: {reason}.',
+            f'Wait duration: {wait_s}s.',
+            f'Next try: {next_try}.',
+        ]
+        if isinstance(bypass_cmd, str) and bypass_cmd.strip():
+            lines.append(f'Urgent repair bypass (OS lead word only): {bypass_cmd.strip()}')
+        else:
+            lines.append('Urgent bypass is not directly available for this state; inspect per docs/run/MAINTAIN.md.')
+        from om_admin_fam_pod import Native, SERVICE_SENDER, send_to_run
+        outcome = send_to_run(
+            native or Native('os', store=self.store), lead_run, subject, '\n'.join(lines),
+            retry_request=watch_request('pending-pod:' + wait_key + ':' + lead_run),
+            sender_handle=SERVICE_SENDER, wake=True, timeout=OPERATION_MAIL_S,
+            task_deadline_ns=time.monotonic_ns() + OPERATION_MAIL_S * 1_000_000_000,
+        )
+        if outcome.get('state') != 'verified':
+            return {'status': 'send_failed', 'key': wait_key}
+        marks = state.get('pod_wait_reported')
+        if not isinstance(marks, dict):
+            marks = {}
+            state['pod_wait_reported'] = marks
+        marks[wait_key] = now
+        while len(marks) > 32:
+            del marks[min(marks, key=lambda k: marks[k] if isinstance(marks[k], (int, float)) else 0)]
+        with contextlib.suppress(OSError, st.StoreError):
+            self.save(state)
+        return {'status': 'reported', 'key': wait_key, 'to': lead_run}
+
     def _watch_delivery_pressure(self, epoch):
         import pwd
 
@@ -11862,6 +11937,10 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             if state['watch'].get('status') == 'failed':
                 with contextlib.suppress(Exception):
                     self.save(state)
+            try:
+                self._watch_pending_pod(state, now)
+            except Exception:
+                pass
             current_boot = st.boot_id()
             findings, covers, extra = self.collect(state)
             step_done('checks')
