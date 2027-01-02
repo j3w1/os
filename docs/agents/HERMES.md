@@ -1192,12 +1192,12 @@ machine are not known here, so after a recovery the count can be low. The cap is
 not proof of no overage: keep GitHub's own spending limit at zero.
 
 GitHub meters the repository's LFS as one, so the count covers every encrypted payload on every
-branch: `payload/*.age` on `main` and the OM Browser backups' `om-browser/payload/*.age` alike.
+branch: `payload/*.age` on `main` and the OM Browser backups' `ce-browser/payload/*.age` alike.
 
 ### OM Browser backups in the same repository
 
 `sudo omctl host browser backup apply` publishes encrypted OM Browser backups to this repository,
-on their own branch, `om-browser` (`om-browser/payload/<UTC time>.tar.zst.age` in Git LFS, with a
+on their own branch, `ce-browser` (`ce-browser/payload/<UTC time>.tar.zst.age` in Git LFS, with a
 record of numbers beside each), from their own root-only checkout,
 `/home/om-hermes-preserve/browser-repo`. They use the same deploy key, pinned host key, LFS endpoint
 and `lfs_cap_bytes`, and never touch `main`: Hermes's read-back and `Export-HermesRestore.ps1` fetch

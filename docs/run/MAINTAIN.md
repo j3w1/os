@@ -1026,6 +1026,33 @@ no maintenance/reboot, no irreversible `GENERATED_CONFIG` / `admin-migrate` / `r
   atomic exchange back to the prior copy if not yet swapped, reconciles aliases and affected
   active units, re-verifies prior identity and integrity, and settles `FAILED_RESTORED` (or
   `FAILED restore_failed`).
+- **Urgent OS installation while Pod waits (`pod_placement_pending`):** An agent uses this only for
+  an urgent repair on the word of the OS lead. When a waiting Pod (`waiting_place` or
+  `waiting_restore`, with no in-flight attempt) blocks an urgent OS installation, clear the Pod wait
+  without ending running Pod work or losing `/var/lib/om/rollback/pod-<id>`:
+
+  ```bash
+  sudo python3 -I /usr/local/lib/om/lib/om_release_lane.py defer-pod --transaction <id>
+  ```
+
+  `defer-pod` keeps `COMPLETE` on an already-accepted OS or settles `ACCEPT` / `RESTORE` (at
+  `pod_restore`) to `HOLD` (`pod_deferred_for_urgent_repair`), leaves running Pod processes and
+  `/var/lib/om/rollback/pod-<id>` untouched (still protected by `rollback_dependencies`), and prints
+  one plain sentence stating whether Pod remains on the earlier copy or the newer copy (`waiting_restore`
+  means OS is already back on the earlier release while Pod is still on the newer copy). A hand-started
+  `sudo omctl host update apply` (including on the same version) or a lane installation can then
+  proceed. If Pod is `unfinished` or has an in-flight attempt, `defer-pod` first retries Pod and allows
+  the bypass only when live Pod files match, by digest under the lock, either the full earlier snapshot
+  or the full candidate. If it refuses (`pod_unfinished_unverified`), do not kill running Pod work or
+  delete the lane journal:
+  1. Wait for active Pod callers to exit and inspect `~/.agents/skills/pod`, `~/.claude/skills/pod`,
+     `~/.local/bin/pod`, and `~/.local/share/pod/install.json` against
+     `/var/lib/om/rollback/pod-<id>/snapshot.json`.
+  2. Check whether `install.json` is stuck in `installing` or whether the bundle, link, and launcher
+     disagree with both the earlier snapshot and the candidate.
+  3. Once active Pod callers have exited, run the idempotent Pod retry or reconcile Pod offline from
+     the verified installed OS release or `/var/lib/om/rollback/pod-<id>`, then re-run `defer-pod`
+     (if still waiting) and `sudo omctl host update apply`.
 - **Unreadable `/var/lib/om/release-lane.json`:** Inspect with
   `sudo stat --format='%F %U:%G %a %s' /var/lib/om/release-lane.json` and repair `root:root 0600`
   permissions or follow the manual journal move-aside procedure below before re-running

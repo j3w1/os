@@ -211,6 +211,7 @@
  "test_start_ready": 3.2,
  "test_style": 3.2,
  "test_system_view": 6.8,
+ "test_task_cleanup_apply": 2.5,
  "test_tasks_ask": 2.0,
  "test_telegram_relay": 139.1,
  "test_toolchain": 7.6,

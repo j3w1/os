@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,12 +33,17 @@ JOB = re.compile(r'[0-9a-f]{40}-[0-9a-f]{32}\Z')
 INSTALL = '/usr/local/bin/omctl'
 PROJECT = 'os'
 FROZEN_MODULES = (
-    'om_admin_fam_pod', 'om_admin_store', 'om_agents', 'om_browser_instances',
+    'om_admin_fam_pod', 'om_admin_store', 'om_agents', 'om_auto_install',
+    'om_auto_install_proof', 'om_browser_instances',
     'om_core', 'om_installed_release', 'om_kit', 'om_owner_pts',
     'om_owner_requests', 'om_phone_cards', 'om_pod_reads', 'om_policy',
     'om_process_tree', 'om_project_contract', 'om_redact', 'om_release_lane',
-    'om_roles_thin', 'om_settings', 'om_telegram_relay',
+    'om_review_risk', 'om_roles_thin', 'om_settings', 'om_telegram_relay',
 )
+BLOCKED_VERSIONS_PATH = pathlib.Path('/var/lib/om/release-blocked-versions.json')
+AUTO_NOTICE_PATH = pathlib.Path('/var/lib/om/release-auto-notices.json')
+IN_LOCK_PROOF_TIMEOUT_S = 30.0
+_BLOCKED_STATUSES = frozenset({'started', 'failed', 'reversed'})
 
 
 class TransactionChanged(ValueError):
@@ -1038,6 +1044,209 @@ class LocalOrca:
 
         result = core.orca_run(run, '/usr/local/bin/orca-ide', (*words, '--environment', 'local'))
         return parse_orca(*result, orchestration=words[:1] == ('orchestration',))
+
+
+def _atomic_json_write(path: pathlib.Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp')
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(data, f, sort_keys=True, indent=2)
+            f.write('\n')
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        dir_fd = os.open(str(path.parent), os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def read_blocked_versions(path: pathlib.Path = BLOCKED_VERSIONS_PATH, *, expected_uid: int = 0) -> dict | None:
+    """Read /var/lib/om/release-blocked-versions.json fail-closed. Missing, damaged, foreign-owned or writable => None."""
+    import om_auto_install as ai
+
+    try:
+        st_info = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st_info.st_mode) or st_info.st_uid != expected_uid or (st_info.st_mode & 0o022):
+        return None
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, 'r', encoding='utf-8') as f:
+            raw = json.loads(f.read(262144))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    failed, reversed_ = [], []
+    for ver, entry in raw.items():
+        if (ai.parse_version(ver) is None
+                or not isinstance(entry, dict) or entry.get('status') not in _BLOCKED_STATUSES):
+            return None
+        (reversed_ if entry['status'] == 'reversed' else failed).append(ver)
+    return {'failed': tuple(sorted(failed)), 'reversed': tuple(sorted(reversed_)), 'entries': raw}
+
+
+def ensure_blocked_versions_file(path: pathlib.Path = BLOCKED_VERSIONS_PATH) -> None:
+    """Create an empty blocked-versions file if absent; never overwrite an existing file."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        _atomic_json_write(path, {})
+
+
+def record_blocked_version(version: str, *, status: str, commit: str = '', reason: str = '',
+                           path: pathlib.Path = BLOCKED_VERSIONS_PATH, expected_uid: int = 0) -> None:
+    import om_auto_install as ai
+
+    if status not in _BLOCKED_STATUSES:
+        raise ValueError(f'Unknown blocked version status: {status}')
+    if ai.parse_version(version) is None:
+        raise ValueError(f'Invalid OS version: {version!r}')
+    cur = read_blocked_versions(path, expected_uid=expected_uid)
+    if cur is None:
+        if status == 'reversed' and not path.exists() and not path.is_symlink():
+            entries = {}
+        else:
+            raise ValueError('Blocked versions file is missing, damaged, or untrusted.')
+    else:
+        entries = dict(cur['entries'])
+    entries[version] = {'status': status, 'commit': str(commit)[:40], 'reason': str(reason)[:200], 'at': int(time.time())}
+    _atomic_json_write(path, entries)
+
+
+def settle_blocked_version(version: str, *, succeeded: bool, commit: str = '', reason: str = '',
+                           path: pathlib.Path = BLOCKED_VERSIONS_PATH, expected_uid: int = 0) -> None:
+    import om_auto_install as ai
+
+    if ai.parse_version(version) is None:
+        raise ValueError(f'Invalid OS version: {version!r}')
+    cur = read_blocked_versions(path, expected_uid=expected_uid)
+    if cur is None:
+        return
+    entries = dict(cur['entries'])
+    existing = (entries.get(version) or {}).get('status')
+    if succeeded:
+        if existing == 'started':
+            entries.pop(version, None)
+            _atomic_json_write(path, entries)
+    elif existing != 'reversed':
+        entries[version] = {'status': 'failed', 'commit': str(commit)[:40], 'reason': str(reason)[:200], 'at': int(time.time())}
+        _atomic_json_write(path, entries)
+
+
+def record_auto_notice(version: str, code: str, message: str, *, path: pathlib.Path = AUTO_NOTICE_PATH) -> bool:
+    """Persist one notice per (version, code). Returns True on first sight, False on repeats."""
+    key = f'{version}:{code}'
+    raw = {}
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, 'r', encoding='utf-8') as f:
+            parsed = json.loads(f.read(262144))
+            if isinstance(parsed, dict):
+                raw = parsed
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        raw = {}
+    if key in raw:
+        return False
+    raw[key] = {'at': int(time.time()), 'message': str(message)[:240]}
+    if len(raw) > 200:
+        def _at(k):
+            v = raw[k].get('at', 0) if isinstance(raw[k], dict) else 0
+            return v if type(v) in (int, float) else 0
+        for old_k in sorted(raw, key=_at)[:len(raw) - 200]:
+            raw.pop(old_k, None)
+    _atomic_json_write(path, raw)
+    return True
+
+
+def collect_unattended_proof(installed_commit: str, target_commit: str, *,
+                             repo_dir: pathlib.Path | None = None,
+                             timeout: float = IN_LOCK_PROOF_TIMEOUT_S,
+                             changed_paths=None, risk_runner=None, proof_reader=None,
+                             git_runner=None) -> dict:
+    """Run owner-privileged git diff, risk classification, and isolated Pod deep-review proof within one bounded timeout."""
+    import om_auto_install_proof as proof_mod
+    import om_review_risk as risk_mod
+
+    if not (isinstance(installed_commit, str) and COMMIT.fullmatch(installed_commit)
+            and isinstance(target_commit, str) and COMMIT.fullmatch(target_commit)):
+        return {'ok': False, 'timed_out': False, 'problems': ('Commits must be full 40-hex SHA1 strings.',)}
+    repo = core.HOME / 'dev' / PROJECT if repo_dir is None else pathlib.Path(repo_dir)
+    deadline = time.monotonic() + float(timeout)
+    mode_protected = set()
+    if changed_paths is None:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            return {'ok': False, 'timed_out': True, 'problems': ('proof timeout before git diff',)}
+        cmd = core.as_owner(['/usr/bin/git', '--no-replace-objects', '-C', str(repo), 'diff', '--raw', '-z',
+                             '--no-abbrev', '--no-renames', '--no-relative', '--ignore-submodules=none',
+                             installed_commit, target_commit, '--'])
+        try:
+            cp = (subprocess.run if git_runner is None else git_runner)(
+                cmd, cwd='/', env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'},
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=rem, check=False)
+        except subprocess.TimeoutExpired:
+            return {'ok': False, 'timed_out': True, 'problems': ('git diff timed out',)}
+        except (OSError, subprocess.SubprocessError):
+            return {'ok': False, 'timed_out': False, 'problems': ('git diff failed',)}
+        if cp.returncode != 0:
+            return {'ok': False, 'timed_out': False, 'problems': ('git diff failed',)}
+        if cp.stdout and not cp.stdout.endswith(b'\0'):
+            return {'ok': False, 'timed_out': False, 'problems': ('git diff output not NUL-terminated',)}
+        parts = os.fsdecode(cp.stdout).split('\0')[:-1] if cp.stdout else []
+        if len(parts) % 2:
+            return {'ok': False, 'timed_out': False, 'problems': ('git diff output malformed',)}
+        parsed_paths = []
+        for meta, path in zip(parts[::2], parts[1::2], strict=True):
+            fields = meta.split()
+            if len(fields) < 5 or not fields[0].startswith(':') or not path:
+                return {'ok': False, 'timed_out': False, 'problems': ('git diff metadata malformed',)}
+            old_mode, new_mode = fields[0], fields[1]
+            parsed_paths.append(path)
+            if not (new_mode == '100644' and old_mode in (':000000', ':100644')):
+                mode_protected.add(path)
+        changed_paths = tuple(parsed_paths)
+    else:
+        changed_paths = tuple(changed_paths)
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        return {'ok': False, 'timed_out': True, 'problems': ('proof timeout before risk check',)}
+    risk_named = tuple(risk_runner(changed_paths) if risk_runner
+                       else (p for p in changed_paths if not risk_mod.is_light(p)))
+    protected = tuple(sorted(set(risk_named) | mode_protected))
+    program_changed = any(not risk_mod.is_light(p) for p in changed_paths)
+    if program_changed and not protected:
+        return {'ok': False, 'timed_out': False, 'risk_empty': True,
+                'problems': ('Program files changed but om_review_risk named no protected files.',)}
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        return {'ok': False, 'timed_out': True, 'problems': ('proof timeout before proof reader',)}
+    res = (proof_reader(repo, installed_commit, target_commit, protected, timeout=rem)
+           if proof_reader else proof_mod.read_deep_review_proof(
+               repo, installed_commit, target_commit, protected, timeout=rem))
+    if time.monotonic() > deadline:
+        return {'ok': False, 'timed_out': True, 'problems': ('in-lock proof exceeded time limit',)}
+    if res is None:
+        return {'ok': False, 'timed_out': False, 'risk_empty': False, 'protected': protected,
+                'changed_blobs': {}, 'reviewed_blobs': {}, 'waived_or_words': {},
+                'problems': ('Deep-review proof is missing or unreadable (no proof).',)}
+    waived = dict(res.get('waived_or_words') or {})
+    covered = dict(res.get('covered') or {})
+    changed_blobs = {**covered, **dict(res.get('uncovered') or {})}
+    reviewed_blobs = {k: v for k, v in covered.items() if k not in waived}
+    return {'ok': True, 'timed_out': False, 'risk_empty': False,
+            'protected': protected, 'changed_blobs': changed_blobs,
+            'reviewed_blobs': reviewed_blobs, 'waived_or_words': waived,
+            'problems': tuple(res.get('problems') or ())}
 
 
 if __name__ == '__main__':

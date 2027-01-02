@@ -108,6 +108,9 @@ The Antigravity Claude-and-GPT quota pool (`agy-claude`, covering `antigravity/c
 
 ## Quota
 
+Quota reading, `omctl agents quota`, 0%-per-pool / Codex-credits policy, conditional pauses, and the boundary with
+token-counting modules live in [ADMIN.md#quota-handover](../run/ADMIN.md#quota-handover).
+
 - **Disable dominated `xhigh` routes in live Pod `config.yaml`** (keep `registry.json` truthful):
   `codex/gpt-6.1-terra/xhigh`, `codex/gpt-6.2-sol/xhigh`, `claude/claude-sonnet-5-5/xhigh`, `claude/claude-fable-5-2/xhigh`. Sol and Terra xhigh are disabled; GPT-6.3 Astra is on at `low`, `medium` and `high` only (`xhigh` and `max` are off; no persistent mode), GPT-6.2 Astra is removed everywhere with no rollback, and Sol ultra remains an open question for j3w1.
 - **Keep `xhigh` on the Pareto-frontier tier:** `gemini-4-neon/xhigh`, plus any explicit seat override j3w1 names.

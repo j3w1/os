@@ -30,7 +30,7 @@ GITHUB_LABEL_DELETE_DUTY = 'github-label-delete'
 # These are actual registry rows, not prefixes or a second operation registry.
 HOST = frozenset({
     'ce.update_status', 'ce.projects', 'ce.previews', 'ce.evidence', 'ce.orca', 'ce.host_check', 'ce.net',
-    'dev.journal', 'dev.release.plan', 'dev.release.install', 'dev.system.maintain', 'dev.config.replace',
+    'dev.journal', 'dev.release.plan', 'dev.release.install', 'dev.release.auto_install_on', 'dev.system.maintain', 'dev.config.replace',
     'dev.hermes.restart', 'dev.hermes.configure', 'dev.unit.start', 'dev.preview.down',
     'dev.host.check', 'dev.orca.status', 'dev.orca.maintain', 'dev.reboot',
     'edge.health', 'edge.preview.list', 'edge.preview.remove',
