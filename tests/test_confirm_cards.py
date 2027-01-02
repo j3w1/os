@@ -2923,14 +2923,14 @@ class DrainCardTests(CardCase):
         prop = self.propose('dev.orca.maintain', {'action': 'restart', 'drain': True}, client_ref='pod-hold')
         row = self.shown(prop['card'])
         expected = ['--drain', 'codex', '--drain', 'claude', '--drain', 'antigravity',
-                    '--owner', 'ce-dev-drained', '--reason', 'DRAINED card ' + row['id'] + ' out', '--ttl', '3600']
+                    '--owner', 'om-drained', '--reason', 'DRAINED card ' + row['id'] + ' out', '--ttl', '3600']
         self.assertIn(expected, self.pod_commands)
         self.pod_paused['codex'] = {'reason': 'an independent owner pause'}
         self.pod_drained.pop('codex')
         declined = self.tap(row, option=1)
         with patch('om_admin_fam_pod.send_to_run', return_value={'state': 'unknown'}):
             self.deliver(declined['id'])
-        self.assertIn(['--unpause', 'claude', '--unpause', 'antigravity', '--owner', 'ce-dev-drained'],
+        self.assertIn(['--unpause', 'claude', '--unpause', 'antigravity', '--owner', 'om-drained'],
                       self.pod_commands)
         self.assertIn('codex', self.pod_paused)
         self.admin._gate(caps.get('dev.roles.start'))

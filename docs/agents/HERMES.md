@@ -925,10 +925,27 @@ sudo omctl host hermes preserve apply
 | OS's guide, `skills/ce-operator/` | Never preserved: it is the installed release's, mounted read-only; a restore keeps its empty mount point, and OS's helper units run without the mount |
 
 **What `preserve apply` does.** It pauses only Hermes for a consistent capture and resumes it
-before uploading. Nothing on GitHub is readable: the four parts are age-encrypted, and the manifest,
+before uploading. Nothing on `main` is readable: the four parts are age-encrypted, and the manifest,
 the commit and the messages name no file, folder, database or link. It commits without force, uploads the encrypted objects and reads them back
 from a fresh clone. An unchanged state makes no commit. Remote edits, a lost push answer, storage
 over the cap and an incomplete capture all stop safely without advancing `main`.
+
+- **Reading copy (`readable` branch).** Only after the encrypted backup is pushed, read back,
+  recorded, reported finished and its management lock released, `preserve apply` updates a
+  reading-only copy of the notes (`SOUL.md`, `memories/`, personal or edited `skills/`, `hooks/`,
+  `scripts/`, `cron/jobs.json` and `config.yaml.sanitized`) on branch `readable` of the same
+  private repository. The backup branch must never be `readable`. A restore never uses the
+  `readable` branch, and any fault or timeout in the reading copy warns and never stops, changes or
+  delays a backup or a restore. Unmodified shipped skill files are not shown; both paths (file and
+  folder names) and exact UTF-8 content are checked with `om_redact.sanitize`, and anything
+  flagged, non-UTF-8, oversized or causing a check error is not shown. The copy ends with one
+  counts-only line (`shown`, `shipped not shown`, `not shown by the check`) and puts no file names
+  in logs or errors. Nothing readable is published unless GitHub confirms directly before the push
+  that the repository is private. Pushes are normal without force: deleted or newly held-back files
+  disappear from the newest commit, while older versions stay in the `readable` branch's Git
+  history. The temporary working folder and its `.git` data live in memory under
+  `/run/om-hermes-readable`, are removed after every run or stop, and any leftover is cleared
+  before the next run starts.
 
 - **What cannot be read stops it.** A file, a folder or a database that is unreadable, busy or damaged, or that a
   restore would refuse, stops the backup before a commit. The message gives the number; the names are in
@@ -1038,7 +1055,9 @@ The previous Hermes stays complete beside the live home (`/home/om-hermes/.herme
 until you remove it or run another live restore.
 
 - **Go back to the previous Hermes (after completion or any interruption):**
-  `sudo omctl host hermes restore --rollback apply`
+  `sudo omctl host hermes restore --rollback` previews first; rolling back a completed restore warns that it
+  deletes the restored Hermes and everything written since the restore time, and
+  `sudo omctl host hermes restore --rollback apply` asks for typed confirmation (`ROLLBACK-HERMES`).
 - **Continue an interrupted live restore:**
   `sudo omctl host hermes restore --continue apply`
 
@@ -1173,12 +1192,12 @@ machine are not known here, so after a recovery the count can be low. The cap is
 not proof of no overage: keep GitHub's own spending limit at zero.
 
 GitHub meters the repository's LFS as one, so the count covers every encrypted payload on every
-branch: `payload/*.age` on `main` and the OM Browser backups' `om-browser/payload/*.age` alike.
+branch: `payload/*.age` on `main` and the OM Browser backups' `ce-browser/payload/*.age` alike.
 
 ### OM Browser backups in the same repository
 
 `sudo omctl host browser backup apply` publishes encrypted OM Browser backups to this repository,
-on their own branch, `om-browser` (`om-browser/payload/<UTC time>.tar.zst.age` in Git LFS, with a
+on their own branch, `ce-browser` (`ce-browser/payload/<UTC time>.tar.zst.age` in Git LFS, with a
 record of numbers beside each), from their own root-only checkout,
 `/home/om-hermes-preserve/browser-repo`. They use the same deploy key, pinned host key, LFS endpoint
 and `lfs_cap_bytes`, and never touch `main`: Hermes's read-back and `Export-HermesRestore.ps1` fetch

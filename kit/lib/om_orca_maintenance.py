@@ -2346,8 +2346,22 @@ def describe(inv) -> str:
 # ---------- holding and reopening new work ----------
 
 POD_DRAIN_AGENTS = ('codex', 'claude', 'antigravity')
-POD_DRAIN_OWNER = 'ce-dev-drained'
-POD_MAINT_OWNER = 'ce-dev-drain'
+POD_DRAIN_OWNER = 'om-drained'
+LEGACY_POD_DRAIN_OWNER = 'ce-dev-drained'
+POD_DRAIN_OWNERS = (POD_DRAIN_OWNER, LEGACY_POD_DRAIN_OWNER)
+POD_MAINT_OWNER = 'om-drain'
+LEGACY_POD_MAINT_OWNER = 'ce-dev-drain'
+POD_MAINT_OWNERS = (POD_MAINT_OWNER, LEGACY_POD_MAINT_OWNER)
+
+
+def _group_agents_by_owner(agents, entries, owners):
+    """Group agents by their stored Pod hold owner in deterministic owner order."""
+    groups = []
+    for owner in owners:
+        matched = [agent for agent in agents if entries.get(agent, {}).get('owner') == owner]
+        if matched:
+            groups.append((owner, matched))
+    return groups
 _POD_HOLD_FAILURE_REASONS = {
     'pod_hold_record': 'pod_hold_record_unreadable',
     'pod_hold_release_prior': 'pod_hold_release_failed',
@@ -2569,6 +2583,7 @@ def _acquire_maint_pod_hold(store, op_id: str, ttl: int, *, check_authority=None
             raise StepError('hold', str(error), definite=True) from None
         now_before = float(now_fn())
         to_drain = []
+        drain_owners = {}
         independent = {}
         existing_maint_untils = []
         live_prior_maint_agents = []
@@ -2580,20 +2595,23 @@ def _acquire_maint_pod_hold(store, op_id: str, ttl: int, *, check_authority=None
             d_entry = drained.get(agent)
             d_active, d_until = _hold_active_at(d_entry, now_before)
             # a1.1: Refuse standalone drain while an active DRAINED confirmation card governs Pod dispatch.
-            if d_active and (_is_drained_card_hold(d_entry) or d_entry.get('owner') == POD_DRAIN_OWNER):
+            if d_active and (_is_drained_card_hold(d_entry) or d_entry.get('owner') in POD_DRAIN_OWNERS):
                 raise StepError(
                     'hold',
                     'An active DRAINED confirmation card currently governs Pod coordinator dispatch; '
                     'wait for it to settle before starting a standalone drain.',
                     definite=True,
                 )
-            if d_active and d_entry.get('owner') != POD_MAINT_OWNER:
+            if d_active and d_entry.get('owner') not in POD_MAINT_OWNERS:
                 independent[agent] = (d_entry, d_until)
                 continue
-            if d_active and d_entry.get('owner') == POD_MAINT_OWNER:
+            if d_active and d_entry.get('owner') in POD_MAINT_OWNERS:
                 live_prior_maint_agents.append(agent)
+                drain_owners[agent] = d_entry['owner']
                 if d_until is not None:
                     existing_maint_untils.append(d_until)
+            else:
+                drain_owners[agent] = POD_MAINT_OWNER
             to_drain.append(agent)
         # Refuse partial adoption or cross-operation mutation of another operation's live om-drain holds:
         # if all 3 providers are already covered by an earlier drain hold for the requested window, preserve
@@ -2641,6 +2659,11 @@ def _acquire_maint_pod_hold(store, op_id: str, ttl: int, *, check_authority=None
         if callable(check_authority):
             check_authority()
         reason = 'Orca drain ' + op_id
+        drain_groups = [
+            (owner, [agent for agent in to_drain if drain_owners[agent] == owner])
+            for owner in POD_MAINT_OWNERS
+        ]
+        drain_groups = [(owner, group) for owner, group in drain_groups if group]
         # Durable intent BEFORE native Pod write so abort/resume/status can clear any partial or unverified hold.
         task_unit = ('om-hermes-task-' + uuid.uuid4().hex[:12]) if os.geteuid() == 0 else None
         task_deadline = (time.monotonic_ns() + 15_000_000_000) if task_unit is not None else None
@@ -2668,32 +2691,44 @@ def _acquire_maint_pod_hold(store, op_id: str, ttl: int, *, check_authority=None
                 except OSError:
                     pass
                 raise
-        tok_u = _POD_TASK_UNIT.set(task_unit)
-        tok_d = _POD_TASK_DEADLINE.set(task_deadline)
-        try:
-            rc, out = pod_models(
-                *(word for agent in to_drain for word in ('--drain', agent)),
-                '--owner', POD_MAINT_OWNER, '--reason', reason, '--ttl', str(effective_ttl),
-            )
-        finally:
-            _POD_TASK_DEADLINE.reset(tok_d)
-            _POD_TASK_UNIT.reset(tok_u)
-        if out == 'task_cleanup_unknown' or out.startswith('task_cleanup_unknown:'):
-            unit = out.split(':', 1)[1] if ':' in out else ''
-            intent['state'] = 'task_cleanup_unknown'
-            if unit:
-                intent['unit'] = unit
-            try:
+        rc, out = 0, ''
+        for idx, (owner, group) in enumerate(drain_groups):
+            if idx > 0 and os.geteuid() == 0:
+                task_unit = 'om-hermes-task-' + uuid.uuid4().hex[:12]
+                task_deadline = time.monotonic_ns() + 15_000_000_000
+                task_boot = c.boot_id()
+                intent['unit'] = task_unit
+                intent['deadline_ns'] = task_deadline
+                intent['boot_id'] = task_boot
                 st.write_atomic(path, st.canonical(intent))
-            except OSError:
-                pass
-            raise StepError(
-                'hold',
-                'Pod drain task could not be confirmed stopped (task_cleanup_unknown); '
-                'run resume or check pod models status.',
-                definite=False,
-                data={'pod_hold_uncertain': True, 'task_cleanup_unknown': True},
-            )
+            tok_u = _POD_TASK_UNIT.set(task_unit)
+            tok_d = _POD_TASK_DEADLINE.set(task_deadline)
+            try:
+                rc, out = pod_models(
+                    *(word for agent in group for word in ('--drain', agent)),
+                    '--owner', owner, '--reason', reason, '--ttl', str(effective_ttl),
+                )
+            finally:
+                _POD_TASK_DEADLINE.reset(tok_d)
+                _POD_TASK_UNIT.reset(tok_u)
+            if out == 'task_cleanup_unknown' or out.startswith('task_cleanup_unknown:'):
+                unit = out.split(':', 1)[1] if ':' in out else ''
+                intent['state'] = 'task_cleanup_unknown'
+                if unit:
+                    intent['unit'] = unit
+                try:
+                    st.write_atomic(path, st.canonical(intent))
+                except OSError:
+                    pass
+                raise StepError(
+                    'hold',
+                    'Pod drain task could not be confirmed stopped (task_cleanup_unknown); '
+                    'run resume or check pod models status.',
+                    definite=False,
+                    data={'pod_hold_uncertain': True, 'task_cleanup_unknown': True},
+                )
+            if rc:
+                break
         try:
             paused_after, drained_after = _pod_holds()
         except _PodHoldError as error:
@@ -2704,7 +2739,7 @@ def _acquire_maint_pod_hold(store, op_id: str, ttl: int, *, check_authority=None
         owned_active = [
             agent for agent in to_drain
             if not _hold_active_at(paused_after.get(agent), now_after)[0]
-            and drained_after.get(agent, {}).get('owner') == POD_MAINT_OWNER
+            and drained_after.get(agent, {}).get('owner') == drain_owners[agent]
             and not _is_drained_card_hold(drained_after.get(agent))
             and _hold_active_at(drained_after.get(agent), now_after)[0]
         ]
@@ -2774,7 +2809,7 @@ def _release_maint_pod_hold_locked(store, *, op_id: str | None = None, check_aut
     to_unpause = [
         agent for agent in POD_DRAIN_AGENTS
         if agent not in paused
-        and drained.get(agent, {}).get('owner') == POD_MAINT_OWNER
+        and drained.get(agent, {}).get('owner') in POD_MAINT_OWNERS
         and not _is_drained_card_hold(drained.get(agent))
     ]
     if to_unpause:
@@ -2810,65 +2845,66 @@ def _release_maint_pod_hold_locked(store, *, op_id: str | None = None, check_aut
                 except OSError:
                     pass
 
-        unpause_unit = ('om-hermes-task-' + uuid.uuid4().hex[:12]) if os.geteuid() == 0 else None
-        unpause_deadline = (time.monotonic_ns() + 15_000_000_000) if unpause_unit is not None else None
-        unpause_boot = None
-        if unpause_unit is not None:
-            import om_admin_store as st
-            import om_core as c
-            unpause_boot = c.boot_id()
-            releasing_rec = dict(record) if isinstance(record, dict) else {
-                'op': op_id or 'maint-pod-hold', 'agents': list(active_owned),
-            }
-            releasing_rec['state'] = 'releasing'
-            releasing_rec['unit'] = unpause_unit
-            releasing_rec['deadline_ns'] = unpause_deadline
-            releasing_rec['boot_id'] = unpause_boot
-            st.write_atomic(path, st.canonical(releasing_rec))
-            has_file = True
-        tok_u = _POD_TASK_UNIT.set(unpause_unit)
-        tok_d = _POD_TASK_DEADLINE.set(unpause_deadline)
-        try:
-            rc, unpause_out = pod_models(
-                *(word for agent in to_unpause for word in ('--unpause', agent)), '--owner', POD_MAINT_OWNER,
-            )
-        finally:
-            _POD_TASK_DEADLINE.reset(tok_d)
-            _POD_TASK_UNIT.reset(tok_u)
-        if rc:
-            if unpause_out == 'task_cleanup_unknown' or str(unpause_out).startswith('task_cleanup_unknown:'):
-                u = unpause_out.split(':', 1)[1] if ':' in str(unpause_out) else (unpause_unit or '')
-                try:
-                    import om_admin_store as st
-                    unknown_rec = dict(record) if isinstance(record, dict) else {
-                        'op': op_id or 'maint-pod-hold', 'agents': list(active_owned),
-                    }
-                    unknown_rec['state'] = 'task_cleanup_unknown'
-                    if u:
-                        unknown_rec['unit'] = u
-                    if unpause_deadline is not None:
-                        unknown_rec['deadline_ns'] = unpause_deadline
-                    if unpause_boot:
-                        unknown_rec['boot_id'] = unpause_boot
-                    st.write_atomic(path, st.canonical(unknown_rec))
-                except OSError:
-                    pass
-                return {'released': [], 'expired_cleaned': [], 'failed': True, 'had_record': True}
-            if unpause_unit is not None and isinstance(record, dict):
-                try:
-                    import om_admin_store as st
-                    st.write_atomic(path, st.canonical(record))
-                except OSError:
-                    pass
-            else:
-                _retain_native_receipt('retained after failed Pod unpause')
-            return {'released': [], 'expired_cleaned': [], 'failed': True, 'had_record': has_file}
+        for owner, group in _group_agents_by_owner(to_unpause, drained, POD_MAINT_OWNERS):
+            unpause_unit = ('om-hermes-task-' + uuid.uuid4().hex[:12]) if os.geteuid() == 0 else None
+            unpause_deadline = (time.monotonic_ns() + 15_000_000_000) if unpause_unit is not None else None
+            unpause_boot = None
+            if unpause_unit is not None:
+                import om_admin_store as st
+                import om_core as c
+                unpause_boot = c.boot_id()
+                releasing_rec = dict(record) if isinstance(record, dict) else {
+                    'op': op_id or 'maint-pod-hold', 'agents': list(active_owned),
+                }
+                releasing_rec['state'] = 'releasing'
+                releasing_rec['unit'] = unpause_unit
+                releasing_rec['deadline_ns'] = unpause_deadline
+                releasing_rec['boot_id'] = unpause_boot
+                st.write_atomic(path, st.canonical(releasing_rec))
+                has_file = True
+            tok_u = _POD_TASK_UNIT.set(unpause_unit)
+            tok_d = _POD_TASK_DEADLINE.set(unpause_deadline)
+            try:
+                rc, unpause_out = pod_models(
+                    *(word for agent in group for word in ('--unpause', agent)), '--owner', owner,
+                )
+            finally:
+                _POD_TASK_DEADLINE.reset(tok_d)
+                _POD_TASK_UNIT.reset(tok_u)
+            if rc:
+                if unpause_out == 'task_cleanup_unknown' or str(unpause_out).startswith('task_cleanup_unknown:'):
+                    u = unpause_out.split(':', 1)[1] if ':' in str(unpause_out) else (unpause_unit or '')
+                    try:
+                        import om_admin_store as st
+                        unknown_rec = dict(record) if isinstance(record, dict) else {
+                            'op': op_id or 'maint-pod-hold', 'agents': list(active_owned),
+                        }
+                        unknown_rec['state'] = 'task_cleanup_unknown'
+                        if u:
+                            unknown_rec['unit'] = u
+                        if unpause_deadline is not None:
+                            unknown_rec['deadline_ns'] = unpause_deadline
+                        if unpause_boot:
+                            unknown_rec['boot_id'] = unpause_boot
+                        st.write_atomic(path, st.canonical(unknown_rec))
+                    except OSError:
+                        pass
+                    return {'released': [], 'expired_cleaned': [], 'failed': True, 'had_record': True}
+                if unpause_unit is not None and isinstance(record, dict):
+                    try:
+                        import om_admin_store as st
+                        st.write_atomic(path, st.canonical(record))
+                    except OSError:
+                        pass
+                else:
+                    _retain_native_receipt('retained after failed Pod unpause')
+                return {'released': [], 'expired_cleaned': [], 'failed': True, 'had_record': has_file}
         try:
             _, drained_after = _pod_holds()
         except _PodHoldError:
             _retain_native_receipt('retained after unverified Pod unpause')
             raise
-        if any(drained_after.get(agent, {}).get('owner') == POD_MAINT_OWNER
+        if any(drained_after.get(agent, {}).get('owner') in POD_MAINT_OWNERS
                and not _is_drained_card_hold(drained_after.get(agent)) for agent in to_unpause):
             _retain_native_receipt('retained after failed Pod unpause')
             return {'released': [], 'expired_cleaned': [], 'failed': True, 'had_record': has_file}
@@ -2961,13 +2997,13 @@ def _inspect_maint_pod_hold(store, *, now=None, clock=None) -> dict:
         p_active, p_until = _hold_active_at(paused.get(agent), now_s)
         d_entry = drained.get(agent)
         d_active, d_until = _hold_active_at(d_entry, now_s)
-        if not p_active and d_active and d_entry.get('owner') == POD_MAINT_OWNER and not _is_drained_card_hold(d_entry):
+        if not p_active and d_active and d_entry.get('owner') in POD_MAINT_OWNERS and not _is_drained_card_hold(d_entry):
             active_maint.append(agent)
             active_entries[agent] = d_entry
             covered_agents.append(agent)
             if d_until is not None:
                 untils.append(d_until)
-        elif not p_active and d_active and (_is_drained_card_hold(d_entry) or d_entry.get('owner') == POD_DRAIN_OWNER):
+        elif not p_active and d_active and (_is_drained_card_hold(d_entry) or d_entry.get('owner') in POD_DRAIN_OWNERS):
             active_card.append(agent)
             covered_agents.append(agent)
             if d_until is not None:
@@ -3009,7 +3045,7 @@ def _pod_hold_record(store):
 
 def _independent_hold(paused, drained, agent, now):
     """A live hold on this provider that no OS drain owns. It counts as held and is never changed."""
-    return any(_hold_active_at(entry, now)[0] and entry.get('owner') not in (POD_DRAIN_OWNER, POD_MAINT_OWNER)
+    return any(_hold_active_at(entry, now)[0] and entry.get('owner') not in (*POD_DRAIN_OWNERS, *POD_MAINT_OWNERS)
                and not _is_drained_card_hold(entry) for entry in (paused.get(agent), drained.get(agent)))
 
 
@@ -3020,7 +3056,7 @@ def _pod_unheld(record, paused, drained, now):
     return [agent for agent in POD_DRAIN_AGENTS
             if not _independent_hold(paused, drained, agent, now)
             and not (agent not in paused and agent in saved and drained.get(agent) == saved[agent]
-                     and saved[agent].get('owner') == POD_DRAIN_OWNER
+                     and saved[agent].get('owner') in POD_DRAIN_OWNERS
                      and (_instant(saved[agent].get('until')) or 0) > now)]
 
 
@@ -3036,7 +3072,7 @@ def _pod_intended_holds(record, drained):
         return {}
     reason = _pod_hold_reason(record['card'])
     return {agent: hold for agent, hold in drained.items()
-            if agent in POD_DRAIN_AGENTS and hold.get('owner') == POD_DRAIN_OWNER
+            if agent in POD_DRAIN_AGENTS and hold.get('owner') in POD_DRAIN_OWNERS
             and hold.get('reason') == reason and hold.get('ttl') == ttl
             and _instant(hold.get('until')) is not None}
 
@@ -3063,15 +3099,16 @@ def _release_pod_hold(admin, record, *, raise_on_failure=False):
     saved = record['holds'] if 'holds' in record else _pod_intended_holds(record, drained)
     owned = [agent for agent in POD_DRAIN_AGENTS
              if agent not in paused and agent in saved and saved[agent] == drained.get(agent)
-             and saved[agent].get('owner') == POD_DRAIN_OWNER]
+             and saved[agent].get('owner') in POD_DRAIN_OWNERS]
     if owned:
-        rc, out = pod_models(*(word for agent in owned for word in ('--unpause', agent)), '--owner', POD_DRAIN_OWNER)
-        if rc:
-            reason = 'pod_config_dir_missing' if out == 'pod_config_dir_missing' else 'pod_hold_release_failed'
-            if raise_on_failure:
-                raise _PodHoldError('Another DRAINED card already holds Pod dispatch.', reason=reason, rc=rc)
-            _pod_hold_log('drain_pod_hold_release', 'pod_hold_unpause', reason, rc=rc)
-            return False
+        for owner, group in _group_agents_by_owner(owned, saved, POD_DRAIN_OWNERS):
+            rc, out = pod_models(*(word for agent in group for word in ('--unpause', agent)), '--owner', owner)
+            if rc:
+                reason = 'pod_config_dir_missing' if out == 'pod_config_dir_missing' else 'pod_hold_release_failed'
+                if raise_on_failure:
+                    raise _PodHoldError('Another DRAINED card already holds Pod dispatch.', reason=reason, rc=rc)
+                _pod_hold_log('drain_pod_hold_release', 'pod_hold_unpause', reason, rc=rc)
+                return False
         if any(agent in _pod_holds()[1] for agent in owned):
             if raise_on_failure:
                 raise _PodHoldError('Another DRAINED card already holds Pod dispatch.', reason='pod_hold_release_failed')

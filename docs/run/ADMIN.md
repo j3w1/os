@@ -642,6 +642,8 @@ Steps that j3w1 runs without `sudo`, with redirected output or outside `omctl` a
 | `sudo omctl host admin monitor` | The monitor's last sweep, one line per area; `--json` adds incidents, what it held back and the outbox |
 | `sudo omctl host admin probe` | The [boundary probe](#the-boundary-probe); `--evidence DIR` records the result |
 
+The unattended deep-review proof reads Pod logs as the `j3w1` account; this proof trusts the same account as the merge itself does and is no protection against that account.
+
 Each `--json` result (`status`, `capabilities`, `ops`, `show`, `probe`, `monitor`) carries the same
 top-level `contract` as the `CE` server's results, read fresh, and their text ends with one line naming the release
 and the guide, such as `OS 4.4.2 · CE guide for omctl 4.4.2`.
@@ -1472,10 +1474,23 @@ These are retained runner procedures for admitted native callers, not tools the 
 invoke. A historical owner-opened task chat retains its exact recorded scope.
 
 <a id="quota-handover"></a>
-#### Quota reading
+#### Quota reading, pauses and policy
 
-OS never moves or returns a lead or Director provider by itself ([rule](../agents/ROLES.md#roles-and-fixed-routes)). A lead's
-provider changes only on j3w1's explicit choice of that lead's route ([lead model and effort](#lead-model-and-effort)).
+This section is the single guide home for AI quotas in OS. Code lives in two homes beside each other:
+`kit/lib/om_orca_quota.py` (reading, cache, hourly history, forecast and `omctl agents quota`) and
+`kit/lib/om_quota_handoff.py` (pauses, holds, conditional pause end, refusal classification and route decisions).
+`kit/lib/om_claude_usage.py` stays as its own small file because it is the sole module that talks to Anthropic's
+network OAuth endpoint with a login. Token-counting modules (`kit/lib/om_work/token_usage.py` and
+`kit/lib/om_work/agy_token_usage.py`) count tokens rather than plan quota and stay separate.
+
+**Policy.** Run to empty: no pre-emptive slowdown, rerouting or stop while a pool has quota left (#834). Antigravity
+weekly and five-hour quotas gate new dispatches at the first fresh 0% reading per pool (`agy-gemini`, `agy-claude`).
+Codex remains eligible on credits at 0% baseline quota. Pod is the sole pause store. Unknown, stale, malformed or
+unavailable quota stays **UNKNOWN** and never parks work. OS never moves or returns a lead or Director provider by
+itself ([rule](../agents/ROLES.md#roles-and-fixed-routes)); coordinators follow the automatic fallback chain for their
+reserved tier (`pod resume`, no card; [#915](https://github.com/j3w1/os/issues/915)), while an explicit Stop from j3w1
+requires his direction to resume. A lead's provider changes only on j3w1's explicit choice
+([lead model and effort](#lead-model-and-effort)).
 `om_claude_usage.read()` runs one bounded observation unit as you. It reads the current Claude Code OAuth
 access token from `~/.local/state/claude/.credentials.json` in memory only (no link, your file, mode 600,
 at most 64 KiB; never refreshed, copied, logged or printed) and makes one TLS-verified GET of
