@@ -3370,39 +3370,84 @@ def write_sweep_ready(tx, *, save_tx=True):
     atomic(RECORD.with_name(SWEEP_READY_NAME), raw, 0o644)
 
 
-def _unattended_in_lock_facts(p, tx, protected_source, *, orca_recovery: bool = False) -> dict:
-    import shutil
+def _read_unattended_browser_busy():
+    """No live non-blocking browser-busy reader exists yet; returns UNKNOWN (fail-closed) until Piece C2."""
     import om_auto_install as ai
+    return ai.UNKNOWN
+
+
+def _unattended_in_lock_facts(p, tx, protected_source, job, *, orca_recovery: bool = False, store=None) -> dict:
+    import shutil
+    import om_admin_store as st
+    import om_auto_install as ai
+    import om_core
+    import om_neighbour_restart as nr
+    import om_release_jobs as rj
 
     verified = bool(protected_source and protected_source.get('origin') == 'github-release'
-                    and protected_source.get('state', 'verified') == 'verified')
+                    and protected_source.get('state') == 'verified')
     hand_edited = tuple(c.subject for c in p.by_class(GENERATED_CONFIG)
                         if c.action in ('conflict', 'not_tested'))
     try:
         disk_ok: object = shutil.disk_usage(inst.DEST.parent).free >= 256 * 1024 * 1024
     except OSError:
         disk_ok = ai.UNKNOWN
+
+    # Release-property facts come from the verified job record written by start_unattended;
+    # missing or non-bool values become UNKNOWN and fail closed.
+    rel_facts = rj._extract_release_facts(job.get('release_facts') if isinstance(job, dict) else None)
+
+    # Dynamic runtime facts read live under lock; any unreadable reader returns UNKNOWN (fail-closed).
+    try:
+        s = st.Store() if store is None else store
+        ops = s.list(states={'starting', 'running', 'cancel-requested'})
+        if not isinstance(ops, list):
+            raise ValueError('unreadable ops')
+        cut_busy: object = any(str(o.get('capability') or '').startswith('dev.release.cut') for o in ops)
+        backup_busy: object = any('hermes' in str(o.get('capability') or '')
+                                  and 'backup' in str(o.get('capability') or '') for o in ops)
+        maint_busy: object = bool(p.maintenance or tx.maintenance
+                                  or any(str(o.get('capability') or '').startswith('dev.machine.') for o in ops))
+        reboot_op = any(o.get('capability') == 'dev.reboot' for o in ops)
+    except Exception:
+        cut_busy = backup_busy = maint_busy = ai.UNKNOWN
+        reboot_op = None
+
+    try:
+        pend = om_core.reboot_pending()
+        if reboot_op is None or pend is None:
+            reboot_busy: object = ai.UNKNOWN
+        else:
+            reboot_busy = bool(reboot_op or pend)
+    except Exception:
+        reboot_busy = ai.UNKNOWN
+
+    try:
+        neighbour: object = nr.restart_blocker()
+    except Exception:
+        neighbour = ai.UNKNOWN
+
+    try:
+        browser_busy: object = _read_unattended_browser_busy()
+    except Exception:
+        browser_busy = ai.UNKNOWN
+
     return {
-        'hold_active': False,
+        'hold_active': False,             # proven: om_hold.assert_no_hold('release.promote') just succeeded under lock
         'cut_origin_verified': verified,
         'archive_verified': verified,
-        'layout_compatible': True,
         'disk_space_ok': disk_ok,
         'hand_edited_files': hand_edited,
-        'requires_reboot': False,
-        'irreversible_layout_change': False,
-        'requires_spending': False,
-        'changes_passwords': False,
-        'risks_data_loss': False,
-        'install_in_progress': False,
-        'cut_in_progress': False,
-        'hermes_backup_in_progress': False,
-        'maintenance_in_progress': bool(p.maintenance or tx.maintenance),
-        'reboot_in_progress': False,
-        'recovery_in_progress': bool(orca_recovery or p.resume_of),
-        'neighbour_blocker': None,
-        'browser_busy': False,
+        'install_in_progress': False,     # proven: this process holds transaction_lock('dev') as the active install job
+        'cut_in_progress': cut_busy,
+        'hermes_backup_in_progress': backup_busy,
+        'maintenance_in_progress': maint_busy,
+        'reboot_in_progress': reboot_busy,
+        'recovery_in_progress': bool(orca_recovery or p.resume_of),  # proven: checked orca_recovery & resume_of under lock
+        'neighbour_blocker': neighbour,
+        'browser_busy': browser_busy,
         'hermes_restart_needed': bool(p.by_class(HERMES)),
+        **rel_facts,
     }
 
 
@@ -3555,15 +3600,16 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                 if unattended:
                     import om_release_jobs as rj
                     prior_commit = (prior_installed or {}).get('source_commit') or ''
-                    in_proof = rj.collect_unattended_proof(prior_commit, tx.source_commit or '')
                     try:
+                        in_proof = rj.collect_unattended_proof(prior_commit, tx.source_commit or '')
                         rj.verify_unattended_in_lock(
                             unattended_job,
                             installed_version=(prior_installed or {}).get('version') or '',
                             target_version=tx.to_version or '',
                             target_commit=tx.source_commit or '',
                             in_proof=in_proof,
-                            facts=_unattended_in_lock_facts(p, tx, protected_source, orca_recovery=orca_recovery),
+                            facts=_unattended_in_lock_facts(p, tx, protected_source, unattended_job,
+                                                            orca_recovery=orca_recovery),
                         )
                     except BaseException:
                         if lane_prepared is not None:

@@ -374,7 +374,8 @@ def queue_install_relaunch(commit, ident, base):
         previous = _jobs('install', commit)
         if (not previous or previous[0]['id'] != ident or _active('install') != ident
                 or previous[0]['state'] != 'running' or previous[0]['step'] != 'install'
-                or previous[0].get('resumes') or clean_install_base(commit) != base):
+                or previous[0].get('resumes') or previous[0].get('mode') == 'unattended'
+                or clean_install_base(commit) != base):
             return False
         # The next detached install request can pick up the queued launch.
         # The old worker is still responsible for finishing and mailing its own failed receipt.
@@ -1428,6 +1429,18 @@ def _first_decision_reason(decision):
     return decision.reasons[0] if decision.reasons else None
 
 
+RELEASE_FACT_KEYS = (
+    'layout_compatible', 'requires_reboot', 'irreversible_layout_change',
+    'requires_spending', 'changes_passwords', 'risks_data_loss',
+)
+
+
+def _extract_release_facts(facts) -> dict:
+    import om_auto_install as ai
+    src = facts if isinstance(facts, dict) else {}
+    return {k: src[k] if type(src.get(k)) is bool else ai.UNKNOWN for k in RELEASE_FACT_KEYS}
+
+
 def start_unattended(version: str, commit: str, run: str, *, pre_proof: dict,
                      installed_version: str, facts: dict | None = None,
                      now=None, store=None) -> dict:
@@ -1467,6 +1480,7 @@ def start_unattended(version: str, commit: str, run: str, *, pre_proof: dict,
         return {'ok': False, 'action': decision.action,
                 'code': first.code if first else 'unattended_refused',
                 'reason': first.message if first else 'Unattended install refused.'}
+    release_facts = {k: bool(facts[k]) for k in RELEASE_FACT_KEYS}
     with _admission('install'):
         if _active('install'):
             return {'ok': False, 'action': 'defer', 'code': 'install_job_active',
@@ -1477,7 +1491,8 @@ def start_unattended(version: str, commit: str, run: str, *, pre_proof: dict,
             'changed_blobs': dict(pre_proof['changed_blobs']),
             'reviewed_blobs': dict(pre_proof['reviewed_blobs']),
         }
-        return _submit(_queue('install', commit, run, mode='unattended', version=version, pre_proof=stored_proof))
+        return _submit(_queue('install', commit, run, mode='unattended', version=version,
+                              pre_proof=stored_proof, release_facts=release_facts))
 
 
 def verify_unattended_job(commit: str | None, version: str | None, *,
