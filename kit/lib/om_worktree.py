@@ -659,14 +659,14 @@ def plan(action: str, repo: str, task: str, base: str = 'main', branch: str | No
     return ['git', '-C', str(root), 'worktree', 'remove', str(dest)]
 
 
-def execute(argv) -> None:
+def execute(argv, *, quiet: bool = False) -> None:
     """Run the planned git command. Git's own chatter ("Preparing worktree ...") is kept
     for a failure, where it is the evidence, and dropped on success, where the result
     line says the same thing in the kit's words."""
     try:
         run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except subprocess.CalledProcessError as e:
-        if e.output:
+        if e.output and not quiet:
             echo(str(e.output).rstrip())
         raise
 
@@ -997,7 +997,7 @@ def main(argv=None) -> int:
     return 0
 
 
-def _apply_worktree(cmd, project, task, parent, display, no_parent=False):
+def _apply_worktree(cmd, project, task, parent, display, no_parent=False, *, final_check=None, quiet=False):
     from om_orca_names import created
 
     dest = HOME / 'worktrees' / project / task
@@ -1015,8 +1015,10 @@ def _apply_worktree(cmd, project, task, parent, display, no_parent=False):
             # Final mutation-boundary refresh: re-verify Pod objectives,
             # live Orca terminals/cwds and live Orca agents immediately before git worktree remove.
             assert_not_in_use(dest)
+            if final_check is not None:
+                final_check()
             try:
-                execute(cmd)
+                execute(cmd, quiet=quiet)
             except subprocess.CalledProcessError:
                 rc, listed = capture(['git', '-C', cmd[2], 'worktree', 'list', '--porcelain'])
                 lock = next((row.get('locked') for row in entries(listed if rc == 0 else '')
@@ -1025,7 +1027,8 @@ def _apply_worktree(cmd, project, task, parent, display, no_parent=False):
                     raise
                 raise ValueError(f'Worktree {dest} is locked, ' + (
                     'its Pod job is open.' if lock == 'Pod job open' else f'reason: {"none given" if lock is True else lock}.')) from None
-        echo(done(cmd))
+        if not quiet:
+            echo(done(cmd))
         return 0
     # The contract engine still checks the topology before a Git effect.
     execute_checked(cmd)
