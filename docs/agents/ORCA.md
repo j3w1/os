@@ -587,19 +587,28 @@ without `native_identity_unknown`.
 
 Since Orca 1.4.248, every `orca orchestration` command prints a concise view by default, without
 the record OS checks (a Run's `coordinator_handle`, a message's `from_handle`, the runtime
-identity). OS passes `--full` on every orchestration command it runs and reads the full record.
-An Orca rolled back to 1.4.230, which refuses `--full` before contacting its runtime, is asked
-once more without it; any other answer is taken as it is, and a missing field never counts as
-proof.
+identity). OS passes `--full` on every orchestration command it runs and reads the full record;
+the legacy retry without `--full` for Orca 1.4.230 and older is retired. An exact parse-time
+refusal of `--full` on an orchestration command is classified as `orca_contract` with
+`outage=True` so no reader treats it as "no Run", "terminal gone", or a final "mail not
+delivered", and a missing field never counts as proof.
 
 An Orca frame can omit a real draft from `tail` and put it in `draft`; a bare visible glyph alone
-never proves empty. In 1.4.248 a Claude `Try "…"` suggestion can have exactly the same public frame
-as those words actually typed with the cursor before them. OS holds both with
-`claude_suggestion_ambiguous`, and never treats arbitrary visible text as a placeholder.
-The #322/#323 recovery integration must supply per-invocation `promptSuggestionEnabled:false`
-alongside the existing Claude status line, so its empty composer has the distinguishable
-bare-prompt shape. The
-[Claude setting](https://code.claude.com/docs/en/settings-reference#promptsuggestionenabled) has a
+never proves empty. On Orca 1.4.324 with Claude Code, a live three-repeat verification on a fresh
+helper terminal without `promptSuggestionEnabled: false` measured that Orca leaves `draft` unset
+for grey `Try "…"` suggestions and `orca terminal send` submits without gluing the suggestion, but
+both `orca terminal read --screen` and plain `orca terminal read` still return `❯ Try "…"` inside
+`tail` (whereas really typed unsent text, with the cursor either at the end or moved to the start
+via `Ctrl+A`, returns bare `❯` in `tail` and populates `draft`). Because `om_roles_thin.composer_gap`
+requires a bare `❯` line in `tail`, grey suggestions still trigger `unsent_composer_text`, so the
+per-invocation `promptSuggestionEnabled: false` setting (alongside removing
+`CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION`) remains required on Claude seat launches. Before retrying
+removal on a future Orca release, verify across repeats on a fresh helper terminal that: (1) both
+`orca terminal read --screen` and plain `read` return bare `❯` in `tail` with `draft` unset while a
+grey suggestion is visible, (2) `orca terminal send --enter --wait-submit` submits cleanly without
+gluing or holding, and (3) really typed unsent text (cursor at end and at start) still reports in
+`draft` so `composer_gap` holds on typed drafts.
+The [Claude setting](https://code.claude.com/docs/en/settings-reference#promptsuggestionenabled) has a
 session environment override; a rendered suggestion still holds regardless of requested settings.
 For a visible ambiguous suggestion in an ordinary owner tab, inspect its draft in Orca, preserve
 any typed text, and turn off Prompt suggestions in Claude's `/config` before recovery continues.

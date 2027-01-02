@@ -55,7 +55,6 @@ LEGACY_STATUSLINE_REFRESH_SECONDS = 1
 STATUSLINE_INTERVALS = (STATUSLINE_REFRESH_SECONDS, LEGACY_STATUSLINE_REFRESH_SECONDS)
 FOOTER_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
 FOOTER_ITEMS = ('model-with-reasoning', 'session-id', 'five-hour-limit', 'weekly-limit')
-FOOTER_CONTRACT_VERSIONS = frozenset({'1.4.251', '1.4.258', '1.4.261', '1.4.262', '1.4.263', '1.4.264'})
 OPTION_KEYS = ('model', 'effort', 'agent')
 LEAD_AGENT_REFUSAL = 'Repository leads use Claude. Choose a Claude model and effort.'
 MODEL_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}\Z')
@@ -6498,7 +6497,7 @@ def reconcile_preview(role, project, *, store=None, native=None, proc=pathlib.Pa
         try:
             move = adapter.preview_lead_parent(record, allow_director_move=True)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            out['sidebar_parent_unread'] = str(error)[:300]
+            out['sidebar_parent_unread'] = str(error).strip()[:300] or type(error).__name__
             move = None
         if move is not None:
             out['sidebar_parent'] = move
