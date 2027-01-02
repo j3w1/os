@@ -5183,6 +5183,8 @@ class OrphanedAnswerTests(RoleAnswerCase):
         import om_roles_thin as rt
 
         self.assertFalse(hasattr(q, '_proved_no_current_run'))
+        self.assertFalse(hasattr(q, '_DEFAULT_ANSWER_RUN'))
+        self.assertFalse(hasattr(q, '_current_run_status'))
         director = rt.lifecycle('start', 'director', store=self.store, native=self.native)['record']
         dir_handle = director['terminal']
         dir_run = director['run']

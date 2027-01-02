@@ -4060,20 +4060,6 @@ def answer_run(native, handle):
     return answer_run_detail(native, handle)[0]
 
 
-_DEFAULT_ANSWER_RUN = answer_run
-
-
-def _current_run_status(native, handle, *, check_none: bool = True):
-    """Return (run_id, proved_none) from a single `run-current` read unless `answer_run` is patched."""
-    if answer_run is _DEFAULT_ANSWER_RUN:
-        run_id, _, proved_none = _read_current_run(native, handle)
-        return run_id, proved_none if check_none else False
-    run_id = answer_run(native, handle)
-    if run_id is not None or not check_none:
-        return run_id, False
-    return None, _read_current_run(native, handle)[2]
-
-
 def _run_owner_child(name, argv):
     """Run j3w1's command with its terminal intact; return its exit status, end time and one-line receipt."""
     import signal
@@ -4900,8 +4886,8 @@ class Service:
         repository = canonical_origin_repository(project)
         if not repository or req['repository'] != repository:
             raise Refused('AFK delegation requires a matching registered repository.')
+        run, _, proved_none = _read_current_run(native, sender['handle'])
         seat = _role_seat_for_path(sender, project)
-        run, proved_none = _current_run_status(native, sender['handle'], check_none=bool(seat))
         record = None
         if seat:
             with self.admin.store.lock():
@@ -4947,7 +4933,7 @@ class Service:
 
         checked_keys(req, {'v', 'op', 'id', 'sender', 'revision', 'window'})
         seat = _role_seat_for_path(sender, project)
-        run, proved_none = _current_run_status(native, sender['handle']) if seat else (None, False)
+        run, _, proved_none = _read_current_run(native, sender['handle']) if seat else (None, None, False)
         if not seat:
             raise Refused('An AFK selection requires a verified lead or Director seat.')
         with self.admin.store.lock():
@@ -5823,9 +5809,8 @@ class Service:
             raise Unavailable('Administration is not running; orphaned answer retirement refused.')
         epoch = state.get('epoch')
         verify_sender(attribution, native, check_pane=True, recorded=sender)
-        is_director = _role_seat_for_path(sender, project) == ('director', 'os')
-        caller_run, proved_none = _current_run_status(native, sender['handle'], check_none=is_director)
-        if not is_director:
+        caller_run, _, proved_none = _read_current_run(native, sender['handle'])
+        if _role_seat_for_path(sender, project) != ('director', 'os'):
             raise Refused('Only the current verified Director can retire an orphaned answer with a reason.')
         with self.admin.store.lock():
             verified = (_verified_role_record_locked(self.admin.store, 'director', 'os', sender, caller_run)

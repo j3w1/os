@@ -72,6 +72,16 @@ class AfkUnitTests(unittest.TestCase):
         with self.store.lock():
             return afk.delegated_window_locked(self.store, clock=lambda: self.now)
 
+    def _mock_run_current(self, run_id):
+        """Patch self.service.native.orca to answer `orchestration run-current` for the calling handle."""
+        def fake_orca(*words, **kwargs):
+            if words[:2] == ('orchestration', 'run-current'):
+                caller = words[words.index('--from') + 1]
+                run = None if run_id is None else {'id': run_id, 'coordinator_handle': caller}
+                return {'ok': True, 'result': {'run': run}}
+            return {'ok': True, 'result': {}}
+        return mock.patch.object(self.service.native, 'orca', side_effect=fake_orca)
+
     def test_delegated_window_only_exists_during_verified_afk(self):
         self.assertIsNone(self.window())
         afk.transition(self.store, now=self.now, source='switch', words='AFK')
@@ -141,7 +151,7 @@ class AfkUnitTests(unittest.TestCase):
                        'terminal': 'term_lead', 'run': 'run_lead'}
         self.now += oq.POD_AFK_DELAY
         with (mock.patch.object(oq, 'verify_sender', return_value=actor),
-              mock.patch.object(oq, 'answer_run', return_value='run_job'),
+              self._mock_run_current('run_job'),
               mock.patch.object(self.store, 'foreign', return_value=False),
               mock.patch('om_hermes_broker.canonical_origin_repository', return_value=req['repository']),
               mock.patch('om_admin_callers._coordinator_process') as check_coord,
@@ -175,7 +185,7 @@ class AfkUnitTests(unittest.TestCase):
             with self.assertRaises(oq.Refused):
                 self.service.internal(req, who, self.peer)
             with (mock.patch.object(oq, 'verify_sender', return_value=lead),
-                  mock.patch.object(oq, 'answer_run', return_value='run_lead'),
+                  self._mock_run_current('run_lead'),
                   mock.patch.object(oq, '_verified_role_record_locked',
                                     return_value=(lead_record, lead['worktreePath'], [lead_record]))):
                 with mock.patch('om_roles_thin.settled_standing_role', return_value=False), \
@@ -210,7 +220,7 @@ class AfkUnitTests(unittest.TestCase):
             with self.assertRaises(oq.Refused):
                 self.service.internal(req, who, self.peer)
             with (mock.patch.object(oq, 'verify_sender', return_value=lead),
-                  mock.patch.object(oq, 'answer_run', return_value='run_lead'),
+                  self._mock_run_current('run_lead'),
                   mock.patch.object(oq, '_verified_role_record_locked',
                                     return_value=(lead_record, lead['worktreePath'], [lead_record]))):
                 self.assertTrue(self.service.internal({**select, 'window': self.window()['id']}, who, self.peer)['ok'])
@@ -218,7 +228,7 @@ class AfkUnitTests(unittest.TestCase):
                             side_effect=oq.Refused('not coordinator launch')), \
                     self.assertRaises(oq.Refused):
                 self.service.internal(req, who, self.peer)
-            with mock.patch.object(oq, 'answer_run', return_value='run_other'), self.assertRaises(oq.Refused):
+            with self._mock_run_current('run_other'), self.assertRaises(oq.Refused):
                 self.service.internal(req, who, self.peer)
             result = self.service.internal(req, who, self.peer)
             check_coord.assert_called_with(actor, self.peer)
@@ -240,7 +250,7 @@ class AfkUnitTests(unittest.TestCase):
             closed_select = {'v': 1, 'op': 'owner.afk.select', 'id': closed['id'], 'sender': self.sender,
                              'revision': closed['revision'], 'window': self.window()['id']}
             with (mock.patch.object(oq, 'verify_sender', return_value=lead),
-                  mock.patch.object(oq, 'answer_run', return_value='run_lead'),
+                  self._mock_run_current('run_lead'),
                   mock.patch.object(oq, '_verified_role_record_locked',
                                     return_value=(lead_record, lead['worktreePath'], [lead_record]))):
                 self.assertTrue(self.service.internal(closed_select, who, self.peer)['ok'])
@@ -321,7 +331,7 @@ class AfkUnitTests(unittest.TestCase):
         )
         seen_messages = {}
         with (mock.patch.object(oq, 'verify_sender', return_value=lead),
-              mock.patch.object(oq, 'answer_run', return_value='run_lead'),
+              self._mock_run_current('run_lead'),
               mock.patch.object(oq, '_verified_role_record_locked',
                                 return_value=(lead_record, lead['worktreePath'], [lead_record])),
               mock.patch.object(self.store, 'foreign', return_value=False),
@@ -405,11 +415,10 @@ class AfkUnitTests(unittest.TestCase):
         )
         with (mock.patch.object(self.store, 'foreign', return_value=False),
               mock.patch('om_hermes_broker.canonical_origin_repository', return_value='j3w1/os')):
-            self.service.native.orca.return_value = {'ok': True, 'result': {'run': None}}
             for name, payload, sender, current_run, standing_run, held_text in cases:
                 with (self.subTest(case=name),
                       mock.patch.object(oq, 'verify_sender', return_value=sender),
-                      mock.patch.object(oq, 'answer_run', return_value=current_run)):
+                      self._mock_run_current(current_run)):
                     with self.assertRaises(oq.Refused) as cm:
                         self.service.internal(payload, who, self.peer)
                     msg = str(cm.exception)
@@ -420,7 +429,7 @@ class AfkUnitTests(unittest.TestCase):
             # An unverified incarnation does not leak the standing Run command.
             wrong_inc = dict(lead_sender, incarnationId='inc-other')
             with (mock.patch.object(oq, 'verify_sender', return_value=wrong_inc),
-                  mock.patch.object(oq, 'answer_run', return_value='run_obj-405')):
+                  self._mock_run_current('run_obj-405')):
                 with self.assertRaises(oq.Refused) as cm:
                     self.service.internal(select_req, who, self.peer)
                 msg = str(cm.exception)
@@ -563,7 +572,7 @@ class AfkUnitTests(unittest.TestCase):
         select = {'v': 1, 'op': 'owner.afk.select', 'id': bound['id'], 'sender': self.sender,
                   'revision': bound['revision'], 'window': self.window()['id']}
         with (mock.patch.object(oq, 'verify_sender', return_value=lead),
-              mock.patch.object(oq, 'answer_run', return_value='run_lead'),
+              self._mock_run_current('run_lead'),
               mock.patch.object(self.store, 'foreign', return_value=False),
               mock.patch.object(oq, '_verified_role_record_locked',
                                 return_value=(lead_record, lead['worktreePath'], [lead_record])),
@@ -574,7 +583,7 @@ class AfkUnitTests(unittest.TestCase):
                  'repository': 'j3w1/os', 'objective': 'issue-1227', 'kind': 'one-more-round',
                  'failed_reviews': ['j3w1--os/issue-1227#1', 'j3w1--os/issue-1227#2']}
         with (mock.patch.object(oq, 'verify_sender', return_value=actor),
-              mock.patch.object(oq, 'answer_run', return_value='run_job'),
+              self._mock_run_current('run_job'),
               mock.patch.object(self.store, 'foreign', return_value=False),
               mock.patch('om_hermes_broker.canonical_origin_repository', return_value=claim['repository']),
               mock.patch('om_admin_callers._coordinator_process')):
@@ -658,7 +667,7 @@ class AfkUnitTests(unittest.TestCase):
         select = {'v': 1, 'op': 'owner.afk.select', 'id': row['id'], 'sender': self.sender,
                   'revision': row['revision'], 'window': self.window()['id']}
         with (mock.patch.object(oq, 'verify_sender', return_value=lead),
-              mock.patch.object(oq, 'answer_run', return_value='run_lead'),
+              self._mock_run_current('run_lead'),
               mock.patch.object(self.store, 'foreign', return_value=False),
               mock.patch.object(oq, '_verified_role_record_locked',
                                 return_value=(lead_record, lead['worktreePath'], [lead_record])),
@@ -668,7 +677,7 @@ class AfkUnitTests(unittest.TestCase):
         claim = {'v': 1, 'op': 'owner.afk.delegate', 'id': row['id'], 'sender': self.sender,
                  'repository': 'j3w1/os', 'objective': 'issue-1227', 'kind': 'one-more-round',
                  'failed_reviews': ['j3w1--os/issue-1227#1']}
-        with (mock.patch.object(oq, 'answer_run', return_value='run_job'),
+        with (self._mock_run_current('run_job'),
               mock.patch.object(self.store, 'foreign', return_value=False),
               mock.patch('om_hermes_broker.canonical_origin_repository', return_value=claim['repository']),
               mock.patch('om_admin_callers._coordinator_process')):
