@@ -653,8 +653,9 @@ class AutoInstallOnCardTests(unittest.TestCase):
             self.assertIsNone(d.confirm_refusal(approved, state, 1900.0))
             self.assertTrue(d.confirm_refusal(approved, state, 1961.0).startswith('card_stale:'))
             changed_val = dict(val, effect='Different effect text.')
-            changed = dict(approved, decision=changed_val, decision_seal=st.digest(changed_val))
+            changed = dict(approved, decision=changed_val)
             self.assertTrue(d.confirm_refusal(changed, state, 1500.0).startswith('card_changed:'))
+            self.assertTrue(d.confirm_refusal(dict(approved, expires_in_s=d.HOUR), state, 1500.0).startswith('card_changed:'))
             self.assertFalse(st.installs_on(store.state()))
 
             # From Jan 11 China time onward: planner passes and executor switches installs ON with by='owner-card'.
