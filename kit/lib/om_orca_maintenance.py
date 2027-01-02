@@ -175,13 +175,73 @@ def compare_drain_rows(sealed_rows, live_rows, *, require_reboot_lineage: bool =
                 return f'Live session ({h}) has neither its conversation nor worktree on the card; no reboot.'
     return None
 
+def _pod_config() -> tuple[int, str]:
+    """Read `pod config --json` as the owner (confined observe unit when root)."""
+    import om_core as c, om_pod_reads
+    budget = pre_stop_budget()
+    timeout = min(15, budget.remaining()) if budget is not None else 15
+    if os.geteuid() == 0:
+        import om_hermes_broker as hb
+        if budget is not None and timeout < 0.001:
+            budget.expire()
+        try:
+            rc, out, _ = hb.owner_unit(
+                hb.pod_command('config', '--json'),
+                _pod_models_props(write=False),
+                dict(c.env_values(), PATH=hb.ROOT_PATH),
+                timeout=timeout,
+                kind='observe',
+                bounded_read=budget is not None,
+            )
+        except (hb.ReadCleanupUnknown, OSError, subprocess.TimeoutExpired, hb.Refusal):
+            if budget is not None:
+                budget.remaining()
+            return 127, ''
+        if budget is not None:
+            budget.remaining()
+        if isinstance(out, (bytes, bytearray)):
+            if len(out) > om_pod_reads.LIMIT:
+                return 127, ''
+            try:
+                return rc, out.decode('utf-8')
+            except UnicodeDecodeError:
+                return 127, ''
+        return rc, out if isinstance(out, str) else ''
+    try:
+        proc = subprocess.run(
+            [c.pod_bin(), 'config', '--json'],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        rc, text = proc.returncode, proc.stdout or ''
+    except (OSError, subprocess.TimeoutExpired):
+        rc, text = 127, ''
+    if budget is not None:
+        budget.remaining()
+    return rc, text
+
+
 def _read_pod_implement_hold() -> str | None:
     import om_pod_reads, om_start_ready as sr
+    unreadable = 'Pod build hold could not be read.'
     try:
-        rc, out = pod_models('config', '--json')
-        if rc == 0 and out and isinstance(cfg := om_pod_reads.loads(out, parse_int=om_pod_reads._bounded_int), dict): sr._check_pod_role_holds(cfg)
-    except sr.StartReadyRefused as exc: return exc.message if exc.code == 'pod_implement_held' else None
-    except Exception: return None
+        rc, out = _pod_config()
+        if rc != 0 or not isinstance(out, str) or not out.strip() or len(out.encode('utf-8')) > om_pod_reads.LIMIT:
+            return unreadable
+        cfg = om_pod_reads.loads(out, parse_int=om_pod_reads._bounded_int)
+        if not isinstance(cfg, dict) or cfg.get('status') != 'ok':
+            return unreadable
+        sr._check_pod_role_holds(cfg)
+    except sr.StartReadyRefused as exc:
+        return exc.message if exc.code == 'pod_implement_held' else unreadable
+    except WaitExpired:
+        raise
+    except Exception:
+        return unreadable
     return None
 
 def _check_hermes_blocked(plan=None) -> str | None:

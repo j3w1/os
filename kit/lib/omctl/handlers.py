@@ -65,6 +65,11 @@ def tasks(spec, rest, inv) -> int:
     return om_worktree.main([spec.path[-1], *rest])
 
 
+def tasks_clean(spec, rest, inv) -> int:
+    import om_task_cleanup
+    return om_task_cleanup.main(rest)
+
+
 def roles(spec, rest, inv) -> int:
     import om_roles_thin as om_roles
     return om_roles.main([spec.path[-1], *rest])

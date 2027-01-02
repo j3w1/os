@@ -398,6 +398,36 @@ class Native:
             'stderr': clean(err_text, DETAIL),
         }
 
+    def pod_conditional_unpause(self, target: str, *, reason: str, owner: str | None = None,
+                                timeout: float = 15.0) -> dict:
+        """Unpause one exact pool hold as j3w1 only after re-reading Pod and matching exact reason+owner."""
+        import om_quota_handoff as qh
+
+        if target not in POD_RESET_POOLS:
+            raise ValueError(f'Unsupported conditional unpause target: {target!r}')
+        if qh.parse_conditional_pause_reason(reason) is None:
+            raise ValueError('Conditional unpause requires an exact conditional pause reason.')
+        if owner is not None and (not isinstance(owner, str) or not _POD_HOLD_OWNER.fullmatch(owner)):
+            raise ValueError(f'Invalid Pod hold owner: {owner!r}')
+        if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0.001 <= timeout <= 60:
+            raise ValueError('pod_conditional_unpause timeout must be a finite number in 0.001..60 seconds.')
+        before = qh.parse_pod_config_holds(
+            self.eligible_routes(timeout=timeout, bounded_read=True),
+            expected_path=self.hb.HOME / '.config/pod/config.yaml',
+        )
+        live = (before.get('paused_meta') or {}).get(target) if before.get('ok') else None
+        if not (before.get('ok') and target in before['paused_agents']
+                and isinstance(live, dict) and live.get('reason') == reason and live.get('owner') == owner):
+            return {'ok': False, 'code': 'hold_changed', 'target': target, 'owner': owner}
+        words = ['models', '--unpause', target] + (['--owner', owner] if owner else [])
+        rc, out, err = self._run_unit(
+            self.hb.pod_command(*words), self._pod_config_props(), write=True, timeout=timeout,
+        )
+        out_text = out.decode(errors='replace') if isinstance(out, (bytes, bytearray)) else str(out or '')
+        err_text = err.decode(errors='replace') if isinstance(err, (bytes, bytearray)) else str(err or '')
+        return {'ok': rc == 0, 'action': 'unpause', 'target': target, 'owner': owner, 'rc': rc,
+                'argv': ['pod', *words], 'stdout': clean(out_text, DETAIL), 'stderr': clean(err_text, DETAIL)}
+
     def pod_overlay_end(self, pool: str, *, observed_at: float, source: str) -> dict:
         """Run Pod's weekly reset hook as the owner, with a fixed observation cutoff."""
         from om_pod_reads import successful_status

@@ -1130,6 +1130,7 @@ GITHUB_SEARCH_FAILURE_PHRASES = {
 }
 _RETRYABLE_SEARCH_KINDS = frozenset({'timeout', 'refused', 'graphql_error'})
 _HEX40 = re.compile(r'^[0-9a-f]{40}$')
+_ISSUE_PART_OBJECTIVE = re.compile(r'^issue-([1-9][0-9]*)(?:-|$)')
 
 
 def _clean_standstill_search(raw):
@@ -5704,8 +5705,11 @@ class Monitor:
                 if previous and mark == key and key.startswith(('replaced-mail:', 'unread-action:')):
                     for item in previous.get('replaced_mail_marks', ()):
                         w['seen'][item] = now
+                if previous and mark == key and key.startswith('waiting-issues:'):
+                    for item, val in (previous.get('waiting_marks') or {}).items():
+                        w['seen'][item] = val
                 for name in mark_names:
-                    if name != key or not key.startswith('unread-action:'):
+                    if name != key or not key.startswith(('unread-action:', 'waiting-issues:blocker:')):
                         w['seen'][name] = now       # Batch keys group delivery. Only individual IDs suppress new mail.
                 # Keep a MiB free below the store's 4 MiB read limit for receipts and other Watch work.
                 if (w is not watch and stored is not None and previous is None and key.startswith('unread-action:')
@@ -6200,6 +6204,7 @@ class Monitor:
                                       'pod-afk-claim:', 'pod-afk-claim-dropped:',
                                       'pod-afk-wait:', 'pod-afk-wait-dropped:',
                                       'afk-reask:', 'afk-reask-dropped:', 'afk-summary:', 'waiting-issues:'))
+                    and not k.startswith('waiting-issues:closed:')
                     and at <= now - 8 * 86400]:
             save('seen', key)
 
@@ -6570,7 +6575,7 @@ class Monitor:
         if (aliases.intersection(logs['problems']) or any(r.problem or r.waits is None
                 or records.get((r.objective, r.run), (True,))[0] for r in rows)):
             return {}, 'Pod logs or waits'
-        owned, errors, by_head, commits = set(), set(), {}, {}
+        owned, owned_part_issues, errors, by_head, commits = set(), set(), set(), {}, {}
         pr_heads = set()
         items = {}
         if github is None:
@@ -6649,6 +6654,8 @@ class Monitor:
         for row in rows:
             _, issue, head, accepted, last = records[row.objective, row.run]
             owned.update((row.pr, issue))
+            if match := _ISSUE_PART_OBJECTIVE.match(row.objective):
+                owned_part_issues.add(int(match.group(1)))
             if now - last < 3600 or row.objective in people:
                 continue
             if row.run:
@@ -6694,6 +6701,8 @@ class Monitor:
                     key = 'pr:' if checks else 'list:pr:'
                     items[key + str(number) + ':' + item['headRefOid']] = f"Nobody on it — PR #{number}"
             else:
+                if number in owned_part_issues:
+                    continue
                 labels = item['labels']
                 names = {label['name'] for label in labels['nodes']}
                 if len(names) != labels['totalCount']:
@@ -6703,17 +6712,19 @@ class Monitor:
                     items[f'list:issue:{number}'] = f'Nobody on it — issue #{number}'
         return items, ', '.join(sorted(errors))
 
-    def _standstill_read(self, native, now, deadline, seen, only=None, *, retried=None, search_failures=None, search_ok=None):
+    def _standstill_read(self, native, now, deadline, seen, only=None, *, retried=None, search_failures=None,
+                         search_ok=None, retired_projects=None):
         from om_core import _open_orca_db_ro
         from om_hermes_broker import canonical_origin_repository
         from om_owner_requests import Requests, effective_state
-        from om_pod_reads import SLUG
+        from om_pod_reads import SLUG, key as pod_key
         from om_release_waits import bound_run_panes
         from om_roles_thin import RUN, RoleRecords, _exact_role_pane, placement
 
         inventory = RoleRecords(self.store).inspect_rows()
         roles = inventory['rows']
         leads = {}
+        retired = set()
         for role in roles:
             run, project = role.get('run'), role.get('project')
             if (role['role'] == 'lead' and role['state'] == 'parked'
@@ -6721,6 +6732,11 @@ class Monitor:
                     and not any(e.get('project') == project for e in inventory['errors'])
                     and role.get('worktree') == placement('lead', project)['worktree']):
                 leads[project] = role
+            if (role['role'] == 'lead' and role['state'] == 'retired'
+                    and not any(role.get(k) for k in ('pending', 'retire_close', 'session_conflict'))
+                    and not any(e.get('project') in (None, project) for e in inventory['errors'])
+                    and role.get('worktree') == placement('lead', project)['worktree']):
+                retired.add(project)
             if (role['role'] == 'lead' and role['state'] == 'running'
                     and not any(role.get(k) for k in ('pending', 'exit_proof', 'retire_close', 'session_conflict'))
                     and isinstance(run, str) and RUN.fullmatch(run)
@@ -6728,13 +6744,17 @@ class Monitor:
                     and SLUG.fullmatch(f'{c.OWNER}/{project}')
                     and role.get('worktree') == placement('lead', project)['worktree']):
                 leads[project] = role
-        if only is not None:
-            leads = {p: lead for p, lead in leads.items() if p in only}
         known = {k.split(':')[1] for k in seen if k.startswith('standstill:') and k.endswith((':complete', ':since'))}
         known.update(e['project'] for e in inventory['errors'] if e.get('project'))
         known.update(r['project'] for r in roles if r['role'] == 'lead' and r['state'] == 'running')
-        result = {p: (None, {}, 'missing lead') for p in known - leads.keys()}
-        proved = set()
+        known.update(r['project'] for r in roles
+                     if r['role'] == 'lead' and r['state'] == 'retired' and r['project'] not in retired)
+        if only is not None:
+            leads = {p: lead for p, lead in leads.items() if p in only}
+            retired = {p for p in retired if p in only}
+            known = {p for p in known if p in only}
+        result = {p: (None, {}, 'missing lead') for p in known - leads.keys() - retired}
+        proved, checked_retired = set(), set()
         source = 'Orca'
         try:
             if leads:
@@ -6752,10 +6772,21 @@ class Monitor:
                 raise TimeoutError
             source = 'Pod'
             jobs = native.pod_objectives(timeout=POD_LIST_S)
+            for project in sorted(retired):
+                own = {f'{c.OWNER}/{project}'}
+                repo = canonical_origin_repository(project)
+                if repo:
+                    own.add(repo)
+                own.update(pod_key(slug) for slug in list(own))
+                if any(row.repository in own or pod_key(row.repository) in own for row in jobs):
+                    result[project] = None, {}, 'missing lead'
+                elif retired_projects is not None:
+                    retired_projects.add(project)
+                checked_retired.add(project)
             # A Pod repository name alone does not prove a local project (origins can be renamed).
             if only is None:
-                for slug in {row.repository for row in jobs} - {f'{c.OWNER}/{p}' for p in known}:
-                    if (project := _resolve_wake_project(slug)) and project not in leads:
+                for slug in {row.repository for row in jobs} - {f'{c.OWNER}/{p}' for p in known | retired}:
+                    if (project := _resolve_wake_project(slug)) and project not in leads and project not in retired:
                         result[project] = None, {}, 'missing lead'
             if not leads:
                 return result
@@ -6831,6 +6862,8 @@ class Monitor:
         except Exception:
             for project, lead in leads.items():
                 result.setdefault(project, (lead['run'] if project in proved else None, {}, source))
+            for project in (retired - checked_retired) & known:
+                result.setdefault(project, (None, {}, source))
         return result
 
     def standstill_watch(self, native, watch, save, letter, now, gone, done, *, deadline):
@@ -6892,22 +6925,32 @@ class Monitor:
         retried = set()
         search_failures = {}
         search_ok = set()
+        retired_projects = set()
         readings = self._standstill_read(native, now, deadline, seen, retried=retried,
-                                         search_failures=search_failures, search_ok=search_ok)
+                                         search_failures=search_failures, search_ok=search_ok,
+                                         retired_projects=retired_projects)
         pending = [key for key in watch['rows'] if key.startswith('standstill:')]
         affected = {p for p, r in readings.items() if dict(notices(p, r))}
         affected.update(k.split(':')[1] for k in pending)
         if affected:
             fresh_failures = {}
             fresh_ok = set()
+            fresh_retired = set()
             fresh = self._standstill_read(native, now, deadline, seen, only=affected, retried=retried,
-                                          search_failures=fresh_failures, search_ok=fresh_ok)
+                                          search_failures=fresh_failures, search_ok=fresh_ok,
+                                          retired_projects=fresh_retired)
             if director:
                 try:
                     director = director if director == self.answer_alert_target() else None
                 except (ValueError, OSError, st.StoreError):
                     director = None
-            for p in affected & readings.keys():
+            for p in list(affected & readings.keys()):
+                if p in fresh_retired:
+                    readings.pop(p, None)
+                    search_failures.pop(p, None)
+                    search_ok.discard(p)
+                    retired_projects.add(p)
+                    continue
                 lead, items, prev_problem = readings[p]
                 current_lead, current, problem = fresh.get(p, (None, {}, 'lead binding'))
                 if p in fresh_failures:
@@ -6930,6 +6973,27 @@ class Monitor:
                 # The reread determines health. Only a lead proved on both reads may receive mail.
                 target = lead if current_lead == lead else None
                 readings[p] = target, {k: v for k, v in current.items() if k in items}, problem
+            for p in list(retired_projects & affected):
+                if p not in fresh_retired:
+                    retired_projects.discard(p)
+                    if p in fresh_failures:
+                        search_failures[p] = dict(fresh_failures[p])
+                        search_ok.discard(p)
+                    elif p in fresh_ok:
+                        search_failures.pop(p, None)
+                        search_ok.add(p)
+                    if p in fresh:
+                        readings[p] = None, {}, fresh[p][2]
+        for project in sorted(retired_projects):
+            prefix = 'standstill:' + project + ':'
+            for key in [k for k in watch['seen'] if k.startswith(prefix)]:
+                save('seen', key)
+            for key in [k for k in watch['rows'] if k.startswith(prefix)]:
+                save('rows', key)
+            if project in watch.get('standstill_search', {}):
+                save('standstill_search', project)
+        if retired_projects:
+            pending = [key for key in pending if key.split(':')[1] not in retired_projects]
         for project, (_, _, problem) in readings.items():
             prefix = 'standstill:' + project + ':'
             if not problem:
@@ -7934,50 +7998,136 @@ class Monitor:
                      for box, (at, count, cause) in reads.items() if count >= 3 and at > now - 3600), None)
 
     def waiting_issue_watch(self, native, watch, save, letter, now, quiet, *, deadline=None):
-        """Once a day from 09:00 China, mail each running lead its repository's waiting issues that need a look (#1317)."""
+        """Daily from 09:00 China for recheck dates (#1317), hourly day and night for closed blockers (#489)."""
         from om_hermes_broker import canonical_origin_repository
         from om_peer import Refusal
-        from om_priority import WAITING_ISSUES_JQ, WAITING_ISSUES_LIMIT, waiting_issue_findings
+        from om_priority import (
+            WAITING_CROSS_REPO_LIMIT, WAITING_ISSUES_JQ, WAITING_ISSUES_LIMIT,
+            _wait_refs, epoch, hold_or_wait_labels, waiting_issue_blocker_states, waiting_issue_findings,
+        )
         from om_roles_thin import RecordError, RoleRecords
 
         local_day = dt.datetime.fromtimestamp(now, CHINA_TZ)
-        if local_day.hour < 9:
-            return
+        day_str = f'{local_day:%Y-%m-%d}'
         try:
-            projects = sorted({row['project'] for row in RoleRecords(self.store).rows()
-                               if row.get('role') == 'lead' and row.get('project')})
+            projects = sorted({r['project'] for r in RoleRecords(self.store).rows() if r.get('role') == 'lead' and r.get('project')})
         except (RecordError, OSError, ValueError, st.StoreError):
             return
+        read_errors = (OSError, ValueError, RecursionError, Refusal, subprocess.TimeoutExpired)
+        due_projects = []
         for project in projects:
-            key = f'waiting-issues:{project}:{local_day:%Y-%m-%d}'
-            if key in watch['seen']:
+            daily_key, hourly_key = f'waiting-issues:{project}:{day_str}', f'waiting-issues:hourly:{project}'
+            in_flight_daily = daily_key in watch['rows']
+            in_flight_blocker = any(k.startswith(f'waiting-issues:blocker:{project}:') for k in watch['rows'])
+            daily_due = local_day.hour >= 9 and daily_key not in watch['seen'] and not in_flight_daily
+            hourly_due = ((last := watch['seen'].get(hourly_key)) is None or now - last >= 3600) and not in_flight_daily and not in_flight_blocker
+            if not daily_due and not hourly_due:
                 continue
             if deadline is not None and deadline - time.monotonic() < 70:
-                return      # the mail Watch owes keeps its 50 s
+                break       # the mail Watch owes keeps its 50 s
             run = self._project_lead_run(project)
             if run is None or run in quiet:
                 continue
-            repository = canonical_origin_repository(project)
-            findings = None
+            repository, issues, initial = canonical_origin_repository(project), None, None
             if repository is not None:
                 try:
                     rc, raw, _ = native.call(
-                        ['gh', 'issue', 'list', '--repo', repository, '--state', 'open',
-                         '--limit', str(WAITING_ISSUES_LIMIT), '--json', 'number,title,labels,body,createdAt,comments',
-                         '--jq', WAITING_ISSUES_JQ], timeout=20, bounded_read=True)
-                    findings = waiting_issue_findings(json.loads(raw), now) if rc == 0 else None
-                except (OSError, ValueError, RecursionError, Refusal):
-                    pass
-            if findings == []:
-                save('seen', key, now)
+                        ['gh', 'issue', 'list', '--repo', repository, '--state', 'open', '--limit', str(WAITING_ISSUES_LIMIT),
+                         '--json', 'number,title,labels,body,createdAt,comments', '--jq', WAITING_ISSUES_JQ],
+                        timeout=20, bounded_read=True)
+                    if rc == 0:
+                        parsed = json.loads(raw)
+                        initial, issues = waiting_issue_blocker_states(parsed, repository=repository), parsed
+                except read_errors:
+                    issues = None
+            if issues is None:
+                if daily_due:
+                    body = (f'Watch could not read the open issues of {repository or project} today, so it does not know '
+                            'which waiting issues need a look. Check them yourself; Watch reads again tomorrow.')
+                    save('rows', daily_key, letter(run, 'waiting issues to look at', body),
+                         mark=[daily_key] + ([hourly_key] if hourly_due else []))
+                elif hourly_due:
+                    save('seen', hourly_key, now)
                 continue
-            if findings is None:
-                body = (f'Watch could not read the open issues of {repository or project} today, so it does not know '
-                        'which waiting issues need a look. Check them yourself; Watch reads again tomorrow.')
-            else:
-                body = ('These waiting issues need a look. Do the check, then write a new Recheck date or remove the '
-                        'wait label.\n' + '\n'.join(findings))
-            save('rows', key, letter(run, 'waiting issues to look at', body), mark=key)
+            due_projects.append((project, run, repository, issues, initial, daily_key, hourly_key, daily_due, hourly_due))
+        cross_cache, cross_reads = {}, 0
+        all_targets = sorted(
+            {ref for _, _, _, _, initial, _, _, _, h_due in due_projects if h_due for item in initial for ref in item['cross_refs']},
+            key=lambda ref: (watch['seen'].get(f'waiting-issues:xread:{ref[0]}#{ref[1]}', 0), ref[0], ref[1]))
+        for repo, num in all_targets:
+            if cross_reads >= WAITING_CROSS_REPO_LIMIT or (deadline is not None and deadline - time.monotonic() < 60):
+                break
+            cross_reads += 1
+            save('seen', f'waiting-issues:xread:{repo}#{num}', now)
+            try:
+                rc, raw, _ = native.call(['gh', 'issue', 'view', str(num), '--repo', repo, '--json', 'number,state,closedAt'],
+                                         timeout=6, bounded_read=True)
+                data = json.loads(raw) if rc == 0 and len(raw) <= 64 * 1024 else None
+                cross_cache[(repo, num)] = (
+                    (('closed', epoch(data.get('closedAt'))) if data['state'] == 'CLOSED' else ('open', None))
+                    if isinstance(data, dict) and data.get('number') == num and data.get('state') in ('OPEN', 'CLOSED')
+                    else ('unreadable', None))
+            except read_errors:
+                cross_cache[(repo, num)] = ('unreadable', None)
+        for project, run, repository, issues, initial, daily_key, hourly_key, daily_due, hourly_due in due_projects:
+            c_pref, u_pref = f'waiting-issues:closed:{project}:', f'waiting-issues:unreadable:{project}:'
+            reported_closed, reported_unreadable = {}, set()
+            for key, val in list(watch['seen'].items()):
+                if key.startswith(c_pref) and (p := key[len(c_pref):].partition(':'))[1] and p[0].isdigit():
+                    reported_closed[(int(p[0]), p[2])] = val
+                elif key.startswith(u_pref):
+                    rest = key[len(u_pref):]
+                    if rest.endswith(':' + day_str) and (p := rest[:-(len(day_str) + 1)].partition(':'))[1] and p[0].isdigit():
+                        reported_unreadable.add((int(p[0]), p[2]))
+                    elif not rest.endswith(':' + day_str):
+                        save('seen', key)
+            states = waiting_issue_blocker_states(issues, repository=repository, external=cross_cache) if cross_cache else initial
+            skip_closed, closed_marks, simple_marks = {}, {}, ([daily_key] if daily_due else []) + ([hourly_key] if hourly_due else [])
+            if hourly_due:
+                active = {(i['number'], ref) for i in states for ref in i['all_refs']}
+                opened = {(i['number'], ref) for i in states for ref in i['open']}
+                for num, ref in [k for k in reported_closed if k not in active or k in opened]:
+                    save('seen', f'{c_pref}{num}:{ref}')
+                    reported_closed.pop((num, ref), None)
+                repo_key = repository.lower()
+                for item in states:
+                    num = item['number']
+                    fresh = [(ref, ts) for ref, ts in item['closed']
+                             if (num, ref) not in reported_closed or (ts is not None and reported_closed.get((num, ref)) != ts)]
+                    if fresh and (deadline is None or deadline - time.monotonic() >= 60):
+                        try:
+                            rc, raw, _ = native.call(
+                                ['gh', 'issue', 'view', str(num), '--repo', repository, '--json', 'number,state,labels,body,createdAt,comments'],
+                                timeout=6, bounded_read=True)
+                            live = json.loads(raw) if rc == 0 and len(raw) <= 256 * 1024 else None
+                            if isinstance(live, dict) and live.get('number') == num:
+                                if live.get('state') != 'OPEN' or not hold_or_wait_labels(live.get('labels') or ()):
+                                    skip_closed.update({(num, ref): (ts if ts is not None else now) for ref, ts in fresh})
+                                else:
+                                    texts = [{'at': live.get('createdAt'), 'body': live.get('body') or ''}] + [
+                                        {'at': c.get('createdAt'), 'body': c.get('body') or ''} for c in (live.get('comments') or ()) if isinstance(c, dict)]
+                                    _, loc, crs = _wait_refs(texts, repo_key)
+                                    live_refs = {f'#{n}' for n in loc} | {f'{r}#{n}' for r, n in crs}
+                                    skip_closed.update({(num, ref): (ts if ts is not None else now) for ref, ts in fresh if ref not in live_refs})
+                        except read_errors:
+                            pass
+                    closed_marks.update({f'{c_pref}{num}:{ref}': (ts if ts is not None else now) for ref, ts in fresh if (num, ref) not in skip_closed})
+                    simple_marks.extend(f'{u_pref}{num}:{ref}:{day_str}' for ref in item['unreadable'] if (num, ref) not in reported_unreadable)
+            findings = waiting_issue_findings(
+                issues, now, repository=repository, external=cross_cache,
+                reported_closed={**reported_closed, **skip_closed},
+                reported_unreadable=reported_unreadable, include_dates=daily_due, include_blockers=hourly_due)
+            if not findings:
+                for mark in simple_marks:
+                    save('seen', mark, now)
+                continue
+            row_key = daily_key if daily_due else f'waiting-issues:blocker:{project}:{int(now)}'
+            waiting_marks = {**{m: now for m in simple_marks if m != hourly_key}, **closed_marks}
+            lead_in = 'These waiting issues need a look. ' if daily_due else 'These waiting issues have a blocker update. '
+            row = {**letter(run, 'waiting issues to look at' if daily_due else 'waiting issue blockers',
+                            lead_in + 'Do the check, then write a new Recheck date or remove the wait label.\n' + '\n'.join(findings)),
+                   'mark': row_key, 'waiting_marks': waiting_marks}
+            save('rows', row_key, row, mark=hourly_key if hourly_due else None)
 
     def unknown_wakes(self, watch, save, letter, now):
         """Operations that end `unknown` wake the running Director (#649) in ONE grouped mail, never one per
