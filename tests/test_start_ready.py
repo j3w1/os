@@ -2029,6 +2029,83 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 self.assertEqual(json.loads(path.read_text())['route'], route)
             self.assertFalse(real_path.exists())
 
+    def test_prepared_complex_astra_medium_receipt_survives_the_route_change(self):
+        import om_coordinator_launch as launch
+        import om_core as c
+        import om_roles_thin as roles
+
+        worktree = self.worktrees_root / 'os' / 'issue-896'
+        binding = dict(handle='term_legacy-astra-med', incarnationId='inc_astra_med', worktreeId='child_id',
+                       worktreePath=str(worktree), tabId='tab_id', leafId='leaf_id', ptyId='pty_id')
+        terminal = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='codex')
+        placement = ['child_gen', 'parent_id', 'parent_gen']
+        route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
+        cache_root = self.root / 'legacy-astra-med-cache'
+        with patch.object(c, 'HOME', self.root):
+            with patch.object(roles, 'CLAUDE_STATUS_DIR', cache_root), \
+                    patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch.object(roles, 'coordinator_route_tier', return_value='complex'):
+                receipt_path = launch.coordinator_status_path(worktree, binding['handle'])
+                receipt = launch.write_coordinator_launch(
+                    receipt_path, binding, {'pid': 21, 'start_ticks': '3'}, {'pid': 10, 'start_ticks': '1'},
+                    route, placement, {'tty': 2, 'dev': 1, 'ino': 2, 'session': {'pid': 21, 'start_ticks': '3'}},
+                    '/usr/bin/codex',
+                )
+            self.assertIsNotNone(receipt)
+            self.assertEqual(json.loads(receipt[1])['tier'], 'complex')
+            digest = start_ready.watch_receipt_digest(json.loads(receipt[1]))
+
+            path = self._write_record(896, state='unknown', handle=binding['handle'], inc=binding['incarnationId'])
+            saved = dict(json.loads(path.read_text()), source='watch', terminal=binding, prepared=True,
+                         tier='complex', route=route, worktree=str(worktree))
+            path.write_text(json.dumps(saved), encoding='utf-8')
+
+            # Disabled in Pod config -> held in both prepare_watch_start and submit_watch_start.
+            disabled_cfg = dict(_pod_config(), enabled=['antigravity/gemini-4-neon/high', 'codex/gpt-6.3-astra/high'],
+                                preferred=None, pinned=None)
+            env_dis, _, _ = self._build_env(live_terminals=[terminal], pod_config=disabled_cfg)
+            with patch.object(roles, 'CLAUDE_STATUS_DIR', cache_root), \
+                    patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch.object(launch, 'analyst_workspace', return_value=({}, placement)), \
+                    patch.object(launch, '_local_call', side_effect=[{'terminal': terminal}, {'worktrees': []}]), \
+                    patch.object(launch, '_send_coordinator_prompt') as blocked_send:
+                _, held_dis = start_ready.prepare_watch_start(self.lead_run, env=env_dis, include_queue_state=True)
+                self.assertEqual(held_dis.get('reason'), 'prepared_route_held', held_dis)
+                stopped_dis = start_ready.submit_watch_start(896, self.lead_run, binding, digest, env=env_dis)
+                self.assertEqual(stopped_dis['code'], 'prepared_route_held', stopped_dis)
+                blocked_send.assert_not_called()
+                self.assertFalse(json.loads(path.read_text()).get('prompt_attempted'))
+
+            # Enabled in Pod config, but Codex quota exhausted -> held in both prepare and submit.
+            enabled_cfg = dict(_pod_config(), enabled=['codex/gpt-6.3-astra/medium'], preferred=None, pinned=None)
+            env, _, _ = self._build_env(live_terminals=[terminal], pod_config=enabled_cfg)
+            exhausted = _healthy_quota_snap(now=env.current_time(), codex_used=100, codex_extra={'enabled': False})
+            with patch.object(env, 'quota_reader', return_value=exhausted), \
+                    patch.object(roles, 'CLAUDE_STATUS_DIR', cache_root), \
+                    patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch.object(launch, 'analyst_workspace', return_value=({}, placement)), \
+                    patch.object(launch, '_local_call', side_effect=[{'terminal': terminal}, {'worktrees': []}]), \
+                    patch.object(launch, '_send_coordinator_prompt') as blocked_send:
+                _, held_q = start_ready.prepare_watch_start(self.lead_run, env=env, include_queue_state=True)
+                self.assertEqual(held_q.get('reason'), 'prepared_route_held', held_q)
+                stopped_q = start_ready.submit_watch_start(896, self.lead_run, binding, digest, env=env)
+                self.assertEqual(stopped_q['code'], 'prepared_route_held', stopped_q)
+                blocked_send.assert_not_called()
+                self.assertFalse(json.loads(path.read_text()).get('prompt_attempted'))
+
+            # Healthy enabled config -> prepares and submits prompt declaring Complex tier.
+            code, prepared = start_ready.prepare_watch_start(self.lead_run, env=env)
+            self.assertEqual((code, prepared['state'], prepared['route']), (0, 'prepared', route))
+            with patch.object(roles, 'CLAUDE_STATUS_DIR', cache_root), \
+                    patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch.object(launch, 'analyst_workspace', return_value=({}, placement)), \
+                    patch.object(launch, '_local_call', side_effect=[{'terminal': terminal}, {'worktrees': []}]), \
+                    patch.object(launch, '_send_coordinator_prompt', return_value=(True, None)) as send:
+                started = start_ready.submit_watch_start(896, self.lead_run, binding, digest, env=env)
+                self.assertIn('Coordinator launch tier: complex.', send.call_args.args[1])
+                self.assertEqual(started.get('state'), 'started', started)
+                self.assertEqual(json.loads(path.read_text())['route'], route)
+
     def test_watch_submission_pins_receipt_and_retains_an_ambiguous_send(self):
         import om_coordinator_launch as launch
         import om_roles_thin as roles
