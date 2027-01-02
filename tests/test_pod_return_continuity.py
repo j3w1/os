@@ -524,14 +524,16 @@ class PodReturnContinuityTests(unittest.TestCase):
         self.assertEqual(self.orca()['starts'], 1)
         self.assertEqual(list(self.orca()['requests'].keys()), orig_req_keys)
 
-        # Retry Action 2 (interrupted before send): --retry reads absence and voids a2 (never starts inside --retry),
-        # then a clean dispatch starts a3 once (total starts = 2: 1 for a1, 1 for a3).
+        # Retry Action 2 (interrupted before worker-start): --retry reads absence, marks unused task_2 failed,
+        # and voids a2 (starts stays 1); a clean dispatch then creates task_3 / ctx_3 as the 2nd worker (starts=2, workers=2).
         ret2 = self.pod('dispatch', '-o', 'issue-5', '--retry', 'a2')
         self.assertTrue(ret2['void'])
         self.assertEqual(self.orca()['starts'], 1)
+        self.assertEqual(len(self.orca()['workers']), 1)
         act3 = self.pod('dispatch', '-o', 'issue-5', '--role', 'implement', '--title', 'act-3', '--spec', 'Second clean.')
-        self.assertEqual(act3['dispatch'], 'ctx_2')
+        self.assertEqual(act3['dispatch'], 'ctx_3')
         self.assertEqual(self.orca()['starts'], 2)
+        self.assertEqual(len(self.orca()['workers']), 2)
 
         # Re-upgrade old -> new: state across both jobs remains consistent with zero duplicates.
         self.upgrade_to_new('d' * 32)
@@ -683,7 +685,8 @@ class PodReturnContinuityTests(unittest.TestCase):
         self.assertEqual(self.gh()['merges'], 3)
 
         # 4e. Double-comment counter-test:
-        # Prove that Pod's issue-comment read-back is what prevents posting a 2nd comment after a lost reply.
+        # Prove that Pod's issue-comment read-back (gate._update_issue reading `gh issue view` comments)
+        # is what prevents posting a 2nd comment after a lost `issue comment` reply.
         self._git(self.repo, 'checkout', '-q', '-b', 'work-c', 'main')
         self.issue(9, 'Double comment counter-test', ISSUE_BODY)
         self.pod('open', '--issue', '9', '--branch', 'work-c')
@@ -691,13 +694,25 @@ class PodReturnContinuityTests(unittest.TestCase):
         self.review_once('pass', objective='issue-9', profile='review-deep')
         self.pod('record', '-o', 'issue-9', '--met', 'c1', '--why', 'ok')
         self.pull_request(10, head=cc, branch='work-c')
-        self.set_gh(comments=[], lost=['issue comment'], fail=['issue close'])
-        self.pod('deliver', '-o', 'issue-9')
-        self.assertEqual(len(self.gh()['comments']), 1)
-        # Now REMOVE comment read-back protection by scrubbing Pod's marker from the stored comment
-        # so `gh issue view` no longer reveals the already-posted comment -> Pod posts a 2nd comment!
-        self.set_gh(comments=['unrelated human note'], lost=[], fail=[])
-        self.pod('record', '-o', 'issue-9', '--note', 'finish unprotected')
+        self.set_gh(comments=[], lost=['issue comment'], fail=[])
+        # Wrap `gh` to hide posted comments from `gh issue view` (removing comment read-back protection)
+        # during `deliver`'s own retry after the lost `issue comment` reply -> Pod posts a 2nd duplicate comment!
+        self._write_exec(
+            self.fake_bin / 'gh',
+            f'#!{sys.executable}\n'
+            f'import json, subprocess, sys\n'
+            f'proc = subprocess.run([{str(gh_real)!r}, *sys.argv[1:]], stdin=sys.stdin, capture_output=True, text=True)\n'
+            f'out = proc.stdout\n'
+            f'if sys.argv[1:3] == ["issue", "view"] and proc.returncode == 0 and out.strip():\n'
+            f'    doc = json.loads(out); doc["comments"] = []; out = json.dumps(doc) + "\\n"\n'
+            f'if out: sys.stdout.write(out)\n'
+            f'if proc.stderr: sys.stderr.write(proc.stderr)\n'
+            f'raise SystemExit(proc.returncode)\n',
+        )
+        try:
+            self.pod('deliver', '-o', 'issue-9')
+        finally:
+            shutil.copy2(gh_real, self.fake_bin / 'gh')
         self.assertEqual(len(self.gh()['comments']), 2)  # proves removing comment read-back causes duplicate comment
 
     # =========================================================================
