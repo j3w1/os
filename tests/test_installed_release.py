@@ -385,6 +385,8 @@ class AutoInstallProofTests(unittest.TestCase):
                 {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c7c, 'paths': ['kit/lib/waived_line.py'],
                  'verdict': 'fail', 'findings': [{'id': 'a1.1', 'path': 'kit/lib/waived_line.py:1', 'required': True, 'text': 'waived'}]},
                 {'kind': 'fact', 'fact': 'waiver', 'finding': 'a1.1', 'why': 'owner waived', 'words': 'waive it'},
+                {'kind': 'fact', 'fact': 'review', 'reviewer': 'a1', 'commit': c7c, 'paths': ['kit/lib/waived_line.py'],
+                 'verdict': 'pass', 'findings': []},
                 {'kind': 'effect', 'effect': 'merge', 'phase': 'intent', 'id': 'm7c'},
                 {'kind': 'effect', 'effect': 'merge', 'phase': 'outcome', 'id': 'm7c', 'merged': True, 'merge_commit': c7c},
             ])
