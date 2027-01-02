@@ -693,7 +693,9 @@ class AutoInstallOnCardTests(unittest.TestCase):
             import om_admin as adm
             import om_admin_callers as callers
             clock_now = [st.INSTALLS_ON_EARLIEST]
-            admin = adm.Admin(store, wall=lambda: clock_now[0])
+            policy = {'schema_version': 1, 'owner': {'login': 'j3w1', 'github_id': 4242}, 'routine_repair': []}
+            with patch.object(adm, 'read_policy', return_value=policy):
+                admin = adm.Admin(store, registered={'os': {'github': 'j3w1/os'}}, wall=lambda: clock_now[0])
             with self.assertRaises(callers.Refused):
                 callers._scope(admin, cap, {}, {
                     'caller': {'role': 'director', 'target': {'project': 'os'}},
