@@ -1189,9 +1189,13 @@ def _policy_digest(installed: pathlib.Path) -> str:
 
 def _extract_repair_os_script(maintain_md: pathlib.Path) -> str:
     text = maintain_md.read_text(encoding='utf-8')
-    m = re.search(r'```bash\n(repair_os\(\) \{.*?^\})\n(?:repair_os\n)?```', text, re.MULTILINE | re.DOTALL)
+    m = re.search(
+        r'```bash\n(?:cd / && umask 022\n)?(repair_os\(\) \{.*?^\})\n(?:repair_os\n)?```',
+        text,
+        re.MULTILINE | re.DOTALL,
+    )
     assert m, f'Could not extract repair_os() from {maintain_md}'
-    return m.group(1)
+    return 'cd / && umask 022\n' + m.group(1)
 
 
 def _stage_protected_release_from_archive(
