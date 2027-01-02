@@ -6643,7 +6643,7 @@ class WatchWaitingIssuesTests(WatchCase):
         old = '2026-12-24T04:00:00Z'
         night = self.DAY - 3 * 3600
         self.issue(11, (old, 'Waits on: stablyai/orca#99.\nRecheck: Mon, Jan 18'), title='Late')
-        self.views[('stablyai/orca', 99)] = Refusal('timeout')
+        self.views[('stablyai/orca', 99)] = Refusal('timeout', 'timed out')
         # Queue an unrelated Watch wake due now; a failing cross-repo read must not delay it.
         mon.watch_change(self.store, lambda w: w['rows'].update({
             'wake:other': {'state': 'waiting', 'run': 'run_lead', 'due': night, 'epoch': self.store.state()['epoch']}
