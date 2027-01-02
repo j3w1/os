@@ -1349,13 +1349,23 @@ def plan_reboot(args, ctx) -> dict:
     if store is not None:
         cut += [o['capability'] + ' ' + o['id'] for o in store.list(states={'starting', 'running', 'cancel-requested'})
                 if o['capability'] != 'dev.reboot']
+    from om_neighbour_restart import NO_ANSWER_CONSEQUENCE, is_running_blocker, restart_blocker, split_no_answer_consequence
+    has_no_answer, other_consequence = split_no_answer_consequence(args.get('consequence'))
     if cut:
         if recover_guard:
             raise PlanError('busy', 'A reboot now also ends ' + ', '.join(cut[:6])
                             + '; recovery reboot requires live work to finish first.')
-        if not args.get('consequence'):
+        if not other_consequence:
             raise PlanError('consequence', 'A reboot now also ends ' + ', '.join(cut[:6]) + '. Ask the owner; if they '
-                            'still want it, say so in consequence.')
+                            'still want it, say so in consequence' + (' (separate with "; ").' if has_no_answer else '.'))
+    if not ctx.get('replan') and (ctx.get('source') or {}).get('kind') != 'owner-card':
+        if reason := restart_blocker():
+            if is_running_blocker(reason):
+                raise PlanError('busy', reason)
+            if recover_guard:
+                raise PlanError('busy', reason + ' Ask for a reboot card to continue without a neighbour answer.')
+            if not has_no_answer:
+                raise PlanError('consequence', reason + ' Ask on a fresh card with consequence: ' + NO_ANSWER_CONSEQUENCE)
     return {'boot_id': c.boot_id(), 'reboot_pending': c.reboot_pending(),
             **({'recover_idle_guard': True} if recover_guard else {}),
             **({'notice': 'It also ends ' + ', '.join(cut[:6]) + '.'} if cut else {})}
@@ -1481,13 +1491,19 @@ def reboot(step, *, open_=None, store=None, read=None) -> dict:
             with contextlib.suppress(Exception):
                 import om_orca_maintenance as om
                 om._emit_restart_progress(store, op_id, title='Restarting dev', steps=[saved], kind='reboot')
-        _refuse_busy_reboot(step, store=store, read=read)
+        try:
+            _refuse_busy_reboot(step, store=store, read=read)
+        except StepError:
+            if store is not None:
+                with contextlib.suppress(Exception):
+                    import om_orca_maintenance as om
+                    om._clear_restart_progress(store, op_id)
+            raise
         _dispatch_reboot(store, op_id, asked)
     return {'verdict': 'reboot requested', 'native': {'requested': True}, 'data': {}}
 
 
-def _refuse_busy_reboot(step, *, store, read) -> None:
-    """What `plan_reboot` refuses, once more after the slow save and the message: work may have started meanwhile."""
+def _refuse_local_reboot_blockers(step, *, store, read, other_consequence: str) -> None:
     facts = step.get('facts') if isinstance(step.get('facts'), dict) else {}
     recovery, accepted = facts.get('recover_idle_guard') is True, (step.get('args') or {}).get('consequence')
     if recovery and accepted:
@@ -1503,7 +1519,7 @@ def _refuse_busy_reboot(step, *, store, read) -> None:
                         + '; nothing was rebooted.', definite=True)
     if PACMAN_LOCK.exists():
         raise StepError('busy', 'A package transaction holds pacman\'s lock; nothing was rebooted.', definite=True)
-    if store is not None and not accepted:
+    if store is not None and not other_consequence:
         try:
             ops = store.list(states={'starting', 'running', 'cancel-requested'})
         except Exception as error:
@@ -1521,6 +1537,35 @@ def _refuse_busy_reboot(step, *, store, read) -> None:
         except ValueError as error:
             raise StepError('busy', str(error) + ' Recovery reboot requires Orca to be idle or stopped; nothing was rebooted.',
                             definite=True) from None
+
+
+def _refuse_busy_reboot(step, *, store, read) -> None:
+    """What `plan_reboot` refuses, once more after the slow save and the message: work may have started meanwhile."""
+    import om_neighbour
+    from om_neighbour_restart import is_running_blocker, restart_blocker, split_no_answer_consequence
+
+    recovery = (step.get('facts') or {}).get('recover_idle_guard') is True
+    has_no_answer, other_consequence = split_no_answer_consequence((step.get('args') or {}).get('consequence'))
+    _refuse_local_reboot_blockers(step, store=store, read=read, other_consequence=other_consequence)
+    has_neighbour = True
+    try:
+        om_neighbour.LIST.lstat()
+    except FileNotFoundError:
+        has_neighbour = False
+    except OSError:
+        pass
+    if (reason := restart_blocker()) and (is_running_blocker(reason) or recovery or not has_no_answer):
+        raise StepError('busy', reason, definite=True)
+    if has_neighbour:
+        if store is not None:
+            try:
+                stopped = store.state().get('mode') == 'stopped'
+            except Exception as error:
+                raise StepError('busy', 'Administration state could not be verified (' + type(error).__name__
+                                + '); nothing was rebooted.', definite=True) from None
+            if stopped:
+                raise StepError('busy', 'Administration is stopped; nothing was rebooted.', definite=True)
+        _refuse_local_reboot_blockers(step, store=store, read=read, other_consequence=other_consequence)
 
 
 def unit_start(step, *, open_=None) -> dict:

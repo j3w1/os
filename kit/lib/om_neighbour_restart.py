@@ -4,13 +4,27 @@ import json
 import socket
 import time
 
-import om_neighbour
-import om_peer
-
 TIMEOUT = 15
 MAX_REPLY = 4096
 UNCLEAR = 'Unclear neighbour answer. Restart blocked.'
 PEER = 'Unclear neighbour identity. Could not verify the socket peer. Restart blocked.'
+BLOCKED = 'Neighbour blocked restart.'
+NO_ANSWER_CONSEQUENCE = 'The neighbour did not answer. Restarting now can cut off work that is running there.'
+
+
+def is_running_blocker(reason: str | None) -> bool:
+    """True only when a verified neighbour explicitly answered restart_ok=false."""
+    return isinstance(reason, str) and reason.startswith(BLOCKED)
+
+
+def split_no_answer_consequence(consequence: str | None) -> tuple[bool, str]:
+    """Return (has_fixed_sentence, other_consequence_text)."""
+    if not isinstance(consequence, str):
+        return False, ''
+    parts = [p.strip() for line in consequence.splitlines() for p in line.split('; ') if p.strip()]
+    if NO_ANSWER_CONSEQUENCE not in parts:
+        return False, consequence.strip()
+    return True, '; '.join(p for p in parts if p != NO_ANSWER_CONSEQUENCE)
 
 
 class _Exchange:
@@ -31,11 +45,13 @@ class _Exchange:
         message = self.conn.recvmsg(size, ancillary)
         # The first newline ends the reply. Never wait for a second line or EOF.
         if b'\n' in message[0][:-1]:
+            import om_peer
             raise om_peer.Refusal('request', 'Extra data after the restart answer.')
         return message
 
 
 def _answer(raw):
+    import om_peer
     from om_orca_maintenance import _clean
 
     if not raw:
@@ -55,7 +71,7 @@ def _answer(raw):
         if reply['restart_ok'] is True and reasons == []:
             return None
         if isinstance(reasons, list) and all(isinstance(r, str) for r in reasons):
-            message = 'Neighbour blocked restart.' if reply['restart_ok'] is False else UNCLEAR
+            message = BLOCKED if reply['restart_ok'] is False else UNCLEAR
             return message + ' ' + (_clean(' '.join(reasons), 180) or 'No reason given.')
     for key in ('error', 'message'):
         if isinstance(reply.get(key), str):
@@ -65,6 +81,8 @@ def _answer(raw):
 
 def restart_blocker() -> str | None:
     """Only a missing list or a verified affirmative reply permits the window to proceed."""
+    import om_neighbour
+    import om_peer
     deadline = time.monotonic() + TIMEOUT
     try:
         try:
