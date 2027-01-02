@@ -133,7 +133,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl host context` | Execution context: uid, NNP, cgroup, mounts. | `--json`, `--pid <number>`, `--check-sudo` | either |
 | `omctl host db` | Optional loopback development databases. (plan then `apply`) | — | sudo |
 | `omctl host disk` | Home data disk verification and handover retirement. (plan then `apply`) | — | sudo |
-| `omctl host hermes` | OM Hermes: the service, its chat and preservation. (plan then `apply`) | `--json`, `--project <name>`, `--task <name>`, `--import-prepare`, `--import <dir>`, `--target <where>` | either |
+| `omctl host hermes` | OM Hermes: the service, its chat and preservation. (plan then `apply`) | `--json`, `--project <name>`, `--task <name>`, `--import-prepare`, `--import <dir>`, `--target <where>`, `--continue`, `--rollback` | either |
 | `omctl host limits` | Shared workload slice limits. (plan then `apply`) | — | either |
 | `omctl host orca` | Orca lifecycle, policy, pairing and updates. (plan then `apply`) | `--json`, `--mobile` | either |
 | `omctl host rebuild` | How far this machine is from a finished rebuild, stage by stage. | `--role <role>`, `--json` | either |
@@ -327,6 +327,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl tasks board step done` | Mark one of j3w1's board steps done. (mutating verb) | `--note <text>`, `--json` | either |
 | `omctl tasks board step drop` | Take one of j3w1's board steps off the board. (mutating verb) | `--note <text>`, `--json` | either |
 | `omctl tasks board step list` | List j3w1's board steps, open ones first. | `--json` | j3w1 |
+| `omctl tasks clean` | List finished delivered task folders and why others stay. | `--json` | j3w1 |
 | `omctl tasks coordinators resume-all` | Resume every open coordinator that does not sleep in Orca. (mutating verb) | `--dry-run`, `--json` | j3w1 |
 | `omctl tasks list` | Task worktrees for a project. | — | j3w1 |
 | `omctl tasks needs-you` | Open questions, results owed, unknown deliveries and Workboard steps. | `--json` | j3w1 |
@@ -378,6 +379,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Queue a Telegram reply to an owner follow-up sent to this Orca agent. | `omctl tasks reply oq-0123456789abcdef01234567 'Both checks passed.' --json` |
 | Create a task worktree and a new Git branch. | `omctl tasks add example.com OM-0102` |
 | Remove a clean task worktree. Dirty ones are refused. | `omctl tasks remove os help-catalog apply` |
+| List finished delivered task folders and why others stay. | `omctl tasks clean` |
 | Preview or start ready issues and control Watch during restart windows. | `omctl tasks start-ready --dry-run` |
 | Preview stopped coordinators (--dry-run) or resume one (--objective ID). | `omctl tasks resume-stopped --dry-run` |
 | Resume every open coordinator that does not sleep in Orca. | `omctl tasks coordinators resume-all --dry-run` |
@@ -426,6 +428,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 - `tasks reply`: `omctl tasks reply oq-0123456789abcdef01234567 'Both checks passed.' --json`
 - `tasks add`: `omctl tasks add example.com OM-0102`, `omctl tasks add os example-task main --branch-prefix om apply`, `omctl tasks add example.com OM-0102 main --branch feature/OM-0102 apply`
 - `tasks remove`: `omctl tasks remove os help-catalog apply`
+- `tasks clean`: `omctl tasks clean`, `omctl tasks clean os`, `omctl tasks clean os --json`
 - `tasks start-ready`: `omctl tasks start-ready --dry-run`, `omctl tasks start-ready --issue 896`, `omctl tasks start-ready --freeze-window window-a`, `omctl tasks start-ready --cleanup-window window-a`, `omctl tasks start-ready --release-window window-a`
 - `tasks resume-stopped`: `omctl tasks resume-stopped --dry-run`, `omctl tasks resume-stopped --objective issue-894`
 - `tasks coordinators resume-all`: `omctl tasks coordinators resume-all --dry-run`, `omctl tasks coordinators resume-all`
@@ -494,7 +497,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 
 Descriptions, action-specific requirements and examples below use the same metadata as terminal help.
 
-[net status](#help-net-status) · [host check](#help-host-check) · [host update plan](#help-host-update-plan) · [host update apply](#help-host-update-apply) · [host update status](#help-host-update-status) · [host update integrity](#help-host-update-integrity) · [host update pins](#help-host-update-pins) · [projects create](#help-projects-create) · [projects list](#help-projects-list) · [projects add](#help-projects-add) · [projects clone](#help-projects-clone) · [projects migrate](#help-projects-migrate) · [projects rename](#help-projects-rename) · [projects unregister](#help-projects-unregister) · [projects check](#help-projects-check) · [projects orca-default](#help-projects-orca-default) · [tasks list](#help-tasks-list) · [tasks roles director](#help-tasks-roles-director) · [tasks roles lead](#help-tasks-roles-lead) · [tasks roles report](#help-tasks-roles-report) · [tasks roles temporary](#help-tasks-roles-temporary) · [tasks board build](#help-tasks-board-build) · [tasks board step add](#help-tasks-board-step-add) · [tasks board step done](#help-tasks-board-step-done) · [tasks board step drop](#help-tasks-board-step-drop) · [tasks board step list](#help-tasks-board-step-list) · [tasks wake](#help-tasks-wake) · [tasks operation request](#help-tasks-operation-request) · [tasks operation show](#help-tasks-operation-show) · [tasks operation capabilities](#help-tasks-operation-capabilities) · [tasks ask](#help-tasks-ask) · [tasks show-request](#help-tasks-show-request) · [tasks result](#help-tasks-result) · [tasks needs-you](#help-tasks-needs-you) · [tasks status](#help-tasks-status) · [tasks afk](#help-tasks-afk) · [tasks resolve-request](#help-tasks-resolve-request) · [tasks retire-request](#help-tasks-retire-request) · [tasks acknowledge-request](#help-tasks-acknowledge-request) · [tasks reply](#help-tasks-reply) · [tasks add](#help-tasks-add) · [tasks remove](#help-tasks-remove) · [tasks start-ready](#help-tasks-start-ready) · [tasks resume-stopped](#help-tasks-resume-stopped) · [tasks coordinators resume-all](#help-tasks-coordinators-resume-all) · [agents status](#help-agents-status) · [agents quota](#help-agents-quota) · [agents list](#help-agents-list) · [agents sessions](#help-agents-sessions) · [agents test](#help-agents-test) · [agents run](#help-agents-run) · [agents stop](#help-agents-stop) · [preview list](#help-preview-list) · [preview plan](#help-preview-plan) · [preview apply](#help-preview-apply) · [preview down](#help-preview-down) · [preview local](#help-preview-local) · [host context](#help-host-context) · [host orca](#help-host-orca) · [host hermes](#help-host-hermes) · [host browser](#help-host-browser) · [host admin](#help-host-admin) · [host limits](#help-host-limits) · [host db](#help-host-db) · [host rebuild](#help-host-rebuild) · [host disk](#help-host-disk) · [link status](#help-link-status) · [link dns](#help-link-dns) · [link access](#help-link-access) · [link preflight](#help-link-preflight) · [secrets configure](#help-secrets-configure) · [secrets status](#help-secrets-status) · [secrets list](#help-secrets-list) · [secrets info](#help-secrets-info) · [secrets get](#help-secrets-get) · [secrets run](#help-secrets-run) · [secrets tree](#help-secrets-tree) · [secrets create](#help-secrets-create) · [secrets set](#help-secrets-set) · [secrets delete](#help-secrets-delete) · [secrets recover](#help-secrets-recover) · [secrets domain](#help-secrets-domain) · [secrets remove](#help-secrets-remove) · [secrets account](#help-secrets-account) · [secrets search](#help-secrets-search) · [secrets show](#help-secrets-show) · [secrets password](#help-secrets-password) · [secrets default](#help-secrets-default) · [secrets proposal](#help-secrets-proposal) · [secrets note](#help-secrets-note) · [secrets import](#help-secrets-import) · [secrets sync](#help-secrets-sync) · [secrets audit](#help-secrets-audit) · [secrets removed](#help-secrets-removed) · [secrets restore](#help-secrets-restore) · [secrets purge](#help-secrets-purge) · [secrets cert](#help-secrets-cert) · [secrets adopt](#help-secrets-adopt) · [secrets backup](#help-secrets-backup) · [secrets password-manager](#help-secrets-password-manager) · [auth check](#help-auth-check) · [auth heal](#help-auth-heal) · [auth status](#help-auth-status) · [auth login](#help-auth-login) · [evidence list](#help-evidence-list) · [evidence view](#help-evidence-view)
+[net status](#help-net-status) · [host check](#help-host-check) · [host update plan](#help-host-update-plan) · [host update apply](#help-host-update-apply) · [host update status](#help-host-update-status) · [host update integrity](#help-host-update-integrity) · [host update pins](#help-host-update-pins) · [projects create](#help-projects-create) · [projects list](#help-projects-list) · [projects add](#help-projects-add) · [projects clone](#help-projects-clone) · [projects migrate](#help-projects-migrate) · [projects rename](#help-projects-rename) · [projects unregister](#help-projects-unregister) · [projects check](#help-projects-check) · [projects orca-default](#help-projects-orca-default) · [tasks list](#help-tasks-list) · [tasks roles director](#help-tasks-roles-director) · [tasks roles lead](#help-tasks-roles-lead) · [tasks roles report](#help-tasks-roles-report) · [tasks roles temporary](#help-tasks-roles-temporary) · [tasks board build](#help-tasks-board-build) · [tasks board step add](#help-tasks-board-step-add) · [tasks board step done](#help-tasks-board-step-done) · [tasks board step drop](#help-tasks-board-step-drop) · [tasks board step list](#help-tasks-board-step-list) · [tasks wake](#help-tasks-wake) · [tasks operation request](#help-tasks-operation-request) · [tasks operation show](#help-tasks-operation-show) · [tasks operation capabilities](#help-tasks-operation-capabilities) · [tasks ask](#help-tasks-ask) · [tasks show-request](#help-tasks-show-request) · [tasks result](#help-tasks-result) · [tasks needs-you](#help-tasks-needs-you) · [tasks status](#help-tasks-status) · [tasks afk](#help-tasks-afk) · [tasks resolve-request](#help-tasks-resolve-request) · [tasks retire-request](#help-tasks-retire-request) · [tasks acknowledge-request](#help-tasks-acknowledge-request) · [tasks reply](#help-tasks-reply) · [tasks add](#help-tasks-add) · [tasks remove](#help-tasks-remove) · [tasks clean](#help-tasks-clean) · [tasks start-ready](#help-tasks-start-ready) · [tasks resume-stopped](#help-tasks-resume-stopped) · [tasks coordinators resume-all](#help-tasks-coordinators-resume-all) · [agents status](#help-agents-status) · [agents quota](#help-agents-quota) · [agents list](#help-agents-list) · [agents sessions](#help-agents-sessions) · [agents test](#help-agents-test) · [agents run](#help-agents-run) · [agents stop](#help-agents-stop) · [preview list](#help-preview-list) · [preview plan](#help-preview-plan) · [preview apply](#help-preview-apply) · [preview down](#help-preview-down) · [preview local](#help-preview-local) · [host context](#help-host-context) · [host orca](#help-host-orca) · [host hermes](#help-host-hermes) · [host browser](#help-host-browser) · [host admin](#help-host-admin) · [host limits](#help-host-limits) · [host db](#help-host-db) · [host rebuild](#help-host-rebuild) · [host disk](#help-host-disk) · [link status](#help-link-status) · [link dns](#help-link-dns) · [link access](#help-link-access) · [link preflight](#help-link-preflight) · [secrets configure](#help-secrets-configure) · [secrets status](#help-secrets-status) · [secrets list](#help-secrets-list) · [secrets info](#help-secrets-info) · [secrets get](#help-secrets-get) · [secrets run](#help-secrets-run) · [secrets tree](#help-secrets-tree) · [secrets create](#help-secrets-create) · [secrets set](#help-secrets-set) · [secrets delete](#help-secrets-delete) · [secrets recover](#help-secrets-recover) · [secrets domain](#help-secrets-domain) · [secrets remove](#help-secrets-remove) · [secrets account](#help-secrets-account) · [secrets search](#help-secrets-search) · [secrets show](#help-secrets-show) · [secrets password](#help-secrets-password) · [secrets default](#help-secrets-default) · [secrets proposal](#help-secrets-proposal) · [secrets note](#help-secrets-note) · [secrets import](#help-secrets-import) · [secrets sync](#help-secrets-sync) · [secrets audit](#help-secrets-audit) · [secrets removed](#help-secrets-removed) · [secrets restore](#help-secrets-restore) · [secrets purge](#help-secrets-purge) · [secrets cert](#help-secrets-cert) · [secrets adopt](#help-secrets-adopt) · [secrets backup](#help-secrets-backup) · [secrets password-manager](#help-secrets-password-manager) · [auth check](#help-auth-check) · [auth heal](#help-auth-heal) · [auth status](#help-auth-status) · [auth login](#help-auth-login) · [evidence list](#help-evidence-list) · [evidence view](#help-evidence-view)
 
 <a id="help-net-status"></a>
 
@@ -1958,6 +1961,41 @@ omctl tasks remove os help-catalog apply
 
 **Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
 
+<a id="help-tasks-clean"></a>
+
+#### tasks clean
+
+List finished delivered task folders and why others stay.
+
+```bash
+omctl tasks clean [PROJECT] [OPTIONS]
+```
+
+**Runs on:** dev
+
+- Runs as j3w1, never as root.
+- Supports --json.
+
+> Read-only report of each task folder (finished: can go, or the plain reason it stays). Closes, removes and deletes nothing.
+
+| Argument | Meaning |
+|---|---|
+| `PROJECT` | Registered repository. Optional. |
+
+| Option | Meaning |
+|---|---|
+| `--json` | Print the supported machine-readable result. |
+
+**Examples**
+
+```bash
+omctl tasks clean
+omctl tasks clean os
+omctl tasks clean os --json
+```
+
+**Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
+
 <a id="help-tasks-start-ready"></a>
 
 #### tasks start-ready
@@ -2526,7 +2564,7 @@ Hermes home at a time); systemd restarts it when the chat ends.
 
 **ACTION=preserve** — Publish encrypted Hermes state to the private state repository. Plan, then apply. Needs sudo, also for the plan. Manual only; pauses only om-hermes.service while capturing.
 
-**ACTION=restore** — Restore Hermes state from one preserved revision, decrypted by the owner on your workstation and imported. Plan, then apply. Options: `--import-prepare`, `--import <dir>`, `--target <where>`. Needs sudo. The age identity never comes to this machine: --import-prepare makes a one-use transport key, machines/windows/Export-HermesRestore.ps1 re-encrypts to it on your workstation, and --import DIR --target scratch apply imports into an isolated home; --target live apply (version 2 copies only) asks RESTORE-HERMES.
+**ACTION=restore** — Restore Hermes state from one preserved revision, decrypted by the owner on your workstation and imported. Plan, then apply. Options: `--import-prepare`, `--import <dir>`, `--target <where>`, `--continue`, `--rollback`. Needs sudo. The age identity never comes to this machine: --import-prepare makes a one-use transport key, machines/windows/Export-HermesRestore.ps1 re-encrypts to it on your workstation, --import DIR --target scratch apply imports into an isolated home, and --import DIR --target live apply (RESTORE-HERMES) stages, verifies and swaps atomically while keeping the previous Hermes beside it (--continue apply resumes an interrupted swap; --rollback apply goes back).
 
 **ACTION=recover** — On a fresh machine: deploy key, then the transport key and your workstation export of the latest preserved state. Plan, then apply. Needs sudo. Without a deploy key, apply creates one and prints the gh commands to add it and remove the old machine's; rerun it then. With a key, apply prepares the transport key and prints the workstation export of the latest preserved revision.
 
@@ -2537,7 +2575,9 @@ Hermes home at a time); systemd restarts it when the chat ends.
 | `--task <name>` | With chat: the task worktree ~/worktrees/PROJECT/TASK (branch hermes/TASK). |
 | `--import-prepare` | With restore: make the one-use transport key for an export on your workstation; prints only its recipient. |
 | `--import <dir>` | With restore: the folder Export-HermesRestore.ps1 wrote on your workstation, copied to this machine. |
-| `--target <where>` | With restore --import: scratch (a new folder; nothing live changes) or, for a version 2 copy only, live (RESTORE-HERMES). |
+| `--target <where>` | With restore --import: scratch (a new folder; nothing live changes) or live (stages, verifies and swaps atomically after RESTORE-HERMES). |
+| `--continue` | With restore: resume an interrupted --target live restore from its recorded state. |
+| `--rollback` | With restore: put the kept previous Hermes home back in place after an interrupted or completed --target live restore. |
 
 **Examples**
 

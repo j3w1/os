@@ -327,6 +327,10 @@ REGISTRY = (
                                  live='worktrees',
                                  list_command='omctl tasks list PROJECT')),
                 handler='omctl.handlers:tasks', apply=True),
+    CommandSpec(('tasks', 'clean'), 'List finished delivered task folders and why others stay.',
+                args=(P('PROJECT', 'Registered repository.', required=False,
+                        live='projects', list_command='omctl projects list'),),
+                handler='omctl.handlers:tasks_clean', json=True),
     CommandSpec(('tasks', 'start-ready'),
                 'Preview or start ready issues and control Watch during restart windows.',
                 handler='omctl.handlers:start_ready', mutating=True, strict_flags=True),
@@ -758,6 +762,8 @@ OPTION_HELP = {
     '--evidence <dir>': 'With probe: also record the result as a new JSON file in this existing folder.',
     '--import-prepare': 'With restore: make the one-use transport key for an export on your workstation; prints only its recipient.',
     '--import <dir>': 'With restore: the folder Export-HermesRestore.ps1 wrote on your workstation, copied to this machine.',
+    '--continue': 'With restore: resume an interrupted --target live restore from its recorded state.',
+    '--rollback': 'With restore: put the kept previous Hermes home back in place after an interrupted or completed --target live restore.',
     '--payload <name>': 'With browser or secrets backup restore: the published backup to re-encrypt on your workstation (default: the newest).',
     '--import <file>': 'With browser or secrets backup restore: the file Export-BrowserRestore.ps1 wrote on your workstation, copied to this machine.',
     '--stdin': 'Read the value as the exact bytes of standard input; no newline is stripped (use printf \'%s\').',
@@ -792,7 +798,7 @@ OPTION_HELP = {
     '--writable <yes|no>': 'Whether the owner observed a Member write grant for this domain.',
     '--reference <text>': 'Nonsecret reference for the recorded grant, at most 256 characters.',
     '--with-dev': 'Also bind the dev environment, as the alias password-manager-dev.',
-    '--target <where>': 'With restore --import: scratch (a new folder; nothing live changes) or, for a version 2 copy only, live (RESTORE-HERMES).',
+    '--target <where>': 'With restore --import: scratch (a new folder; nothing live changes) or live (stages, verifies and swaps atomically after RESTORE-HERMES).',
 }
 
 # Every registry leaf has an entry, including plumbing that is visible in group
@@ -891,6 +897,7 @@ HELP_OPTIONS = {
     ('tasks', 'add'): ('--branch <branch>', '--branch-prefix <prefix>', '--parent <selector>', '--no-parent',
                        '--display-name <name>'),
     ('tasks', 'remove'): (),
+    ('tasks', 'clean'): ('--json',),
     ('tasks', 'start-ready'): ('--dry-run', '--issue <number>',
                                '--freeze-window <name>', '--cleanup-window <name>', '--release-window <name>'),
     ('tasks', 'resume-stopped'): ('--dry-run', '--objective <id>'),
@@ -912,7 +919,7 @@ HELP_OPTIONS = {
     ('host', 'browser'): ('--instance <name>', '--json', '--controller', '--force', '--payload <name>', '--import-prepare', '--import <file>',
                           '--target <where>',),
     ('host', 'hermes'): ('--json', '--project <name>', '--task <name>', '--import-prepare', '--import <dir>',
-                         '--target <where>'),
+                         '--target <where>', '--continue', '--rollback'),
     ('host', 'admin'): ('--json', '--all', '--evidence <dir>'),
     ('host', 'limits'): (),
     ('host', 'db'): (),
@@ -1082,7 +1089,7 @@ ACTION_HELP = {
         'probe': (True, False, (), 'Renew current-boot boundary acceptance without restarting Hermes.'),
         'telegram': (True, False, (), 'Store the Telegram bot token root-only, from a hidden prompt.'),
         'preserve': (True, False, (), 'Publish encrypted Hermes state to the private state repository.'),
-        'restore': (True, False, ('--import-prepare', '--import <dir>', '--target <where>'),
+        'restore': (True, False, ('--import-prepare', '--import <dir>', '--target <where>', '--continue', '--rollback'),
                     'Restore Hermes state from one preserved revision, decrypted by the owner on your workstation and imported.'),
         'recover': (True, False, (), 'On a fresh machine: deploy key, then the transport key and your workstation export of the '
                     'latest preserved state.'),
@@ -1372,6 +1379,10 @@ HELP_NOTES = {
                         'safety, source checks, native caller APIs and receipts.',),
     ('projects', 'migrate'): ('Two populated registrations are never merged. A registered target is absorbed only after all of its managed roots are independently verified empty.',),
     ('tasks', 'remove'): ('Dirty or uninspectable worktrees are refused; the Git branch is kept.',),
+    ('tasks', 'clean'): (
+        'Read-only report of each task folder (finished: can go, or the plain reason it stays). '
+        'Closes, removes and deletes nothing.',
+    ),
     ('tasks', 'start-ready'): (
         'Use `--dry-run` for a read-only preview of open GitHub issues in `j3w1/os` labeled exactly '
         '`ready` (excluding `wait:*` and `on-hold:*` labels and open Pod objectives), or `--issue N` from the verified live '
@@ -1583,6 +1594,7 @@ EXAMPLES = {
                      'omctl tasks add os example-task main --branch-prefix om apply',
                      'omctl tasks add {domain} OM-0102 main --branch feature/OM-0102 apply'),
     ('tasks', 'remove'): ('omctl tasks remove os help-catalog apply',),
+    ('tasks', 'clean'): ('omctl tasks clean', 'omctl tasks clean os', 'omctl tasks clean os --json'),
     ('tasks', 'start-ready'): (
         'omctl tasks start-ready --dry-run',
         'omctl tasks start-ready --issue 896',
@@ -1794,8 +1806,10 @@ ACTION_NOTES = {
                     '/etc/om/hermes.json, then restart apply.',
         'preserve': 'Needs sudo, also for the plan. Manual only; pauses only om-hermes.service while capturing.',
         'restore': 'Needs sudo. The age identity never comes to this machine: --import-prepare makes a one-use '
-                   'transport key, machines/windows/Export-HermesRestore.ps1 re-encrypts to it on your workstation, and --import DIR '
-                   '--target scratch apply imports into an isolated home; --target live apply (version 2 copies only) asks RESTORE-HERMES.',
+                   'transport key, machines/windows/Export-HermesRestore.ps1 re-encrypts to it on your workstation, --import DIR '
+                   '--target scratch apply imports into an isolated home, and --import DIR --target live apply (RESTORE-HERMES) '
+                   'stages, verifies and swaps atomically while keeping the previous Hermes beside it (--continue apply resumes an '
+                   'interrupted swap; --rollback apply goes back).',
         'recover': 'Needs sudo. Without a deploy key, apply creates one and prints the gh commands to add it and '
                    'remove the old machine\'s; rerun it then. With a key, apply prepares the transport key and prints '
                    'the workstation export of the latest preserved revision.',
