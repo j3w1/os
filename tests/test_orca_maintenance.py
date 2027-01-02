@@ -7531,7 +7531,12 @@ class PodDrainOwnerMigrationTests(unittest.TestCase):
             }},
         })
 
-    def _fake_pod_models(self, paused, drained, calls):
+    def _fake_pod_models(self, paused, drained, calls, *, now=1_700_000_000.0, fail_on_owner=None):
+        def _active_owner(entry):
+            if not isinstance(entry, dict) or entry.get('owner') is None:
+                return None
+            return entry['owner'] if om._hold_active_at(entry, now)[0] else None
+
         def fake(*words):
             calls.append(list(words))
             if words == ('status', '--json'):
@@ -7540,12 +7545,12 @@ class PodDrainOwnerMigrationTests(unittest.TestCase):
                 owner = words[words.index('--owner') + 1]
                 targets = [words[i + 1] for i, w in enumerate(words) if w == '--unpause']
                 for agent in targets:
-                    entry = drained.get(agent)
-                    if entry is None:
-                        continue
-                    if entry.get('owner') != owner:
-                        return 1, f'owner mismatch for {agent}: expected {entry.get("owner")}, got {owner}'
+                    for holds_map in (paused, drained):
+                        existing_owner = _active_owner(holds_map.get(agent))
+                        if existing_owner is not None and existing_owner != owner:
+                            return 1, f'pool_hold_owned: The {agent} hold is owned by {existing_owner}.'
                 for agent in targets:
+                    paused.pop(agent, None)
                     drained.pop(agent, None)
                 return 0, 'ok'
             if '--drain' in words:
@@ -7553,10 +7558,18 @@ class PodDrainOwnerMigrationTests(unittest.TestCase):
                 reason = words[words.index('--reason') + 1]
                 ttl = int(words[words.index('--ttl') + 1])
                 targets = [words[i + 1] for i, w in enumerate(words) if w == '--drain']
+                if fail_on_owner is not None and owner == fail_on_owner:
+                    return 1, f'injected failure for {owner}'
+                # Enforce Pod's pool_hold_owned check (kit/lib/pod/models/edit.py:846-851) atomically.
+                for agent in targets:
+                    for holds_map in (paused, drained):
+                        existing_owner = _active_owner(holds_map.get(agent))
+                        if existing_owner is not None and existing_owner != owner:
+                            return 1, f'pool_hold_owned: The {agent} hold is owned by {existing_owner}.'
                 for agent in targets:
                     drained[agent] = {
                         'agent': agent, 'owner': owner, 'reason': reason, 'ttl': ttl,
-                        'until': om_orca_window.utc(1_700_000_000 + ttl),
+                        'until': om_orca_window.utc(int(now) + ttl),
                     }
                 return 0, 'ok'
             return 1, 'unexpected command'
@@ -7699,6 +7712,122 @@ class PodDrainOwnerMigrationTests(unittest.TestCase):
             '--unpause', 'codex', '--unpause', 'claude', '--unpause', 'antigravity',
             '--owner', 'ce-dev-drained',
         ]])
+
+    def test_same_op_renews_legacy_holds_in_place_across_update_and_releases(self):
+        import om_admin_store as st
+        store = self._make_store()
+        op_id = 'op-same00000001'
+        old_until = om_orca_window.utc(1_700_000_300)
+        drained = {
+            agent: {
+                'agent': agent, 'owner': om.LEGACY_POD_MAINT_OWNER,
+                'reason': 'Orca drain ' + op_id, 'ttl': 300, 'until': old_until,
+            }
+            for agent in om.POD_DRAIN_AGENTS
+        }
+        receipt = om._maint_pod_hold_path(store)
+        st.write_atomic(receipt, st.canonical({
+            'op': op_id, 'agents': list(om.POD_DRAIN_AGENTS), 'state': 'held', 'holds': copy.deepcopy(drained),
+        }))
+        paused, calls = {}, []
+        with patch.object(om, 'pod_models', side_effect=self._fake_pod_models(paused, drained, calls)):
+            renewed = om._acquire_maint_pod_hold(store, op_id, 1200, now=1_700_000_000.0)
+            self.assertEqual(renewed['state'], 'held')
+            self.assertEqual(set(renewed['agents']), set(om.POD_DRAIN_AGENTS))
+            # Renewed in place under ce-dev-drain with no unpause gap before drain.
+            self.assertEqual([c for c in calls if '--unpause' in c], [])
+            drain_calls = [c for c in calls if '--drain' in c]
+            self.assertEqual(drain_calls, [[
+                '--drain', 'codex', '--drain', 'claude', '--drain', 'antigravity',
+                '--owner', 'ce-dev-drain', '--reason', 'Orca drain ' + op_id, '--ttl', '1200',
+            ]])
+            for agent in om.POD_DRAIN_AGENTS:
+                self.assertEqual(drained[agent]['owner'], 'ce-dev-drain')
+                self.assertEqual(drained[agent]['until'], om_orca_window.utc(1_700_001_200))
+
+            released = om._release_maint_pod_hold(store, now=1_700_000_000.0)
+        self.assertFalse(released['failed'])
+        self.assertEqual(set(released['released']), set(om.POD_DRAIN_AGENTS))
+        self.assertEqual(drained, {})
+        self.assertFalse(receipt.exists())
+
+    def test_same_op_renews_mixed_legacy_and_new_holds_without_gap_and_releases(self):
+        import om_admin_store as st
+        store = self._make_store()
+        op_id = 'op-same00000002'
+        old_until = om_orca_window.utc(1_700_000_300)
+        drained = {
+            'codex': {
+                'agent': 'codex', 'owner': om.LEGACY_POD_MAINT_OWNER,
+                'reason': 'Orca drain ' + op_id, 'ttl': 300, 'until': old_until,
+            },
+            'claude': {
+                'agent': 'claude', 'owner': om.POD_MAINT_OWNER,
+                'reason': 'Orca drain ' + op_id, 'ttl': 300, 'until': old_until,
+            },
+            # antigravity has no active hold -> must acquire under new om-drain owner.
+        }
+        receipt = om._maint_pod_hold_path(store)
+        st.write_atomic(receipt, st.canonical({
+            'op': op_id, 'agents': ['codex', 'claude'], 'state': 'held', 'holds': copy.deepcopy(drained),
+        }))
+        paused, calls = {}, []
+        with patch.object(om, 'pod_models', side_effect=self._fake_pod_models(paused, drained, calls)):
+            renewed = om._acquire_maint_pod_hold(store, op_id, 1200, now=1_700_000_000.0)
+            self.assertEqual(renewed['state'], 'held')
+            self.assertEqual(set(renewed['agents']), set(om.POD_DRAIN_AGENTS))
+            self.assertEqual([c for c in calls if '--unpause' in c], [])
+            drain_calls = [c for c in calls if '--drain' in c]
+            self.assertEqual(drain_calls, [
+                ['--drain', 'claude', '--drain', 'antigravity', '--owner', 'om-drain',
+                 '--reason', 'Orca drain ' + op_id, '--ttl', '1200'],
+                ['--drain', 'codex', '--owner', 'ce-dev-drain',
+                 '--reason', 'Orca drain ' + op_id, '--ttl', '1200'],
+            ])
+            self.assertEqual(drained['codex']['owner'], 'ce-dev-drain')
+            self.assertEqual(drained['claude']['owner'], 'om-drain')
+            self.assertEqual(drained['antigravity']['owner'], 'om-drain')
+
+            released = om._release_maint_pod_hold(store, now=1_700_000_000.0)
+        self.assertFalse(released['failed'])
+        self.assertEqual(set(released['released']), set(om.POD_DRAIN_AGENTS))
+        self.assertEqual(drained, {})
+        self.assertFalse(receipt.exists())
+
+    def test_mixed_renewal_second_group_failure_stays_uncertain_and_resumable(self):
+        import om_admin_store as st
+        store = self._make_store()
+        op_id = 'op-same00000003'
+        old_until = om_orca_window.utc(1_700_000_300)
+        drained = {
+            'codex': {
+                'agent': 'codex', 'owner': om.LEGACY_POD_MAINT_OWNER,
+                'reason': 'Orca drain ' + op_id, 'ttl': 300, 'until': old_until,
+            },
+            'claude': {
+                'agent': 'claude', 'owner': om.POD_MAINT_OWNER,
+                'reason': 'Orca drain ' + op_id, 'ttl': 300, 'until': old_until,
+            },
+        }
+        receipt = om._maint_pod_hold_path(store)
+        st.write_atomic(receipt, st.canonical({
+            'op': op_id, 'agents': ['codex', 'claude'], 'state': 'held', 'holds': copy.deepcopy(drained),
+        }))
+        paused, calls = {}, []
+        with patch.object(om, 'pod_models', side_effect=self._fake_pod_models(
+            paused, drained, calls, fail_on_owner=om.LEGACY_POD_MAINT_OWNER,
+        )):
+            with self.assertRaises(ex.StepError) as ctx:
+                om._acquire_maint_pod_hold(store, op_id, 1200, now=1_700_000_000.0)
+            self.assertFalse(ctx.exception.definite)
+            self.assertEqual(ctx.exception.data, {'pod_hold_uncertain': True})
+            self.assertTrue(receipt.exists())
+            # Group 1 (om-drain) succeeded and group 2 (ce-dev-drain) remained held; resume releases all cleanly.
+            released = om._release_maint_pod_hold(store, now=1_700_000_000.0)
+        self.assertFalse(released['failed'])
+        self.assertEqual(set(released['released']), set(om.POD_DRAIN_AGENTS))
+        self.assertEqual(drained, {})
+        self.assertFalse(receipt.exists())
 
 
 if __name__ == '__main__':

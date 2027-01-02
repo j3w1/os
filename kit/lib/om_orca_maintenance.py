@@ -2583,6 +2583,7 @@ def _acquire_maint_pod_hold(store, op_id: str, ttl: int, *, check_authority=None
             raise StepError('hold', str(error), definite=True) from None
         now_before = float(now_fn())
         to_drain = []
+        drain_owners = {}
         independent = {}
         existing_maint_untils = []
         live_prior_maint_agents = []
@@ -2606,8 +2607,11 @@ def _acquire_maint_pod_hold(store, op_id: str, ttl: int, *, check_authority=None
                 continue
             if d_active and d_entry.get('owner') in POD_MAINT_OWNERS:
                 live_prior_maint_agents.append(agent)
+                drain_owners[agent] = d_entry['owner']
                 if d_until is not None:
                     existing_maint_untils.append(d_until)
+            else:
+                drain_owners[agent] = POD_MAINT_OWNER
             to_drain.append(agent)
         # Refuse partial adoption or cross-operation mutation of another operation's live om-drain holds:
         # if all 3 providers are already covered by an earlier drain hold for the requested window, preserve
@@ -2655,6 +2659,11 @@ def _acquire_maint_pod_hold(store, op_id: str, ttl: int, *, check_authority=None
         if callable(check_authority):
             check_authority()
         reason = 'Orca drain ' + op_id
+        drain_groups = [
+            (owner, [agent for agent in to_drain if drain_owners[agent] == owner])
+            for owner in POD_MAINT_OWNERS
+        ]
+        drain_groups = [(owner, group) for owner, group in drain_groups if group]
         # Durable intent BEFORE native Pod write so abort/resume/status can clear any partial or unverified hold.
         task_unit = ('om-hermes-task-' + uuid.uuid4().hex[:12]) if os.geteuid() == 0 else None
         task_deadline = (time.monotonic_ns() + 15_000_000_000) if task_unit is not None else None
@@ -2682,32 +2691,44 @@ def _acquire_maint_pod_hold(store, op_id: str, ttl: int, *, check_authority=None
                 except OSError:
                     pass
                 raise
-        tok_u = _POD_TASK_UNIT.set(task_unit)
-        tok_d = _POD_TASK_DEADLINE.set(task_deadline)
-        try:
-            rc, out = pod_models(
-                *(word for agent in to_drain for word in ('--drain', agent)),
-                '--owner', POD_MAINT_OWNER, '--reason', reason, '--ttl', str(effective_ttl),
-            )
-        finally:
-            _POD_TASK_DEADLINE.reset(tok_d)
-            _POD_TASK_UNIT.reset(tok_u)
-        if out == 'task_cleanup_unknown' or out.startswith('task_cleanup_unknown:'):
-            unit = out.split(':', 1)[1] if ':' in out else ''
-            intent['state'] = 'task_cleanup_unknown'
-            if unit:
-                intent['unit'] = unit
-            try:
+        rc, out = 0, ''
+        for idx, (owner, group) in enumerate(drain_groups):
+            if idx > 0 and os.geteuid() == 0:
+                task_unit = 'om-hermes-task-' + uuid.uuid4().hex[:12]
+                task_deadline = time.monotonic_ns() + 15_000_000_000
+                task_boot = c.boot_id()
+                intent['unit'] = task_unit
+                intent['deadline_ns'] = task_deadline
+                intent['boot_id'] = task_boot
                 st.write_atomic(path, st.canonical(intent))
-            except OSError:
-                pass
-            raise StepError(
-                'hold',
-                'Pod drain task could not be confirmed stopped (task_cleanup_unknown); '
-                'run resume or check pod models status.',
-                definite=False,
-                data={'pod_hold_uncertain': True, 'task_cleanup_unknown': True},
-            )
+            tok_u = _POD_TASK_UNIT.set(task_unit)
+            tok_d = _POD_TASK_DEADLINE.set(task_deadline)
+            try:
+                rc, out = pod_models(
+                    *(word for agent in group for word in ('--drain', agent)),
+                    '--owner', owner, '--reason', reason, '--ttl', str(effective_ttl),
+                )
+            finally:
+                _POD_TASK_DEADLINE.reset(tok_d)
+                _POD_TASK_UNIT.reset(tok_u)
+            if out == 'task_cleanup_unknown' or out.startswith('task_cleanup_unknown:'):
+                unit = out.split(':', 1)[1] if ':' in out else ''
+                intent['state'] = 'task_cleanup_unknown'
+                if unit:
+                    intent['unit'] = unit
+                try:
+                    st.write_atomic(path, st.canonical(intent))
+                except OSError:
+                    pass
+                raise StepError(
+                    'hold',
+                    'Pod drain task could not be confirmed stopped (task_cleanup_unknown); '
+                    'run resume or check pod models status.',
+                    definite=False,
+                    data={'pod_hold_uncertain': True, 'task_cleanup_unknown': True},
+                )
+            if rc:
+                break
         try:
             paused_after, drained_after = _pod_holds()
         except _PodHoldError as error:
@@ -2718,7 +2739,7 @@ def _acquire_maint_pod_hold(store, op_id: str, ttl: int, *, check_authority=None
         owned_active = [
             agent for agent in to_drain
             if not _hold_active_at(paused_after.get(agent), now_after)[0]
-            and drained_after.get(agent, {}).get('owner') == POD_MAINT_OWNER
+            and drained_after.get(agent, {}).get('owner') == drain_owners[agent]
             and not _is_drained_card_hold(drained_after.get(agent))
             and _hold_active_at(drained_after.get(agent), now_after)[0]
         ]
