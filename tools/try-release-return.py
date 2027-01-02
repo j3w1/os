@@ -605,7 +605,7 @@ def reset_container_trial_state() -> None:
     for bin_file in (pathlib.Path('/usr/local/bin/omctl'), pathlib.Path('/usr/local/bin/orca-ide')):
         bin_file.unlink(missing_ok=True)
     for home_dir in pathlib.Path('/home').iterdir() if pathlib.Path('/home').is_dir() else ():
-        for sub in ('.agents/skills/pod', '.claude/skills/pod', '.local/bin/pod', '.local/share/pod', '.config/pod', '.local/state/pod'):
+        for sub in ('.agents/skills/pod', '.claude/skills/pod', '.local/state/claude/skills/pod', '.local/bin/pod', '.local/share/pod', '.config/pod', '.local/state/pod'):
             p = home_dir / sub
             if p.is_symlink() or p.is_file(): p.unlink(missing_ok=True)
             elif p.exists(): shutil.rmtree(p)
@@ -917,7 +917,9 @@ def run_case_box7(work_root: pathlib.Path) -> None:
 
 
 def _seed_standalone_pod(home: pathlib.Path, src_pod: pathlib.Path, uid: int, gid: int, *, version: str = '0.23.115') -> None:
-    canon, clink, launcher, receipt = home / '.agents/skills/pod', home / '.claude/skills/pod', home / '.local/bin/pod', home / '.local/share/pod/install.json'
+    import om_pod_install as pi
+    paths = pi.resolve_paths(home, env={})
+    canon, clink, launcher, receipt = paths['canonical'], paths['claude_link'], paths['launcher'], paths['receipt']
     shutil.copytree(src_pod, canon, symlinks=False, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
     (canon / 'VERSION').write_text(version + '\n', encoding='ascii')
     (canon / 'scripts/pod.py').chmod(0o755)
@@ -926,7 +928,6 @@ def _seed_standalone_pod(home: pathlib.Path, src_pod: pathlib.Path, uid: int, gi
     launcher.parent.mkdir(parents=True, exist_ok=True)
     launcher.write_text(f'#!/bin/sh\n# pod-launcher\nexec /usr/bin/python3 -I -B "{canon}/scripts/pod.py" "$@"\n', encoding='utf-8')
     launcher.chmod(0o755)
-    import om_pod_install as pi
     raw = {rel: data for rel, (data, _) in pi._walk_pod_tree(canon, strict_modes=False).items()}
     receipt.parent.mkdir(parents=True, exist_ok=True)
     receipt.write_text(json.dumps({'schema': 'pod-install/v1', 'status': 'installed', 'target': {'version': version, 'digest': pi.bundle_digest_from_map(raw)}}, indent=2, sort_keys=True) + '\n', encoding='utf-8')
