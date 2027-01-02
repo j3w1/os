@@ -3698,7 +3698,7 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                 if unattended and unattended_started[0]:
                     rj.settle_blocked_version(tx.to_version, succeeded=clean_ok, commit=tx.source_commit or '',
                                               reason='' if clean_ok else 'unattended_failed')
-                elif not unattended and clean_ok and (os.geteuid() == 0 or rj.BLOCKED_VERSIONS_PATH != pathlib.Path('/var/lib/om/release-blocked-versions.json')):
+                elif not unattended and clean_ok and rj.BLOCKED_VERSIONS_PATH.parent.exists() and os.access(rj.BLOCKED_VERSIONS_PATH.parent, os.W_OK):
                     import om_core
                     rj.ensure_blocked_versions_file()
                     prev_ver = (previous or {}).get('version')

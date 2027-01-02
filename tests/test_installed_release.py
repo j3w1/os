@@ -566,44 +566,44 @@ class UnattendedInstallerC1bTests(unittest.TestCase):
             }
 
             # Missing blocked file -> refused; notice deduplicated on second call.
-            r1 = rj.start_unattended('a' * 40, version='0.6.20', base_commit='b' * 40, base_version='0.6.19',
-                                     store=store, blocked_path=blocked, notice_path=notices, expected_uid=uid,
-                                     proof_data=good_proof, safe_swap_ready=True, submit_fn=lambda j: None)
-            self.assertEqual(r1['action'], 'refuse')
-            self.assertTrue(r1['notify'])
-            r2 = rj.start_unattended('a' * 40, version='0.6.20', base_commit='b' * 40, base_version='0.6.19',
-                                     store=store, blocked_path=blocked, notice_path=notices, expected_uid=uid,
-                                     proof_data=good_proof, safe_swap_ready=True, submit_fn=lambda j: None)
-            self.assertEqual(r2['action'], 'refuse')
-            self.assertFalse(r2['notify'])
+            with patch.object(rj, '_active', return_value=[]):
+                r1 = rj.start_unattended('a' * 40, version='0.6.20', base_commit='b' * 40, base_version='0.6.19',
+                                         store=store, blocked_path=blocked, notice_path=notices, expected_uid=uid,
+                                         proof_data=good_proof, safe_swap_ready=True, submit_fn=lambda j: None)
+                self.assertEqual(r1['action'], 'refuse')
+                self.assertTrue(r1['notify'])
+                r2 = rj.start_unattended('a' * 40, version='0.6.20', base_commit='b' * 40, base_version='0.6.19',
+                                         store=store, blocked_path=blocked, notice_path=notices, expected_uid=uid,
+                                         proof_data=good_proof, safe_swap_ready=True, submit_fn=lambda j: None)
+                self.assertEqual(r2['action'], 'refuse')
+                self.assertFalse(r2['notify'])
 
-            # Program files changed but risk tool named none -> refused with notice.
-            rj.ensure_blocked_versions_file(blocked)
-            empty_risk = rj.collect_unattended_proof('b' * 40, 'a' * 40, changed_paths=('kit/lib/a.py',),
-                                                     risk_runner=lambda paths: ())
-            self.assertTrue(empty_risk['risk_empty'])
+                # Program files changed but risk tool named none -> refused with notice.
+                rj.ensure_blocked_versions_file(blocked)
+                empty_risk = rj.collect_unattended_proof('b' * 40, 'a' * 40, changed_paths=('kit/lib/a.py',),
+                                                         risk_runner=lambda paths: ())
+                self.assertTrue(empty_risk['risk_empty'])
 
-            # Missing proof (e.g. deleted protected file -> reader returns None) -> plain 'no proof' refusal.
-            missing_proof = rj.collect_unattended_proof('b' * 40, 'a' * 40, changed_paths=('kit/lib/a.py',),
-                                                        risk_runner=lambda paths: ('kit/lib/a.py',),
-                                                        proof_reader=lambda *a, **k: None)
-            r_noproof = rj.start_unattended('a' * 40, version='0.6.21', base_commit='b' * 40, base_version='0.6.19',
-                                            store=store, blocked_path=blocked, notice_path=notices, expected_uid=uid,
-                                            proof_data=missing_proof, safe_swap_ready=True, submit_fn=lambda j: None)
-            self.assertEqual(r_noproof['action'], 'refuse')
-            self.assertTrue(any('no proof' in msg for _, msg in r_noproof['reasons']))
+                # Missing proof (e.g. deleted protected file -> reader returns None) -> plain 'no proof' refusal.
+                missing_proof = rj.collect_unattended_proof('b' * 40, 'a' * 40, changed_paths=('kit/lib/a.py',),
+                                                            risk_runner=lambda paths: ('kit/lib/a.py',),
+                                                            proof_reader=lambda *a, **k: None)
+                r_noproof = rj.start_unattended('a' * 40, version='0.6.21', base_commit='b' * 40, base_version='0.6.19',
+                                                store=store, blocked_path=blocked, notice_path=notices, expected_uid=uid,
+                                                proof_data=missing_proof, safe_swap_ready=True, submit_fn=lambda j: None)
+                self.assertEqual(r_noproof['action'], 'refuse')
+                self.assertTrue(any('no proof' in msg for _, msg in r_noproof['reasons']))
 
-            # Unrelated damaged-log problem is surfaced in proof_problems, does NOT refuse; job carries mode='unattended'.
-            submitted = []
-            with patch.object(rj, '_active', return_value=[]), \
-                    patch.object(rj, '_queue', side_effect=lambda k, c, r, **d: {'id': 'job-1', 'commit': c, 'run': r, **d}):
-                r_ok = rj.start_unattended('a' * 40, version='0.6.20', base_commit='b' * 40, base_version='0.6.19',
-                                           store=store, blocked_path=blocked, notice_path=notices, expected_uid=uid,
-                                           proof_data=good_proof, safe_swap_ready=True, submit_fn=submitted.append)
-            self.assertEqual(r_ok['action'], 'proceed')
-            self.assertEqual(r_ok['mode'], 'unattended')
-            self.assertEqual(submitted[0]['mode'], 'unattended')
-            self.assertEqual(r_ok['proof_problems'], ('unrelated damaged log in other-job',))
+                # Unrelated damaged-log problem is surfaced in proof_problems, does NOT refuse; job carries mode='unattended'.
+                submitted = []
+                with patch.object(rj, '_queue', side_effect=lambda k, c, r, **d: {'id': 'job-1', 'commit': c, 'run': r, **d}):
+                    r_ok = rj.start_unattended('a' * 40, version='0.6.20', base_commit='b' * 40, base_version='0.6.19',
+                                               store=store, blocked_path=blocked, notice_path=notices, expected_uid=uid,
+                                               proof_data=good_proof, safe_swap_ready=True, submit_fn=submitted.append)
+                self.assertEqual(r_ok['action'], 'install')
+                self.assertEqual(r_ok['mode'], 'unattended')
+                self.assertEqual(submitted[0]['mode'], 'unattended')
+                self.assertEqual(r_ok['proof_problems'], ('unrelated damaged log in other-job',))
 
     def test_verify_in_lock_timeout_stop_last_and_started_settlement(self):
         import om_admin_store as st

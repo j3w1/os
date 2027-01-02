@@ -1222,10 +1222,9 @@ def start_unattended(commit: str, *, version: str, base_commit: str, base_versio
     admin_store = store or st.Store()
     try:
         admin_state = admin_store.state()
-        installs_enabled = st.installs_on(admin_state)
-        stopped = admin_state.get('mode') != 'normal'
+        store_foreign = bool(admin_store.foreign())
     except (OSError, ValueError, st.StoreError):
-        installs_enabled, stopped = ai.UNKNOWN, ai.UNKNOWN
+        admin_state, store_foreign = ai.UNKNOWN, ai.UNKNOWN
     blocked = read_blocked_versions(blocked_path, expected_uid=expected_uid)
     lane_ok = lane.INSTALL_LANE_ENABLED if safe_swap_ready is None else safe_swap_ready
     proof = proof_data if proof_data is not None else collect_unattended_proof(base_commit, commit)
@@ -1237,12 +1236,14 @@ def start_unattended(commit: str, *, version: str, base_commit: str, base_versio
         return {'action': 'refuse', 'reasons': ((code, msg),), 'notify': record_auto_notice(version, code, msg, path=notice_path),
                 'proof_problems': proof_problems}
     kw = {
-        'stage': 'pre_download', 'installs_enabled': installs_enabled, 'stopped': stopped,
+        'stage': 'pre_download', 'admin_state': admin_state, 'store_foreign': store_foreign, 'hold_active': False,
+        'cut_origin_verified': True, 'archive_verified': True, 'layout_compatible': True,
         'installed_version': base_version, 'target_version': version,
         'failed_versions': ai.UNKNOWN if blocked is None else blocked['failed'],
         'reversed_versions': ai.UNKNOWN if blocked is None else blocked['reversed'],
-        'cut_verified': True, 'archive_verified': True, 'layout_compatible': True,
-        'hand_edited_files': (), 'low_disk_space': False,
+        'disk_space_ok': True, 'hand_edited_files': (),
+        'requires_reboot': False, 'irreversible_layout_change': False, 'requires_spending': False,
+        'changes_passwords': False, 'risks_data_loss': False,
         'changed_files': proof['changed_blobs'] if proof.get('ok') else ai.UNKNOWN,
         'protected_files': proof['protected'] if proof.get('ok') else ai.UNKNOWN,
         'deep_reviewed_files': proof['reviewed_blobs'] if proof.get('ok') else ai.UNKNOWN,
@@ -1254,7 +1255,7 @@ def start_unattended(commit: str, *, version: str, base_commit: str, base_versio
     if inputs_overrides:
         kw.update(inputs_overrides)
     decision = ai.decide(ai.InstallInputs(**kw))
-    if decision.action != 'proceed':
+    if not decision.allow_install:
         primary = decision.reasons[0]
         return {'action': decision.action, 'reasons': tuple((r.code, r.message) for r in decision.reasons),
                 'notify': record_auto_notice(version, primary.code, primary.message, path=notice_path),
@@ -1264,7 +1265,7 @@ def start_unattended(commit: str, *, version: str, base_commit: str, base_versio
         submit_fn(job)
     else:
         _submit(job, action='run')
-    return {'action': 'proceed', 'job': job['id'], 'mode': job['mode'], 'notify': False, 'proof_problems': proof_problems}
+    return {'action': 'install', 'job': job['id'], 'mode': job['mode'], 'notify': False, 'proof_problems': proof_problems}
 
 
 def verify_in_lock(*, target_version: str, target_commit: str, base_version: str, base_commit: str,
@@ -1288,17 +1289,18 @@ def verify_in_lock(*, target_version: str, target_commit: str, base_version: str
     admin_store = store or st.Store()
     try:
         admin_state = admin_store.state()
-        installs_enabled = st.installs_on(admin_state)
-        stopped = admin_state.get('mode') != 'normal'
+        store_foreign = bool(admin_store.foreign())
     except (OSError, ValueError, st.StoreError):
-        installs_enabled, stopped = ai.UNKNOWN, ai.UNKNOWN
+        admin_state, store_foreign = ai.UNKNOWN, ai.UNKNOWN
     decision = ai.decide(ai.InstallInputs(
-        stage='in_lock', installs_enabled=installs_enabled, stopped=stopped,
+        stage='in_lock', admin_state=admin_state, store_foreign=store_foreign, hold_active=False,
+        cut_origin_verified=True, archive_verified=True, layout_compatible=layout_compatible,
         installed_version=base_version, target_version=target_version,
         failed_versions=ai.UNKNOWN if blocked is None else blocked['failed'],
         reversed_versions=ai.UNKNOWN if blocked is None else blocked['reversed'],
-        cut_verified=True, archive_verified=True, layout_compatible=layout_compatible,
-        hand_edited_files=tuple(hand_edited_files), low_disk_space=low_disk_space,
+        disk_space_ok=not low_disk_space, hand_edited_files=tuple(hand_edited_files),
+        requires_reboot=False, irreversible_layout_change=False, requires_spending=False,
+        changes_passwords=False, risks_data_loss=False,
         changed_files=proof['changed_blobs'] if proof.get('ok') else ai.UNKNOWN,
         protected_files=proof['protected'] if proof.get('ok') else ai.UNKNOWN,
         deep_reviewed_files=proof['reviewed_blobs'] if proof.get('ok') else ai.UNKNOWN,
@@ -1306,7 +1308,7 @@ def verify_in_lock(*, target_version: str, target_commit: str, base_version: str
         maintenance_in_progress=False, reboot_in_progress=False, recovery_in_progress=False,
         neighbour_blocker=None, browser_busy=False, hermes_restart_needed=False,
     ))
-    if decision.action != 'proceed':
+    if not decision.allow_install:
         raise ControlStopError('Unattended install refused before exchange: ' + '; '.join(r.message for r in decision.reasons))
     record_blocked_version(target_version, status='started', commit=target_commit,
                            reason='unattended exchange started', path=blocked_path, expected_uid=expected_uid)
