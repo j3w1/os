@@ -109,6 +109,32 @@ _CANONICAL_WINDOW_NAMES = {
 }
 
 
+def pool_of(agent: str | None, model: str | None = '') -> str:
+    """Resolve the explicit quota pool id from ``(agent, model)`` (FB-4, FB-19)."""
+    import om_agents
+
+    norm = om_agents.normalize(agent)
+    m = str(model or '').strip().lower()
+    if norm == 'claude':
+        return 'claude-max'
+    if norm == 'codex':
+        return 'codex'
+    if norm == 'antigravity':
+        if 'claude' in m or m.startswith(('opus', 'sonnet', 'haiku', 'fable')):
+            return 'agy-claude'
+        return 'agy-gemini'
+    return ''
+
+
+def validate_weekly_window(percent, reset, read_at, now) -> dict | None:
+    """Validate one weekly quota reading against ``0..100`` and ``MAX_RESET_HORIZON_S``."""
+    if (type(percent) in (int, float) and 0 <= percent <= 100
+            and type(reset) in (int, float) and reset > 1_000_000_000
+            and now < reset < read_at + MAX_RESET_HORIZON_S):
+        return {'used_percent': percent, 'resets_at': reset}
+    return None
+
+
 def _finite_number(value) -> bool:
     return type(value) is int or (type(value) is float and math.isfinite(value))
 
