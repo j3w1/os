@@ -1188,7 +1188,11 @@ class SystemAPITests(browser.Harness):
         self.assertTrue(doc['tailnet']['checked'])
         self.assertTrue(doc['tailnet']['nodes']['fold']['online'])
         self.assertFalse(doc['tailnet']['nodes']['laptop-2']['online'])
-        self.assertEqual(doc['releases'], {'available': True, 'dev': '5.0.208', 'orca': '1.12.1', 'edge': '5.0.206'})
+        self.assertEqual(
+            {k: v for k, v in doc['releases'].items() if k != 'edge_at'},
+            {'available': True, 'dev': '5.0.208', 'orca': '1.12.1', 'edge': '0.1.3'},
+        )
+        self.assertAlmostEqual(doc['releases']['edge_at'], now - 120.0, places=3)
         self.assertEqual(doc['agents'], {'available': True, 'working': 5})
         self.assertEqual(doc['previews']['running_count'], 2)
         self.assertTrue(doc['monitor_findings']['available'])
