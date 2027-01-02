@@ -4469,6 +4469,153 @@ class TelegramResultsEndToEndTests(unittest.TestCase):
         self.assertNotIn('media_path', res)
         self.assertEqual(list(inbox.iterdir()), [])
 
+    def test_coordinator_and_orchestrator_handover_routing_and_director_fallback(self):
+        import om_admin_fam_pod as fam_pod
+        import om_core as c
+        from om_pod_reads import Row
+
+        self.admin.registered = ('os', 'demo')
+        for words in (
+            'To the coordinator of os#123:\nCheck the logs',
+            'To the operator of os#123:\nCheck the logs',
+            'To the orchestrator of os#123:\nCheck the logs',
+            f'To the orchestrator of {c.OWNER}/os#123: Check the logs',
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(tr.prefix_addressee(words, self.admin.registered), ('coordinator', 'os#123'))
+        for rejected in (
+            'To the orchestration of os#123:\nCheck the logs',
+            'To the ce-operator of os#123:\nCheck the logs',
+            'To the orchestrator of other/os#123:\nCheck the logs',
+            'To the orchestrator of unknown#123:\nCheck the logs',
+        ):
+            with self.subTest(rejected=rejected):
+                self.assertIsNone(tr.prefix_addressee(rejected, self.admin.registered))
+
+        row123 = Row(
+            objective='issue-123', repository=f'{c.OWNER}/os', worktree='/home/j3w1/worktrees/os/issue-123',
+            branch='om/issue-123', run='run_coord123', target='main', opened='2027-01-01T00:00:00Z',
+        )
+        sent = []
+
+        class FakeNative:
+            def __init__(self, project):
+                self.project = project
+
+            def pod_objectives(self):
+                return [row123]
+
+            def orca(self, *args, **kwargs):
+                if args[:3] == ('orchestration', 'run-show', '--id'):
+                    return {'ok': True, 'result': {'run': {'id': args[3], 'coordinator_handle': 'term_c123'}}}
+                if args[:3] == ('terminal', 'show', '--terminal'):
+                    return {'ok': True, 'result': {'terminal': {'handle': args[3], 'connected': True}}}
+                return {'ok': False, 'code': 'unexpected'}
+
+        def fake_send(_native, to_run, subject, body, **_kw):
+            sent.append((to_run, subject, body))
+            return {'state': 'verified', 'message': 'msg_123'}
+
+        with patch.object(fam_pod, 'Native', FakeNative), patch.object(fam_pod, 'send_to_run', fake_send):
+            for role_word in ('coordinator', 'operator', 'orchestrator'):
+                words = f'To the {role_word} of os#123:\nPlease check the logs'
+                out = tr._direct_handover(self.admin, summary='Check logs', words=words)
+                self.assertTrue(out['delivered'])
+                self.assertEqual(out['run'], 'run_coord123')
+                self.assertEqual(out['target'], 'the os#123 coordinator')
+                self.assertEqual(sent[-1][0], 'run_coord123')
+                self.assertEqual(sent[-1][2], words)
+
+        class EmptyNative(FakeNative):
+            def pod_objectives(self):
+                return []
+
+        sent.clear()
+        with patch.object(fam_pod, 'Native', EmptyNative), \
+                patch.object(fam_pod, 'send_to_run', fake_send), \
+                patch.object(tr, '_target_role_run', return_value=('run_dir', 'os')):
+            words = 'To the orchestrator of os#123:\nPlease check the logs\nSecond exact line'
+            out = tr._direct_handover(self.admin, summary='Check logs', words=words)
+            self.assertTrue(out['delivered'])
+            self.assertEqual(out['run'], 'run_dir')
+            self.assertEqual(out['target'], 'the Director')
+            self.assertEqual(sent[-1][0], 'run_dir')
+            first_line, rest = sent[-1][2].split('\n', 1)
+            self.assertTrue(first_line.startswith('OS could not verify the named recipient (os#123 coordinator):'))
+            self.assertEqual(rest, words)
+
+        # Part job alone ("issue-123-part2"), two parts on one Run, two parts on different Runs, and #42 vs issue-421.
+        part1 = Row(
+            objective='issue-123-part1', repository=f'{c.OWNER}/os', worktree='/home/j3w1/worktrees/os/issue-123-part1',
+            branch='om/issue-123-part1', run='run_coord123', target='main', opened='2027-01-01T00:00:00Z',
+        )
+        part2_same = Row(
+            objective='issue-123-part2', repository=f'{c.OWNER}/os', worktree='/home/j3w1/worktrees/os/issue-123-part2',
+            branch='om/issue-123-part2', run='run_coord123', target='main', opened='2027-01-01T00:01:00Z',
+        )
+        part2_other = Row(
+            objective='issue-123-piece-0', repository=f'{c.OWNER}/os', worktree='/home/j3w1/worktrees/os/issue-123-piece-0',
+            branch='om/issue-123-piece-0', run='run_coord999', target='main', opened='2027-01-01T00:01:00Z',
+        )
+        issue421 = Row(
+            objective='issue-421', repository=f'{c.OWNER}/os', worktree='/home/j3w1/worktrees/os/issue-421',
+            branch='om/issue-421', run='run_coord421', target='main', opened='2027-01-01T00:00:00Z',
+        )
+
+        def make_native(rows_to_return):
+            class RowsNative(FakeNative):
+                def pod_objectives(self):
+                    return list(rows_to_return)
+            return RowsNative
+
+        # 1. Part job alone -> routed to its Run
+        sent.clear()
+        with patch.object(fam_pod, 'Native', make_native([part2_same])), patch.object(fam_pod, 'send_to_run', fake_send):
+            words = 'To the orchestrator of os#123:\nContinue part 2'
+            out = tr._direct_handover(self.admin, summary='Part 2', words=words)
+            self.assertTrue(out['delivered'])
+            self.assertEqual(out['run'], 'run_coord123')
+            self.assertEqual(sent[-1][0], 'run_coord123')
+            self.assertEqual(sent[-1][2], words)
+
+        # 2. Two parts on one Run -> routed to that shared Run
+        sent.clear()
+        with patch.object(fam_pod, 'Native', make_native([part1, part2_same])), patch.object(fam_pod, 'send_to_run', fake_send):
+            words = 'To the coordinator of os#123:\nBoth parts share a Run'
+            out = tr._direct_handover(self.admin, summary='Shared run', words=words)
+            self.assertTrue(out['delivered'])
+            self.assertEqual(out['run'], 'run_coord123')
+            self.assertEqual(sent[-1][0], 'run_coord123')
+            self.assertEqual(sent[-1][2], words)
+
+        # 3. Two parts on different Runs -> falls back to Director with unchanged original words below the note
+        sent.clear()
+        with patch.object(fam_pod, 'Native', make_native([part1, part2_other])), \
+                patch.object(fam_pod, 'send_to_run', fake_send), \
+                patch.object(tr, '_target_role_run', return_value=('run_dir', 'os')):
+            words = 'To the orchestrator of os#123:\nWhich part?'
+            out = tr._direct_handover(self.admin, summary='Ambiguous', words=words)
+            self.assertTrue(out['delivered'])
+            self.assertEqual(out['run'], 'run_dir')
+            self.assertEqual(out['target'], 'the Director')
+            first_line, rest = sent[-1][2].split('\n', 1)
+            self.assertIn('multiple open Pod objectives match os#123', first_line)
+            self.assertEqual(rest, words)
+
+        # 4. #42 against issue-421 -> never matches issue-421, falls back to Director
+        sent.clear()
+        with patch.object(fam_pod, 'Native', make_native([issue421])), \
+                patch.object(fam_pod, 'send_to_run', fake_send), \
+                patch.object(tr, '_target_role_run', return_value=('run_dir', 'os')):
+            words = 'To the orchestrator of os#42:\nNot 421'
+            out = tr._direct_handover(self.admin, summary='Not 421', words=words)
+            self.assertTrue(out['delivered'])
+            self.assertEqual(out['run'], 'run_dir')
+            self.assertEqual(out['target'], 'the Director')
+            first_line, rest = sent[-1][2].split('\n', 1)
+            self.assertIn('no open Pod objective for os#42', first_line)
+            self.assertEqual(rest, words)
+
     def test_write_status_file_preserves_default_off_behavior_and_runs_optional_rollback_under_held_lock(self):
         import om_core as c
         import fcntl

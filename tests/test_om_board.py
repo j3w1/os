@@ -19730,6 +19730,49 @@ assert.ok(omittedHtml.includes('Weekly delivery counters unavailable.'));
             self.assertEqual(renamed, [('demo', 'term_1', f'{prefix} │ neon/med │ #99')])
             self.assertEqual(facts['n1']['tab_title'], f'{prefix} │ neon/med │ #99')
 
+    def test_board_and_live_feed_readers_accept_orchestrator_and_reject_false_positives(self):
+        from om_pod_reads import Row
+        from om_work import board, live_feed
+
+        self.assertEqual(board._tab_role({'tab_title': 'Orchestrator │ neon/med │ #42'}), 'coordinator')
+        self.assertEqual(board._tab_role({'tab_title': 'Orchestration │ neon/med │ #42'}), '')
+        self.assertEqual(live_feed._resolve_worker_tab_role(title='Orchestrator │ neon/med │ #42'), 'Coordinator')
+        self.assertEqual(live_feed._resolve_worker_tab_role(stated='orchestrator'), 'Coordinator')
+        self.assertEqual(board._AGENTS_LOG_ROLE_MAP['orchestrator'], 'coordinator')
+        self.assertEqual(live_feed._infer_role(stated='Orchestrator'), 'coordinator')
+        self.assertEqual(live_feed._infer_role(title='Orchestrator task for #42'), 'coordinator')
+        self.assertEqual(live_feed._infer_role(title='Operator task for #42'), 'coordinator')
+        for false_title in (
+            'Audit ce-operator docs',
+            'Update ce-operator-notes',
+            'Send orchestration mail',
+            'Check orchestration status',
+        ):
+            with self.subTest(title=false_title):
+                self.assertEqual(live_feed._infer_role(title=false_title), 'worker')
+
+        wt = '/home/j3w1/worktrees/demo/issue-42-orchestrator'
+        row42 = Row(objective='issue-42', repository='j3w1/demo', worktree=wt, branch='agent/x',
+                    run='run_1', target='main', opened='2026-12-01T00:00:00Z')
+        pane = {'handle': 'term_1', 'worktreePath': wt, 'title': 'Orchestrator │ neon/med │ #42'}
+        renamed = []
+        facts = {}
+        board._coordinator_objective_facts(
+            {'n1': pane}, [row42], {}, facts,
+            lambda _r: 'term_1', lambda _row: (1, 42), lambda _p: 'demo',
+            lambda proj, p, title: renamed.append((proj, p['handle'], title)),
+        )
+        self.assertEqual(renamed, [])
+        self.assertEqual(facts['n1']['tab_title'], 'Orchestrator │ neon/med │ #42')
+
+        board._coordinator_objective_facts(
+            {'n1': pane}, [row42], {}, facts,
+            lambda _r: 'term_1', lambda _row: (1, 99), lambda _p: 'demo',
+            lambda proj, p, title: renamed.append((proj, p['handle'], title)),
+        )
+        self.assertEqual(renamed, [('demo', 'term_1', 'Orchestrator │ neon/med │ #99')])
+        self.assertEqual(facts['n1']['tab_title'], 'Orchestrator │ neon/med │ #99')
+
 
 if __name__ == '__main__':
     unittest.main()

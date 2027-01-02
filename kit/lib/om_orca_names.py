@@ -42,7 +42,7 @@ DEFAULT_ROUTES = {
     'coordinator': ('gemini-4-neon', 'medium'),
 }
 OPUS_LEAD_REPOS = frozenset({'os', 'pod'})
-COORDINATOR_TAB_PREFIXES = ('Coordinator', 'Operator')
+COORDINATOR_TAB_PREFIXES = ('Coordinator', 'Operator', 'Orchestrator')
 _TAB_PREFIX = {
     'director': 'Director',
     'lead': 'Lead',

@@ -1039,6 +1039,20 @@ def prefix_addressee(words, registered=None, *, aliases=False):
         return None
     if aliases and (match := re.match(r'^[ \t]*((?ai:dir|dev)):(?=[ \t\n]|\Z)', words)):
         return 'alias', PREFIX_ALIAS_PROJECTS[match[1].lower()]
+    from om_orca_names import COORDINATOR_TAB_PREFIXES
+    coord_words = '|'.join(re.escape(p.lower()) for p in COORDINATOR_TAB_PREFIXES)
+    if coord_match := re.match(
+            r'^[ \t]*(?i:to[ \t]+(?:the[ \t]+)?(?:' + coord_words + r')[ \t]+of[ \t]+)'
+            r'(?:(?P<owner>[A-Za-z0-9_.-]+)/)?(?P<project>[a-z0-9][a-z0-9_.-]*)#(?P<issue>[1-9][0-9]*)[ \t]*:(?=[ \t\r\n]|\Z)',
+            words):
+        import om_core as c
+        owner = coord_match['owner']
+        if owner is not None and owner.lower() != c.OWNER.lower():
+            return None
+        project = coord_match['project']
+        if registered is not None and project not in registered:
+            return None
+        return 'coordinator', f'{project}#{int(coord_match["issue"])}'
     match = re.match(r'^[ \t]*(?:(?i:(?:to|ask|tell)[ \t]+(?:the[ \t]+)?Director)(?![\w-]|\.\w)'
                      r'|(?i:(?:the[ \t]+)?Director)[ \t]*[:,]'
                      r'|(?:(?i:the)[ \t]+)?(?P<project>[a-z0-9][a-z0-9_.-]*)'
@@ -1129,6 +1143,43 @@ def _target_role_run(admin, role: str, project: str | None = None) -> tuple[str 
     if state == 'unknown':
         raise _RoleRecordUnavailable(f'Role record for {role} is in unknown state.')
     return None, (project or 'os')
+
+
+def _target_coordinator_run(native, project: str, issue: int) -> tuple[str | None, str | None]:
+    """Resolve and verify the active Orca coordinator Run for one open Pod objective of ``project#issue``.
+
+    Returns ``(run_id, None)`` when exactly one open objective for ``project#issue`` has a bound Run
+    whose recorded Orca coordinator is connected now; otherwise ``(None, reason)``.
+    """
+    import om_core as c
+    import om_pod_reads
+    from om_admin_fam_pod import run_coordinator
+
+    repo = f'{c.OWNER}/{project}'
+    try:
+        rows = native.pod_objectives()
+        listed = om_pod_reads.listed(rows, repo)
+    except om_pod_reads.Problem as error:
+        return None, str(error)
+    prefix = f'issue-{issue}'
+    matches = [
+        row for row in listed
+        if row.objective == prefix or row.objective.startswith(prefix + '-') or row.pr == issue
+    ]
+    if not matches:
+        return None, f'no open Pod objective for {project}#{issue}'
+    runs = set()
+    for row in matches:
+        if not row.run or not om_pod_reads.RUN.fullmatch(row.run):
+            return None, f'objective {row.objective} has no bound Run'
+        runs.add(row.run)
+    if len(runs) > 1:
+        return None, f'multiple open Pod objectives match {project}#{issue} on different Runs'
+    run_id = next(iter(runs))
+    handle, why = run_coordinator(native, run_id)
+    if not handle:
+        return None, why or f'Run {run_id} has no connected coordinator'
+    return run_id, None
 
 
 def _parked_director_mailbox(store, native):
@@ -1257,7 +1308,12 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
     # A reply to an OS bot message goes to the Director, whatever its words address (#635 / #658).
     addressee = (None if alias_route or reply_result or reply_bot or literal_media
                  else prefix_addressee(body_text, getattr(admin, 'registered', None)))
-    if addressee and addressee[0] == 'lead' and addressee[1]:
+    coord_issue = None
+    if addressee and addressee[0] == 'coordinator' and addressee[1]:
+        coord_proj, coord_num = addressee[1].split('#', 1)
+        role, target_proj, coord_issue = 'coordinator', coord_proj, int(coord_num)
+        label = f'the {coord_proj}#{coord_issue} coordinator'
+    elif addressee and addressee[0] == 'lead' and addressee[1]:
         role, target_proj, label = 'lead', addressee[1], f'the {addressee[1]} lead'
     elif project and (retired_recovery or project in (getattr(admin, 'registered', None) or ())):
         role, target_proj, label = 'lead', project, f'the {project} lead'
@@ -1341,10 +1397,27 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
         }
     mailbox = native = None
     try:
-        run_id, native_proj = _target_role_run(admin, role, target_proj)
-        if not run_id and role == 'lead':
-            run_id, native_proj = _target_role_run(admin, 'director', 'os')
-            role, label = 'director', 'the Director'
+        if role == 'coordinator':
+            coord_native = Native(target_proj)
+            try:
+                run_id, coord_why = _target_coordinator_run(coord_native, target_proj, coord_issue)
+            except (ValueError, *native_obs_errors) as error:
+                run_id, coord_why = None, str(error) or type(error).__name__
+            if run_id:
+                native, native_proj = coord_native, target_proj
+            else:
+                fallback_note = (f'OS could not verify the named recipient ({target_proj}#{coord_issue} coordinator): '
+                                 f'{coord_why}.')
+                run_id, native_proj = _target_role_run(admin, 'director', 'os')
+                role, label = 'director', 'the Director'
+                full_body = f'{fallback_note}\n{_handover_body(media_path)}'
+                if mailbox_time:
+                    mailbox_body = f'{full_body}\nTelegram sent {mailbox_time} China time.'
+        else:
+            run_id, native_proj = _target_role_run(admin, role, target_proj)
+            if not run_id and role == 'lead':
+                run_id, native_proj = _target_role_run(admin, 'director', 'os')
+                role, label = 'director', 'the Director'
         if not run_id and mailbox_body is not None:
             native = Native(native_proj)
             mailbox = _parked_director_mailbox(admin.store, native)
@@ -1704,7 +1777,7 @@ def relay_work(admin, req, who, peer=None, *, fds=()):
                 raise Refused('Alias handover requires a valid versioned recipient selection.')
         if prefix and addressee is None and not is_default_delivery:
             return {'ok': True, 'handled': False}
-        if is_default_delivery:
+        if is_default_delivery or (addressee and addressee[0] == 'coordinator'):
             summary_text = _bounded_summary(words, 700)
         else:
             try:

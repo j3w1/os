@@ -8081,8 +8081,7 @@ _AGENTS_LOG_ROLE_DIR_RE = re.compile(r'^role:[^/]+/director$')
 _AGENTS_LOG_ROLE_MAP = {
     'director': 'director',
     'lead': 'lead',
-    'coordinator': 'coordinator',
-    'operator': 'coordinator',
+    **{p.lower(): 'coordinator' for p in _COORDINATOR_TAB_PREFIXES},
     'analyst': 'analyst',
     'designer': 'designer',
     'scout': 'scout',
