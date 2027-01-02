@@ -85,6 +85,10 @@ class AutoInstallDecisionTests(unittest.TestCase):
         self.assertTrue(noted.defer_browser_restart)
         self.assertTrue(noted.restart_hermes)
 
+        era_upgrade = auto_install.decide(_clear_inputs(installed_version='5.0.630', target_version='0.6.643'))
+        self.assertEqual(era_upgrade.action, 'install')
+        self.assertEqual(era_upgrade.reasons, ())
+
     def test_all_unknown_inputs_refuse_and_return_every_unknown_reason(self):
         decision = auto_install.decide(auto_install.InstallInputs())
         self.assertEqual(decision.action, 'refuse')
@@ -131,10 +135,15 @@ class AutoInstallDecisionTests(unittest.TestCase):
             ('low_disk_space', {'disk_space_ok': False}, 'low_disk_space'),
             ('same_version', {'target_version': '5.0.589'}, 'not_newer'),
             ('older_version', {'target_version': '5.0.588'}, 'not_newer'),
+            ('legacy_era_downgrade', {'installed_version': '0.6.643', 'target_version': '5.0.630'}, 'not_newer'),
             ('bad_target_version', {'target_version': '5.0.590\n'}, 'target_version_unknown'),
             ('bad_installed_version', {'installed_version': '05.0.1'}, 'installed_version_unknown'),
             ('failed_version', {'failed_versions': ('5.0.590',)}, 'version_already_failed'),
+            ('failed_version_v_prefixed_invalid', {'failed_versions': ('v5.0.590',)}, 'failed_versions_unknown'),
+            ('failed_version_malformed_entry', {'failed_versions': ('not-a-version',)}, 'failed_versions_unknown'),
             ('reversed_version', {'reversed_versions': {'5.0.590'}}, 'version_manually_reversed'),
+            ('reversed_version_v_prefixed_invalid', {'reversed_versions': {'v5.0.590'}}, 'reversed_versions_unknown'),
+            ('reversed_version_malformed_entry', {'reversed_versions': ['5.0']}, 'reversed_versions_unknown'),
             ('non_bool_int', {'cut_origin_verified': 1}, 'origin_unknown'),
             ('non_bool_zero', {'hold_active': 0}, 'hold_unknown'),
             ('empty_neighbour_str', {'neighbour_blocker': '   '}, 'neighbour_unknown'),

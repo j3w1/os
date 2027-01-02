@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import re
 
 import om_admin_store as admin_store
+import om_core
 
 UNKNOWN = object()
 
@@ -73,13 +74,23 @@ class InstallInputs:
     hermes_restart_needed: object = UNKNOWN
 
 
-def parse_version(value) -> tuple[int, int, int] | None:
-    if not isinstance(value, str):
+def parse_version(value) -> tuple[int, ...] | None:
+    if not isinstance(value, str) or not _VERSION_RE.fullmatch(value):
         return None
-    match = _VERSION_RE.fullmatch(value)
-    if not match:
+    key = om_core.os_version_key(value)
+    return key or None
+
+
+def _parse_version_set(value) -> set[tuple[int, ...]] | None:
+    if not isinstance(value, (list, tuple, set, frozenset)):
         return None
-    return tuple(int(part) for part in match.groups())
+    parsed: set[tuple[int, ...]] = set()
+    for item in value:
+        ver = parse_version(item)
+        if ver is None:
+            return None
+        parsed.add(ver)
+    return parsed
 
 
 def _is_bool(value) -> bool:
@@ -99,21 +110,15 @@ def _is_digest_map(value) -> bool:
 
 
 def _check_required_true(reasons, value, false_code, false_msg, unknown_code, unknown_msg):
-    if value is True:
-        return
-    if value is False:
-        reasons.append(Reason('refuse', false_code, false_msg))
-    else:
-        reasons.append(Reason('refuse', unknown_code, unknown_msg))
+    if value is not True:
+        reasons.append(Reason('refuse', false_code, false_msg) if value is False
+                       else Reason('refuse', unknown_code, unknown_msg))
 
 
 def _check_flag(reasons, value, true_kind, true_code, true_msg, unknown_code, unknown_msg):
-    if value is False:
-        return
-    if value is True:
-        reasons.append(Reason(true_kind, true_code, true_msg))
-    else:
-        reasons.append(Reason('refuse', unknown_code, unknown_msg))
+    if value is not False:
+        reasons.append(Reason(true_kind, true_code, true_msg) if value is True
+                       else Reason('refuse', unknown_code, unknown_msg))
 
 
 def decide(inputs: InstallInputs) -> InstallDecision:
@@ -151,18 +156,17 @@ def decide(inputs: InstallInputs) -> InstallDecision:
                 'hold_active', 'Stop hold is active.',
                 'hold_unknown', 'Stop hold state is unknown.')
 
-    _check_required_true(reasons, inputs.cut_origin_verified,
-                         'origin_unverified', 'Release origin on main is not verified.',
-                         'origin_unknown', 'Release origin verification state is unknown.')
-    _check_required_true(reasons, inputs.archive_verified,
-                         'archive_unverified', 'Release archive and base do not match.',
-                         'archive_unknown', 'Release archive verification state is unknown.')
-    _check_required_true(reasons, inputs.layout_compatible,
-                         'layout_incompatible', 'Release layout is not compatible with this host.',
-                         'layout_unknown', 'Release layout compatibility is unknown.')
-    _check_required_true(reasons, inputs.disk_space_ok,
-                         'low_disk_space', 'Not enough staging disk space for the release.',
-                         'disk_space_unknown', 'Staging disk space state is unknown.')
+    for field, fc, fm, uc, um in (
+        (inputs.cut_origin_verified, 'origin_unverified', 'Release origin on main is not verified.',
+         'origin_unknown', 'Release origin verification state is unknown.'),
+        (inputs.archive_verified, 'archive_unverified', 'Release archive and base do not match.',
+         'archive_unknown', 'Release archive verification state is unknown.'),
+        (inputs.layout_compatible, 'layout_incompatible', 'Release layout is not compatible with this host.',
+         'layout_unknown', 'Release layout compatibility is unknown.'),
+        (inputs.disk_space_ok, 'low_disk_space', 'Not enough staging disk space for the release.',
+         'disk_space_unknown', 'Staging disk space state is unknown.'),
+    ):
+        _check_required_true(reasons, field, fc, fm, uc, um)
 
     installed_ver = parse_version(inputs.installed_version)
     if installed_ver is None:
@@ -173,15 +177,17 @@ def decide(inputs: InstallInputs) -> InstallDecision:
     if installed_ver is not None and target_ver is not None and target_ver <= installed_ver:
         reasons.append(Reason('refuse', 'not_newer', 'Target release is not newer than the installed release.'))
 
-    if not _is_str_collection(inputs.failed_versions):
+    failed_set = _parse_version_set(inputs.failed_versions)
+    if failed_set is None:
         reasons.append(Reason('refuse', 'failed_versions_unknown', 'Failed release history is unknown.'))
-    elif target_ver is not None and inputs.target_version in inputs.failed_versions:
+    elif target_ver is not None and target_ver in failed_set:
         reasons.append(Reason('refuse', 'version_already_failed',
                               'Target version failed previously and will not be retried.'))
 
-    if not _is_str_collection(inputs.reversed_versions):
+    reversed_set = _parse_version_set(inputs.reversed_versions)
+    if reversed_set is None:
         reasons.append(Reason('refuse', 'reversed_versions_unknown', 'Reversed release history is unknown.'))
-    elif target_ver is not None and inputs.target_version in inputs.reversed_versions:
+    elif target_ver is not None and target_ver in reversed_set:
         reasons.append(Reason('refuse', 'version_manually_reversed',
                               'Target version was reversed by hand and will not be retried.'))
 
@@ -250,31 +256,15 @@ def decide(inputs: InstallInputs) -> InstallDecision:
     else:
         reasons.append(Reason('refuse', 'neighbour_unknown', 'Neighbour busy state is unknown.'))
 
-    defer_browser_restart = False
-    if _is_bool(inputs.browser_busy):
-        defer_browser_restart = inputs.browser_busy
-    else:
+    defer_browser_restart = inputs.browser_busy if _is_bool(inputs.browser_busy) else False
+    if not _is_bool(inputs.browser_busy):
         reasons.append(Reason('refuse', 'browser_state_unknown', 'Browser busy state is unknown.'))
 
-    restart_hermes = False
-    if _is_bool(inputs.hermes_restart_needed):
-        restart_hermes = inputs.hermes_restart_needed
-    else:
+    restart_hermes = inputs.hermes_restart_needed if _is_bool(inputs.hermes_restart_needed) else False
+    if not _is_bool(inputs.hermes_restart_needed):
         reasons.append(Reason('refuse', 'hermes_state_unknown', 'Hermes restart state is unknown.'))
 
     kinds = {reason.kind for reason in reasons}
-    if 'refuse' in kinds:
-        action = 'refuse'
-    elif 'card' in kinds:
-        action = 'card'
-    elif 'defer' in kinds:
-        action = 'defer'
-    else:
-        action = 'install'
-
-    return InstallDecision(
-        action=action,
-        reasons=tuple(reasons),
-        defer_browser_restart=defer_browser_restart,
-        restart_hermes=restart_hermes,
-    )
+    action = next((k for k in ('refuse', 'card', 'defer') if k in kinds), 'install')
+    return InstallDecision(action=action, reasons=tuple(reasons),
+                           defer_browser_restart=defer_browser_restart, restart_hermes=restart_hermes)

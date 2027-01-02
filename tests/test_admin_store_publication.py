@@ -554,6 +554,12 @@ class InstallsSwitchReaderTests(unittest.TestCase):
                 expected_display = 'on, paused by Stop' if mode == 'stopped' else 'off'
                 self.assertEqual(st.installs_display(state), expected_display)
 
+        for off_installs in (None, {'state': 'off'}, {'state': 'on', 'since': -1}):
+            with self.subTest(stopped_with=off_installs):
+                state = {'mode': 'stopped'} if off_installs is None else {'mode': 'stopped', 'installs': off_installs}
+                self.assertFalse(st.installs_on(state))
+                self.assertEqual(st.installs_display(state), 'off')
+
     def test_fresh_store_defaults_to_installs_off(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
