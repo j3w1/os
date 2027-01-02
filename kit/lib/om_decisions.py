@@ -172,6 +172,9 @@ CONFIRM = {
     'dev.config.replace': (lambda args: True, HOUR, _config_replace_effect),
     'dev.system.maintain': (lambda args: True, HOUR, _system_effect),
     'dev.release.install': (lambda args: True, DAY, _release_install_effect),
+    'edge.release.install': (lambda args: True, HOUR, lambda args: (
+        'Update the gateway to j3w1/ce-edge ' + args['tag']
+        + ' (commit ' + args['commit'][:12] + ', archive SHA-256 ' + args['archive_sha256'][:12] + '...).')),
     # Class 2: starting or retiring a role, and j3w1's per-session route choices. One day.
     'dev.roles.start': (lambda args: True, DAY, lambda args: (
         'Start ' + _role_words(args) + _route_words(args)
@@ -308,6 +311,12 @@ def confirm(value):
         raise Refused('card_not_listed: this operation is not on the confirmation-card list; nothing was asked.')
     if not isinstance(value['reason'], str) or not REASON.fullmatch(value['reason']) or not value['reason'].strip():
         raise Refused('A confirmation card needs your reason as one line of plain ASCII text, at most 200 characters.')
+    if capability == 'edge.release.install' and isinstance(args, dict):
+        reason_lc = value['reason'].lower()
+        for key in ('test_hostname', 'test_target'):
+            val = args.get(key)
+            if isinstance(val, str) and val and (val.lower() in reason_lc or (key == 'test_target' and val.split(':', 1)[0] in reason_lc)):
+                raise Refused('Confirmation reason must not include test_hostname or test_target.')
     exact(proposer, {'role', 'project', 'run', 'terminal', 'worktree'})
     for item in proposer.values():
         text(item, 300)
@@ -541,6 +550,14 @@ def confirm_text(value):
                 + '\nOperation: ' + operation_line(value['capability'], value['args'])
                 + '\nBinding generations (target order): ' + generations
                 + "\nWhy (the agent's words): “" + value['reason'] + '”')
+    if value['capability'] == 'edge.release.install':
+        safe_args = {k: value['args'][k] for k in ('tag', 'commit', 'archive_sha256') if k in value['args']}
+        return (proposer_words(value['proposer']) + ' asks: ' + value['effect']
+                + '\nLive test: checks one reserved preview address on this machine '
+                  '(inspect full decision.args privately in /var/lib/om/admin/owner-requests/).'
+                + plan_line
+                + '\nOperation: ' + operation_line(value['capability'], safe_args)
+                + why_label + json.dumps(value['reason'], ensure_ascii=True))
     return (proposer_words(value['proposer']) + ' asks: ' + value['effect']
             + ('\nIt settles: ' + settled['capability'] + ', whose outcome is unknown.' if settled else '')
             + plan_line

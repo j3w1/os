@@ -113,6 +113,19 @@ _OWNER_WORDS_REFUSAL_RE = re.compile(
     r"\b(?:do\s+not|don['\u2019]?t|never|not)\s+(?:switch|change|move|run|resume|use\s+this)\b",
     re.I,
 )
+_OWNER_WORDS_TARGET_PAT = (
+    r"(?:agy-(?:opus|sonnet|gemini)|"
+    r"(?:claude|gpt|gemini)-[a-z0-9-]+(?:\.[a-z0-9-]+)*|"
+    r"codex|claude|antigravity|agy|"
+    r"astra|sol|neon|terra|opus|sonnet|helium|hydrogen|fable|haiku|luna)"
+)
+_OWNER_WORDS_REDIRECT_RE = re.compile(
+    rf"^(?:stop\s+using|no\s+more|never\s+mind)\s+({_OWNER_WORDS_TARGET_PAT})"
+    r"(?:\s*(?:[.,;]|[-—–])\s*(?:(?:and|then)\s+)?|\s+(?:and(?:\s+then)?|then)\s+)"
+    rf"(?:use|switch\s+to|move\s+to|run\s+on)\s+({_OWNER_WORDS_TARGET_PAT})"
+    r"(?:(?:\s*,\s*|\s+)(?:please|instead|now))*\s*[.!?]*$",
+    re.I,
+)
 # Statements of fact that use a refusal or condition word. Each must be a whole clause, so "no limits until Friday",
 # "only if ..." and "no" on its own are still judged.
 _OWNER_FACT_RE = re.compile(
@@ -5430,6 +5443,15 @@ def valid_coordinator_binding(binding):
             and HANDLE.fullmatch(binding['handle']) is not None)
 
 
+def _is_owner_words_redirect(judged):
+    import om_agents
+
+    match = _OWNER_WORDS_REDIRECT_RE.fullmatch(judged)
+    if match is None:
+        return False
+    return om_agents.normalize(match.group(1)) != om_agents.normalize(match.group(2))
+
+
 def _normalize_owner_words(value):
     """Normalize and validate bounded non-empty, printable, non-secret, non-refusal owner words."""
     from om_redact import credential_literals
@@ -5442,7 +5464,7 @@ def _normalize_owner_words(value):
     if credential_literals(cleaned):
         return None
     judged = _OWNER_FACT_RE.sub('', cleaned).lstrip(' .,;!')
-    if _OWNER_WORDS_REFUSAL_RE.search(judged) is not None:
+    if _OWNER_WORDS_REFUSAL_RE.search(judged) is not None and not _is_owner_words_redirect(judged):
         return None
     return cleaned
 
